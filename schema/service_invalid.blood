@@ -4,6 +4,7 @@ namespace fleet
 @derive(Eq, Show)
 pub enum ServiceInvalid {
     BadEnvName { name: str, service: str, var: str }
+    DuplicateEnvName { name: str, service: str, var: str }
     BadEnvValue { name: str, service: str, var: str }
     BadUserName { name: str, service: str, user: str }
     BadWatchPath { name: str, service: str, path: str }
@@ -21,6 +22,8 @@ pub fn ServiceInvalid.explain(s: ServiceInvalid) -> str {
     match s {
         .BadEnvName { name, service, var } =>
             "machine \"$name\": service \"$service\": env name \"$var\" must be a variable name with no \"=\", control character or trailing \"\\\""
+        .DuplicateEnvName { name, service, var } =>
+            "machine \"$name\": service \"$service\": env name \"$var\" is listed twice"
         .BadEnvValue { name, service, var } =>
             "machine \"$name\": service \"$service\": env value for \"$var\" has a forbidden control character or trailing \"\\\""
         .BadUserName { name, service, user } =>

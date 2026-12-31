@@ -18,16 +18,6 @@ priv fn has_env_assignment(unit: str, assignment: str) -> bool {
     false
 }
 
-priv fn find_leaf_key(t: Tree, prefix: str, suffix: str) -> Option<str> {
-    let found: Option<str> = .None
-    t.leaves.for_each { path, _ =>
-        if found is .None && path.starts_with(prefix) && path.ends_with(suffix) {
-            found = .Some(path.clone())
-        }
-    }
-    found
-}
-
 priv fn index_of(text: str, needle: str) -> u64 {
     text.find(needle) ?? std.u64.MAX
 }
@@ -41,12 +31,14 @@ test "env values are encoded byte for byte as proved on systemd" {
             run: "exec sleep 60"
             env: [
                 fleet.EnvVar { name: "ODD", value: "  '\"$$HOME $${X} $$$$ 100% %n \\n café 雪\nnext  " },
+                fleet.EnvVar { name: "TRAIL", value: "ends\\" },
                 fleet.EnvVar { name: "EMPTY", value: "" },
             ]
         }]
         let unit = text_of(tree(BASE, m, index(), [])?, "units/oddenv.service")?
         let expected = "\"ODD=  '\\\"$$HOME $${X} $$$$ 100%% %%n \\\\n café 雪\\nnext  \""
         assert has_env_assignment(unit, expected)
+        assert has_env_assignment(unit, "\"TRAIL=ends\\\\\"")
         assert has_env_assignment(unit, "\"EMPTY=\"")
         assert !unit.contains("$$$$HOME")
     }
@@ -68,7 +60,7 @@ test "on_fail creates a separate OnFailure unit with user, env, lock, hourly lim
                 run: "exit 7"
                 user: user.clone()
                 env: [fleet.EnvVar { name: "TEST", value: "abc" }]
-                on_fail: "cat >/var/lib/boom/last"
+                on_fail: "echo one\ncat >/tmp/boom-last"
             }]
             let t = tree(BASE, m, index(), [])?
             let main_unit = text_of(t, "units/boom.service")?
@@ -78,6 +70,7 @@ test "on_fail creates a separate OnFailure unit with user, env, lock, hourly lim
             assert !t.leaves.contains("units/multi-user.target.wants/$helper_name")
             let helper = text_of(t, "units/$helper_name")?
             assert helper.contains("Type=oneshot\n")
+            assert !helper.contains("StateDirectory=")
             if marker != "" { assert helper.contains(marker) } else { assert !helper.contains("\nUser=") }
             assert has_env_assignment(helper, "\"TEST=abc\"")
             assert helper.contains("flock") && helper.contains("/run/agos-activate.lock")
@@ -85,7 +78,7 @@ test "on_fail creates a separate OnFailure unit with user, env, lock, hourly lim
             assert helper.contains("MONITOR_INVOCATION_ID") && helper.contains("-n 50")
             assert helper.contains("30")
             assert helper.contains("ExecStart=-")
-            assert helper.contains("cat >/var/lib/boom/last")
+            assert helper.contains("cat >/tmp/boom-last")
         }
 
         let plain = machine([])
@@ -186,10 +179,11 @@ test "OnConnect builds a socket unit and uses systemd-socket-proxyd when to is s
         let proxied = machine([])
         proxied.services = [fleet.Service {
             name: "proxied"
-            run: "app --port 9001"
+            run: ""
             when: .OnConnect { to: "127.0.0.1:9001" }
             open_ports: [8089]
         }]
+        assert problems(BASE, proxied, machine([]), index())? == []
         let tp = tree(BASE, proxied, index(), [])?
         let p_sock = text_of(tp, "units/proxied.socket")?
         assert p_sock.contains("ListenStream=8089\n")
@@ -215,11 +209,29 @@ test "OnChange builds a path unit and starts it from paths.target" {
         let t = tree(BASE, m, index(), [])?
         let path_unit = text_of(t, "units/watch.path")?
         assert path_unit.contains("[Path]\n")
-        assert path_unit.contains("PathChanged=/etc/watch-me\n") || path_unit.contains("PathModified=/etc/watch-me\n")
+        assert path_unit.contains("PathChanged=/etc/watch-me\n")
         assert leaf_of(t, "units/paths.target.wants/watch.path")? == .Link { to: "../watch.path" }
         assert !t.leaves.contains("units/multi-user.target.wants/watch.service")
         assert text_of(t, "units/watch.service")?.contains("Type=oneshot\n")
         assert text_of(t, "agos/services")?.contains("watch.path")
+    }
+}
+
+test "OnDemand writes the unit without starting it or listing it in agos/services" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.services = [fleet.Service {
+            name: "ondemand"
+            run: "echo asked >> ran"
+            when: .OnDemand
+        }]
+        let t = tree(BASE, m, index(), [])?
+        assert text_of(t, "units/ondemand.service")?.contains("ExecStart=")
+        for target in ["multi-user", "timers", "sockets", "paths"] {
+            assert !t.leaves.contains("units/$target.target.wants/ondemand.service")
+        }
+        assert !t.leaves.contains("agos/services")
     }
 }
 
@@ -236,7 +248,7 @@ test "Named user emits User=NAME without DynamicUser or agos-home ordering" {
     }
 }
 
-test "a Service with a base unit name and empty run creates a drop-in" {
+test "a Service with a base unit name or user-UID.slice and empty run creates zz-agos.conf" {
     provide { std.sys.MemFs } {
         store()?
         std.sys.write_text("$ETC/systemd/system/nix-daemon.service", "[Service]\nMemoryMax=80%\n")?
@@ -252,7 +264,7 @@ test "a Service with a base unit name and empty run creates a drop-in" {
         let t = tree(BASE, m, index(), [])?
         assert !t.leaves.contains("units/nix-daemon.service")
         assert !t.leaves.contains("units/multi-user.target.wants/nix-daemon.service")
-        let .Some(dropin_path) = find_leaf_key(t, "units/nix-daemon.service.d/", ".conf") else { assert false; return }
+        let dropin_path = "units/nix-daemon.service.d/zz-agos.conf"
         let dropin = text_of(t, dropin_path)?
         assert has_env_assignment(dropin, "\"NIX_TEST=yes\"")
         assert dropin.contains("MemoryMax=512M\n")
@@ -262,8 +274,26 @@ test "a Service with a base unit name and empty run creates a drop-in" {
         let changed = m.clone()
         changed.services[0].files[0].text = "two"
         let t2 = tree(BASE, changed, index(), [])?
-        let .Some(dropin_path2) = find_leaf_key(t2, "units/nix-daemon.service.d/", ".conf") else { assert false; return }
-        assert text_of(t2, dropin_path2)? != dropin
+        assert text_of(t2, dropin_path)? != dropin
+
+        let slice = machine([])
+        slice.services = [fleet.Service {
+            name: "user-1000.slice"
+            run: ""
+            more: "[Slice]\nMemoryMax=4G\n"
+        }]
+        assert problems(BASE, slice, machine([]), index())? == []
+        let ts = tree(BASE, slice, index(), [])?
+        assert !ts.leaves.contains("units/user-1000.slice")
+        assert text_of(ts, "units/user-1000.slice.d/zz-agos.conf")?.contains("MemoryMax=4G\n")
+
+        let empty_base = machine([])
+        empty_base.services = [fleet.Service { name: "nix-daemon", run: "" }]
+        assert !problems(BASE, empty_base, machine([]), index())?.is_empty()
+
+        let empty_plain = machine([])
+        empty_plain.services = [fleet.Service { name: "plain", run: "", more: "[Service]\nMemoryMax=1G\n" }]
+        assert !problems(BASE, empty_plain, machine([]), index())?.is_empty()
 
         let bad = machine([])
         bad.services = [fleet.Service { name: "nix-daemon", run: "sleep 1" }]

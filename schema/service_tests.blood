@@ -49,11 +49,15 @@ test "new Service, When and User variants roundtrip through JSON" {
 
     let watch = Service { name: "watch", run: "app", when: .OnChange { path: "/etc/watch" } }
     assert std.json.decode<Service>(std.json.encode(watch))? == watch
+
+    let on_demand = Service { name: "later", run: "app", when: .OnDemand }
+    assert std.json.decode<Service>(std.json.encode(on_demand))? == on_demand
 }
 
 test "ServiceInvalid reasons explain the machine, service and value" {
     let cases: Vec<(ServiceInvalid, str)> = [
         (.BadEnvName { name: "box", service: "app", var: "BAD=NAME" }, "BAD=NAME"),
+        (.DuplicateEnvName { name: "box", service: "app", var: "DUP" }, "DUP"),
         (.BadEnvValue { name: "box", service: "app", var: "TOK" }, "TOK"),
         (.BadUserName { name: "box", service: "app", user: "bad user" }, "bad user"),
         (.BadWatchPath { name: "box", service: "app", path: "rel/path" }, "rel/path"),
@@ -101,8 +105,19 @@ test "control characters other than LF in env values are refused, while LF and t
         ]
     }
     let ok = svc("app")
-    ok.env = [EnvVar { name: "ODD", value: "  '\"$$HOME $${X} $$$$ 100% %n \\n café 雪\nnext  " }]
+    ok.env = [
+        EnvVar { name: "ODD", value: "  '\"$$HOME $${X} $$$$ 100% %n \\n café 雪\nnext  " },
+        EnvVar { name: "TRAIL", value: "ends\\" },
+    ]
     assert problems(svc_machine([ok])) == []
+}
+
+test "duplicate env variable names are refused" {
+    let s = svc("app")
+    s.env = [EnvVar { name: "DUP", value: "one" }, EnvVar { name: "DUP", value: "two" }]
+    assert problems(svc_machine([s])) == [
+        ServiceInvalid.DuplicateEnvName { name: "box", service: "app", var: "DUP" }.to_invalid()
+    ]
 }
 
 test "bad named users are refused" {
@@ -154,7 +169,17 @@ test "OnConnect requires a socket and valid target" {
     with_section.more = "[Socket]\nListenStream=/run/app.sock\n"
     assert problems(svc_machine([with_section])) == []
 
-    for bad_to in ["127.0.0.1:9000\nExecStart=/bin/sh", "127.0.0.1:9000\r", with_ctl("a", 0, "b"), "127.0.0.1:9000\\"] {
+    for bad_to in [
+        "127.0.0.1:9000\nExecStart=/bin/sh",
+        "127.0.0.1:9000\r",
+        with_ctl("a", 0, "b"),
+        "127.0.0.1:9000\\",
+        "relative.sock",
+        "justhost",
+        "127.0.0.1:notaport",
+        "127.0.0.1:99999",
+        "[::1]",
+    ] {
         let s = svc("app")
         s.when = .OnConnect { to: bad_to.clone() }
         s.open_ports = [8088]
@@ -162,7 +187,7 @@ test "OnConnect requires a socket and valid target" {
             ServiceInvalid.BadConnectTarget { name: "box", service: "app", to: bad_to.clone() }.to_invalid()
         ]
     }
-    for ok_to in ["", "127.0.0.1:9000", "[::1]:9000", "/run/backend.sock"] {
+    for ok_to in ["", "127.0.0.1:9000", "example.com:8080", "[::1]:9000", "/run/backend.sock"] {
         let s = svc("app")
         s.when = .OnConnect { to: ok_to.clone() }
         s.open_ports = [8088]
@@ -218,7 +243,7 @@ test "Unit in Timer or Path and Service in Socket are refused" {
 }
 
 test "RestartMode together with on_fail is refused" {
-    for mode in ["direct", "debug"] {
+    for mode in ["direct", "debug", "auto", ""] {
         let s = svc("app")
         s.on_fail = "echo failed"
         s.more = "[Service]\nRestartMode=$mode\n"
@@ -249,6 +274,9 @@ test "sections in more that this service has no unit for are refused" {
         (.OnConnect {}, "Path"),
         (.OnChange { path: "/etc/watch" }, "Timer"),
         (.OnChange { path: "/etc/watch" }, "Socket"),
+        (.OnDemand, "Timer"),
+        (.OnDemand, "Socket"),
+        (.OnDemand, "Path"),
     ]
     for (when, section) in cases {
         let s = svc("app")

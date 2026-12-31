@@ -33,7 +33,7 @@ pub struct Service {
 /// `At` takes a time as systemd writes it, such as "daily", "Mon 03:00" or "*:0/15" for every 15 minutes.
 /// A time that passed while the machine was off is made up for.
 @derive(std.Json, Eq, Show)
-pub enum When { Always, At { calendar: str }, OnConnect { to: str = "" }, OnChange { path: str } }
+pub enum When { Always, At { calendar: str }, OnConnect { to: str = "" }, OnChange { path: str }, OnDemand }
 
 /// `Own` is a user that only this service has, and that can write only in its folder.
 @derive(std.Json, Eq, Show)

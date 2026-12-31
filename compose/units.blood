@@ -23,7 +23,7 @@ pub fn service_unit(s: fleet.Service, path: str) -> str {
     let runs = match s.when {
         .Always => "Type=exec\nRestart=always\nRestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=60\n"
         .At { .. } => "Type=oneshot\n"
-        .OnConnect { .. } | .OnChange { .. } => ""
+        .OnConnect { .. } | .OnChange { .. } | .OnDemand => ""
     }
     // Only a command gives "$" a meaning.
     let run = quoted(s.run).replace("$$", "$$$$")
@@ -70,7 +70,7 @@ priv fn add_services(mut t: Tree, m: fleet.Machine, index: Index) needs { std.sy
                 t.put("units/timers.target.wants/${s.name}.timer", .Link { to: "../${s.name}.timer" })
                 list.push("${s.name}.timer")
             }
-            .OnConnect { .. } | .OnChange { .. } => {}
+            .OnConnect { .. } | .OnChange { .. } | .OnDemand => {}
         }
         list.push("\n")
     }
