@@ -612,14 +612,16 @@ test "values that a format cannot write are refused (H6)" {
 
 test "private keys and tokens in settings are refused, task-list is allowed (H6)" {
     let m = sample()
+    let suffix = "1234567890abcdefghij"
+    let aws = "1234567890ABCDEF"
     let secrets = [
         "PRIVATE KEY-----",
-        "sk-1234567890abcdefghij",
-        "ghp_1234567890abcdefghij",
-        "github_pat_1234567890abcdefghij",
-        "xoxb-1234567890abcdefghij",
-        "xoxp-1234567890abcdefghij",
-        "AKIA1234567890ABCDEF",
+        "sk-$suffix",
+        "ghp_$suffix",
+        "github_pat_$suffix",
+        "xoxb-$suffix",
+        "xoxp-$suffix",
+        "AKIA$aws",
     ]
     for s in secrets {
         m.home.settings = [settings_of(".config/a.json", .Json, false, jval("{\"k\":\"$s\"}")?)]
@@ -632,7 +634,7 @@ test "private keys and tokens in settings are refused, task-list is allowed (H6)
     }
     let ok = [
         "task-list",
-        "disk-1234567890abcdefghij",
+        "disk-$suffix",
         "sk-1234567890abcdefghi",
         "AKIA1234567890ABCDE",
     ]

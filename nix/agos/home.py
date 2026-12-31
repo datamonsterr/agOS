@@ -503,7 +503,7 @@ try:
     fcntl.flock(home, fcntl.LOCK_EX)
     wanted = names()
     system = os.getcwd()
-    merge_root = system + "/home/merge"
+    merge_root = os.path.join(system, "home/merge")
     os.fchdir(home)
     old = load()
     for name in wanted | {p.removesuffix("/") for p in old}:
