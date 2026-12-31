@@ -38,6 +38,7 @@ It takes some seconds. The plan shows the disk that it would erase and what happ
 | home folder, made again | Caches and programs. It stays in the copy on your computer |
 | outside the home folder | `/etc`, `/srv`, volumes of Docker and more. It stays in the copy on your computer |
 | in no copy | Programs of the old Linux, images of containers and other downloads |
+| LOST | What a container wrote outside of its volumes. The plan names each container, so save what you need first |
 
 No person picks files. The rules are in `installer/files.tsv`, each with its reason. A Git checkout and a file with the name `.env` are always in the copy, also inside a cache.
 
@@ -84,7 +85,7 @@ Two things need a person at the machine: a power cut between the erase and the f
 
 ## The copy on your computer
 
-It is in `~/.local/state/agos/remote/HOST/`, and only you can read it. It has every sign-in of the old machine, so delete it when you miss nothing. `AGOS_REMOTE_STATE` names another folder. If agOS has a file of its own at the same place, the new one stays, and `/var/lib/agos/not-put-back` on the machine has its name.
+It is in `~/.local/state/agos/remote/HOST/`, and only you can read it. It has every sign-in of the old machine, so delete it when you miss nothing. `AGOS_REMOTE_STATE` names another folder. The command never deletes the files of an earlier machine there. The plan names those that it kept. If agOS has a file of its own at the same place, the new one stays, and `/var/lib/agos/not-put-back` on the machine has its name.
 
 Without Nix here, build the installer on another computer with `nix build .#remote-system`. Copy its folder, and name it in `AGOS_REMOTE_SYSTEM`.
 
