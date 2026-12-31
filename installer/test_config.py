@@ -6,6 +6,8 @@ from pathlib import Path
 
 import config
 
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "B" * 42 + "E"
+
 
 class Config(unittest.TestCase):
     def setUp(self):
@@ -39,6 +41,8 @@ class Config(unittest.TestCase):
                              ("timezone", 'UTC"'), ("timezone", "$zone"), ("timezone", "UTC\nx"),
                              ("disk", "/dev/"), ("disk", "/dev/../root"), ("disk", "/dev/a\nb"),
                              ("ssh_keys", ["key\nsecond"]), ("ssh_keys", [" "]), ("ssh_keys", [3]),
+                             ("ssh_keys", [KEY[:60] + " the comment makes it long enough again"]),
+                             ("ssh_keys", [KEY, "ssh-ed25519 AAAA" + "a" * 64]), ("name", "vm"),
                              ("bundle", ["missing"]), ("version", True), ("version", 2),
                              ("bundle", ["ssh"])):
             with self.subTest(field=field, value=value):
@@ -57,7 +61,7 @@ class Config(unittest.TestCase):
             self.assertTrue(item["why"] and item["title"])
             self.assertIs(type(item["default"]), bool)
         self.answers.update(bundle=[i["id"] for i in items if i["default"]],
-                            ssh_keys=['ssh-ed25519 AAAA' + 'a'*64 + ' "${test}'])
+                            ssh_keys=[KEY + ' "${test}'])
         run = self.generate("bios")
         self.assertEqual(run.returncode, 0, run.stderr)
         text = (self.out / "config/machines.blood").read_text()
