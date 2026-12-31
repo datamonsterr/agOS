@@ -17,11 +17,14 @@ IDLE = 30 * 60
 UID = os.getuid()
 # A program that a service starts does not always have these two. Podman needs newuidmap and rm.
 RUNTIME = os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{UID}")
-os.environ["PATH"] = f"/run/wrappers/bin:@coreutils@:{os.environ.get('PATH', '')}"
+os.environ["PATH"] = f"/run/wrappers/bin:@coreutils@:{os.environ.get('PATH', '')}:/run/current-system/tools/bin"
 LOCKS = f"{RUNTIME}/agos-box"
 BASE = os.path.expanduser("~/.local/share/agos-box")
 LIVE = f"{BASE}/live"
 SKELETON = "@skeleton@"
+HOME = "/home/box"
+# The caches of the machine. So a second box downloads nothing again.
+CACHES = [".npm", ".cache/electron", ".cache/ms-playwright", ".cache/nix", ".cache/pip", ".cache/uv"]
 # A storage of its own: "podman rm -af" and "podman system reset" of an agent do not find the boxes.
 PODMAN = ["@podman@", "--root", f"{BASE}/storage", "--runroot", f"{LOCKS}/podman", "--tmpdir", f"{LOCKS}/tmp"]
 
@@ -145,12 +148,19 @@ class Box:
         if os.path.exists(self.dir):  # it ended without us
             self.stop()
         os.makedirs(f"{self.dir}/x")
+        os.makedirs(f"{self.dir}/nix")
         open(f"{self.dir}/used", "w").close()
         with open(f"{self.dir}/folder", "w") as file:
             file.write(self.folder or "")
-        mounts = ["/nix/store:/nix/store:ro", f"{self.dir}:/run/box", f"{self.dir}/x:/tmp/.X11-unix"]
-        if self.folder:
-            mounts.append(f"{self.folder}:{self.folder}")
+        # The Nix daemon of the machine installs for the box, and deletes what no profile names. It finds
+        # the profiles of the box at the same path outside, until the box is gone.
+        same = ["/nix/var/nix/daemon-socket", f"{self.dir}/nix", *self.git_folders()]
+        mounts = ["/nix/store:/nix/store:ro", f"{self.dir}:/run/box", f"{self.dir}/x:/tmp/.X11-unix",
+                  *(f"{path}:{path}" for path in same)]
+        for cache in CACHES:
+            outside = os.path.expanduser(f"~/{cache}")
+            os.makedirs(outside, exist_ok=True)
+            mounts.append(f"{outside}:{HOME}/{cache}")
         log = f"append:{self.dir}/log"
         # A unit of its own, so it goes on when the program that started the agent ends. It counts as
         # started when start.sh says so. All of the box is in its control group, also Podman's helpers.
@@ -165,7 +175,7 @@ class Box:
             *PODMAN, "run", "--detach", "--replace", "--name", self.name, "--hostname", "box",
             "--log-driver=passthrough", "--sdnotify=container", "--cgroups=split", "--init", "--shm-size=256m",
             "--userns=keep-id:uid=1000,gid=100", "--env-file=@environment@",
-            "--env", f"AGOS_SYSTEM={os.path.realpath('/run/current-system')}",
+            "--env", f"AGOS_SYSTEM={os.path.realpath('/run/current-system')}", "--env", f"NIX_STATE_HOME={self.dir}/nix",
             *(arg for mount in mounts for arg in ("--volume", mount)),
             "--rootfs", f"{root_folder()}:O", "/start")
         if started.returncode != 0:
@@ -173,6 +183,21 @@ class Box:
                 started.stderr += "".join(line for line in file.readlines()[-20:] if line.strip() != self.name)
             self.stop()
             raise Failed(f"the box did not start:\n{started.stderr.strip()}")
+
+    def git_folders(self):
+        """What Git needs: the worktree, the .git of the main one if this is another, and who you are."""
+        def git(*args):
+            return quiet("env", "git", "-C", self.folder, *args).stdout.strip()
+
+        if not self.folder:
+            return []
+        for key in ("user.name", "user.email"):
+            value = git("config", key)
+            if value:
+                git("config", "--file", f"{self.dir}/gitconfig", key, value)
+        shared = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        outside = shared and not f"{shared}/".startswith(f"{self.folder}/")
+        return [self.folder, *([shared] if outside else [])]
 
     def stop(self):
         """Ends the box and deletes all of it. The caller has the lock."""
@@ -208,7 +233,7 @@ class Box:
     def exec(self, root=False, tty=False):
         here = os.path.realpath(os.getcwd())
         inside = self.folder and f"{here}/".startswith(f"{self.folder}/")
-        return [*PODMAN, "exec", "--interactive", "--workdir", here if inside else "/home/agent",
+        return [*PODMAN, "exec", "--interactive", "--workdir", here if inside else HOME,
                 *(["--user", "0:0", "--env", "HOME=/root"] if root else []), *(["--tty"] if tty else []), self.name]
 
     def run(self, command, root=False):

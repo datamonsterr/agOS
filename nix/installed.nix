@@ -46,7 +46,13 @@
   networking.wireless.iwd.enable = true;
   services.timesyncd.enable = true;
   services.getty.autologinUser = "agent";
+  services.getty.autologinOnce = true;
   users.users.agent.uid = 1000;
   users.allowNoPasswordLogin = lib.mkForce true;
   environment.localBinInPath = true;
+  environment.loginShellInit = ''
+    if [ "$(tty)" = /dev/tty1 ] && [ "$USER" = agent ]; then
+      agos hello
+    fi
+  '';
 }

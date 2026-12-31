@@ -1,9 +1,8 @@
 # shellcheck shell=bash disable=SC2034,SC2154
 # Boxes: ready fast, and gone without a trace. dev/vm runs this.
 builds=()
-
-# Runs a script as the agent, in a worktree of a small project.
-as_agent() { in_vm 'set -eu; cd ~/dev/app; '"$1"; }
+# shellcheck source=dev/tests/trace.bash
+. dev/tests/trace.bash
 
 # --- S8.1
 
@@ -52,25 +51,6 @@ tools_of_the_config() { as_agent 'agos box run -- rg --version && agos box run -
 
 # --- S8.5
 
-# Everything that a box could leave behind, also in other mount namespaces.
-trace() {
-  in_vm 'sudo bash -c "
-    ps -eo uid=,comm= | awk \"\\\$1 >= 1000 {print \\\"process\\\", \\\$2}\"
-    cat /proc/[0-9]*/mounts 2>/dev/null | grep agos-box | sed \"s/^/mount /\"
-    ss -Hlntu | awk \"{print \\\"port\\\", \\\$1, \\\$5}\"
-    ls /run/user/1000/netns 2>/dev/null | sed \"s/^/network /\"
-    find / /run /tmp -xdev \\( -path /nix -o -path /var/log -o -path /run/log -o -path /run/systemd -o -path /run/udev -o -path /proc \\) -prune -o -print | sed \"s/^/file /\"
-  " | sort -u' >"$1"
-}
-# What is there now, and was not there before the first box of this test.
-nothing_left() {
-  trace "$state/now"
-  [[ $(wc -l <"$state/now") -gt 100 ]] || { echo "the trace is empty"; return 1; }
-  # The programs of the trace itself come and go, and systemd makes new folders after a restart.
-  comm -13 "$state/before" "$state/now" | grep -vE '^process (awk|bash|cat|find|grep|ls|ps|sed|sort|ss|sshd-.*|sudo|\(sd-pam\))$|^file (/run/sudo|/var/\.updated|(/var)?/tmp/(systemd-private-|\.[A-Z0-9a-z]+-unix$))' >"$state/left"
-  cat "$state/left"
-  [[ ! -s $state/left ]]
-}
 # A box that has something in it: a file, an app and a server.
 used_box() {
   as_agent 'agos box run -- sh -c "echo hello >~/file"
@@ -120,7 +100,7 @@ power_cut() {
 }
 
 tests() {
-  in_vm 'mkdir -p ~/dev/app && cd ~/dev/app && git init -q && git -c user.name=a -c user.email=a@example.org commit -q --allow-empty -m start'
+  make_project
   expect S8.1 "a box starts in 2 s, without a download" starts_fast
   expect S8.1 "it uses 80 MB or less" uses_little_memory
   expect S8.1 "it runs without root" runs_without_root

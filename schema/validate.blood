@@ -36,9 +36,10 @@ priv fn is_etc_path(path: str) -> bool {
 
 /// The system writes these itself while it runs.
 priv fn is_of_system(path: str) -> bool {
+    if path == "/etc/ssh" { return true }
     for own in [
         "passwd", "group", "shadow", "gshadow", "subuid", "subgid", "machine-id", "resolv.conf", "hostname", "static",
-        "adjtime", ".clean", "NIXOS", "localtime", "ssh/authorized_keys.d/agent",
+        "adjtime", ".clean", "NIXOS", "localtime", "localtime.mode", "hostname.mode", "ssh/authorized_keys.d",
     ] { if path == "/etc/$own" || path.starts_with("/etc/$own/") { return true } }
     false
 }

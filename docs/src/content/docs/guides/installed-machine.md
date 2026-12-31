@@ -1,0 +1,33 @@
+---
+title: Use an installed machine
+description: Find a new machine, sign in to its services and change its tools.
+kind: how-to
+tags: [installer, ssh, services, blood]
+sidebar: { order: 5 }
+---
+
+The first local console logs in as `agent` on boot. Anyone with the keyboard can become root. Use this on a machine you control physically. There is no password. Run `agos hello` to see the addresses and the sign-ins to check.
+
+## Connect
+
+With SSH selected, use `ssh agent@ADDRESS` with the private half of a key you listed. Without SSH, port 22 is closed from outside. The machine still checks its own SSH server over loopback.
+
+If there is no address, connect Ethernet or use `iwctl` to join Wi-Fi. With Tailscale selected, the machine uses the installer key once and deletes it after sign-in. Without a key, open the link on the console. To request a new one, run `tailscale up --operator=agent`.
+
+## Start work
+
+The machine downloads the selected servers from their publishers on first start. It checks the downloads before installing them in `~/.local`. If the network is down, it tries again. Run `systemctl status goat2 t3code orca` for the services you selected.
+
+| Service | What to use |
+| --- | --- |
+| GOAT 2 | `goat2-host status` on the machine. Add the machine over SSH in GOAT |
+| T3 Code | Forward port 3773 with `ssh -L 3773:127.0.0.1:3773 agent@ADDRESS`, then open `http://127.0.0.1:3773` |
+| Orca | Forward port 6768 the same way. Use `orca-ide pair` on the machine to pair a client |
+
+The servers run as `agent` and use that user's credentials. Sign in to the coding tools on this machine. Pairing links are private.
+
+## Change the machine
+
+Edit `~/agos/config/machines.blood`. Run `agos apply ~/agos/config`. The first run with no edits should say that the config is live already. See the [machine fields](/agOS/reference/config-schema/) and [how to undo a change](/agOS/guides/apply-and-undo/).
+
+Add a new public key and test another login before taking out an old key. If you turn `ssh` off, use the console to turn it back on. Keep the machine name, boot method and state version from the installation.

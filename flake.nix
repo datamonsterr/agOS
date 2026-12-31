@@ -103,9 +103,26 @@
         base-uefi = uefi;
         base-bios = bios;
         agos-install-system = pkgs.callPackage ./installer/system.nix { inherit uefi bios; };
+        install-tools = pkgs.buildEnv {
+          name = "install-tools";
+          paths = with pkgs; [
+            dosfstools
+            e2fsprogs
+            gptfdisk
+            python3
+            xfsprogs
+            self.packages.${system}.agos-install-system
+          ];
+        };
+        boot-test = pkgs.linkFarm "boot-test" {
+          qemu = "${pkgs.qemu_kvm}/bin/qemu-system-x86_64";
+          firmware = pkgs.OVMF.firmware;
+          variables = pkgs.OVMF.variables;
+        };
         # dev/vm starts the first and switches it to the second.
         dev-vm = dev.vm;
         dev-key = dev.testKey;
+        dev-index = dev.agosIndex;
         dev-system = dev.toplevel;
         # For the tests of agos-activate: a good change, and one that locks you out.
         dev-good = (devVm { environment.etc."agos/good".text = ""; }).toplevel;
@@ -129,6 +146,7 @@
             nixfmt
             openssh
             procps
+            python3
             shellcheck
             util-linux
             zizmor

@@ -168,6 +168,7 @@ a **box**: a small agOS in rootless Podman, with a screen of its own.
 | One box for what? | For each session, started when the agent first needs it | With one for a project, two agents move the same mouse and want the same port. With one for a command, the installed app is gone each time |
 | What does the project say? | Its tools, memory, keys and start command, in the config | Every new session gets the same box |
 | What is shared? | The Nix store, read-only, and the package caches | So a box needs no image and no download. An app that is installed once is there for all |
+| Where do apps come from? | `agos box add NAME` for nixpkgs, and npm, pip and AppImages as on any Linux | The list of packages of the machine has the store paths, so the first app is there in 3 s. To read nixpkgs takes 17 s |
 | What is private? | Home, browser profile, `/tmp`, network, ports, screen | Agents do not meet |
 | Where is the work? | In the worktree, on the machine | So a box can always be thrown away |
 | When does it go? | With its worktree, or 30 minutes after its last use | Sessions stop and go on |
@@ -180,8 +181,8 @@ a screenshot in 0.2 s, thrown away in 0.5 s with nothing left. With Chromium: 20
 |---|---|---|
 | S8.1 | A box with a screen is ready in 2 s or less, without root and without a download, and uses 80 MB or less | ✅ |
 | S8.2 | An agent takes a screenshot in 0.5 s or less, clicks, types and drags, like in T3OS. A page moves at 30 frames a second, also when nobody watches. You can watch and take over | ✅ |
-| S8.3 | An agent installs a graphical app from nixpkgs, npm, pip and an AppImage, starts it and sees its window. Chromium keeps its sandbox. The machine is the same as before | ⬜ |
-| S8.4 | Two boxes of one project both use port 3000, and each moves only its own mouse. Files in the worktree belong to the agent, and `git commit` works | ⬜ |
+| S8.3 | An agent installs a graphical app from nixpkgs, npm, pip and an AppImage, starts it and sees its window. Chromium keeps its sandbox. The machine is the same as before | ✅ |
+| S8.4 | Two boxes of one project both use port 3000, and each moves only its own mouse. Files in the worktree belong to the agent, and `git commit` works | ✅ |
 | S8.5 | After a box is thrown away, its agent is killed, its start fails or the power is cut, no process, mount, port, container or file of it is left | ✅ |
 | S8.6 | A restart of GOAT, a cleanup, or `podman rm -af` by another agent ends no box. A box without memory ends alone | ⬜ |
 | S8.7 | CI publishes the box as an image, for computers that keep their own Linux. Stock Podman runs it without root, and `agos-check` passes in it, except for what needs a whole machine. It has no Claude Code, whose license does not allow that: the box gets it from its maker | ⬜ |
@@ -245,6 +246,7 @@ something, look here. "Take" is used as it is. "Copy" is an idea or a few files,
 | [TigerVNC](https://github.com/TigerVNC/tigervnc) and openbox | Take | S8 | One program is screen and viewer. Without a viewer, apps that wait for each frame get one a second, so keep a silent one connected |
 | [T3OS](https://github.com/pingdotgg/t3os) desktop tools | Copy | S8.2 | Mouse, keyboard and the MCP server, with the hard cases solved. MIT. Codex finds the server by itself. Claude Code needs `claude mcp add` for each user: a server for the whole machine would turn off all others |
 | [agent-box](https://github.com/0xferrous/agent-box) | Copy | S8.4 | The mounts that make Git and Nix work in a box |
+| The list of desktop libraries in nixpkgs (`appimageTools`) | Take | S8.3 | What AppImages expect. Boxes give it to all programs that are not from nixpkgs. Most of it comes with Chromium, so it is no extra download. `libxcb-cursor` is missing there, and Qt 6 needs it |
 | [Playwright](https://github.com/microsoft/playwright-cli) | Take | S8.2 | Page text costs fewer tokens than pictures. Only in a box, and turn Chromium's sandbox on: it is off there |
 | [sops](https://github.com/getsops/sops), age, and `sops-install-secrets` of [sops-nix](https://github.com/Mic92/sops-nix) | Take | S7 | No server and no Nix evaluation. Keys stay out of the system, or undo would bring an old one back |
 | [clan](https://clan.lol) vars | Copy | S7 | The config says how each key is made and when it ends |
