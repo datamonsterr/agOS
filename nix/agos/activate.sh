@@ -33,15 +33,49 @@ fi
 
 base_of() { readlink "$1/base" || echo "$1"; }
 same_base() { [[ $(base_of "$1") == "$(base_of "$2")" ]]; }
-# When only the tools differ, one link is the whole switch.
-only_tools=
-if same_base "$old" "$new" && [[ $(realpath "$old/etc") == "$(realpath "$new/etc")" ]]; then only_tools=1; fi
+# The services of a config: all files, those that must run, and those that must start again.
+units() { find "$1/units" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null | sort; }
+wanted() { find "$1/units" -mindepth 2 -printf '%f\n' 2>/dev/null | sort; }
+changed() { wanted "$2" | while read -r unit; do cmp -s "$1/units/$unit" "$2/units/$unit" || echo "$unit"; done; }
+# The system that runs. While a switch works, also the one it goes to: when it fails or is cut off, parts
+# of both can run, and the next switch looks at the differences to both.
+live=/run/agos-live
+[[ -e $live ]] || realpath /run/booted-system >"$live"
+# Goes on when a step fails: on the way back, the other steps are still right.
 switch() {
-  if [[ -n $only_tools ]]; then
-    ln -sfn "$1" /run/current-system.new && mv -T /run/current-system.new /run/current-system
+  local new=$1 from systems gone=() restart=() start=() base=same etc=same ports=same units=same jobs=() job failed=0
+  mapfile -t systems < <(sort -u "$live")
+  for from in "${systems[@]}"; do
+    mapfile -t -O "${#gone[@]}" gone < <(comm -23 <(units "$from") <(units "$new"); comm -23 <(wanted "$from") <(wanted "$new"))
+    mapfile -t -O "${#restart[@]}" restart < <(changed "$from" "$new")
+    same_base "$from" "$new" || base=
+    [[ $(realpath "$from/etc") == "$(realpath "$new/etc")" ]] || etc=
+    cmp -s "$from/agos/ports" "$new/agos/ports" || ports=
+    diff -rq "$from/units" "$new/units" >/dev/null 2>&1 || units=
+  done
+  mapfile -t start < <(wanted "$new")
+  echo "$new" >>"$live"
+  # Only what systemd has: it refuses the whole list when it does not know one of them.
+  ((${#gone[@]} == 0)) || mapfile -t gone < <(systemctl list-units --all --full --plain --no-legend "${gone[@]}" |
+    while read -r unit state _; do [[ $state != loaded ]] || echo "$unit"; done)
+  ((${#gone[@]} == 0)) || timeout 60 systemctl stop "${gone[@]}" || failed=1
+  if [[ -n $base ]]; then
+    # Only what we made can differ, so NixOS has nothing to look for.
+    ln -sfn "$new" /run/current-system.new && mv -T /run/current-system.new /run/current-system || failed=1
   else
-    timeout 60 "$1/bin/switch-to-configuration" test
+    timeout 60 "$new/bin/switch-to-configuration" test || failed=1
+    etc=same
   fi
+  # At once, because they do not need each other. This is half of the time of a switch.
+  [[ -n $etc ]] || { "$new/agos/setup-etc" "$new/etc" & jobs+=($!); }
+  [[ -n $units ]] || { systemctl daemon-reload & jobs+=($!); }
+  [[ -n $ports ]] || { iptables-restore --noflush <"$new/agos/ports" && ip6tables-restore --noflush <"$new/agos/ports" & jobs+=($!); }
+  for job in "${jobs[@]}"; do wait "$job" || failed=1; done
+  ((${#restart[@]} == 0)) || timeout 60 systemctl restart "${restart[@]}" || failed=1
+  # Does nothing for what runs already.
+  ((${#start[@]} == 0)) || timeout 60 systemctl start "${start[@]}" || failed=1
+  ((failed == 0)) || return
+  echo "$new" >"$live"
 }
 # Makes a system the default. The boot menu names the profile, so it changes only with the base. Then it
 # first gets the new system by its own path: at no moment does it start the kernel of one system with
@@ -71,6 +105,9 @@ if [[ $what == --undo ]]; then
 fi
 
 known=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1)
+# Also a service that did not run before and stays the same: it must not stop another change.
+known+=$(comm -12 <(wanted "$old") <(wanted "$new") | { grep -vxFf <(changed "$old" "$new") || true; } |
+  while read -r unit; do systemctl is-active --quiet "$unit" || printf '\n%s' "$unit"; done)
 # The new system brings its own check, because it knows its own tools.
 try() {
   local undone
@@ -87,9 +124,10 @@ if try >>"$log" 2>&1; then
   # agOS never changes a running kernel.
   [[ $(realpath /run/booted-system/kernel) == $(realpath "$new/kernel") ]] || say "restart needed for the new kernel"
 else
-  switch "$old" >>"$log" 2>&1 || true
+  back="so this machine is back on $old"
+  switch "$old" >>"$log" 2>&1 || back="and going back to $old failed too. A restart starts $default"
   if [[ $(realpath "$profile") != "$default" ]]; then keep "$default" --set "$default" >>"$log" 2>&1 || true; fi
   cat "$log" 2>/dev/null || true
-  say "$new failed, so this machine is back on $old"
+  say "$new failed, $back"
   exit 1
 fi

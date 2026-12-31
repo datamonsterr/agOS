@@ -38,7 +38,8 @@ now=$(realpath /run/current-system)
 from=${base:-$(readlink "$now/base" || echo "$now")}
 [[ $from == "$got" ]] || get_packages
 new=$(compose "$work/system")
-if [[ $new == "$now" && $new == "$(realpath /nix/var/nix/profiles/system)" ]]; then
+# The last one: a switch that was cut off is not finished, see agos-activate.
+if [[ $new == "$now" && $new == "$(realpath /nix/var/nix/profiles/system)" && $(cat /run/agos-live 2>/dev/null || echo "$now") == "$new" ]]; then
   echo "agos apply: this config is live already"
   exit 0
 fi

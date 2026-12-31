@@ -1,0 +1,74 @@
+namespace compose
+
+/// A text for a unit file. In "..." systemd gives a meaning to these characters.
+priv fn quoted(text: str) -> str {
+    let plain = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("%", "%%")
+    "\"$plain\""
+}
+
+/// NAME.service. `path` has the programs of its packages.
+///
+/// It ends up in one slice with the others, which has a limit for its memory. systemd never gives up on
+/// it: nobody is there to start it again. After a while it waits a minute between two tries.
+pub fn service_unit(s: fleet.Service, path: str) -> str {
+    // Another text here means another unit, so a change in a file starts the service again.
+    let files = std.json.encode(s.files)
+    // systemd would take the name of the service, and names such as "clock" are groups already.
+    let user = match s.user {
+        .Agent => "User=agent\n"
+        .Root => ""
+        .Own => "DynamicUser=yes\nUser=agos-${s.name}\nEnvironment=\"HOME=%S/${s.name}\"\n"
+    }
+    let runs = match s.when {
+        .Always => "Type=exec\nRestart=always\nRestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=60\n"
+        .At { .. } => "Type=oneshot\n"
+    }
+    // Only a command gives "$" a meaning.
+    let run = quoted(s.run).replace("$$", "$$$$")
+    let out = "[Unit]\nDescription=${s.name}, from the config\nAfter=network.target\nStartLimitIntervalSec=0\n"
+    out.push("X-Files=${nix_hash(files)}\n[Service]\nSlice=agos.slice\nStateDirectory=${s.name}\nWorkingDirectory=%S/${s.name}\n")
+    out.push("Environment=${quoted("PATH=$path")}\nExecStart=/bin/sh -c $run\n$user$runs")
+    out
+}
+
+/// NAME.timer, for a service that runs at a time. Without the accuracy, systemd may start it a minute late.
+pub fn timer_unit(calendar: str) -> str { "[Timer]\nOnCalendar=${calendar.replace("%", "%%")}\nAccuracySec=1s\nPersistent=true\n" }
+
+/// Our own chain of the firewall, for "iptables-restore --noflush". That changes all of it at once and
+/// nothing else, 20 times faster than a reload of the firewall.
+pub fn port_rules(ports: Vec<u64>) -> str {
+    let out = "*filter\n:agos-ports - [0:0]\n"
+    for port in ports { out.push("-A agos-ports -p tcp --dport $port -j ACCEPT\n") }
+    out.push("COMMIT\n")
+    out
+}
+
+/// Adds the services of a machine. systemd reads the folder "units" of the system before its own folders,
+/// so nothing of the base is copied. "agos/services" is for agos-check: what runs, and its ports.
+priv fn add_services(mut t: Tree, m: fleet.Machine, index: Index) {
+    // Also without services, so that the switch has something to compare.
+    t.put("units", .EmptyDir)
+    let list = ""
+    for s in m.services {
+        let _ = t.leaves.remove("units")
+        let path = ""
+        for name in s.packages { if index.find(name) is .Some(p) { for at in p.paths { path.push("$at/bin:") } } }
+        path.push("/run/current-system/sw/bin")
+        t.put_text("units/${s.name}.service", service_unit(s, path))
+        match s.when {
+            .Always => {
+                t.put("units/multi-user.target.wants/${s.name}.service", .Link { to: "../${s.name}.service" })
+                list.push("${s.name}.service")
+                for port in s.open_ports { list.push(" $port") }
+            }
+            .At { calendar } => {
+                t.put_text("units/${s.name}.timer", timer_unit(calendar))
+                t.put("units/timers.target.wants/${s.name}.timer", .Link { to: "../${s.name}.timer" })
+                list.push("${s.name}.timer")
+            }
+        }
+        list.push("\n")
+    }
+    t.put_text("agos/services", list)
+    t.put_text("agos/ports", port_rules(m.all_ports()))
+}

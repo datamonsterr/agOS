@@ -49,6 +49,13 @@ let
       sed -i "0,\|init=$system/init|s||init=$profile/init|" ${entry}
     fi
   '';
+  # A base system without a config opens no port. The format is in compose/units.blood.
+  noPorts = "*filter\n:agos-ports - [0:0]\nCOMMIT\n";
+  # What NixOS does for /etc in each activation, for the folder in $1. It does not follow a link there, and
+  # would find nothing and delete /etc/sudoers and the SSH keys.
+  setupEtc =
+    lib.replaceStrings [ "${config.system.build.etc}/etc" ] [ "\"$(realpath \"$1\")\"" ]
+      config.system.build.etcActivationCommands;
 in
 {
   # This is the base system. "agos apply" adds the part that is in the config, see compose/.
@@ -58,6 +65,18 @@ in
     ln -s ${recipes} $out/agos/downloads
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
+    ln -s ${pkgs.writeText "agos-ports" noPorts} $out/agos/ports
+    ln -s ${pkgs.writeShellScript "agos-setup-etc" setupEtc} $out/agos/setup-etc
+  '';
+  # The services of the config, before those of the base.
+  boot.extraSystemdUnitPaths = [ "/run/current-system/units" ];
+  systemd.slices.agos.sliceConfig = memory;
+  # The open ports of the config have a chain of their own, which "agos apply" changes in one go. It is
+  # also written when the firewall starts.
+  networking.firewall.extraCommands = ''
+    iptables-restore --noflush </run/current-system/agos/ports
+    ip6tables-restore --noflush </run/current-system/agos/ports
+    ip46tables -A nixos-fw -j agos-ports
   '';
   # Not on a machine: what evaluates or installs NixOS, and the manual of Nix.
   system.disableInstallerTools = true;
@@ -181,7 +200,6 @@ in
   security.sudo.wheelNeedsPassword = false;
   # A test machine may have no key and no password.
   users.allowNoPasswordLogin = machine.role == "Test";
-  networking.firewall.allowedTCPPorts = machine.open_ports;
   nix.settings = {
     experimental-features = [
       "nix-command"

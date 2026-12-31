@@ -91,3 +91,51 @@ test "an explanation names the machine and the value to fix" {
     let text = explain(.BadPort { name: "box", port: 22 })
     assert text.contains("\"box\"") && text.contains("port 22")
 }
+
+priv fn with(services: Vec<Service>) -> Machine {
+    let m = sample()
+    m.services = services.clone()
+    m
+}
+
+test "a service, a timer and a file are valid" {
+    let m = with([web_page(80, "hello"), Service { name: "nightly", run: "git gc", when: .At { calendar: "*-*-* 03:00:00" } }])
+    m.files = [File { path: "/etc/app/app.conf", text: "" }]
+    assert problems(m) == []
+}
+
+test "a service that systemd could not start is refused" {
+    for service in ["My App", "", "a-name-that-is-too-long-for-a-user"] {
+        assert problems(with([Service { name: service.clone(), run: "true" }])) == [.BadServiceName { name: "box", service: service.clone() }]
+    }
+    assert problems(with([Service { name: "a", run: " " }])) == [.NothingToRun { name: "box", service: "a" }]
+    assert problems(with([Service { name: "a", run: "x" }, Service { name: "a", run: "y" }])) == [.DuplicateService { name: "box", service: "a" }]
+}
+
+test "a time that would add lines to the timer is refused" {
+    for calendar in ["", "daily\nUnit=sshd.service"] {
+        let found = problems(with([Service { name: "a", run: "x", when: .At { calendar: calendar.clone() } }]))
+        assert found == [.BadCalendar { name: "box", service: "a", calendar: calendar.clone() }]
+    }
+}
+
+test "the ports and files of a service count like those of the machine" {
+    assert problems(with([web_page(8080, "")])) == [.DuplicatePort { name: "box", port: 8080 }]
+    let m = with([web_page(80, "")])
+    m.files = [File { path: "/etc/web-80/index.html", text: "" }]
+    assert problems(m) == [.DuplicateFile { name: "box", path: "/etc/web-80/index.html" }]
+    m.files = [File { path: "/etc/web-80", text: "" }]
+    assert problems(m) == [.DuplicateFile { name: "box", path: "/etc/web-80" }]
+}
+
+test "a file outside of /etc, or one that the system writes, is refused" {
+    let m = sample()
+    for path in ["app.conf", "/etc/", "/etc/../root/x", "/etc/a//b", "/var/x", "/etc/a b"] {
+        m.files = [File { path: path.clone(), text: "" }]
+        assert problems(m) == [.BadFilePath { name: "box", path: path.clone() }]
+    }
+    for path in ["/etc/passwd", "/etc/static/x"] {
+        m.files = [File { path: path.clone(), text: "" }]
+        assert problems(m) == [.FileOfSystem { name: "box", path: path.clone() }]
+    }
+}

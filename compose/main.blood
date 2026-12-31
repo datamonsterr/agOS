@@ -16,7 +16,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             std.sys.Stdio.eprintln(explain(.NoMachine { name: args[1].clone(), others: [m.name.clone() for m in all] }))
             return 1
         }
-        let wrong = problems(all[at], built_for, index)
+        let wrong = problems(base, all[at], built_for, index)?
         for problem in wrong { std.sys.Stdio.eprintln(explain(problem)) }
         if wrong.len() > 0 { return 1 }
         if args.len() == 2 {
