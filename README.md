@@ -17,7 +17,7 @@ core/ (our fork of NixOS) + packages from nixpkgs ─▶ base ────┘
 ```
 
 Tools, services, timers, files and open ports are live in seconds today. The rest of a config is still
-part of the base. [SPEC.md](SPEC.md) says what works, what comes when, and why.
+part of the base. [SPEC.md](SPEC.md) says what works, and [the milestones](docs/milestones.md) what comes when.
 
 ## Try it
 

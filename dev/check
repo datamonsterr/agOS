@@ -80,6 +80,7 @@ if [[ $what != nix && $what != docs ]]; then
   start - installer-stick bash -c 'cd installer/stick && python3 -B -m unittest'
   start S9.1 docs-start-no-build setup/test-changed.sh
   start - goals setup/test-goals.sh
+  start - goldfish setup/test-goldfish.sh
   start - alarm setup/test-alarm.sh
   start - speed-judge slower_fails
   # It runs this script on a broken copy.
