@@ -49,7 +49,7 @@ KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "+": "shift-equal", 
 
 
 class Vm:
-    def __init__(self, name, firmware, stick_first=False, stick=True, port=2222):
+    def __init__(self, name, firmware, stick_first=False, stick=True, port=2222, screen=(1024, 768)):
         self.name, self.port, self.number = name, port, 0
         self.console = WORK / f"{name}.log"
         self.console.unlink(missing_ok=True)
@@ -58,7 +58,7 @@ class Vm:
         disk = WORK / f"{name}.qcow2"
         command = [
             "qemu-system-x86_64", "-name", name, "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "4", "-m", str(MEMORY),
-            "-display", "none", "-vga", "std", "-global", "VGA.xres=1024", "-global", "VGA.yres=768",
+            "-display", "none", "-vga", "std", "-global", f"VGA.xres={screen[0]}", "-global", f"VGA.yres={screen[1]}",
             "-qmp", f"unix:{WORK}/{name}.qmp,server,nowait",
             "-serial", f"file:{self.console}", "-serial", f"unix:{WORK}/{name}.shell,server,nowait",
             "-netdev", f"user,id=net,hostfwd=tcp:127.0.0.1:{port}-:22", "-device", "virtio-net-pci,netdev=net,romfile=",
@@ -339,7 +339,7 @@ def data():
     subprocess.run(["mkfs.ext4", "-q", "-F", "-E", f"offset={17 << 20}", raw, "1000000"], check=True)
     subprocess.run(["qemu-img", "convert", "-O", "qcow2", raw, WORK / "data.qcow2"], check=True)
     raw.unlink()
-    with vm("data", "uefi") as machine:
+    with vm("data", "uefi", screen=(1920, 1080)) as machine:
         machine.wait_for("screen ask", 180, also=["screen countdown", "screen form"])
         machine.picture("ask", 5)
         time.sleep(15)
