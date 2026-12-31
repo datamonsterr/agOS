@@ -43,6 +43,8 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 
 | Command | Effect |
 | --- | --- |
+| `agos hello` | Show the machine name, addresses, SSH access and sign-ins to check |
+| `agos-install-system ROOT CONFIG_FOLDER` | On the installer as root, fill a mounted disk and install its boot loader |
 | `agos-activate SYSTEM` | Test a system store path and make it the boot default on success |
 | `agos apply [FOLDER]` | Evaluate and switch the local machine. Use `--base SYSTEM` before the folder to replace the base |
 | `agos undo` | Restore the previous system generation |

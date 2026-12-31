@@ -40,6 +40,18 @@ rec {
     ];
     text = builtins.readFile ./agos.sh;
   };
+  helloScreen = writeShellApplication {
+    name = "agos-hello";
+    runtimeInputs = [
+      coreutils
+      gawk
+      gnugrep
+      iproute2
+      jq
+      systemd
+    ];
+    text = builtins.readFile ./hello.sh;
+  };
   check = writeShellApplication {
     name = "agos-check";
     # The checks are called by name.
