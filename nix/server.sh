@@ -92,16 +92,31 @@ install_server() (
   fi
   rm -rf "$downloads"
 )
-reason=
+reason='' offline='' waiting=''
 while ! installed || [[ ! $link -ef $program ]]; do
   install_server >"$STATE_DIRECTORY/log" 2>&1 &
   while kill -0 "$!" 2>/dev/null; do
     size=$(stat -c %s "$downloads/$file" 2>/dev/null || echo 0)
-    state "downloading, $((size / 1000000)) of $mb MB${reason:+. The last try: $reason}"
+    if [[ $size == "$waiting" ]]; then state "waiting for the network"
+    else state "downloading, $((size / 1000000)) of $mb MB${reason:+. The last try: $reason}"; fi
     sleep 1
   done
-  if wait "$!"; then break; fi
-  # The machine can start before its network does.
+  code=0
+  wait "$!" || code=$?
+  ((code != 0)) || break
+  waiting=
+  # curl found no name or no connection. The machine starts some seconds before its network does.
+  if ((code == 6 || code == 7)); then
+    offline=${offline:-$SECONDS}
+    if ((SECONDS - offline < 120)); then
+      waiting=$(stat -c %s "$downloads/$file" 2>/dev/null || echo 0)
+      state "waiting for the network"
+      sleep 2
+      continue
+    fi
+  else
+    offline=
+  fi
   reason=$(tail -n 1 "$STATE_DIRECTORY/log")
   state "failed: $reason"
   echo "$reason" >&2

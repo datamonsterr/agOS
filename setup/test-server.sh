@@ -46,7 +46,7 @@ SYNC
 chmod +x "$HOME/.local/bin/sync"
 export PORT=$port
 hash=$(sha256sum <"$work/good")
-sed -e "/t3-0/,/args=/s/hash=.*/hash=${hash%% *}/" -e "s/3773/$port/" -e 's/sleep 20/sleep 1/' nix/server.sh >"$work/server.sh"
+sed -e "/t3-0/,/args=/s/hash=.*/hash=${hash%% *}/" -e "s/3773/$port/" -e 's/sleep 20/sleep 1/' -e 's/offline < 120/offline < 3/' nix/server.sh >"$work/server.sh"
 start() { bash "$work/server.sh" t3code >"$work/log" 2>&1 & pid=$!; }
 want() { # NAME STATE
   local seen='' i
@@ -60,9 +60,10 @@ want() { # NAME STATE
   cat "$work/log" "$HOME/asked"
   exit 1
 }
-printf '%s\n' none bad half >"$HOME/next"
+printf '%s\n' none none bad half >"$HOME/next"
 for _ in 1 2 3 4 5; do echo none; done >>"$HOME/next"
 start
+want "it waits for the network first" "waiting for the network"
 want "without a network it says why" "failed: curl: (6) Could not resolve host: github.com"
 want "a wrong file is refused" "failed: * is not the file that agOS has checked"
 [[ ! -e $HOME/.local/bin/t3 ]] || { echo "FAIL a wrong file started"; exit 1; }

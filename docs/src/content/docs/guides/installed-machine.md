@@ -37,6 +37,7 @@ The machine downloads the selected servers from their publishers on first start,
 
 | State | Meaning |
 | --- | --- |
+| `waiting for the network` | Normal in the first seconds. After two minutes it becomes `failed` |
 | `downloading, 43 of 198 MB` | A download goes on where it stopped, also after a restart |
 | `failed: REASON` | It tries again after 20 seconds. `agos-check` fails until it works |
 | `starting` | The program runs and does not answer yet |
