@@ -106,7 +106,8 @@ installed() {
     echo "console session $first, then $(console)"
     [[ -n $(console) && $(console) != "$first" ]]
     test -z "$(find ~/agos ! -user agent -print -quit)"
-    systemctl is-active systemd-timesyncd iwd
+    systemctl is-active systemd-timesyncd
+    systemctl is-active iwd
     test -e /dev/disk/by-label/agos-root
     systemctl --user is-active default.target
     agos-check
@@ -116,9 +117,33 @@ installed() {
     sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT'
 }
 
-made_space() {
-  in_vm 'sudo bash -c "grep \"/boot is full\" /run/agos-activate.log && [[ -z \$(find /boot -name junk.efi) ]]" ||
-    { sudo find /boot -type f -size +100k -exec ls -l {} +; sudo cat /run/agos-activate.log; exit 1; }'
+# With BIOS, the first menu has the new system already, so it finds the partition full. With UEFI, the first one
+# only names the old system by its own path, and removes what nobody needs. setup/test-boot.py has the rest.
+made_space() { # MODE
+  in_vm 'sudo bash -es' <<<"mode=$1
+"'full=$(grep -c "/boot is full" /run/agos-activate.log || true)
+    find /boot -type f -size +100k -exec ls -l {} +
+    echo "found it full: $full"
+    [[ $mode != bios ]] || ((full > 0))
+    [[ -z $(find /boot -name junk.efi) ]]'
+}
+# The timer waits up to a minute more, and this test does not. A real update must not start here.
+updates_alone() {
+  in_vm 'set -e
+    cd ~/agos/config
+    sudo mkdir -p /run/systemd/system/agos-update.service.d
+    printf "[Service]\nExecStart=\nExecStart=true\n" | sudo tee /run/systemd/system/agos-update.service.d/test.conf
+    sudo systemctl daemon-reload
+    sed -i "s/auto_update: false/auto_update: true/" machines.blood
+    agos apply
+    systemctl is-active agos-update.timer
+    agos-check
+    systemctl list-timers agos-update.timer --no-pager | tee /dev/stderr | grep "agos-update.service"
+    sed -i "s/auto_update: true/auto_update: false/" machines.blood
+    agos apply
+    if systemctl is-active agos-update.timer; then exit 1; fi
+    sudo rm -r /run/systemd/system/agos-update.service.d
+    sudo systemctl daemon-reload'
 }
 # The next release has a base for each way to start. This machine takes its own, and keeps its edited config.
 # With BIOS it has the firmware already, and works without that file. With UEFI the next firmware is another one.
@@ -141,7 +166,7 @@ updates() { # MODE NEXT_BASE RELEASE_KEY
   news=$(grep -c "has new firmware" "$state/updated")
   [[ $1 == bios && $news == 0 || $1 == uefi && $news == 1 ]] &&
     [[ $(in_vm readlink /run/current-system/base) == "$2" ]] &&
-    made_space &&
+    made_space "$1" &&
     in_vm "test \$(cat /etc/agos/version) = $next && test \$(hostname) = desk && agos-check &&
       sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos apply ~/agos/config | grep 'live already'"
 }
@@ -234,6 +259,9 @@ servers_answer() {
     curl -fsS --max-time 5 http://127.0.0.1:3773/ >/dev/null
     timeout 5 orca-ide status --json >/dev/null
     test "$(agos hello | grep -cE "^(goat2|t3code|orca)  *running$")" = 3
+    # Not its answer: that has the code.
+    agos hello | grep -F "run t3 pair"
+    timeout 20 t3 pair </dev/null >/dev/null
     test "$(agos-check | grep -cE "^ *(goat2|t3code|orca): running$")" = 3
     for port in 3773 6768; do ss -Hltn "sport = :$port" | grep "127.0.0.1:$port"; done
     for service in goat2 t3code orca; do
@@ -255,6 +283,27 @@ servers_answer() {
     tailscale status --json | jq -e ".BackendState == \"NeedsLogin\" and (.AuthURL | startswith(\"https://login.tailscale.com/\"))"
     tailscale debug prefs | jq -e ".OperatorUser == \"agent\""
     agos-check'
+}
+
+# GOAT 2 can listen on the address that Tailscale gives. This is such an address without a tailnet behind it.
+goat_on_the_tailnet() {
+  in_vm 'set -e
+    listens() { ss -Hltn "sport = :47021" | grep -F 100.101.102.103:47021; }
+    sudo ip link add tailscale0 type dummy 2>/dev/null || true
+    sudo ip addr add 100.101.102.103/32 dev tailscale0
+    sudo ip link set tailscale0 up
+    sudo systemctl restart goat2
+    for _ in {1..60}; do [[ $(</var/lib/goat2/agos-state) != running ]] || break; sleep 1; done
+    sleep 8
+    if listens; then echo "a new installation listens on the tailnet"; exit 1; fi
+    # It does when somebody asks for it, so this test would see it.
+    goat2 settings set directMode tailnet
+    for _ in {1..20}; do ! listens || break; sleep 0.5; done
+    listens
+    goat2 settings set directMode off
+    sleep 4
+    if listens; then exit 1; fi
+    sudo ip addr del 100.101.102.103/32 dev tailscale0'
 }
 
 # Use a synthetic key in the disposable guest. Never expose a key or a login URL in test output.
@@ -324,9 +373,11 @@ disk_tests() (
   if [[ ${AGOS_SERVERS:-} == 1 ]]; then
     expect - "a download says how far it is, and goes on after a restart" downloads_go_on
     expect - "the downloaded servers answer" servers_answer
+    expect - "GOAT 2 listens on the tailnet only when its owner wants it" goat_on_the_tailnet
   fi
   expect - "the $mode installation has its config and takes an edit" installed
   expect - "a new release brings its $mode base, and the config stays" updates "$mode" "$next_base" "$release_key"
+  expect - "auto_update turns the timer on and off" updates_alone
   expect - "another computer in the tailnet gets past the firewall" add_peer
   expect - "change SSH keys and access without a new base" rotate_key
   halt

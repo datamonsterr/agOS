@@ -14,7 +14,7 @@ Run `systemctl status agos-update.timer`. With `auto_update` enabled, the timer 
 
 To pause until restart, run `sudo systemctl stop agos-update.timer`. To request the latest release now on a configured machine, use `sudo agos-update`. This can change the live system.
 
-Machines installed from a stick have automatic updates off. `agos-update` by hand takes `base-bios` or `base-uefi` from the same signed file, and applies the config that is live. An edit in `~/agos/config` that you did not apply yet stays there and changes nothing.
+Machines installed from a stick have `auto_update: false`. Set it to `true` and run `agos apply` to start the timer. `agos-update` takes `base-bios` or `base-uefi` from the same signed file, and applies the config that is live. An edit in `~/agos/config` that you did not apply yet stays there and changes nothing.
 
 ## Follow a failed switch
 
