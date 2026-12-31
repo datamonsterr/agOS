@@ -16,7 +16,7 @@ Blood config ── check ──▶ your tools, services, home profile ─┐
 core/ (our fork of NixOS) + packages from nixpkgs ─▶ base ────┘
 ```
 
-The base and Blood are joined by Nix today. [SPEC.md](SPEC.md) says what works, what comes when, and why.
+Blood adds the tools today, and the rest of a config is still part of the base. [SPEC.md](SPEC.md) says what works, what comes when, and why.
 
 ## Try it
 
@@ -37,6 +37,9 @@ No Nix here? `dev/remote HOST dev/vm` does the same on another computer that has
 1. Edit `config/machines.blood`.
 2. Run `setup/generate.sh`. It lists everything that is wrong with the config.
 3. Run `dev/vm`.
+
+On the machine itself, `agos apply FOLDER` makes the config in a folder live and checks it, and `agos undo`
+goes back one step. A change of the tools takes 2 seconds and needs no Nix evaluation.
 
 ## Releases
 

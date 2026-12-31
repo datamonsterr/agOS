@@ -4,7 +4,7 @@ builds=(dev-good dev-lockout)
 
 activate() { in_vm sudo systemd-run --quiet --wait --collect --pipe agos-activate "$1"; }
 good_system_stays() { activate "${built[0]}" && in_vm test -e /etc/agos/good; }
-undo_works() { activate "$base" && ! in_vm test -e /etc/agos/good; }
+undo_works() { undo_within 5 && ! in_vm test -e /etc/agos/good; }
 lockout_goes_back() {
   # The caller goes away in the middle, as it does when the new system cuts its connection.
   timeout 1 "$0" ssh sudo agos-activate "${built[1]}" || true
@@ -32,12 +32,11 @@ tests() {
   timed "check"
   within S1.1 45 "boot and check a new VM"
   base=$(in_vm readlink /run/current-system)
-  # The VM has our store, but its database knows only what it started with.
-  nix-store --query --requisites "${built[@]}" | xargs nix-store --dump-db | in_vm sudo nix-store --load-db
+  know "${built[@]}"
   expect - "agos-check passes many times in a row" many_checks_in_a_row
   # Parts of criteria that are not complete yet. dev/goals counts only an ID.
   expect - "a good system stays (S5.1)" good_system_stays
-  expect - "undo works (S5.1)" undo_works
+  expect S3.3 "undo of a new base system takes 5 s or less" undo_works
   expect - "a system that locks you out goes back, also when nobody listens (S5.1)" lockout_goes_back
   expect - "the updater leaves the newest release alone (S9.2)" newest_release_is_kept
   timed "activate and undo"

@@ -1,0 +1,81 @@
+# shellcheck shell=bash disable=SC2154
+# Blood builds the system: a config goes live, wrong ones change nothing, and undo goes back. dev/vm
+# runs this.
+system() { in_vm readlink /run/current-system; }
+default() { in_vm realpath /nix/var/nix/profiles/system; }
+
+# Makes a config with these packages live. The list is Blood code.
+try=$state/try
+packages() {
+  rm -rf "$try"
+  mkdir "$try"
+  cp -r workspace.blood config schema compose "$try"
+  sed -i "0,/packages: .*/s//packages: $1/" "$try/config/machines.blood"
+  apply "$try"
+}
+tool_is_live() { packages '["hello", "git"]' && in_vm 'hello && git --version && ! type -P rg'; }
+same_config_does_nothing() { packages '["hello", "git"]' | grep "live already"; }
+undo_is_fast() {
+  packages '["hello", "git", "jq"]' || return
+  local before after
+  before=$(system)
+  undo_within 1 || return
+  after=$(system)
+  echo "$before -> $after"
+  [[ $after != "$before" && $after == "$(default)" ]] && in_vm 'hello && ! type -P jq'
+}
+undo_goes_back_in_steps() {
+  local first
+  first=$(system)
+  # What an undo left is not a step: from "jq" we go back to the first one, and not to "fd".
+  packages '["fd"]' && in_vm agos undo && packages '["jq"]' && in_vm agos undo && [[ $(system) == "$first" ]]
+}
+# The one who applies goes on with their work in the same folder.
+folder_stays_mine() {
+  in_vm 'cd agos/config && echo "// an edit" >>machines.blood && agos apply && echo "// one more" >>machines.blood && blood check &&
+    find ~/agos ~/.cache ! -user agent' >"$state/mine" || return
+  cat "$state/mine"
+  ! grep "^/" "$state/mine"
+}
+# "halt" is a power cut: QEMU ends at once, and what is not on the disk is lost.
+survives_restart() {
+  local before boot
+  before=$(system)
+  boot=$(in_vm cat /proc/sys/kernel/random/boot_id)
+  halt
+  up "$(<"$state/vm")" && echo "$before $(system)" && [[ $(system) == "$before" ]] && in_vm hello &&
+    [[ $(in_vm cat /proc/sys/kernel/random/boot_id) != "$boot" ]]
+}
+unknown_tool_is_refused() {
+  local before
+  before=$(system)
+  ! packages '["ripgrap", "python"]' 2>"$state/err" && cat "$state/err" && grep '"ripgrap", did you mean ripgrep' "$state/err" &&
+    grep '"python", did you mean python3' "$state/err" && [[ $(system) == "$before" && $(default) == "$before" ]]
+}
+broken_config_is_refused() {
+  local before
+  before=$(system)
+  ! packages '[7]' 2>"$state/err" && grep type_mismatch "$state/err" && [[ $(system) == "$before" ]]
+}
+base_setting_is_refused() {
+  sed -i 's/watchdog_secs: 0/watchdog_secs: 30/' "$try/config/machines.blood" && ! apply "$try" 2>"$state/err" && grep 'watchdog_secs is part of the base' "$state/err"
+}
+boot_menu_names_the_profile() {
+  in_vm 'sudo grep -m 1 -o "init=[^ ]*" /boot/grub/grub.cfg' | grep -x init=/nix/var/nix/profiles/system/init
+}
+
+tests() {
+  expect - "a tool in the config is live, and one that is not there is gone (S3.1)" tool_is_live
+  expect - "the same config again does nothing (S3.1)" same_config_does_nothing
+  expect - "agos apply leaves no file of root in the folder" folder_stays_mine
+  expect S3.3 "undo takes 1 s or less" undo_is_fast
+  expect S3.3 "undo goes back step by step" undo_goes_back_in_steps
+  expect S3.2 "a package that does not exist is refused, with the closest names" unknown_tool_is_refused
+  expect - "a config with a wrong type changes nothing (S3.9)" broken_config_is_refused
+  packages '["hello", "git"]' >/dev/null
+  expect - "a setting that needs a new base is refused, and not lost" base_setting_is_refused
+  timed "apply and undo"
+  expect S3.3 "the boot menu starts the default system" boot_menu_names_the_profile
+  packages '["hello", "git", "fd"]' >/dev/null && in_vm agos undo >/dev/null
+  expect S3.3 "undo survives a power cut right after it" survives_restart
+}

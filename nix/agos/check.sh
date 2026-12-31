@@ -21,7 +21,7 @@ sudo_without_password() { [[ $(as_agent 'sudo -n id -u') == 0 ]]; }
 tools_start() {
   # All at once, as the agent finds them. Each has its own way to say its version.
   # shellcheck disable=SC2016
-  as_agent 'cd /tmp; for tool in '"$TOOLS"' blood; do
+  as_agent 'cd /tmp; for tool in $(cat /run/current-system/agos/tools) blood; do
     (for ask in --version -V -v --help; do timeout 15 "$tool" $ask </dev/null >/dev/null 2>&1 && exit; done; echo "does not start: $tool") &
   done; wait' >"$out/broken"
   cat "$out/broken"

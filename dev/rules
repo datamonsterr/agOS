@@ -20,7 +20,7 @@ else
 fi
 [[ $(cat core/UPSTREAM 2>/dev/null) == "$(jq -r .nodes.nixpkgs.locked.rev flake.lock)" ]] ||
   rule "core/ and flake.lock have different nixpkgs versions: run setup/update.sh nixpkgs"
-found=$(grep -srnE '^(<{7}|>{7}) ' core config nix dev setup .github)
+found=$(grep -srnE '^(<{7}|>{7}) ' core config schema compose nix dev setup .github)
 [[ -z $found ]] || rule "Conflict marks: $found"
 
 # Agents.
@@ -30,7 +30,7 @@ for skill in .agents/skills/*/; do
 done
 while read -r path; do
   [[ -e $path ]] || rule "The docs name $path, and it does not exist"
-done < <(grep -ohE '`(dev|setup|config|core|nix|generated|\.agents)/[A-Za-z0-9_./-]*' AGENTS.md README.md .agents/skills/{nixos,agent-machine}/SKILL.md | tr -d '`' | sort -u)
+done < <(grep -ohE '`(dev|setup|config|schema|compose|core|nix|generated|\.agents)/[A-Za-z0-9_./-]*' AGENTS.md README.md .agents/skills/{nixos,agent-machine}/SKILL.md | tr -d '`' | sort -u)
 
 # Goals.
 milestone=$(grep -oE '^\| \*\*M[0-9]+' SPEC.md | grep -oE 'M[0-9]+' | head -n 1)
@@ -40,16 +40,16 @@ unknown=$(comm -23 <(grep -rhoE '(start|run|expect|within) S[0-9]+\.[0-9]+' dev 
 [[ -z $unknown ]] || rule "Tests report criteria that are not in SPEC.md: $unknown"
 
 # Versions.
-[[ $(jq -r .version blood-toolchain.json) == "$(sed -nE 's/^ *toolchain: "(.*)"$/\1/p' config/package.blood)" ]] ||
-  rule "blood-toolchain.json and config/package.blood have different Blood versions"
+[[ $(jq -r .version blood-toolchain.json) == "$(sed -nE 's/^ *toolchain: "(.*)"$/\1/p' workspace.blood)" ]] ||
+  rule "blood-toolchain.json and workspace.blood have different Blood versions"
 version=$(<version.txt)
 [[ $(jq -r '."."' .release-please-manifest.json) == "$version" && $(grep -c "^Version: $version " README.md) == 1 ]] ||
   rule "README.md, version.txt and .release-please-manifest.json have different versions"
 
 # Config: each reason to refuse one has a test.
 while read -r reason; do
-  grep -q "== \[.*\.$reason {" config/validate_tests.blood || rule "Invalid.$reason has no test in config/validate_tests.blood"
-done < <(sed -n '/enum Invalid/,/^}/s/^ *\([A-Z][A-Za-z]*\).*/\1/p' config/schema.blood)
+  grep -q "== \[.*\.$reason {" schema/validate_tests.blood || rule "Invalid.$reason has no test in schema/validate_tests.blood"
+done < <(sed -n '/enum Invalid/,/^}/s/^ *\([A-Z][A-Za-z]*\).*/\1/p' schema/validate.blood schema/machine.blood)
 
 # This repository is public.
 found=$(in_ours '-----BEGIN [A-Z ]*PRIVATE KEY|\b(192\.168|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9]+\.[0-9]+\b|[a-z0-9-]+\.ts\.net|[A-Za-z0-9._%+-]+@(gmail|outlook|icloud|yahoo)\.[a-z]+')

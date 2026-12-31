@@ -1,0 +1,8 @@
+/// Makes a new system from the base system and the config, as a file that the Nix store can import.
+Package {
+    name: "compose"
+    version: "0.1.0"
+    entry: "compose.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "schema", source: .Path { path: "../schema" }, caps: [] }]
+}

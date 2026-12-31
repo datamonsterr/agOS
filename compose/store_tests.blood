@@ -1,0 +1,30 @@
+namespace compose
+
+const PATH_A: str = "/nix/store/00000000000000000000000000000001-a"
+const PATH_B: str = "/nix/store/00000000000000000000000000000002-b"
+
+test "a hash is written as Nix does it" {
+    // nix-hash --type sha256 --truncate --base32, of a file with "hi"
+    assert nix_hash("hi") == "77cac43b2z2h23d7pc1j8ch4mif7z7pf"
+}
+
+test "references are found in files and links, and only known ones" {
+    let bytes = std.bytes.of_str("x $PATH_B/bin/b /nix/store/00000000000000000000000000000009-c")
+    assert references(bytes, [PATH_A, PATH_B]) == [PATH_B]
+}
+
+priv fn small(text: str) -> Ready {
+    let t = Tree.new()
+    t.put("me", .File { bytes: std.bytes.of_str("${self_path("s")} $text"), run: false })
+    t.put("a", .Link { to: PATH_A })
+    ready(t, "s", [PATH_A])
+}
+
+test "a system names itself, and the same content has the same path" {
+    let one = small("x")
+    let all = std.text.from_utf8_lossy(one.archive.view_of())
+    assert all.contains("${one.path} x")
+    assert !all.contains(SELF_HASH)
+    assert small("x").path == one.path
+    assert small("y").path != one.path
+}

@@ -40,7 +40,7 @@ in_vm() {
     -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR agent@127.0.0.1 "$@"
 }
 # QEMU has helpers that share its files and its memory. All have one session, so none stays behind.
-down() {
+halt() {
   local pid session
   if running; then
     pid=$(<"$state/pid")
@@ -49,21 +49,26 @@ down() {
     for ((i = 0; i < 50; i++)); do running || break; sleep 0.1; done
     pkill -KILL --session "$session" || true
   fi
-  rm -rf "$state"
 }
+down() { halt; rm -rf "$state"; }
 # A computer without enough memory may pause the VM, and that looks like a VM that hangs.
 awake() {
   [[ $(ps -o stat= -p "$(<"$state/pid")") != T* ]] ||
     { echo "Something paused the VM from outside, maybe to save memory. Free some, or run dev/vm down"; return 1; }
 }
 
-up() {
-  local vm=$1 key=$2 free
+up() { # VM KEY, or only VM to start the same disk again, from the default system
+  local vm=$1 params='' free
   free=$(awk '/^MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
   ((free >= ${AGOS_FREE_MB:-3500})) ||
     { echo "FAIL -     only $free MB of memory are free, and a VM needs 3500. Stop another one first"; exit 1; }
-  rm -f "$state/disk.qcow2"
-  install -m 600 "$key" "$state/key"
+  if [[ -n ${2:-} ]]; then
+    rm -f "$state/disk.qcow2"
+    install -m 600 "$2" "$state/key"
+    echo "$vm" >"$state/vm"
+  else
+    params=init=/nix/var/nix/profiles/system/init
+  fi
   # As root in a container, the file sharing of QEMU wants rights that a container should not have.
   local as=()
   if [[ $EUID == 0 ]]; then
@@ -72,7 +77,7 @@ up() {
   fi
   # The redirects are around all of it. A process that keeps our output open would hang "dev/vm | tee",
   # and one that keeps file 8 open would hold the lock for as long as the VM runs.
-  (cd "$state" && NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid" \
+  (cd "$state" && NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid" QEMU_KERNEL_PARAMS=$params \
     QEMU_NET_OPTS="hostfwd=tcp:127.0.0.1:$port-:22" exec setsid "${as[@]}" "$vm"/bin/run-*-vm) \
     </dev/null >"$state/console.log" 2>&1 8>&- &
   local starting=$SECONDS
@@ -87,41 +92,73 @@ up() {
   exit 1
 }
 
-# Builds all parts in one go, because each "nix build" reads the whole config again.
-fresh='' changed=''
-live() {
-  local parts
-  mapfile -t parts < <(build dev-vm dev-key dev-system)
-  [[ ${#parts[@]} == 3 ]] || exit 1
-  timed "build"
-  running || { up "${parts[0]}" "${parts[1]}"; fresh=1; }
-  awake || exit 1
-  if [[ $(in_vm readlink /run/current-system) != "${parts[2]}" ]]; then
-    changed=1
-    # Go on after a failure: agos-check says more.
-    in_vm sudo "${parts[2]}/bin/switch-to-configuration" test || { echo "FAIL -     switch to the new system"; failed=1; }
-    timed "switch"
-  fi
+# Everything that the base system is made of. The packages of a machine are not: compose adds them.
+base_key() {
+  {
+    find flake.nix flake.lock blood-toolchain.json version.txt boxes core nix schema compose -type f ! -name '*_tests.blood' -print0 | sort -z | xargs -0 sha256sum
+    jq -c 'map(del(.packages))' generated/fleet.json
+  } | sha256sum
 }
+# Sends the config to the VM and makes it live there. Prints the results of the check.
+apply() { # FOLDER [agos apply ARGUMENTS...]
+  local folder=$1
+  shift
+  tar -C "$folder" -c workspace.blood config schema compose |
+    in_vm "rm -rf agos && mkdir agos && tar -C agos -xm && sudo rm -f /run/agos-activate.log && agos apply $* agos/config &&
+      if [[ -e /run/agos-activate.log ]]; then grep ^ok /run/agos-activate.log; else agos-check; fi"
+}
+
+fresh='' changed='' base_args=()
+live() {
+  local parts key
+  key=$(base_key)
+  ! running || awake || exit 1
+  if ! running || [[ $key != "$(cat "$state/base-key" 2>/dev/null)" ]]; then
+    # All parts in one go, because each "nix build" reads all of Nix again.
+    mapfile -t parts < <(build dev-vm dev-key dev-system)
+    [[ ${#parts[@]} == 3 ]] || exit 1
+    timed "build"
+    if ! running; then
+      up "${parts[0]}" "${parts[1]}"
+      fresh=1
+    elif [[ $(in_vm 'readlink /run/current-system/base || readlink /run/current-system') != "${parts[2]}" ]]; then
+      know "${parts[2]}"
+      base_args=(--base "${parts[2]}")
+    fi
+    echo "$key" >"$state/base-key"
+  fi
+  changed=1
+  # The folder of the config stays the same, so that Blood finds what it compiled before.
+  apply . "${base_args[@]}" || { echo "FAIL -     apply the config"; failed=1; }
+  timed "apply and check"
+}
+# The VM has our store, but its database knows only what it started with.
+know() { nix-store --query --requisites "$@" | xargs nix-store --dump-db | in_vm sudo nix-store --load-db; }
 
 expect() { # ID NAME COMMAND...
   local name
   name=$(printf '%-5s %s' "$1" "$2")
   shift 2
-  if "$@" >"$state/out" 2>&1; then echo "ok   $name"; else echo "FAIL $name"; sed 's/^/      /' "$state/out" | tail -n 30; failed=1; fi
+  if "$@" >"$state/out" 2>&1; then echo "ok   $name"; grep '^--    undo' "$state/out" || true; else echo "FAIL $name"; sed 's/^/      /' "$state/out" | tail -n 30; failed=1; fi
 }
-# Opens another port in a copy of the config, and makes that live in the VM. A new port each time:
-# Nix would have the system of an old one ready.
+# "agos undo" in the VM, with a limit for its own time there.
+undo_within() { # SECONDS
+  local ms
+  ms=$(in_vm 's=${EPOCHREALTIME/./}; agos undo >/dev/null && echo $(((${EPOCHREALTIME/./} - s) / 1000))') || return
+  echo "--    undo: $ms ms"
+  ((ms <= $1 * 10 * ${AGOS_TIME_PERCENT:-100}))
+}
+# Changes the tools in a copy of the config, and makes that live in the VM. Another order each time: the
+# system of an old one would be there already.
 edit=$state/edit
 edit_to_live() {
-  local system new=$((RANDOM % 9000 + 50000))
+  local list
   rm -rf "$edit"
   mkdir "$edit"
-  cp -r flake.nix flake.lock blood-toolchain.json version.txt boxes config core generated nix setup "$edit"
+  cp -r workspace.blood config schema compose "$edit"
+  list=$(jq -r '.[0].packages[], "hello"' generated/fleet.json | shuf | sed 's/.*/"&"/' | paste -sd,)
   total=${EPOCHREALTIME/./}
-  (cd "$edit" && sed -i "0,/open_ports: \\[.*\\]/s//open_ports: [$new]/" config/machines.blood && setup/generate.sh &&
-    system=$(build dev-system) && in_vm sudo "$system/bin/switch-to-configuration" test && in_vm agos-check &&
-    in_vm "sudo iptables -S | grep -w $new") >"$state/edit.log" 2>&1 ||
+  { sed -i "0,/packages: .*/s//packages: [$list]/" "$edit/config/machines.blood" && apply "$edit" && in_vm hello; } >"$state/edit.log" 2>&1 ||
     { tail -n 30 "$state/edit.log" >&2; return 1; }
 }
 
@@ -179,8 +216,6 @@ if [[ ${1:-} == test ]]; then
   tests
 else
   live
-  in_vm agos-check || failed=1
-  timed "check"
   if [[ -n $fresh ]]; then within S1.1 45 "boot and check a new VM"; elif [[ -n $changed ]]; then within S1.2 15 "edit to live"; fi
 fi
 exit "$failed"

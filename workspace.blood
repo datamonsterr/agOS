@@ -1,0 +1,5 @@
+/// The machines, what a machine can have, and the program that makes a system from both.
+Workspace {
+    members: ["config", "schema", "compose"]
+    toolchain: "0.0.28"
+}

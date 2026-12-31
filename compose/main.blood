@@ -1,0 +1,37 @@
+namespace compose
+
+/// compose BASE MACHINE OUT <fleet.json
+/// Writes the new system to OUT, for "nix-store --import", and prints its store path.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let args = std.os.args()
+        if args.len() != 3 { fail Wrong { text: "usage: compose BASE MACHINE OUT <fleet.json" } }
+        let base = args[0].clone()
+        let all = std.json.decode<Vec<fleet.Machine>>(std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?)?
+        let built_for = std.json.decode<fleet.Machine>(std.sys.Fs.read_text("$base/agos/machine.json")?)?
+        let index = Index { text: std.sys.Fs.read_text("$base/agos/packages")? }
+        let .Some(at) = all.find_index({ m => m.name == args[1] }) else {
+            std.sys.Stdio.eprintln(explain(.NoMachine { name: args[1].clone(), others: [m.name.clone() for m in all] }))
+            return 1
+        }
+        let wrong = problems(all[at], built_for, index)
+        for problem in wrong { std.sys.Stdio.eprintln(explain(problem)) }
+        if wrong.len() > 0 { return 1 }
+        let new = system(base, all[at], index)?
+        std.sys.Fs.write(args[2], std.bytes.Bytes.into_vec(move new.archive))?
+        std.sys.Stdio.write_out("${new.path}\n")?
+        0
+    } catch {
+        Wrong { text } => say(text)
+        std.sys.IoError { path, kind } => say("$path: ${kind.message()}")
+        std.json.Bad { .. } => say("the config has settings that this version of agOS does not know")
+        std.Malformed { .. } => say("the config is not text")
+    }
+}
+
+priv struct Wrong { text: str }
+
+priv fn say(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("compose: $text")
+    1
+}

@@ -47,7 +47,7 @@ start() { # ID NAME COMMAND...
 what=${1:-all}
 if [[ $what != nix ]]; then
   # One after the other: they share a cache, and a second one would wait for its lock.
-  start - blood-check-test-lint bash -c 'cd config; r=0; for c in check test lint; do blood $c || r=1; done; exit $r'
+  start - blood-check-test-lint bash -c 'r=0; for c in check test lint; do blood $c || r=1; done; exit $r'
   start S2.3 merge-core setup/test-merge-core.sh
   start - generated-json setup/generate.sh --check
   start S1.6 keep-only-faster-commits setup/test-try.sh

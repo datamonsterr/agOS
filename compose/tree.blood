@@ -1,0 +1,119 @@
+namespace compose
+
+/// What a path of the new system holds. Folders come from the paths, so only an empty one is a leaf.
+@derive(Eq, Show)
+pub enum Leaf { File { bytes: Vec<u8>, run: bool }, Link { to: str }, EmptyDir }
+
+/// The new system. Paths have no slash at the start, such as "tools/bin/rg".
+pub struct Tree {
+    pub leaves: Map<str, Leaf>
+    /// Folders that we made, because more than one package has something in them.
+    pub opened: Set<str>
+}
+
+pub fn Tree.new() -> Tree { Tree { leaves: Map.new(), opened: Set.new() } }
+
+pub fn Tree.put(mut t: Tree, path: str, move leaf: Leaf) { t.leaves.insert(path.clone(), move leaf) }
+
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return false
+        _ => ?
+    }
+    found.kind is .Dir
+}
+
+/// Adds a folder or file of a package at a path. A folder that only one package has becomes one link.
+/// When two have the same file, the first one stays.
+pub fn overlay(mut t: Tree, at: str, from: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !t.opened.contains(at) {
+        let there = t.leaves.get_cloned(at)
+        let .Some(.Link { to }) = there else {
+            if there is .None { t.put(at, .Link { to: from.clone() }) }
+            return
+        }
+        if !is_dir(to)? || !is_dir(from)? { return }
+        let _ = t.leaves.remove(at)
+        open(mut t, at, to)?
+    }
+    if is_dir(from)? { open(mut t, at, from)? }
+}
+
+/// The same for each thing in a folder. Without hidden files: those are the insides of wrapped programs.
+pub fn open(mut t: Tree, at: str, from: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = t.opened.insert(at.clone())
+    for e in std.sys.Fs.list(from)? {
+        if !e.name.starts_with(".") { overlay(mut t, "$at/${e.name}", "$from/${e.name}")? }
+    }
+}
+
+/// Stands for the path of the new system in its own files, until we know it. The Nix alphabet has no
+/// "e", so no real path looks like this. A real one has the same length, so putting it in later moves
+/// nothing.
+const SELF_HASH: str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+
+pub fn self_path(name: str) -> str { "/nix/store/$SELF_HASH-$name" }
+
+/// Nix sorts the names in each folder, so "/" comes before every other character.
+priv fn before(a: str, b: str) -> Ordering {
+    let x: [u8] = a
+    let y: [u8] = b
+    let shorter = std.num.min(x.len(), y.len())
+    for i in 0..shorter {
+        if x[i] != y[i] {
+            let l: u8 = if x[i] == '/' { 0 } else { x[i] }
+            let r: u8 = if y[i] == '/' { 0 } else { y[i] }
+            return l.cmp(r)
+        }
+    }
+    x.len().cmp(y.len())
+}
+
+priv fn word(mut out: std.bytes.Bytes, bytes: [u8]) {
+    out.push_u64_le(bytes.len())
+    out.push_bytes(bytes)
+    while out.len() % 8 != 0 { out.push_byte(0) }
+}
+
+priv fn words(mut out: std.bytes.Bytes, all: Vec<str>) { for w in all { word(mut out, w) } }
+
+priv fn leaf(mut out: std.bytes.Bytes, l: Leaf) {
+    match l {
+        .File { bytes, run } => {
+            words(mut out, ["(", "type", "regular"])
+            if run { words(mut out, ["executable", ""]) }
+            word(mut out, "contents")
+            word(mut out, bytes)
+            word(mut out, ")")
+        }
+        .Link { to } => words(mut out, ["(", "type", "symlink", "target", to.clone(), ")"])
+        .EmptyDir => words(mut out, ["(", "type", "directory", ")"])
+    }
+}
+
+/// The tree in the archive format of Nix.
+pub fn nar(tree: Tree) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    words(mut out, ["nix-archive-1", "(", "type", "directory"])
+    let paths = tree.leaves.keys()
+    paths.sort_by { a, b => before(a, b) }
+    let open: Vec<str> = []
+    for path in paths {
+        let parts = path.split("/")
+        let same: u64 = 0
+        while same < open.len() && same + 1 < parts.len() && open[same] == parts[same] { same += 1 }
+        // Each open folder is a "(" of its own and one of its entry.
+        for _ in same..open.len() { words(mut out, [")", ")"]) }
+        open.truncate(same)
+        for i in same..parts.len() - 1 {
+            words(mut out, ["entry", "(", "name", parts[i].clone(), "node", "(", "type", "directory"])
+            open.push(parts[i].clone())
+        }
+        words(mut out, ["entry", "(", "name", parts[parts.len() - 1].clone(), "node"])
+        if tree.leaves.get_view(path) is .Some(l) { leaf(mut out, l) }
+        word(mut out, ")")
+    }
+    for _ in 0..open.len() { words(mut out, [")", ")"]) }
+    word(mut out, ")")
+    out
+}
