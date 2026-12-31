@@ -286,7 +286,8 @@ disk_tests() (
   halt
   if ! boot_disk "$mode"; then echo "FAIL -     restart $mode"; exit 1; fi
   expect - "the $mode installation keeps an edit across a restart" in_vm 'sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos-check &&
-    test "$(cat /etc/agos/version)" = 9.9.9'
+    test "$(cat /etc/agos/version)" = 9.9.9 && echo "--    $(systemd-analyze time | head -n 1)" &&
+    { journalctl -bu sshd -o short-monotonic --no-pager | grep penalt | sed "s/^/--    /" || true; }'
   if [[ ${AGOS_SERVERS:-} == 1 ]]; then expect - "keep an offline key and offer login after refusal" refused_key; fi
   halt
   exit "$failed"
