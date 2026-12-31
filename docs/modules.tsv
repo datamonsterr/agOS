@@ -247,7 +247,7 @@ programs/gphoto2.nix	4	yes	U1 U6 U18
 programs/gpu-screen-recorder.nix	87	no	N1 desktop GPU screen-recorder with overlay UI, GTK frontend and hotkeys
 programs/haguichi.nix	0	no	N1 Haguichi GUI frontend for proprietary LogMeIn Hamachi
 programs/hamster.nix	0	no	N1 Hamster desktop time-tracking app and D-Bus service
-programs/htop.nix	111	yes	U1 U4
+programs/htop.nix	111	no	N1 needs a person at the keys. U1 adds it all the same
 programs/i3lock.nix	9	no	N1 i3lock X11 screen locker with optional setuid U2F PAM
 programs/iay.nix	0	no	N1 minimalistic interactive shell prompt (iay) for bash and zsh
 programs/idescriptor.nix	1	yes	U1 U6 U18
@@ -267,7 +267,7 @@ programs/kde-pim.nix	43	no	N1 KDE PIM desktop suite (KMail, Kontact, Merkuro, Ak
 programs/kdeconnect.nix	168	no	N1 KDE Connect phone-desktop integration (uinput, ports 1714-1764)
 programs/kubeswitch.nix	8	yes	U1 H4
 programs/ladybird.nix	3	no	N1 Ladybird desktop web browser (enables fonts.fontDir); S8 uses Chromium/Playwright
-programs/lazygit.nix	248	yes	U1 U4
+programs/lazygit.nix	248	no	N1 needs a person at the keys. U1 adds it all the same
 programs/less.nix	55	no	N1 Interactive pager choices, command keys and lesskey bindings for a person.
 programs/liboping.nix	0	yes	U1 U26
 programs/librepods.nix	9	no	N1 Apple AirPods management app (librepods, cap_net_admin+ep wrapper)
@@ -671,7 +671,7 @@ services/display-managers/phrog.nix	1	no	N1 login screen for phones
 services/display-managers/plasma-login-manager.nix	29	no	N1 KDE Plasma login screen
 services/display-managers/regreet.nix	40	no	N1 GTK greeter for greetd
 services/display-managers/sddm.nix	302	no	N1 Qt login screen
-services/editors/emacs.nix	78	no	N1 runs the Emacs editor of a person as a user daemon
+services/editors/emacs.nix	78	yes	U1 U2 H10
 services/editors/infinoted.nix	0	no	N2 server for people who edit one text together
 services/finance/libeufin/bank.nix	1	no	N2 bank server of a payment system
 services/finance/libeufin/module.nix	1	no	N2 shared settings of the libeufin bank services
@@ -1191,7 +1191,7 @@ services/networking/adguardhome.nix	72	no	N5 dnsmasq.nix: DNS/DHCP ad-blocker wi
 services/networking/alice-lg.nix	1	no	N2 BGP looking glass web UI for people
 services/networking/amuled.nix	1	no	N2 eMule/eD2k P2P file-sharing daemon with web UI
 services/networking/anubis.nix	14	no	N2 proof-of-work HTTP anti-bot/AI-crawler firewall serving web apps
-services/networking/aria2.nix	11	no	N2 headless BitTorrent/download daemon with RPC server
+services/networking/aria2.nix	11	yes	U1 U2 U4 U5 U30
 services/networking/asterisk.nix	6	no	N2 Asterisk VoIP PBX telephony server
 services/networking/atalkd.nix	0	no	N5 netatalk.nix — legacy AppleTalk helper for Netatalk.
 services/networking/atftpd.nix	11	yes	U2
@@ -1609,7 +1609,7 @@ services/security/oauth2-proxy.nix	33	yes	U2 U4 U6 U30
 services/security/openbao.nix	10	no	N4 SPEC.md Parts rejects secret servers ("one more thing that must be up"); S7 uses sops+age
 services/security/opensnitch.nix	15	yes	U1 U2 U4 U5
 services/security/paretosecurity.nix	1	no	N1 desktop compliance checker with tray icon on graphical-session.target
-services/security/pass-secret-service.nix	19	no	N1 D-Bus freedesktop.org Secret Service desktop keyring backed by pass
+services/security/pass-secret-service.nix	19	yes	U1 U2 U37
 services/security/physlock.nix	3	no	N1 virtual terminal screen locker for suspend/hibernate (agOS never sleeps, S4.3)
 services/security/pocket-id.nix	39	yes	U2 U4 U6 U10 U30
 services/security/reaction.nix	6	no	N5 fail2ban.nix: another log-pattern banning daemon
@@ -2128,7 +2128,7 @@ virtualisation/libvirtd.nix	429	yes	U1 U2 U4 U6 U8 U12 U17 U26
 virtualisation/lxc.nix	3	yes	U1 U2 U4 U6 U10 U26
 virtualisation/lxcfs.nix	2	no	N5 incus.nix: FUSE filesystem for LXC turned on automatically by incus.nix:583
 virtualisation/nixos-containers.nix	77	yes	U1 U2 U4 U8 U11 U17
-virtualisation/oci-containers.nix	317	yes	U11 S7.1
+virtualisation/oci-containers.nix	317	yes	U11 U30
 virtualisation/oci-options.nix	125	no	N5 disk-size-option.nix: internal oci.efi (line 25) and rename; 124/125 homes set virtualisation.diskSize
 virtualisation/openstack-options.nix	1	no	N3 OpenStack cloud image options (openstack.efi, openstack.zfs); not an owned x86-64 or KVM guest
 virtualisation/openvswitch.nix	4	yes	U1 U2 U8
