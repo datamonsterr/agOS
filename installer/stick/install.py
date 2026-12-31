@@ -136,17 +136,17 @@ def boot_from_disk_next(device, old_parts):
 
 def install(answers, secrets, shown, step, progress, log, seen=None, config=None, more=None):
     """All of it, on the disk that the page has shown, see prepare(). `step` gets the name of each step, `progress` a percentage and a text, `log` each line.
-    An install over SSH has a finished `config` and no answers, and `more` adds its files at the end."""
+    An install over SSH has a `config` that is checked already, and no answers. `more` adds its files at the end."""
     kind = firmware()
     with tempfile.TemporaryDirectory(prefix="agos-config-") as work:
-        # Before anything is erased.
-        step("Check the configuration")
         if not config:
+            # Before anything is erased.
+            step("Check the configuration")
             pathlib.Path(f"{work}/answers.json").write_text(json.dumps(answers))
             log(run(sys.executable, f"{TOOLS}/config.py", f"{work}/answers.json", kind, f"{work}/agos", "--schema", f"{TOOLS}/schema"))
             config = f"{work}/agos/config"
-        # Says all that is wrong at once, such as an unknown time zone or package.
-        run("agos-install-system", "--check", config)
+            # Says all that is wrong at once, such as an unknown time zone or package.
+            run("agos-install-system", "--check", config)
         device = prepare(shown, kind, step, seen)
         write_secrets(secrets, answers["bundle"] if answers else [])
         with subprocess.Popen(

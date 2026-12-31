@@ -435,7 +435,7 @@ def begin(serial):
     run("systemd-run", "--unit=agos-install", "--collect", "--property=OOMScoreAdjust=-900", f"--property=StandardOutput=append:{WORK}/log",
         f"--property=StandardError=append:{WORK}/log", f"--setenv=PATH={os.environ['PATH']}",
         # Everything is here, so it asks no server.
-        "--setenv=NIX_CONFIG=substituters =", f"--property=ExecStopPost={sys.executable} -B {__file__} ended", sys.executable, "-B", __file__, "erase", serial)  # fmt: skip
+        "--setenv=NIX_CONFIG=substituters =", "--setenv=HOME=/root", f"--property=ExecStopPost={sys.executable} -B {__file__} ended", sys.executable, "-B", __file__, "erase", serial)  # fmt: skip
 
 
 def ended():
@@ -445,10 +445,12 @@ def ended():
 
 
 def erase(serial):
-    """In a unit of its own. From its first line on, nothing may restart the machine before the end."""
+    """In a unit of its own. Once the file "erasing" is there, nothing may restart the machine before the end."""
     try:
         ready_to_erase(serial)
-    except Failed as error:
+        step("Check the configuration")
+        run("agos-install-system", "--check", f"{WORK}/config/config")
+    except Exception as error:  # noqa: BLE001 - whatever it was, nothing is erased
         state(error=str(error))
         raise
     os.umask(0o022)
