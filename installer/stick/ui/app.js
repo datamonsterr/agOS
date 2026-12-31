@@ -237,41 +237,45 @@ function machineView() {
   return node;
 }
 
+// The start option that gives this choice, with any languages. None: somebody made it by hand.
+function startOf(chosen) {
+  const { start, languages } = state.presets;
+  const others = state.bundle.flatMap(g => g.items).map(i => i.id).filter(id => !(id in languages) && !sizes.gone[id]);
+  return start.find(option => others.every(id => option.items.includes(id) === chosen.has(id)))?.id;
+}
+
 function bundleView() {
-  const total = $('span');
-  const boxes = new Map();
-  // What its maker has taken away cannot be chosen.
-  const without = () => {
-    for (const [id, why] of Object.entries(sizes.gone)) {
-      form.bundle.delete(id);
-      const box = boxes.get(id);
-      if (box.disabled) continue;
-      Object.assign(box, { checked: false, disabled: true });
-      box.closest('.row').classList.add('off');
-      box.closest('.row').querySelector('small').textContent = `Cannot be downloaded: ${why}`;
-    }
+  const total = $('span'), own = $('span', { class: 'own', role: 'status' }), draws = [];
+  const choice = (kind, group, item, change, draw) => {
+    const node = row(kind, group, false, [$('b', {}, item.title), $('small', {}, item.why)], '', on => { change(on); node.closest('form').update(); });
+    draws.push(() => draw(node.firstChild, node));
+    return node;
   };
-  const count = () => `${chosenText()}. ${downloadText([...form.bundle])}`;
-  const groups = state.bundle.map(group => {
-    const set = on => { for (const item of group.items) { boxes.get(item.id).checked = on; form.bundle[on ? 'add' : 'delete'](item.id); } without(); total.textContent = count(); };
-    const all = $('button', { type: 'button', class: 'small' }, 'All'), none = $('button', { type: 'button', class: 'small' }, 'None');
-    all.addEventListener('click', () => set(true));
-    none.addEventListener('click', () => set(false));
-    all.setAttribute('aria-label', `All of ${group.title}`);
-    none.setAttribute('aria-label', `None of ${group.title}`);
-    return $('div', { class: 'group' }, $('div', {}, $('h2', {}, group.title), all, none),
-      $('div', { class: 'grid' }, group.items.map(item => {
-        const node = row('checkbox', item.id, form.bundle.has(item.id), [$('b', {}, item.title), $('small', {}, item.why)], '', on => {
-          form.bundle[on ? 'add' : 'delete'](item.id);
-          total.textContent = count();
-        });
-        boxes.set(item.id, node.firstChild);
-        return node;
-      })));
-  });
-  const node = page('What should it have?', 'You can change this later in its configuration.', groups, [back(() => move(-1)), go('Continue', () => move(1))]);
+  const starts = state.presets.start.map(option => choice('radio', 'start', option,
+    () => { form.bundle = new Set(option.items); }, input => { input.checked = startOf(form.bundle) === option.id; }));
+  const take = (id, on) => {
+    form.bundle[on ? 'add' : 'delete'](id);
+    // Rust needs the linker of C. Without Rust, C stays: it can be there for something else.
+    if (on) for (const needed of state.presets.languages[id] || []) form.bundle.add(needed);
+  };
+  const groups = state.bundle.map(group => $('section', {}, $('h2', {}, group.title),
+    $('div', { class: 'sheet items' }, group.items.map(item => choice('checkbox', item.id, item, on => take(item.id, on), (input, node) => {
+      const gone = sizes.gone[item.id];
+      Object.assign(input, { checked: form.bundle.has(item.id), disabled: !!gone });
+      node.classList.toggle('off', !!gone);
+      if (gone) node.querySelector('small').textContent = `Cannot be downloaded: ${gone}`;
+    })))));
+  const node = page('Software', '', [
+    $('section', {}, $('h2', {}, 'Start with', own), $('div', { class: 'sheet starts', role: 'radiogroup', 'aria-label': 'Start with' }, starts)),
+    ...groups], [back(() => move(-1)), go('Continue', () => move(1))]);
   node.querySelector('.note').append(total);
-  node.update = () => { without(); total.textContent = count(); };
+  node.update = () => {
+    // What its maker has taken away cannot be chosen.
+    for (const id of Object.keys(sizes.gone)) form.bundle.delete(id);
+    for (const draw of draws) draw();
+    own.textContent = startOf(form.bundle) ? '' : 'Your own choice';
+    total.textContent = `${chosenText()}. ${downloadText([...form.bundle])}`;
+  };
   return node;
 }
 
@@ -313,7 +317,7 @@ function accessView() {
     parts.push($('h2', {}, 'Keys that can log in with SSH'), list,
       $('div', { class: 'with' }, $('label', { class: 'field' }, 'From a GitHub user', user), get),
       $('div', { class: 'with' }, $('label', { class: 'field' }, 'Or type a public key', typed), add),
-      $('p', { class: 'help' }, 'Your computer shows the same fingerprint with ', $('code', {}, 'ssh-keygen -l'), '. A file *.pub on this stick is in the list by itself.'));
+      $('p', { class: 'help' }, 'Your computer shows the same fingerprint with ', $('code', {}, 'ssh-keygen -lf KEY.pub'), '. A file *.pub on this stick is in the list by itself.'));
   }
   if (tailscale) {
     parts.push($('h2', {}, 'Tailscale'), secretField('Auth key, if you have one', form.tailscale, value => { form.tailscale = value; },
@@ -360,7 +364,7 @@ function countdownView() {
   const node = page(`Installing agOS on this computer`, '', [seconds,
     $('p', { class: 'hero' }, `${state.disk.name || state.name} on ${state.disk.model}, ${state.disk.size}`),
     $('p', {}, state.disk.content ? `The disk has ${state.disk.content}. All of it will be erased.` : 'The disk is empty.')],
-  [go('Stop', () => api('stop', {}))], 'It starts by itself.');
+  [go('Stop', () => api('stop', {}))], 'It starts by itself. Press Enter to stop.');
   node.update = () => { seconds.textContent = state.seconds; };
   return node;
 }
@@ -552,7 +556,8 @@ function show() {
   // On a computer that has agOS, Enter does nothing: two of them would erase it.
   if (state.screen === 'agos') return;
   const open = node.querySelector('input[name=disk]') && !node.querySelector('input[name=disk]:checked');
-  (open ? node.querySelector('input[name=disk]') : node.querySelector('#go:enabled') || node.querySelector('button:enabled'))?.focus();
+  // The page for the software starts at its first question. Enter goes on from there too.
+  (open ? node.querySelector('input[name=disk]') : node.querySelector('input[name=start]:checked') || node.querySelector('#go:enabled') || node.querySelector('button:enabled'))?.focus();
 }
 
 let answered = performance.now();
@@ -591,8 +596,9 @@ document.addEventListener('keydown', event => {
   if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && event.target.id !== 'log') {
     event.preventDefault();
     const all = [...main.querySelectorAll('input, button, select')].filter(node => !node.disabled && node.offsetParent);
-    const next = all[all.indexOf(event.target) + (event.key === 'ArrowDown' ? 1 : -1)];
-    next?.focus();
+    // After the last one comes the first one: a long list has two ways to each end.
+    const at = all.indexOf(event.target);
+    (event.key === 'ArrowDown' ? all[at + 1] || all[0] : all[at - 1] || all.at(-1))?.focus();
   }
 });
 document.addEventListener('pointerdown', () => { if (state?.screen === 'done') api('stay', {}).catch(() => {}); });

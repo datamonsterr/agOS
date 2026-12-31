@@ -31,6 +31,8 @@ STICK = WORK / "stick.img"
 KEY = WORK / "key"
 MEMORY = 3400
 BUNDLE = json.loads(pathlib.Path("installer/bundle.json").read_text())
+PRESETS = json.loads(pathlib.Path("installer/presets.json").read_text())
+START = {start["id"]: start["items"] for start in PRESETS["start"]}
 # "ssh" installs almost nothing, for a quick look. The default is what an owner gets.
 CHOICE = os.environ.get("AGOS_BUNDLE", "default")
 # In the small letters of a console, some words are hard to read.
@@ -44,7 +46,9 @@ UNITS = {
     "systemd.extra-unit.test-log.service": "[Unit]\nAfter=agos-installer.service\n[Service]\nRestart=always\n"
     "ExecStart=/bin/sh -c 'exec /run/current-system/sw/bin/journalctl -b -f -n all -o cat -u agos-installer >/dev/ttyS0'\n",
     "systemd.extra-unit.test-console.service": "[Unit]\nAfter=agos-installer.service\n[Service]\nRestart=always\n"
-    "ExecStart=/bin/sh -l\nStandardInput=tty-force\nStandardOutput=tty\nTTYPath=/dev/ttyS1\n",
+    "ExecStart=/bin/sh -l\nStandardInput=tty-force\nStandardOutput=tty\nTTYPath=/dev/ttyS1\n"
+    # A shell that waits for a person does not end when it is asked to.
+    "KillSignal=SIGHUP\nTimeoutStopSec=1\n",
     "systemd.unit-dropin.multi-user.target": "[Unit]\nWants=test-log.service test-console.service\n",
 }
 KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "+": "shift-equal", "=": "equal", "@": "shift-2", "_": "shift-minus", ":": "shift-semicolon"}
@@ -127,6 +131,14 @@ class Vm:
     def type(self, text):
         for letter in text:
             self.key(f"shift-{letter.lower()}" if letter.isupper() else KEYS.get(letter, letter))
+
+    def mouse(self, right, down):
+        self.ask("input-send-event", events=[{"type": "rel", "data": {"axis": axis, "value": way}} for axis, way in (("x", right), ("y", down))])
+
+    def pixels(self):
+        file = WORK / f"{self.name}.ppm"
+        self.ask("screendump", filename=str(file), format="ppm")
+        return file.read_bytes()
 
     def look(self, what):
         file = SCREENS.resolve() / f"{self.name}-{self.number:02}-{what}.png"
@@ -256,11 +268,11 @@ def saved(name):
     return json.loads(on_stick("mtype", f"::agos/{name}"))
 
 
-# One command of each choice, to see that the machine has what was chosen, and nothing else.
+# Commands of each choice, to see that the machine has what was chosen, and nothing else.
 COMMANDS = {
     "tailscale": "tailscale", "cloudflared": "cloudflared", "claude-code": "claude", "codex": "codex", "opencode": "opencode", "gemini-cli": "gemini", "pi": "pi", "qwen-code": "qwen",
-    "goose": "goose", "aider": "aider", "gh": "gh", "nodejs": "pnpm", "bun": "bun", "python": "uv", "c": "gcc", "chromium": "chromium", "containers": "docker-compose", "shell": "ast-grep",
-    "media": "ffmpeg", "rust": "cargo", "go": "go", "deno": "deno", "restic": "restic",
+    "goose": "goose", "aider": "aider", "gh": "gh", "nodejs": "pnpm tsc", "bun": "bun", "python": "uv ruff", "c": "gcc", "chromium": "chromium", "containers": "docker-compose", "shell": "ast-grep",
+    "media": "ffmpeg", "rust": "cargo cargo-clippy rustfmt rust-analyzer", "go": "go gopls", "deno": "deno", "restic": "restic",
 }  # fmt: skip
 
 
@@ -279,7 +291,11 @@ def works(machine, name, chosen):
     print("\n".join(f"     {line}" for line in check.stdout.splitlines()))
     assert check.returncode == 0, check.stdout + check.stderr
     there = machine.ssh("for c in " + " ".join(COMMANDS.values()) + "; do command -v $c >/dev/null && echo $c; done; true").stdout.split()
-    assert sorted(there) == sorted(COMMANDS[i] for i in chosen if i in COMMANDS), (there, chosen)
+    assert sorted(there) == sorted(c for i in chosen if i in COMMANDS for c in COMMANDS[i].split()), (there, chosen)
+    if "rust" in chosen:
+        # It also needs the linker of C.
+        hello = machine.ssh("cd $(mktemp -d) && cargo init -q --vcs none --name hello && cargo run -q")
+        assert hello.stdout == "Hello, world!\n", hello
     services = machine.ssh("cat /run/current-system/agos/services").stdout
     for item in items.values():
         if item["service"]:
@@ -295,33 +311,41 @@ def identity(machine):
     return lines
 
 
-def turn(machine, one):
-    """Turns one choice on or off, from the button Continue and back to it."""
-    first = next(n for n, g in enumerate(BUNDLE) if one in [i["id"] for i in g["items"]])
-    after = BUNDLE[first:]
-    ids = [i["id"] for i in after[0]["items"]]
-    # Back, the groups below with their two buttons, and the choices below in this group.
-    way = 1 + sum(len(g["items"]) + 2 for g in after[1:]) + len(ids) - ids.index(one)
-    machine.key("up", times=way)
+def turn(machine, one, at="recommended"):
+    """On the page for the software: goes from one line to another one, and presses Space there."""
+    lines = [*START, *(i["id"] for g in BUNDLE for i in g["items"]), "back", "continue"]
+    way = lines.index(one) - lines.index(at)
+    machine.key("down" if way > 0 else "up", times=abs(way))
     machine.key("spc")
-    machine.key("down", times=way)
 
 
 def choose_software(machine):
-    """From the button Continue, up through the list. The arrows go to each button and each choice."""
+    """What the quick choices do, and then the choice of this test."""
+    count = lambda n: f"{n} of {sum(len(g['items']) for g in BUNDLE)} chosen"  # noqa: E731
+    # It starts at the option that is on. From another place these keys would choose something else.
+    turn(machine, "goat")
+    machine.picture("software-goat", count(len(START["goat"])))
+    turn(machine, "rust", "goat")
+    machine.picture("software-goat-rust", count(len(START["goat"]) + 2), without="Your own choice")
     if CHOICE == "default":
-        return [i["id"] for g in BUNDLE for i in g["items"] if i["default"]]
-    machine.key("up")  # Back
-    for group in reversed(BUNDLE):
-        machine.key("up", times=len(group["items"]) + 1)  # the button None
-        machine.key("ret")
-        if group is BUNDLE[0]:
-            machine.key("down", "spc")
-            machine.picture("software-chosen", f"1 of {sum(len(g['items']) for g in BUNDLE)} chosen")
-        else:
-            machine.key("up")  # All
-    assert BUNDLE[0]["items"][0]["id"] == "ssh"
+        turn(machine, "recommended", "rust")
+        machine.picture("software-recommended", count(len(START["recommended"])), without="Your own choice")
+        return START["recommended"]
+    turn(machine, "minimal", "rust")
+    turn(machine, "git", "minimal")
+    turn(machine, "shell", "git")
+    machine.picture("software-chosen", count(1))
     return ["ssh"]
+
+
+def mouse_shows_when_it_moves(machine):
+    still = machine.pixels()
+    machine.mouse(60, 60)
+    machine.wait_until(lambda: machine.pixels() != still, 10)
+    machine.picture("mouse", "Software")
+    # The keys hide it again, so it was not there before.
+    machine.key("down", "up")
+    machine.wait_until(lambda: machine.pixels() == still, 10)
 
 
 def proves(criterion):
@@ -376,12 +400,18 @@ def first():
         machine.type("lab-1")
         machine.picture("machine-named", "lab-1")
         machine.key("ret")
-        machine.picture("software", "What should it have?", "to download")
+        machine.picture("software", "Software", "Start with", "to download")
+        mouse_shows_when_it_moves(machine)
         chosen = choose_software(machine)
         if CHOICE == "default":
             # The last page says it when something important is missing.
+            assert BUNDLE[-1]["items"][0]["id"] == "git"
             turn(machine, "git")
             machine.picture("software-changed", f"{len(chosen) - 1} of {sum(len(g['items']) for g in BUNDLE)} chosen", "to download")
+            above = len(START) + sum(len(g["items"]) for g in BUNDLE[:-1])
+            machine.key("up", times=above)
+            machine.picture("software-own", "Your own choice")
+            machine.key("down", times=above)
             machine.key("ret")
             machine.picture("access-first", "Who can reach it?", "laptop")
             machine.key("ret")
@@ -389,8 +419,8 @@ def first():
             machine.key("esc")
             machine.picture("access-back", "Who can reach it?")
             machine.key("esc")
-            machine.picture("software-back", "What should it have?")
-            turn(machine, "git")
+            machine.picture("software-back", "Your own choice")
+            turn(machine, "git", "continue")
         machine.key("ret")
         machine.picture("access", "Who can reach it?", "laptop")
         if "tailscale" in chosen:
@@ -446,9 +476,9 @@ def second():
     # This firmware starts only the first disk that it finds. On a real computer, a person chooses the stick.
     with vm("second", "bios", stick_first=True) as machine:
         powered_on = time.monotonic()
-        machine.picture("menu", "Install agOS", "with safe graphics")
+        machine.picture("menu", "Install agOS", "with safe graphics", "It starts by itself in")
         machine.wait_for("screen countdown", 240, also=["screen form", "screen ask"])
-        machine.picture("countdown", "Installing agOS on this computer", "lab-2", "The disk is empty")
+        machine.picture("countdown", "Installing agOS on this computer", "lab-2", "The disk is empty", "Press Enter to stop")
         started = time.monotonic()
         machine.wait_for("screen working", 30)
         machine.picture("working", "Installing agOS", "Leave the stick in")
@@ -474,6 +504,10 @@ def data():
     # The next free one, also when the part before this one has failed.
     name = f"lab-{len(saved('machines.json')['machines']) + 1}"
     new_disk("data")
+    # A stick with another configuration, written by hand: a start option of the page, and Rust.
+    bundle = [*START["goat"], "rust", *PRESETS["languages"]["rust"]]
+    (WORK / "answers.json").write_text(json.dumps({**saved("answers.json"), "bundle": bundle}))
+    on_stick("mcopy", "-o", WORK / "answers.json", "::agos/answers.json")
     raw = WORK / "data.raw"
     with raw.open("wb") as file:
         file.truncate(24 << 30)
@@ -489,7 +523,7 @@ def data():
         machine.key("ret")
         machine.wait_for("screen done", 1500, also=["screen failed"])
         machine.picture("done", f"{name} is ready", "Pull out the stick")
-        works(machine, name, saved("answers.json")["bundle"])
+        works(machine, name, bundle)
         machine.picture("first-start", *FIRST_START)
     remove_disk("data")
     # The criterion is about all kinds of machines. A result counts only for the same code.

@@ -38,7 +38,7 @@ Use the arrow keys, Space and Enter, or a mouse. There are five pages.
 
 1. **Is this computer ready?** It checks memory, network and clock. Without a cable, choose a Wi-Fi here.
 2. **Machine.** Its name, its disk and the time zone.
-3. **Software.** Each part says why you want it. Most of the default choice is on the stick. The page counts what the machine still downloads.
+3. **Software.** Start with **Recommended**, **Minimal** or **GOAT**, add your languages, and change single parts in the list. Most of the default choice is on the stick. The page counts what the machine still downloads.
 4. **Access.** Your SSH keys: from GitHub by user name, from the stick, or typed. A Tailscale key is optional. Compare the fingerprints with `ssh-keygen -lf KEY.pub`.
 5. **Erase and install.** Nothing on a disk changes before you press this button.
 
@@ -56,7 +56,7 @@ The stick keeps your answers. Start the next computer from it:
 | --- | --- |
 | One empty disk | It installs after 10 seconds. Enter stops it |
 | A disk with data, or several disks | It shows the disks. One key erases the chosen one and installs |
-| agOS already | Nothing. It asks you to pull the stick out |
+| agOS already | Nothing. It asks you to pull the stick out. **Install it again** erases it, after one more question |
 
 When a disk changes, or another one appears, while the installer waits, it asks again. With two agOS sticks in one computer, it stops until you pull one out.
 
@@ -66,9 +66,9 @@ Only one disk in a computer can have agOS, because the system finds its partitio
 
 The next machine gets the next free name: after `agos-1` comes `agos-2`. The stick remembers them in `machines.json`. When this file is damaged, it asks you for a name, and keeps the file as `machines.damaged-1.json`. Choose **Change the configuration** to see the questions again.
 
-On the last page there are two choices, and both are off:
+The last page has two choices, and both are off:
 
-- **Keep the Wi-Fi password and the Tailscale key on the stick.** Who finds the stick can then read them. Without this, you type them on each machine. For more than one machine, make a reusable Tailscale key. If you change your mind, make a new Tailscale key: the memory of a stick can hold an old copy.
+- **Keep the Wi-Fi password and the Tailscale key on the stick.** You see this only when you typed one of them. Who finds the stick can then read them. Without this, you type them on each machine. For more than one machine, make a reusable Tailscale key. If you change your mind, make a new Tailscale key: the memory of a stick can hold an old copy.
 - **Erase the disk of other machines without asking.** A machine with one disk is then erased after 30 seconds, also when it has data. Use this only for a stick that stays with you.
 
 ## Files on the stick
@@ -85,7 +85,7 @@ If a file is broken, the installer says why in one line and shows the questions.
 
 ## What it sends
 
-The installer asks `cloudflare.com` for the country of your address, to suggest a time zone. It does not wait for the answer. It gets packages from `cache.nixos.org`, Claude Code and T3 Code from their makers, and keys from `github.com` if you type a user name there.
+The installer asks `cloudflare.com` for the country of your address, to suggest a time zone. It does not wait for the answer. It gets packages from `cache.nixos.org`, Claude Code from `downloads.claude.ai`, and keys from `github.com` if you type a user name there. At its first start, the machine gets GOAT 2, T3 Code and Orca from `github.com`.
 
 ## When it fails
 

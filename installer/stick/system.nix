@@ -27,6 +27,18 @@ let
           + part(b"IDAT", zlib.compress(line * ${toString height})) + part(b"IEND", b""))
       PY
     '';
+  # The program that shows the page also shows an arrow in the middle of the screen, before anybody has moved
+  # a mouse. So its arrow is one pixel without a color. Chromium has its own, for when somebody moves it.
+  noArrow = pkgs.runCommand "no-arrow" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+    mkdir -p $out/default/cursors
+    python3 - <<'PY'
+    import os, struct
+    # The file format of Xcursor: a header, a list with one picture, and the picture.
+    numbers = [0x72756358, 16, 0x10000, 1, 0xFFFD0002, 24, 28, 36, 0xFFFD0002, 24, 1, 1, 1, 0, 0, 0, 0]
+    for name in ("default", "left_ptr"):
+        open(f"{os.environ['out']}/default/cursors/{name}", "wb").write(struct.pack(f"<{len(numbers)}I", *numbers))
+    PY
+  '';
   background = picture "background.png" 1024 768 "10201e";
   menuTheme = pkgs.writeText "theme.txt" ''
     title-text: ""
@@ -120,6 +132,7 @@ in
       MENU TITLE agOS
       MENU RESOLUTION 800 600
       MENU CLEAR
+      MENU AUTOBOOT It starts by itself in # s
       MENU ROWS 6
       MENU MARGIN 8
       MENU VSHIFT 4
@@ -297,6 +310,7 @@ in
       WLR_RENDERER = "pixman";
       # Starts also when the keyboard comes later.
       WLR_LIBINPUT_NO_DEVICES = "1";
+      XCURSOR_PATH = noArrow;
       XDG_CACHE_HOME = "/run/agos-screen";
       XDG_CONFIG_HOME = "/run/agos-screen";
       HOME = "/run/agos-screen";
@@ -304,7 +318,7 @@ in
     serviceConfig = {
       # -m last: one screen when there are two. -s: Ctrl+Alt+F2 opens a console.
       ExecStart = ''
-        ${lib.getExe pkgs.cage} -s -m last -- ${lib.getExe pkgs.chromium} --kiosk --ozone-platform=wayland \
+        ${lib.getExe pkgs.cage} -s -m last -- ${lib.getExe' pkgs.coreutils "env"} -u XCURSOR_PATH ${lib.getExe pkgs.chromium} --kiosk --ozone-platform=wayland \
           --enable-logging=stderr \
           --disable-gpu --no-first-run --no-default-browser-check --noerrdialogs --disable-infobars \
           --disable-session-crashed-bubble --password-store=basic --disable-pinch --disable-sync \

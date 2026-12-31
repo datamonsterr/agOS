@@ -30,6 +30,7 @@ spec.loader.exec_module(page)
 
 GB = disks.GB
 BUNDLE = [{"title": "Access", "items": [{"id": "ssh", "title": "SSH", "packages": []}, {"id": "claude-code", "title": "Claude Code", "packages": ["claude-code"]}]}]
+PRESETS = {"start": [], "languages": {"rust": ["c"], "c": []}}
 KEY = "ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + b"k" * 32).decode()
 
 
@@ -655,7 +656,7 @@ class Flow(unittest.TestCase):
         (folder / "machines.json").write_text(history or json.dumps({"machines": [{"name": n} for n in machines]}))
         self.machine = Computer(self.root, *found)
         self.machine.online = online
-        run = flow.Flow(self.machine, BUNDLE)
+        run = flow.Flow(self.machine, BUNDLE, PRESETS)
         threading.Thread(target=run.start, daemon=True).start()
         return run
 
@@ -865,7 +866,7 @@ class Flow(unittest.TestCase):
     def test_two_sticks(self):
         run = self.flow(NVME, answers={})
         self.wait(run, "done")
-        run = flow.Flow(self.machine, BUNDLE)
+        run = flow.Flow(self.machine, BUNDLE, PRESETS)
         self.machine.sticks, self.machine.installed = [STICK, {**STICK, "name": "sdz"}], []
         run.start()
         self.assertEqual((run.screen, self.machine.installed), ("two-sticks", []))
@@ -987,13 +988,16 @@ class Flow(unittest.TestCase):
 
     def test_warnings(self):
         run = self.flow(WINDOWS)
-        run.titles = {"goat2": "GOAT 2", "t3code": "T3 Code", "git": "Git", "ssh": "SSH"}
+        run.titles = {"goat2": "GOAT 2", "t3code": "T3 Code", "orca": "Orca", "git": "Git", "ssh": "SSH", "rust": "Rust", "c": "C and C++"}
         for bundle, says in (
             (["goat2", "git", "ssh", "tailscale"], []),
             (["claude-code"], []),
             (["goat2", "t3code", "ssh"], ["GOAT 2 and T3 Code cannot work on code without Git."]),
+            (["goat2", "t3code", "orca", "ssh"], ["GOAT 2, T3 Code and Orca cannot work on code without Git."]),
             (["goat2", "git"], ["Without SSH, you can use GOAT 2 only at the machine itself."]),
             (["tailscale"], ["Without SSH, nobody can log in over Tailscale."]),
+            (["rust"], ["Rust cannot build programs without C and C++."]),
+            (["rust", "c"], []),
         ):
             self.assertEqual(run.warnings(bundle), says)
         self.wait(run, "form")

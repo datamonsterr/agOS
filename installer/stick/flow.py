@@ -25,9 +25,10 @@ def disk_text(disk):
 class Flow:
     """`machine` is the computer: see Machine in __main__.py, and the one in the tests."""
 
-    def __init__(self, machine, bundle):
+    def __init__(self, machine, bundle, presets):
         self.machine = machine
         self.bundle = bundle
+        self.presets = presets
         self.known = {item["id"] for group in bundle for item in group["items"]}
         self.titles = {item["id"]: item["title"] for group in bundle for item in group["items"]}
         self.lock = threading.RLock()
@@ -81,6 +82,7 @@ class Flow:
                 "name": self.name(),
                 "zone": answers.get("timezone") or self.zone,
                 "bundle": self.bundle,
+                "presets": self.presets,
                 "chosen": answers.get("bundle"),
                 "chosen_keys": answers.get("ssh_keys", []),
                 "stick_keys": self.keys,
@@ -127,7 +129,8 @@ class Flow:
     def warnings(self, bundle):
         """What works, and is probably not what somebody wants. For the last page before the install."""
         chosen = set(bundle)
-        servers = " and ".join(self.titles[i] for i in ("goat2", "t3code", "orca") if i in chosen and i in self.titles)
+        *first, last = [self.titles[i] for i in ("goat2", "t3code", "orca") if i in chosen] or [""]
+        servers = " and ".join(filter(None, (", ".join(first), last)))
         found = []
         if servers and "git" not in chosen:
             found.append(f"{servers} cannot work on code without Git.")
@@ -135,6 +138,8 @@ class Flow:
             found.append(f"Without SSH, you can use {servers} only at the machine itself.")
         if "tailscale" in chosen and "ssh" not in chosen:
             found.append("Without SSH, nobody can log in over Tailscale.")
+        for one, needs in self.presets["languages"].items():
+            found += [f"{self.titles[one]} cannot build programs without {self.titles[i]}." for i in needs if one in chosen and i not in chosen]
         return found
 
     def show(self, screen, **values):

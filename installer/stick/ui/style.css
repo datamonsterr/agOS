@@ -6,6 +6,7 @@
   --ink: #13211d;
   --soft: #45564f;
   --line: #a9b7b0;
+  --hair: #dde4e0;
   --deep: #10201e;
   --go: #0a5a47;
   --go-soft: #d3e6de;
@@ -85,15 +86,26 @@ input[type=text], input[type=password], select {
 .row.off > :first-child { width: 1.25rem; }
 .row.off { background: transparent; border-color: var(--line); cursor: default; }
 
-.checks .row { grid-template-columns: 1.6rem 9rem 1fr; }
+.checks { gap: 0; background: var(--sheet); border-radius: .35rem; overflow: hidden; }
+.checks .row { grid-template-columns: 1.6rem 9rem 1fr; border-radius: 0; box-shadow: 0 -1px var(--hair); }
 .mark { font-weight: 700; color: var(--go); font-size: 1.2rem; line-height: 1; }
 .mark.wrong { color: var(--stop); }
 .mark.wait { color: var(--soft); }
 
-.group { display: grid; gap: .55rem; }
-.group > div:first-child { display: flex; align-items: center; gap: .6rem; }
-.group h2 { flex: 1; }
-.grid { display: grid; grid-template-columns: 1fr 1fr; gap: .55rem; }
+/* A long list: one sheet with thin lines, and not a box for each row. */
+section { display: grid; gap: .3rem; }
+section h2 { display: flex; justify-content: space-between; font-size: .95rem; line-height: 1.25; font-weight: 400; color: var(--soft); }
+section .own { color: var(--ink); font-weight: 700; }
+.sheet { background: var(--sheet); border-radius: .35rem; overflow: hidden; }
+.sheet .row { align-items: start; gap: .1rem .7rem; border: 0; border-radius: 0; background: none; box-shadow: 0 -1px var(--hair); padding: .2rem .8rem; break-inside: avoid; }
+.sheet .row > span { display: grid; grid-template-columns: 8rem 1fr; gap: .6rem; align-items: baseline; }
+.sheet .row > input { width: 1.1rem; height: 1.1rem; margin-top: .08rem; }
+.sheet .row b { font-weight: 400; }
+.sheet .row:has(input:focus-visible) { outline-offset: -.22rem; }
+.sheet .row.off b { color: var(--soft); }
+.starts .row b { font-weight: 600; }
+/* A letter is as big as the height allows, so only a wide screen has room for two columns. */
+@media (min-aspect-ratio: 3/2) { .items { columns: 2; column-gap: 0; } }
 
 .notice { background: var(--stop-soft); border-left: .3rem solid var(--stop); padding: .7rem 1rem; }
 .fact { background: var(--go-soft); border-left: .3rem solid var(--go); padding: .7rem 1rem; }

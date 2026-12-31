@@ -12,11 +12,13 @@ let
   items = lib.concatMap (group: group.items) (lib.importJSON ../bundle.json);
   names = lib.unique (lib.concatMap (item: item.packages) (lib.filter (item: item.default) items));
   # A release on GitHub takes no file over 2 GB, and "dev/stick" fails above it. So the machine downloads the
-  # biggest programs that the stick itself does not need.
+  # biggest programs that the stick itself does not need, and what few projects need at once.
   tooBig = [
     "bun"
     "codex"
     "opencode"
+    "ruff"
+    "typescript"
   ];
   package = name: map (o: pkgs.${name}.${o}) pkgs.${name}.meta.outputsToInstall;
   packages = lib.concatMap package (
@@ -29,10 +31,11 @@ let
       (lib.fileset.fileFilter (f: f.hasExt "py" && !lib.hasPrefix "test_" f.name) ./.)
     ];
   };
-  # What config.py needs beside it.
+  # What config.py needs beside it, and the quick choices of the page.
   config = pkgs.linkFarm "agos-installer-config" {
     "config.py" = ../config.py;
     "bundle.json" = ../bundle.json;
+    "presets.json" = ../presets.json;
     schema = lib.fileset.toSource {
       root = ../../schema;
       fileset = lib.fileset.fileFilter (
