@@ -413,6 +413,12 @@ def publish(path, info, text):
     return True
 
 
+def notice(message):
+    # Apply already reported it in check. Output from link would mark the switch unfinished.
+    if check or not os.environ.get("AGOS_REPAIR_HOME"):
+        print(f"agos-home: {message}", file=sys.stderr)
+
+
 def settings_changes(proc, todo, active, saved, writing):
     changes = {}
 
@@ -425,7 +431,7 @@ def settings_changes(proc, todo, active, saved, writing):
         except ValueError as e:
             message = f"~/{path}: {e}. Fix the file and run agos apply again"
             if path in saved:
-                print(f"agos-home: {message}", file=sys.stderr)
+                notice(message)
             else:
                 warn(message)
 
@@ -446,7 +452,7 @@ def merge_settings(path):
         if active:
             warn(message)
         else:
-            print(f"agos-home: {message}", file=sys.stderr)
+            notice(message)
         return
     todo = active | saved.keys()
     if todo or writing:

@@ -904,6 +904,8 @@ PY' || return
     edited=$(realpath /run/current-system)
     unused=$(realpath ~/.config/agos-test/asset)
     test "$unused" != "$store"
+    generation=$(readlink /nix/var/nix/profiles/system)
+    generation=${generation#system-}
     mv agos/config/asset agos/saved-asset
     sudo agos apply /run/current-system/agos/config
     test "$(cat ~/.config/agos-test/asset/plain.txt)" = edited
@@ -911,9 +913,11 @@ PY' || return
     test "$(realpath ~/.config/agos-test/asset)" = "$store"
     test "$(cat ~/.config/agos-test/asset/plain.txt)" = hello
     # Collect these snapshots only. The VM also sees every unrelated path in the host store.
-    sudo nix-env -p /nix/var/nix/profiles/system --delete-generations old
+    sudo nix-env -p /nix/var/nix/profiles/system --delete-generations "${generation%-link}"
     for path in "$store" "$raw"; do
-      if nix-store --delete "$path"; then echo "cleanup deleted $path"; exit 1; fi
+      if msg=$(nix-store --delete "$path" 2>&1); then echo "cleanup deleted $path"; exit 1; fi
+      echo "$msg"
+      grep -q "still alive" <<<"$msg"
     done
     nix-store --delete "$edited" "$unused"
     test ! -e "$unused"

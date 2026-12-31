@@ -103,7 +103,7 @@ if [[ -n $repair ]]; then
 fi
 # A switch that was cut off is not finished, see agos-activate.
 if [[ $new == "$now" && $live == "$new" && $new == "$(realpath /nix/var/nix/profiles/system)" ]]; then
-  [[ -z $repair ]] || "${limit[@]}" "$now/sw/bin/agos-home" link /run/current-system
+  [[ -z $repair ]] || AGOS_REPAIR_HOME=$repair "${limit[@]}" "$now/sw/bin/agos-home" link /run/current-system
   echo "agos apply: this config is live already"
   exit 0
 fi
