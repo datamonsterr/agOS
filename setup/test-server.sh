@@ -80,6 +80,23 @@ echo "ok   its files are on the disk before their folder has its name"
 for _ in 1 2 3 4 5 6 7 8 9 10; do ! grep -qxF "after $HOME" "$HOME/synced" || break; sleep 0.1; done
 grep -qxF "after $HOME" "$HOME/synced" || { echo "FAIL what it wrote at its first start is not on the disk"; exit 1; }
 echo "ok   what it wrote at its first start is on the disk"
+# The console shows the states once, so it says when that was, unless all is well.
+mkdir -p "$work/system/units" "$work/system/agos"
+touch "$work/system/units/t3code.service" "$work/system/agos/ports"
+echo 1 >"$work/version"
+printf '#!/bin/sh\necho active\n' >"$HOME/.local/bin/systemctl"
+chmod +x "$HOME/.local/bin/systemctl"
+hello() {
+  sed -e "s|/run/current-system|$work/system|; s|/etc/agos/version|$work/version|; s|/var/lib/\$server|$STATE_DIRECTORY|; /^login /d" nix/agos/hello.sh |
+    PATH=$HOME/.local/bin:$PATH bash -euo pipefail >"$work/hello"
+  grep -qE "$1" "$work/hello" || { echo "FAIL $2"; cat "$work/hello"; exit 1; }
+  echo "ok   $2"
+}
+hello "^Run agos hello to see this again" "the console shows servers that run"
+cp "$STATE_DIRECTORY/agos-state" "$work/state-before"
+echo "downloading, 1 of 198 MB" >"$STATE_DIRECTORY/agos-state"
+hello "^This was at [0-9:]{8}\. Run agos hello to see how the servers are now" "the console says that a download goes on after it"
+mv "$work/state-before" "$STATE_DIRECTORY/agos-state"
 pkill -P "$pid"
 want "a server that ends says how" "failed: t3 ended with code * after * s"
 wait "$pid" || true
