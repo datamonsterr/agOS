@@ -1,20 +1,11 @@
-# Installs the newest release of agOS, if this machine does not have it. A timer runs this.
-repo=datamonsterr/agOS
-config=
-if [[ -f /run/current-system/agos/installed ]]; then
-  case $(</run/current-system/agos/installed) in
-    bios) target=base-bios ;;
-    uefi) target=base-uefi ;;
-    *) echo "agos-update: unknown boot method" >&2; exit 1 ;;
-  esac
-  config=/home/agent/agos/config
-  echo "agos-update: $target with $config"
-else
-  target=nixosConfigurations.$(</proc/sys/kernel/hostname).config.system.build.toplevel
-fi
-current=v$(cat /etc/agos/version)
-latest=$(curl -fsSL --retry 3 --max-time 30 "${AGOS_API:-https://api.github.com}/repos/$repo/releases/latest" | jq -er .tag_name)
-[[ $latest =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "agos-update: strange release name" >&2; exit 1; }
+# Installs the newest release of agOS, if this machine does not have it. A timer runs this. A release has a
+# finished base system, so this machine builds nothing and evaluates no Nix. The config stays the same.
+[[ $EUID == 0 ]] || exec sudo -n "$0" "$@"
+releases=${AGOS_RELEASES:-https://github.com/datamonsterr/agOS/releases}
+current=$(</etc/agos/version)
+# A file, and not the API of GitHub: that answers 60 times an hour, for all machines of one home together.
+latest=$(curl -fsSL --retry 3 --max-time 30 "$releases/latest/download/version.txt")
+[[ $latest =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "agos-update: strange release name" >&2; exit 1; }
 if [[ $latest == "$current" ]]; then
   echo "agos-update: $current is the newest"
   exit 0
@@ -25,12 +16,28 @@ if [[ -e $failed && $(<"$failed") == "$latest" ]]; then
   echo "agos-update: $latest failed on this machine before, waiting for the next release" >&2
   exit 0
 fi
+config=/run/current-system/agos/config
+[[ -e $config ]] || { echo "agos-update: this machine has no config yet, run agos apply first" >&2; exit 1; }
 echo "agos-update: $current -> $latest"
-system=$(nix build --no-link --print-out-paths "github:$repo/$latest#$target")
-if [[ -z $config ]]; then
-  config=$(nix flake prefetch --json "github:$repo/$latest" | jq -er .storePath)/config
-fi
-agos-apply --base "$system" "$config" || {
+
+dir=$(mktemp -d -p /var/tmp agos-update.XXXXXX)
+trap 'rm -rf "$dir"' EXIT
+mkdir "$dir/release"
+curl -fsSL --retry 3 "$releases/download/v$latest/agos.tar.zst" | zstd -dq | tar -C "$dir/release" --no-same-owner -x
+name=$(</proc/sys/kernel/hostname)
+# A machine from the installer has a base that all of them share, for its way to start.
+installed=/run/current-system/agos/installed
+[[ ! -e $installed ]] || name=base-$(<"$installed")
+[[ -e $dir/release/$name ]] || { echo "agos-update: the release has no base system \"$name\"" >&2; exit 1; }
+base=$(<"$dir/release/$name")
+# The signature is on the store path. So this is the version that it says, and not an old one again.
+[[ $base =~ ^/nix/store/[0-9a-z]{32}-nixos-system-[0-9a-z-]+-(.*)$ && ${BASH_REMATCH[1]} == "$latest" ]] ||
+  { echo "agos-update: the release has another system in it: $base" >&2; exit 1; }
+# Nix takes only what has our signature or that of the official cache.
+nix-store --add-root "$dir/root" --realise "$base" --option extra-substituters "file://$dir/release" \
+  --option extra-trusted-public-keys "$(</etc/agos/release.pub)" >/dev/null
+# With the programs of the new release, because they know its settings.
+XDG_CACHE_HOME=$dir/cache "$base/sw/bin/agos-apply" --base "$base" "$config" || {
   mkdir -p "${failed%/*}"
   echo "$latest" >"$failed"
   exit 1

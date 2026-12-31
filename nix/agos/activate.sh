@@ -31,34 +31,40 @@ else
   new=$(realpath "$what")
 fi
 
-base_of() { readlink "$1/base" || echo "$1"; }
-same_base() { [[ $(base_of "$1") == "$(base_of "$2")" ]]; }
-# The services of a config: all files, those that must run, and those that must start again.
-units() { find "$1/units" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null | sort; }
-wanted() { find "$1/units" -mindepth 2 -printf '%f\n' 2>/dev/null | sort; }
-changed() { wanted "$2" | while read -r unit; do cmp -s "$1/units/$unit" "$2/units/$unit" || echo "$unit"; done; }
+same_base() {
+  local one=$1/base two=$2/base
+  [[ -e $one ]] || one=$1
+  [[ -e $two ]] || two=$2
+  [[ $one -ef $two ]]
+}
 # The system that runs. While a switch works, also the one it goes to: when it fails or is cut off, parts
 # of both can run, and the next switch looks at the differences to both.
 live=/run/agos-live
 [[ -e $live ]] || realpath /run/booted-system >"$live"
-# Goes on when a step fails: on the way back, the other steps are still right.
+shopt -s nullglob
+# Goes on when a step fails: on the way back, the other steps are still right. It compares with bash alone
+# where it can: a change of the tools comes here too, and 45 processes made it 10% slower.
 switch() {
-  local new=$1 from systems gone=() restart=() start=() base=same etc=same ports=same units=same jobs=() job failed=0
-  mapfile -t systems < <(sort -u "$live")
+  local new=$1 from unit systems base=same etc=same ports=same units=same jobs=() job failed=0
+  local start=("$1"/units/*.wants/*) loaded=()
+  local -A gone=() restart=()
+  start=("${start[@]##*/}")
+  mapfile -t systems <"$live"
   for from in "${systems[@]}"; do
-    mapfile -t -O "${#gone[@]}" gone < <(comm -23 <(units "$from") <(units "$new"); comm -23 <(wanted "$from") <(wanted "$new"))
-    mapfile -t -O "${#restart[@]}" restart < <(changed "$from" "$new")
+    for unit in "$from"/units/{*.service,*.timer,*.wants/*}; do
+      [[ -e $new/units/${unit#"$from/units/"} ]] || gone[${unit##*/}]=1
+    done
+    for unit in "${start[@]}"; do cmp -s "$from/units/$unit" "$new/units/$unit" || restart[$unit]=1; done
+    [[ ! -e $from/units && ! -e $new/units ]] || diff -rq "$from/units" "$new/units" >/dev/null 2>&1 || units=
     same_base "$from" "$new" || base=
-    [[ $(realpath "$from/etc") == "$(realpath "$new/etc")" ]] || etc=
-    cmp -s "$from/agos/ports" "$new/agos/ports" || ports=
-    diff -rq "$from/units" "$new/units" >/dev/null 2>&1 || units=
+    [[ $from/etc -ef $new/etc ]] || etc=
+    [[ $from/agos/ports -ef $new/agos/ports ]] || cmp -s "$from/agos/ports" "$new/agos/ports" || ports=
   done
-  mapfile -t start < <(wanted "$new")
   echo "$new" >>"$live"
   # Only what systemd has: it refuses the whole list when it does not know one of them.
-  ((${#gone[@]} == 0)) || mapfile -t gone < <(systemctl list-units --all --full --plain --no-legend "${gone[@]}" |
+  ((${#gone[@]} == 0)) || mapfile -t loaded < <(systemctl list-units --all --full --plain --no-legend "${!gone[@]}" |
     while read -r unit state _; do [[ $state != loaded ]] || echo "$unit"; done)
-  ((${#gone[@]} == 0)) || timeout 60 systemctl stop "${gone[@]}" || failed=1
+  ((${#loaded[@]} == 0)) || timeout 60 systemctl stop "${loaded[@]}" || failed=1
   if [[ -n $base ]]; then
     # Only what we made can differ, so NixOS has nothing to look for.
     ln -sfn "$new" /run/current-system.new && mv -T /run/current-system.new /run/current-system || failed=1
@@ -71,7 +77,7 @@ switch() {
   [[ -n $units ]] || { systemctl daemon-reload & jobs+=($!); }
   [[ -n $ports ]] || { iptables-restore --noflush <"$new/agos/ports" && ip6tables-restore --noflush <"$new/agos/ports" & jobs+=($!); }
   for job in "${jobs[@]}"; do wait "$job" || failed=1; done
-  ((${#restart[@]} == 0)) || timeout 60 systemctl restart "${restart[@]}" || failed=1
+  ((${#restart[@]} == 0)) || timeout 60 systemctl restart "${!restart[@]}" || failed=1
   # Does nothing for what runs already.
   ((${#start[@]} == 0)) || timeout 60 systemctl start "${start[@]}" || failed=1
   ((failed == 0)) || return
@@ -106,8 +112,10 @@ fi
 
 known=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1)
 # Also a service that did not run before and stays the same: it must not stop another change.
-known+=$(comm -12 <(wanted "$old") <(wanted "$new") | { grep -vxFf <(changed "$old" "$new") || true; } |
-  while read -r unit; do systemctl is-active --quiet "$unit" || printf '\n%s' "$unit"; done)
+for unit in "$new"/units/*.wants/*; do
+  unit=${unit##*/}
+  ! cmp -s "$old/units/$unit" "$new/units/$unit" || systemctl is-active --quiet "$unit" || known+=$'\n'$unit
+done
 # The new system brings its own check, because it knows its own tools.
 try() {
   local undone

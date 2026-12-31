@@ -14,10 +14,12 @@ Run `systemctl status agos-update.timer`. With `auto_update` enabled, the timer 
 
 To pause until restart, run `sudo systemctl stop agos-update.timer`. To request the latest release now on a configured machine, use `sudo agos-update`. This can change the live system.
 
-Machines installed from a stick have automatic updates off. A manual update builds `base-bios` or `base-uefi` from the tag, then applies `/home/agent/agos/config` to it. The machine keeps your local edits. Installation uses a finished base, but this update still evaluates Nix on the machine and needs a release that includes these outputs. A signed base download is a separate goal (S2.4).
+Machines installed from a stick have automatic updates off. `agos-update` by hand takes `base-bios` or `base-uefi` from the same signed file, and applies the config that is live. An edit in `~/agos/config` that you did not apply yet stays there and changes nothing.
 
 ## Follow a failed switch
 
 Inspect `journalctl -u agos-update.service` and `/run/agos-activate.log`. Activation tests the candidate and runs its own `agos-check` before setting the boot profile. On failure it attempts to restore the previous system. Check `readlink -f /run/current-system` and run `agos-check` again.
+
+Each release has one file with the finished base system of each machine in `config/`, and the two for machines from the installer. `agos-update` downloads it, and Nix installs only what has the signature of agOS or of the official cache. The machine builds nothing and evaluates no Nix. Then it applies its own config again, which is in `/run/current-system/agos/config`. A new release can refuse an old setting: the log names it, and the machine stays on its release until you change the config.
 
 The updater records an activation failure in `/var/lib/agos/failed-release` and waits for a different tag. A successful kernel update still needs a restart.

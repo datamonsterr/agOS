@@ -10,7 +10,7 @@ fi
 if [[ ${1:-} == --evaluated ]]; then
   fleet=$(cat)
 else
-  fleet=$(agos-evaluate "${1:-.}")
+  fleet=$(agos-evaluate --with-source "${1:-.}")
 fi
 # Not earlier. The caller evaluates, because "blood check" has compiled most of it already, in their cache.
 # With the cache of root, the first time takes 2.8 s and not 0.2 s.

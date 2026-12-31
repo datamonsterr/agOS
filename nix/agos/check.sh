@@ -133,12 +133,14 @@ wait
 [[ ${1:-} != --all ]] || run S4.4 runaway_program_dies
 
 failed=0
-[[ $(cat "$out"/*.result | wc -l) == "$started" ]] || { echo "FAIL -     some checks gave no result"; failed=1; }
 for result in "$out"/*.result; do
-  cat "$result"
-  if grep -q '^FAIL' "$result"; then
+  read -r line <"$result"
+  echo "$line"
+  started=$((started - 1))
+  if [[ $line == FAIL* ]]; then
     failed=1
     sed 's/^/      /' "${result%.result}.log" | tail -n 20
   fi
 done
+((started == 0)) || { echo "FAIL -     some checks gave no result"; failed=1; }
 exit "$failed"

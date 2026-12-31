@@ -1,6 +1,8 @@
 # shellcheck shell=bash disable=SC2034,SC2154
 # A second disk in the development VM becomes the only disk of a new machine.
-builds=(install-tools boot-test)
+# shellcheck source=dev/tests/update.sh
+. dev/tests/update.sh
+builds=(install-tools boot-test dev-next-uefi dev-next-bios dev-release-key)
 
 fill_disk() {
   local mode=$1
@@ -83,17 +85,14 @@ installed() {
     sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT'
 }
 
-update_target() {
-  in_vm "bash -es -- $1" <<'GUEST'
-api=$(mktemp -d)
-trap 'rm -rf "$api"' EXIT
-mkdir -p "$api/repos/datamonsterr/agOS/releases"
-printf '{"tag_name":"v%s"}\n' "$(cat /etc/agos/version)" >"$api/repos/datamonsterr/agOS/releases/latest"
-result=$(AGOS_API=file://"$api" agos-update)
-grep -F "base-$1 with /home/agent/agos/config" <<<"$result"
-grep -F "is the newest" <<<"$result"
-! systemctl is-active --quiet agos-update.timer
-GUEST
+# The next release has a base for each way to start. This machine takes its own, and keeps its edited config.
+updates() { # MODE NEXT_BASE RELEASE_KEY
+  in_vm '! systemctl is-active agos-update.timer' && publish "$3/secret" "base-$1=$2" || return
+  # The machine knows only the real key, which no test has.
+  in_vm 'cat >key && sudo mount --bind key /etc/agos/release.pub && sudo AGOS_RELEASES="file://$HOME/web" agos-update' <"$3/public" &&
+    [[ $(in_vm readlink /run/current-system/base) == "$2" ]] &&
+    in_vm "test \$(cat /etc/agos/version) = $next && test \$(hostname) = desk && agos-check &&
+      sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos apply ~/agos/config | grep 'live already'"
 }
 
 # An established session survives closing the port. Verify both firewall families before reopening.
@@ -204,6 +203,8 @@ GUEST
 
 disk_tests() (
   local vm=$1 key=$2 tools=$4 boot_test=$5 mode extra_qemu image work
+  local -A next_base=([uefi]=$6 [bios]=$7)
+  local release_key=$8
   timed "download and build"
   work=$(mktemp -d "$PWD/.agos/disk.XXXXXXXX")
   image=$work/target.raw
@@ -231,11 +232,12 @@ disk_tests() (
     if ! boot_disk "$mode"; then echo "FAIL -     boot $mode"; exit 1; fi
     if [[ ${AGOS_SERVERS:-} == 1 ]]; then expect - "the downloaded servers answer" servers_answer; fi
     expect - "the $mode installation has its config and takes an edit" installed
-    expect - "the updater selects the $mode base and local config" update_target "$mode"
+    expect - "a new release brings its $mode base, and the config stays" updates "$mode" "${next_base[$mode]}" "$release_key"
     expect - "change SSH keys and access without a new base" rotate_key
     halt
     if ! boot_disk "$mode"; then echo "FAIL -     restart $mode"; exit 1; fi
-    expect - "the $mode installation keeps an edit across a restart" in_vm 'sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos-check'
+    expect - "the $mode installation keeps an edit across a restart" in_vm 'sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos-check &&
+      test "$(cat /etc/agos/version)" = 9.9.9'
     if [[ ${AGOS_SERVERS:-} == 1 ]]; then expect - "keep an offline key and offer login after refusal" refused_key; fi
     halt
     rm "$image" "$work/test" "$work/test.pub" "$work/other" "$work/other.pub"

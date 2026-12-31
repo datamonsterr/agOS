@@ -57,7 +57,7 @@
         ]).config.system.build;
       dev = devVm { };
       installed =
-        boot:
+        boot: extra:
         (ours (
           notInBase
           // {
@@ -72,9 +72,13 @@
             auto_update = false;
             agent_memory_percent = 80;
           }
-        ) [ ./nix/installed.nix ]).config.system.build.toplevel;
+        ) [
+          ./nix/installed.nix
+          extra
+        ]).config.system.build.toplevel;
       uefi = installed "Uefi";
       bios = installed { Bios.disk = "nodev"; };
+      nextRelease.system.nixos.label = lib.mkForce "9.9.9";
     in
     {
       nixosConfigurations = lib.mapAttrs (_: settings: ours settings [ ]) fleet;
@@ -100,9 +104,12 @@
 
       packages.${system} = {
         inherit (pkgs) blood;
-        base-uefi = uefi;
-        base-bios = bios;
-        agos-install-system = pkgs.callPackage ./installer/system.nix { inherit uefi bios; };
+        base-uefi = uefi { };
+        base-bios = bios { };
+        agos-install-system = pkgs.callPackage ./installer/system.nix {
+          uefi = uefi { };
+          bios = bios { };
+        };
         install-tools = pkgs.buildEnv {
           name = "install-tools";
           paths = with pkgs; [
@@ -126,6 +133,11 @@
         dev-system = dev.toplevel;
         # For the tests of agos-activate: a good change, and one that locks you out.
         dev-good = (devVm { environment.etc."agos/good".text = ""; }).toplevel;
+        # For the tests of agos-update: the next release, and the key that signs it.
+        dev-next = (devVm nextRelease).toplevel;
+        dev-next-uefi = uefi nextRelease;
+        dev-next-bios = bios nextRelease;
+        dev-release-key = dev.releaseKey;
         dev-lockout = (devVm { services.openssh.enable = lib.mkForce false; }).toplevel;
         # Everything that the scripts in dev/ need.
         tools = pkgs.buildEnv {
@@ -150,6 +162,7 @@
             shellcheck
             util-linux
             zizmor
+            zstd
           ];
         };
       };

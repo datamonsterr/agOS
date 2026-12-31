@@ -13,9 +13,9 @@ partition() {
 }
 
 echo "step config"
-fleet=$(agos-evaluate "$folder")
-name=$(jq -er 'if length == 1 then .[0].name else error("expected one machine") end' <<<"$fleet")
-if jq -e '.[0].boot == "Uefi"' <<<"$fleet" >/dev/null; then
+fleet=$(agos-evaluate --with-source "$folder")
+name=$(jq -er '.machines | if length == 1 then .[0].name else error("expected one machine") end' <<<"$fleet")
+if jq -e '.machines[0].boot == "Uefi"' <<<"$fleet" >/dev/null; then
   base=$UEFI label=AGOS-BOOT
 else
   base=$BIOS label=agos-boot
@@ -24,7 +24,7 @@ disk=$(partition "$root" agos-root)
 boot=$(partition "$root/boot" "$label")
 [[ -b $disk && $disk == "$boot" ]] || die "root and boot must be on the same disk"
 if [[ $base == "$BIOS" ]]; then
-  chosen=$(jq -er '.[0].boot.Bios.disk' <<<"$fleet")
+  chosen=$(jq -er '.machines[0].boot.Bios.disk' <<<"$fleet")
   [[ $chosen -ef $disk ]] || die "the selected BIOS disk does not match the mounts"
 fi
 work=$(mktemp -d "$root/.install.XXXXXXXX")

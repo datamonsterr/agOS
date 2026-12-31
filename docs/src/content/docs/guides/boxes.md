@@ -80,10 +80,12 @@ agos box --name second run --memory 4G --detach -- xterm
 agos box --name second shot
 ```
 
-The extra name selects another box for the same files. A new box defaults to 2G. `--memory` sets the limit at startup or changes it on a running box. Outside Git you must supply a name and get no worktree mount.
+The extra name selects another box for the same files. A new box defaults to 2G. `--memory` sets the limit at startup or changes it on a running box. When a box has no memory left, its biggest program ends, the command says so, and the rest of the box goes on. `agos box list` shows what each box uses and how many programs ended this way. Outside Git you must supply a name and get no worktree mount.
 
 ## Clean up
 
 The cleanup timer discards a box, its installed apps and its default screenshot when the worktree disappears or after 30 minutes without use. A foreground command counts as use until it exits.
+
+A box goes on when the program that started it restarts, when the machine gets an update or a cleanup, and when somebody runs `podman system reset`. A restart of the machine ends all boxes.
 
 Check `agos box list` first. Run `agos box --name second rm` for the extra screen and `agos box rm` for the default one. Avoid `rm --all` on a shared machine because it includes other agents’ boxes.
