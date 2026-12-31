@@ -77,7 +77,12 @@
       bios = installed { Bios.disk = "nodev"; };
       agos-install-system = pkgs.callPackage ./installer/system.nix { inherit uefi bios; };
       stick = import ./installer/stick {
-        inherit lib pkgs agos-install-system uefi;
+        inherit
+          lib
+          pkgs
+          agos-install-system
+          uefi
+          ;
         core = ./core;
       };
     in
@@ -116,7 +121,7 @@
             gptfdisk
             python3
             xfsprogs
-            self.packages.${system}.agos-install-system
+            agos-install-system
           ];
         };
         boot-test = pkgs.linkFarm "boot-test" {

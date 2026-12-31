@@ -26,7 +26,9 @@ let
     "bundle.json" = ../bundle.json;
     schema = lib.fileset.toSource {
       root = ../../schema;
-      fileset = lib.fileset.fileFilter (f: f.hasExt "blood" && !lib.hasSuffix "_tests.blood" f.name) ../../schema;
+      fileset = lib.fileset.fileFilter (
+        f: f.hasExt "blood" && !lib.hasSuffix "_tests.blood" f.name
+      ) ../../schema;
     };
   };
   installer = pkgs.writeShellApplication {
@@ -55,6 +57,7 @@ let
     specialArgs = {
       inherit packages installer;
       bases = [ agos-install-system ];
+      forbidden = map (d: builtins.unsafeDiscardStringContext "${d}") (lib.attrValues downloads);
     };
     modules = [
       { nixpkgs.pkgs = pkgs; }

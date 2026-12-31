@@ -52,6 +52,7 @@ docker exec -i -u 0:0 -w "/agos/$copy" -e USER=root -e HOME=/root agos-dev /root
   fi
   exec "$@"' bash "$@" </dev/null
 REMOTE
-# The results, for dev/goals here.
-rsync -a --exclude /base "$host:.cache/agos-dev/$copy/.agos/" .agos/ 2>/dev/null || true
+# The results, for dev/goals here. The image of a stick is 2 GB, so only its own command brings it.
+[[ $* == dev/stick ]] && big=() || big=(--exclude '*.iso*')
+rsync -a --exclude /base "${big[@]}" "$host:.cache/agos-dev/$copy/.agos/" .agos/ 2>/dev/null || true
 exit "$status"
