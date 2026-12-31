@@ -18,9 +18,9 @@ else
   mkfs.vfat -n AGOS-BOOT "$disk-part1"
   root=$disk-part2 boot=$disk-part1
 fi
-mkfs.xfs -L agos-root "$root"
+mkfs.xfs -q -L agos-root "$root"
 udevadm settle
-mount -t xfs "$root" /mnt || { dmesg | tail -30; exit 1; }
+mount --mkdir -t xfs "$root" /mnt
 mount --mkdir "$boot" /mnt/boot
 agos-install-system /mnt /home/agent/target/config
 umount /mnt/boot /mnt
@@ -94,7 +94,7 @@ rotate_key() {
 servers_answer() {
   in_vm 'set -e
     for _ in {1..150}; do
-      if goat2-host status --json 2>/dev/null | jq -e ".running" >/dev/null &&
+      if goat2-host status 2>/dev/null | jq -e ".running" >/dev/null &&
          curl -fsS --max-time 2 http://127.0.0.1:3773/ >/dev/null 2>&1 &&
          orca-ide status --json >/dev/null 2>&1 &&
          ss -Hln "sport = :6768" | grep -q "127.0.0.1:6768"; then
@@ -103,7 +103,7 @@ servers_answer() {
       fi
       sleep 4
     done
-    goat2-host status --json | jq -e ".running"
+    goat2-host status | jq -e ".running"
     curl -fsS --max-time 5 http://127.0.0.1:3773/ >/dev/null
     orca-ide status --json >/dev/null
     for port in 3773 6768; do ss -Hltn "sport = :$port" | grep "127.0.0.1:$port"; done
