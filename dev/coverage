@@ -19,7 +19,7 @@ esac
 
 wrong=0
 say() { echo "$1"; wrong=1; }
-known=$(grep -oE '^\| [UHN][0-9]+ ' "$page" | tr -d '| ' | sort)
+known=$(grep -ohE '^\| ([UHN][0-9]+|S[0-9]+\.[0-9]+) ' "$page" SPEC.md | tr -d '| ' | sort)
 twice=$(uniq -d <<<"$known")
 [[ -z $twice ]] || say "$page has an ID twice: $twice"
 for table in docs/modules.tsv docs/home.tsv; do
@@ -34,7 +34,7 @@ for table in docs/modules.tsv docs/home.tsv; do
     $3 == "yes" {
       n = split($4, id, " ")
       if (!n) bad("needs a use case")
-      for (i = 1; i <= n; i++) if (id[i] !~ /^[UH]/ || !ok[id[i]]) bad("\"" id[i] "\" is not a use case in " page)
+      for (i = 1; i <= n; i++) if (id[i] !~ /^[UHS]/ || !ok[id[i]]) bad("\"" id[i] "\" is not a use case in " page " or SPEC.md")
       next
     }
     $3 == "base" { if (length($4) < 8) bad("say what breaks without it"); next }
@@ -62,7 +62,7 @@ while IFS='|' read -r _ id _ _ mark _; do
 done <<<"$cases"
 if [[ ${1:-} == check ]]; then exit "$wrong"; fi
 
-open=$(grep ⬜ <<<"$cases" | grep -oE '^\| [UH][0-9]+' | tr -d '| ' || true)
+open=$({ echo "$cases"; cat SPEC.md; } | grep '⬜ |$' | grep -oE '^\| ([UH][0-9]+|S[0-9]+\.[0-9]+) ' | tr -d '| ' || true)
 for table in docs/modules.tsv docs/home.tsv; do
   awk -F'\t' -v table="$table" -v open="$open" '
     BEGIN { n = split(open, a, "\n"); for (i = 1; i <= n; i++) todo[a[i]] = 1 }

@@ -21,20 +21,22 @@ is missing.
 | A5 | find the same tools, settings and keys on every machine |
 | A6 | reach the network, the other machines and the hardware of its project |
 
+An **agent machine** is an x86-64 computer that you own, or a KVM guest, as in our tests. What counts is the
+result for the agent and not the program: two modules that give the same result need one use case.
+
 ## Verdicts
 
 Each upstream module has one line in [modules.tsv](https://github.com/datamonsterr/agOS/blob/main/docs/modules.tsv), and each home module one in
 [home.tsv](https://github.com/datamonsterr/agOS/blob/main/docs/home.tsv): `module`, `homes`, `verdict`, `why`, with tabs between them.
 
-**Homes** counts in how many of 1,241 public configurations somebody sets an option of the module. We
+**Homes** counts in how many of 1,275 public configurations somebody sets an option of the module. We
 took only people who run coding agents from their configuration and made three or more commits by hand
-in December 2026. It shows what these people need. A 0 proves nothing: the count reads text, and
-misses options that a program puts together.
+in December 2026. It reads text and evaluates nothing, so it is a hint and not a proof.
 
 | Verdict | Means | Why |
 |---|---|---|
 | `yes` | An agent machine needs it, and it is in the set | The use cases below, such as `U2 U6`. It is covered when all of them are ✅ |
-| `base` | Every machine has it, and nobody must choose | What breaks without it |
+| `base` | Every machine has it with the same settings. A module with a setting that agents need to change is `yes` | What breaks without it |
 | `no` | No agent needs it | A reason from the next table, and the fact that proves it |
 | `?` | Nobody looked yet | |
 
@@ -42,38 +44,67 @@ misses options that a program puts together.
 |---|---|
 | N1 | It is for a person at a screen: looks, sound, games, a desktop. A box has its own screen (S8) |
 | N2 | It serves people and not a project: web apps, mail, chat, media. It can still run as a service (U2) or a container (U11) |
-| N3 | It is for hardware that no agent machine has |
-| N4 | SPEC.md decided against it. Name the line |
-| N5 | It is old, internal, or the same as another module. Name that one |
+| N3 | It only works on a machine that is not an agent machine: another processor, hypervisor or cloud. Drivers for parts that such a computer can have are not N3 |
+| N4 | SPEC.md decided against the result, or gives it in another way. Name the criterion or decision |
+| N5 | It is old or internal, a part that another module turns on, or another program for a result that a use case already gives. Name the module or the use case |
 
-"I do not know it" and "few people use it" are not reasons. When in doubt, it is `yes`.
+"I do not know it" and "few people use it" are not reasons. When an agent could need a result that no use
+case gives, it is `yes` with a new use case.
 
 A `yes` never brings a Nix module back: `core/` only shrinks (S2.5). It gets built in Blood.
 
 ## Use cases
 
-✅ has a passing test that names its ID · ⬜ not built yet.
+✅ has a passing test that names its ID · ⬜ not built yet. **Homes** is the same count as above. A verdict
+can also name a criterion of [SPEC.md](https://github.com/datamonsterr/agOS/blob/main/SPEC.md), such as `S7.1`
+for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not repeated here.
 
 ### System
 
 | | Done when an agent can, in Blood only | Homes | |
 |---|---|---|---|
-| U1 | add and remove a program | 1,236 | ✅ |
-| U2 | run a program as a service that starts again after a crash and at boot, with its own user, folder, limits and environment | 971 | ⬜ |
-| U3 | run a program at a time of day or every few minutes, also when the machine was off at that time | 556 | ⬜ |
-| U4 | put a file in `/etc` with an owner and rights | 795 | ⬜ |
-| U5 | open a port to every network, or only to one interface or address | 670 | ⬜ |
-| U6 | add a user or a group, and put a user in a group | 1,107 | ⬜ |
-| U7 | change a kernel setting (sysctl) | 580 | ⬜ |
-| U8 | load or block a kernel module, and set its options | 946 | ⬜ |
-| U9 | set an environment variable for every program | 781 | ⬜ |
-| U10 | have a folder made with an owner and rights, and old files in it deleted | 764 | ⬜ |
-| U11 | run a container image as a service | 285 | ⬜ |
+| U1 | add and remove a program | 1,273 | ✅ |
+| U2 | run a program as a service: again after a crash and at boot, or when something connects to it, with its own user, folder, limits and environment | 1,027 | ⬜ |
+| U3 | run a program at a time of day or every few minutes, also when the machine was off at that time | 596 | ⬜ |
+| U4 | put a file in `/etc` with an owner and rights | 888 | ⬜ |
+| U5 | open a port to every network, or only to one interface or address, and stop one user or service from reaching a network | 782 | ⬜ |
+| U6 | add a user or a group, and put a user in a group | 1,205 | ⬜ |
+| U7 | change a kernel setting (sysctl) | 663 | ⬜ |
+| U8 | load or block a kernel module, and set its options | 1,033 | ⬜ |
+| U9 | set an environment variable for every program, also for services and commands over SSH | 891 | ⬜ |
+| U10 | have a folder made with an owner and rights, and old files in it deleted | 812 | ⬜ |
+| U11 | run a container image as a service | 317 | ⬜ |
+| U12 | start a virtual machine with KVM, UEFI and a network, and throw it away or have it back after a restart | 477 | ⬜ |
+| U13 | run and build programs for another processor, such as arm64 | 292 | ⬜ |
+| U14 | add a package cache with its key, and set the limits of the Nix daemon | 1,176 | ⬜ |
+| U15 | build on another machine | 212 | ⬜ |
+| U16 | trust the certificate of a company or a test server, in every program | 191 | ⬜ |
+| U17 | give a name an address, and choose the DNS servers | 730 | ⬜ |
+| U18 | use a device without root, or start a service when it appears: a phone, a USB or serial port, a camera | 793 | ⬜ |
+| U19 | choose the kernel and its start parameters, from those that CI built | 906 | ⬜ |
+| U20 | mount a disk, a folder or a network share, and start without it when it is missing | 1,022 | ⬜ |
+| U21 | set the time zone and the language | 1,061 | ⬜ |
+| U22 | have a database for a project, ready with a user and a password file | 330 | ⬜ |
+| U23 | set a fixed address or a wireless network, without losing the machine when it is wrong | 1,062 | ⬜ |
+| U24 | join a private network without a person, such as Tailscale or WireGuard | 836 | ⬜ |
+| U25 | start the containers of a project with Docker commands, Compose files and the Docker socket, without root | 885 | ⬜ |
 
 ### Home
 
 | | Done when a profile in Blood | Homes | |
 |---|---|---|---|
-| H1 | sets Git: name, address, signing, aliases, ignored files, any other key, and other values for one folder | 952 | ⬜ |
-| H2 | puts any file in the home folder, never destroys one that it did not write, and goes back like the system | 1,099 | ⬜ |
-| H3 | is shared by all machines, and one machine changes a part of it | 1,241 | ⬜ |
+| H1 | sets Git: name, address, signing, aliases, ignored files, any other key, and other values for one folder | 1,096 | ⬜ |
+| H2 | puts any text file in the home folder, never destroys one that it did not write, and goes back like the system | 1,159 | ⬜ |
+| H3 | is shared by all machines, and one machine changes a part of it | 1,048 | ⬜ |
+| H4 | sets the shell: aliases, functions and start lines, the same in Bash, Zsh and Fish | 1,210 | ⬜ |
+| H5 | sets environment variables and the search path, also for the user's services and commands over SSH | 1,020 | ⬜ |
+| H6 | writes the settings of any tool as JSON, TOML, YAML or INI from Blood values, and starts it in each shell | 1,081 | ⬜ |
+| H7 | sets keys in a file that a program also changes itself: ours win, and the others stay | 461 | ⬜ |
+| H8 | sets the SSH client: hosts, order, keys, and known hosts | 852 | ⬜ |
+| H9 | loads the environment of a project when a shell enters its folder, without a question | 957 | ⬜ |
+| H10 | runs services and timers of the user | 960 | ⬜ |
+| H11 | gives Claude Code, Codex and OpenCode the same instructions, skills, commands and subagents from one source, next to those that an agent adds | 625 | ⬜ |
+| H12 | gives each of them the same MCP servers in its own format, with keys by name and never as text | 407 | ⬜ |
+| H13 | sets the model, permissions, hooks and status line of each agent, and keeps what the agent changes | 502 | ⬜ |
+| H14 | runs a program once after a change of the profile, and says so when it fails | 906 | ⬜ |
+| H15 | puts a large file, a binary file or a whole folder next to the config into the home folder | 501 | ⬜ |

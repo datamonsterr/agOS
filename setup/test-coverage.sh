@@ -10,6 +10,7 @@ fresh() {
   rm -rf "${copy:?}"/*
   mkdir -p "$copy/${page%/*}" "$copy/core/nixos/modules"
   cp "$page" "$copy/$page"
+  cp SPEC.md "$copy"
   cp docs/*.tsv "$copy/docs"
   cp core/nixos/modules/module-list.nix "$copy/core/nixos/modules"
   cp -r schema config compose "$copy"
@@ -31,6 +32,7 @@ modules=docs/modules.tsv
 line() { printf '2s/\\t[^\\t]*\\t[^\\t]*$/\\t%s\\t%s/' "$1" "$2"; }
 finds "is not a use case" "$modules" "$(line yes U999)"
 finds "is not a use case" "$modules" "$(line yes N1)"
+finds "is not a use case" "$modules" "$(line yes S7.99)"
 finds "needs a use case" "$modules" "$(line yes '')"
 finds "say what breaks without it" "$modules" "$(line base '')"
 finds "starts with no reason" "$modules" "$(line no 'nobody uses it')"
