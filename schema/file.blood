@@ -2,7 +2,13 @@ namespace fleet
 
 /// A file in /etc. Every user can read it, so it is no place for a secret.
 @derive(std.Json, Eq, Show)
-pub struct File { pub path: str, pub text: str }
+pub struct File {
+    pub path: str
+    pub text: str
+    pub mode: str = ""
+    pub owner: str = "root"
+    pub group: str = "root"
+}
 
 /// Everything that the machine and its services write in /etc.
 pub fn Machine.all_files(m: Machine) -> Vec<File> {
@@ -10,3 +16,18 @@ pub fn Machine.all_files(m: Machine) -> Vec<File> {
     for s in m.services { all.append_cloned(s.files) }
     all
 }
+
+/// A kernel setting in /etc/sysctl.d.
+pub fn sysctl(key: str, value: str) -> Part { Part {} }
+
+/// A kernel module loaded now and at each start, with optional module options.
+pub fn module(name: str, options: str = "") -> Part { Part {} }
+
+/// A kernel module blocked from loading, also when a device or modprobe asks for it.
+pub fn no_module(name: str) -> Part { Part {} }
+
+/// A folder made with tmpfiles.d, with optional age for deleting old files.
+pub fn folder(path: str, owner: str = "agent", mode: str = "0755", delete_after: str = "") -> Part { Part {} }
+
+/// A value written to a file in /sys now and when its device appears later.
+pub fn sys_value(path: str, value: str) -> Part { Part {} }

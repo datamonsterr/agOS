@@ -1,0 +1,304 @@
+namespace fleet
+
+priv fn file_machine(files: Vec<File>) -> Machine {
+    let m = sample()
+    m.files = files.clone()
+    m
+}
+
+priv fn file_with_ctl(prefix: str, b: u8, suffix: str) -> str {
+    let raw: Vec<u8> = std.bytes.of_str(prefix)
+    raw.push(b)
+    for i in 0..suffix.len() { raw.push(suffix.byte(i)) }
+    std.text.from_utf8(raw) ?? ""
+}
+
+priv fn single_file(p: Part, folder: str, ext: str) -> File {
+    assert p.files.len() == 1
+    let f = p.files[0].clone()
+    assert f.path.starts_with(folder) && f.path.ends_with(ext)
+    assert f.path.len() > folder.len() + ext.len()
+    f
+}
+
+priv fn no_ctl_or_trailing_bs(text: str) -> bool {
+    for line in text.lines() {
+        if line.ends_with("\\") { return false }
+        for c: u32 in line.chars() {
+            if c < 32 || (c >= 127 && c <= 159) { return false }
+        }
+    }
+    true
+}
+
+priv fn has_kv_line(text: str, key: str, value: str) -> bool {
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") { continue }
+        let parts = trimmed.split("=")
+        if parts.len() == 2 && parts[0].trim() == key && parts[1].trim() == value {
+            return true
+        }
+    }
+    false
+}
+
+test "a File without mode, owner or group defaults them, also from older JSON" {
+    let f = File { path: "/etc/app/a.conf", text: "hi" }
+    assert f.mode == "" && f.owner == "root" && f.group == "root"
+    let old = std.json.encode(f)
+        .replace(",\"mode\":\"\"", "")
+        .replace(",\"owner\":\"root\"", "")
+        .replace(",\"group\":\"root\"", "")
+    assert !old.contains("\"mode\"") && !old.contains("\"owner\"") && !old.contains("\"group\"")
+    assert std.json.decode<File>(old)? == f
+
+    let full = File { path: "/etc/app/s.conf", text: "x", mode: "0440", owner: "agent", group: "users" }
+    assert std.json.decode<File>(std.json.encode(full))? == full
+}
+
+test "FileInvalid reasons explain the machine, path and value without leaking keys" {
+    let cases: Vec<(FileInvalid, str)> = [
+        (.BadFileMode { name: "box", path: "/etc/a", mode: "0888" }, "0888"),
+        (.BadFileOwner { name: "box", path: "/etc/a", owner: "bad owner" }, "bad owner"),
+        (.BadFileGroup { name: "box", path: "/etc/a", group: "bad group" }, "bad group"),
+        (.SecretInFile { name: "box", path: "/etc/a" }, "private key"),
+        (.BadLiveRecord { name: "box", path: "/etc/sysctl.d/a.conf", reason: "trailing backslash" }, "trailing backslash"),
+    ]
+    for (reason, token) in cases {
+        let msg = reason.explain()
+        assert msg.contains("\"box\"") && msg.contains(token)
+        assert reason.to_invalid() == .Area { text: msg }
+    }
+    let secret_msg = FileInvalid.SecretInFile { name: "box", path: "/etc/a" }.explain()
+    assert !secret_msg.contains("PRIVATE KEY-----")
+}
+
+test "invalid File modes are refused and valid octal modes are accepted" {
+    let bad: Vec<str> = [
+        "0888", "060a", "-rw-", "0600\n", "0600\\", "00600", "600", "rwx",
+        " 0600", "0600 ", "060\t", file_with_ctl("06", 0, "0"), file_with_ctl("06", 27, "0"), file_with_ctl("06", 127, "0"),
+    ]
+    for mode in bad {
+        let f = File { path: "/etc/app/a.conf", text: "x", mode: mode.clone() }
+        assert problems(file_machine([f])) == [
+            FileInvalid.BadFileMode { name: "box", path: "/etc/app/a.conf", mode: mode.clone() }.to_invalid()
+        ]
+    }
+    for mode in ["", "0000", "0400", "0440", "0600", "0644", "0755"] {
+        let f = File { path: "/etc/app/a.conf", text: "x", mode: mode.clone() }
+        assert problems(file_machine([f])) == []
+    }
+}
+
+test "invalid File owners and groups are refused" {
+    let bad: Vec<str> = [
+        "", "Root", "a b", "a:b", "a\nb", "a\rb", "a\\", "0user", "-bad",
+        file_with_ctl("a", 0, "b"), file_with_ctl("a", 27, "b"), file_with_ctl("a", 127, "b"),
+    ]
+    for owner in bad {
+        let f = File { path: "/etc/app/a.conf", text: "x", mode: "0640", owner: owner.clone() }
+        assert problems(file_machine([f])) == [
+            FileInvalid.BadFileOwner { name: "box", path: "/etc/app/a.conf", owner: owner.clone() }.to_invalid()
+        ]
+    }
+    for group in bad {
+        let f = File { path: "/etc/app/a.conf", text: "x", mode: "0640", group: group.clone() }
+        assert problems(file_machine([f])) == [
+            FileInvalid.BadFileGroup { name: "box", path: "/etc/app/a.conf", group: group.clone() }.to_invalid()
+        ]
+    }
+    for name in ["root", "agent", "nobody", "pg-user", "svc_1"] {
+        let f = File { path: "/etc/app/a.conf", text: "x", mode: "0640", owner: name.clone(), group: name.clone() }
+        assert problems(file_machine([f])) == []
+    }
+}
+
+test "a private key in any etc file is refused without printing the key" {
+    for mode in ["", "0400"] {
+        let f = File { path: "/etc/app/k.conf", text: "prefix PRIVATE KEY----- suffix", mode: mode.clone() }
+        let found = problems(file_machine([f]))
+        assert found == [FileInvalid.SecretInFile { name: "box", path: "/etc/app/k.conf" }.to_invalid()]
+        assert !explain(found[0]).contains("PRIVATE KEY-----")
+    }
+    let in_service = sample()
+    in_service.services = [Service {
+        name: "app"
+        run: "true"
+        files: [File { path: "/etc/app/s.key", text: "PRIVATE KEY-----", mode: "0600" }]
+    }]
+    assert problems(in_service) == [FileInvalid.SecretInFile { name: "box", path: "/etc/app/s.key" }.to_invalid()]
+
+    let in_part = sample()
+    in_part.parts = [Part { files: [File { path: "/etc/app/p.key", text: "PRIVATE KEY-----" }] }]
+    assert problems(in_part) == [FileInvalid.SecretInFile { name: "box", path: "/etc/app/p.key" }.to_invalid()]
+
+    for text in ["PRIVATE KEY----", "private key-----", "PUBLIC KEY-----", "PRIVATE  KEY-----"] {
+        assert problems(file_machine([File { path: "/etc/app/ok.conf", text: text.clone() }])) == []
+    }
+}
+
+test "sudoers, pam.d, systemd and authorized_keys.d stay refused while base files are allowed" {
+    let refused: Vec<str> = [
+        "/etc/passwd", "/etc/static/x",
+        "/etc/sudoers", "/etc/sudoers.d/10-agent", "/etc/sudoers.bak",
+        "/etc/pam.d", "/etc/pam.d/login",
+        "/etc/systemd", "/etc/systemd/system/foo.service",
+        "/etc/ssh/authorized_keys.d", "/etc/ssh/authorized_keys.d/agent",
+    ]
+    for path in refused {
+        assert problems(file_machine([File { path: path.clone(), text: "" }])) == [
+            .FileOfSystem { name: "box", path: path.clone() }
+        ]
+    }
+    let allowed: Vec<str> = [
+        "/etc/ssh/sshd_config", "/etc/hosts", "/etc/udev/rules.d/99-test.rules",
+        "/etc/dbus-1/system.d/test.conf", "/etc/sysctl.d/90-test.conf",
+        "/etc/pam.d2/x", "/etc/systemd-extra/x", "/etc/ssh/authorized_keys.d2/x",
+    ]
+    for path in allowed {
+        assert problems(file_machine([File { path: path.clone(), text: "" }])) == []
+    }
+}
+
+test "control characters and trailing backslashes in live-folder files are refused" {
+    let live_paths: Vec<str> = [
+        "/etc/sysctl.d/90-a.conf",
+        "/etc/modules-load.d/90-a.conf",
+        "/etc/modprobe.d/90-a.conf",
+        "/etc/tmpfiles.d/90-a.conf",
+        "/etc/udev/rules.d/90-a.rules",
+    ]
+    let bad_texts: Vec<str> = [
+        "entry\\",
+        "first\nsecond\\",
+        file_with_ctl("a", 0, "b"),
+        file_with_ctl("a", 13, "b"),
+        file_with_ctl("a", 27, "b"),
+        file_with_ctl("a", 127, "b"),
+    ]
+    for path in live_paths {
+        for text in bad_texts {
+            let found = problems(file_machine([File { path: path.clone(), text: text.clone() }]))
+            assert found.len() == 1
+            assert explain(found[0]).contains(path)
+        }
+    }
+}
+
+test "sysctl returns a sysctl.d file with the key and value" {
+    let p = sysctl("vm.swappiness", "10")
+    let f = single_file(p, "/etc/sysctl.d/", ".conf")
+    assert no_ctl_or_trailing_bs(f.text) && has_kv_line(f.text, "vm.swappiness", "10")
+
+    let m = sample()
+    m.parts = [p, sysctl("kernel.panic", "10")]
+    assert problems(m) == []
+    assert join_parts(m).files.len() == 2
+}
+
+test "module and no_module return modules-load.d and modprobe.d files" {
+    let bare = module("dummy")
+    let f_bare = single_file(bare, "/etc/modules-load.d/", ".conf")
+    assert no_ctl_or_trailing_bs(f_bare.text)
+    assert f_bare.text.lines().any { l => l.trim() == "dummy" }
+
+    let with_opts = module("dummy", "numdummies=2")
+    let load_files = with_opts.files.filter { f => f.path.starts_with("/etc/modules-load.d/") }
+    let opt_files = with_opts.files.filter { f => f.path.starts_with("/etc/modprobe.d/") }
+    assert load_files.len() == 1 && opt_files.len() == 1
+    assert load_files[0].text.lines().any { l => l.trim() == "dummy" }
+    assert opt_files[0].text.lines().any { l => l.trim() == "options dummy numdummies=2" }
+    assert no_ctl_or_trailing_bs(opt_files[0].text)
+
+    let blocked = no_module("dummy")
+    let f_block = single_file(blocked, "/etc/modprobe.d/", ".conf")
+    assert no_ctl_or_trailing_bs(f_block.text)
+    assert f_block.text.lines().any { l => l.trim() == "blacklist dummy" }
+    assert f_block.text.lines().any { l => l.trim() == "install dummy /bin/false" }
+
+    let m = sample()
+    m.parts = [module("dummy"), module("veth")]
+    assert problems(m) == []
+    assert join_parts(m).files.len() == 2
+}
+
+test "folder returns a tmpfiles.d file with path, owner, mode and optional age" {
+    let def = folder("/srv/app")
+    assert def == folder("/srv/app", "agent", "0755", "")
+    let f_def = single_file(def, "/etc/tmpfiles.d/", ".conf")
+    assert no_ctl_or_trailing_bs(f_def.text)
+    assert f_def.text.lines().any { l =>
+        let t = l.trim()
+        let fields = t.split(" ").filter { w => !w.is_empty() }
+        t.starts_with("d ") && t.contains("/srv/app") && t.contains("0755") && t.contains("agent") &&
+            fields.len() >= 7 && fields[6] == "-"
+    }
+
+    let aged = folder("/srv/cache", "nobody", "0750", "10d")
+    let f_aged = single_file(aged, "/etc/tmpfiles.d/", ".conf")
+    assert no_ctl_or_trailing_bs(f_aged.text)
+    assert f_aged.text.lines().any { l =>
+        let t = l.trim()
+        let fields = t.split(" ").filter { w => !w.is_empty() }
+        t.starts_with("d ") && t.contains("/srv/cache") && t.contains("0750") && t.contains("nobody") &&
+            fields.len() >= 7 && fields[6] == "10d"
+    }
+
+    let safe_without_age = sample()
+    safe_without_age.parts = [folder("/var/lib"), folder("/home/agent")]
+    assert problems(safe_without_age) == []
+
+    let safe_sub_with_age = sample()
+    safe_sub_with_age.parts = [folder("/var/lib/myapp", "agent", "0755", "10d"), folder("/home/agent/cache", "agent", "0755", "7d")]
+    assert problems(safe_sub_with_age) == []
+
+    let m = sample()
+    m.parts = [def, aged]
+    assert problems(m) == []
+    assert join_parts(m).files.len() == 2
+}
+
+test "sys_value returns a udev rule that writes the sysfs attribute" {
+    let p = sys_value("/sys/block/vda/queue/scheduler", "none")
+    let f = single_file(p, "/etc/udev/rules.d/", ".rules")
+    assert no_ctl_or_trailing_bs(f.text)
+    assert f.text.contains("ATTR{queue/scheduler}=\"none\"")
+
+    let m = sample()
+    m.parts = [p, sys_value("/sys/class/net/lo/mtu", "65536")]
+    assert problems(m) == []
+    assert join_parts(m).files.len() == 2
+}
+
+test "bad inputs to live-file helpers are refused by problems" {
+    let bad_parts: Vec<Part> = [
+        sysctl("vm.swappiness\nkernel.panic", "10"),
+        sysctl("vm.swappiness", "10\\"),
+        module("dummy\nfoo"),
+        module("dummy", "numdummies=2\\"),
+        no_module("dummy\\"),
+        folder("relative/path"),
+        folder("/srv/app", "bad owner"),
+        folder("/srv/app", "agent", "0888"),
+        folder("/srv/app", "agent", "0755", "10d\\"),
+        folder("/srv/app", "agent", "0755", "0"),
+        folder("/srv/app", "agent", "0755", "10"),
+        folder("/srv/app", "agent", "0755", "10x"),
+        folder("/", "agent", "0755", "10d"),
+        folder("/home", "agent", "0755", "10d"),
+        folder("/home/agent", "agent", "0755", "10d"),
+        folder("/home/user", "agent", "0755", "10d"),
+        folder("/etc", "agent", "0755", "10d"),
+        folder("/nix", "agent", "0755", "10d"),
+        folder("/var", "agent", "0755", "10d"),
+        folder("/var/lib", "agent", "0755", "10d"),
+        sys_value("/etc/not-sys", "1"),
+        sys_value("/sys/block/vda/queue/scheduler", "none\\"),
+    ]
+    for p in bad_parts {
+        let m = sample()
+        m.parts = [p.clone()]
+        assert problems(m).len() > 0
+    }
+}
