@@ -1,5 +1,6 @@
 """The installer, in the memory of the machine. installer/remote calls it over SSH, as root.
 
+    early               on the old Linux: download what an install needs. See early.sh
     adopt               take the name, the SSH host keys and the tailnet login from the disk
     watch               says what happens, one JSON line for each change. While it runs, the old Linux waits
     get                 download and check all that an install needs
@@ -10,6 +11,7 @@
 """
 
 import collections
+import concurrent.futures
 import fcntl
 import hashlib
 import json
@@ -143,9 +145,13 @@ def write_network(client_id):
     if client_id.startswith("ff") and len(client_id) > 14:
         raw = ":".join(client_id[i:i + 2] for i in range(14, len(client_id), 2))
         how = f"ClientIdentifier=duid\nDUIDType={int(client_id[10:14], 16)}\nDUIDRawData={raw}\nIAID={int(client_id[2:10], 16)}\n"
-    os.makedirs("/run/systemd/network", exist_ok=True)
-    with open("/run/systemd/network/10-agos.network", "w") as file:
+    folder = "/run/systemd/network"
+    os.makedirs(folder, exist_ok=True)
+    with open(f"{folder}/10-agos.network", "w") as file:
         file.write(f"[Match]\nType=ether\nKind=!*\n\n[Network]\nDHCP=ipv4\nIPv6AcceptRA=yes\n\n[DHCPv4]\n{how}")
+    # The service that reads it is not root.
+    os.chmod(folder, 0o755)
+    os.chmod(f"{folder}/10-agos.network", 0o644)
 
 
 def next_address():
@@ -166,22 +172,43 @@ def base():
         return json.load(file)[facts()["firmware"]]
 
 
-def fleet():
-    return json.loads(run("agos-evaluate", f"{WORK}/config/config"))
-
-
-def wait_for_network(seconds=90):
+def wait_for_network(correct=True, seconds=90):
     import net
 
     end = time.monotonic() + seconds
     while True:
         try:
-            net.correct_clock(net.probe())
+            now = net.probe()
+            if correct:
+                net.correct_clock(now)
             return
         except net.NoNetwork as error:
             if time.monotonic() > end:
                 raise Failed(str(error)) from error
             time.sleep(2)
+
+
+def early():
+    """The same downloads, but on the old Linux, while the machine still does its work. See early.sh."""
+    before = set(os.listdir("/nix/store"))
+    wait_for_network(correct=False)
+    download()
+    new = [f"/nix/store/{n}" for n in set(os.listdir("/nix/store")) - before]
+    valid = [p for p in new if subprocess.run(["nix-store", "--check-validity", p], capture_output=True).returncode == 0]
+    with open(f"{WORK}/early.nar", "wb") as file:
+        subprocess.run(["nix-store", "--export", *valid], check=True, stdout=file)
+    os.makedirs("/home/agent/.local", exist_ok=True)
+    run("tar", "--create", f"--file={WORK}/early.tar", "--numeric-owner", "--directory=/home/agent", ".local")
+
+
+def use_early():
+    if not os.path.exists(f"{WORK}/early.sha256"):
+        return
+    with open(f"{WORK}/early.nar", "rb") as file:
+        run("nix-store", "--import", stdin=file)
+    run("tar", "--extract", f"--file={WORK}/early.tar", "--numeric-owner", "--same-owner", "--directory=/home/agent")
+    for name in ("sha256", "nar", "tar"):
+        os.remove(f"{WORK}/early.{name}")
 
 
 def get():
@@ -196,28 +223,37 @@ def get():
             time.sleep(2)
         else:
             raise Failed("the tailnet does not take the login of this machine")
+    use_early()
+    download()
+    enough_memory("the downloads")
+    state(got=True, next_address=next_address())
+    step("All programs are in memory")
+
+
+def download():
+    """What a config needs beside the image. What is here already comes from no server."""
+    machine = facts()
     step("Check the config")
-    config = fleet()
+    config = json.loads(run("agos-evaluate", f"{WORK}/config/config"))
     wrong = plan.wrong_config(machine, config)
     if wrong:
         raise Failed("this config does not fit the machine: " + "; ".join(wrong))
-    step("Get the packages of the config")
+    servers = [n for n in SERVERS if any(s["name"] == n for s in config[0]["services"])]
+    step(" and ".join(["Get the packages of the config", *servers]))
     system = base()
     paths = run(f"{system}/agos/compose", system, machine["name"], input=json.dumps(config)).split()
     wanted = []
     for path in paths:
         recipe = f"{system}/agos/downloads/{os.path.basename(path)}"
         wanted.append(os.path.realpath(recipe) if os.path.exists(recipe) else path)
-    if wanted:
-        again(lambda: run("xargs", "nix-store", "--realise", input="\n".join(wanted)))
-    for name in SERVERS:
-        if any(s["name"] == name for s in config[0]["services"]):
-            step(f"Get {name}")
-            again(lambda name=name: run("runuser", "-u", "agent", "--", "env", "HOME=/home/agent", "timeout", "900",
-                                        "bash", f"{system}/etc/agos/server", name, "--only-get"))  # fmt: skip
-    enough_memory("the downloads")
-    state(got=True, next_address=next_address())
-    step("All programs are in memory")
+    # All at once: the machine may be away while they come.
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        each = [pool.submit(again, lambda name=name: run("setpriv", "--reuid=1000", "--regid=100", "--clear-groups", "env", "HOME=/home/agent", "timeout", "3600",
+                                                         "bash", f"{system}/etc/agos/server", name, "--only-get")) for name in servers]  # fmt: skip
+        if wanted:
+            each.append(pool.submit(again, lambda: run("xargs", "nix-store", "--realise", input="\n".join(wanted))))
+        for one in each:
+            one.result()
 
 
 def again(function, tries=3):
@@ -270,16 +306,15 @@ def pack(name):
             with open(f"{WORK}/{each}.list", "wb") as file:
                 file.write(b"".join(os.fsencode(p) + b"\0" for p in paths))
     step(f"Copy the files: {name}")
-    command = ["tar", "--create", "--null", "--no-recursion", "--verbatim-files-from", f"--files-from={WORK}/{name}.list",
+    # The folder first: tar opens the names of the list in the folder that it knows by then.
+    where = OLD if name == "kept" else OLD + machine["home"]
+    command = ["tar", "--create", f"--directory={where}", "--null", "--no-recursion", "--verbatim-files-from", f"--files-from={WORK}/{name}.list",
                "--numeric-owner", "--acls", "--xattrs", "--xattrs-include=user.*", "--xattrs-include=security.capability", "--sparse"]  # fmt: skip
-    if name == "kept":
-        command.append(f"--directory={OLD}")
-    else:
+    if name != "kept":
         for kind, old, new in (("owner", machine["uid"], f"agent:{AGENT[0]}"), ("group", machine["gid"], f"users:{AGENT[1]}")):
             with open(f"{WORK}/{kind}.map", "w") as file:
                 file.write(f"+{old} {new}\n")
             command.append(f"--{kind}-map={WORK}/{kind}.map")
-        command.append(f"--directory={OLD}{machine['home']}")
     copy = f"{WORK}/{name}.tar.zst"
     inside = open(copy, "wb") if name != "kept" else None
     digest, size, checked = hashlib.sha256(), 0, 0
@@ -307,7 +342,7 @@ def pack(name):
         inside.close()
     if bad:
         with open(f"{WORK}/{name}.log") as log:
-            raise Failed(f"a file of the old disk cannot be read: {log.read()[-600:].strip()}")
+            raise Failed(f"a file of the old disk cannot be read: {' / '.join(log.read().strip().splitlines()[-3:])}")
     archives = state()["archives"]
     archives[name] = dict(sha256=digest.hexdigest(), size=size, in_memory=os.path.exists(copy))
     state(archives=archives)
@@ -525,7 +560,7 @@ def watch():
 
 
 def main():
-    commands = dict(adopt=adopt, watch=watch, get=get, pack=pack, put=put, accept=accept, install=begin, erase=erase)
+    commands = dict(early=early, adopt=adopt, watch=watch, get=get, pack=pack, put=put, accept=accept, install=begin, erase=erase)
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
     try:

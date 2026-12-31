@@ -1,0 +1,86 @@
+---
+title: Install over SSH
+description: Replace the Linux on a machine with agOS, without a stick and with nobody there.
+kind: tutorial
+tags: [installer, ssh, disk, secrets]
+sidebar: { order: 1 }
+---
+
+> [!WARNING]
+> This erases the whole disk that holds the old Linux. Agents on agOS have full control of the machine.
+
+One command looks at a machine that runs another Linux, shows a plan, and changes nothing. The same command with the serial number of the disk puts agOS there. The machine keeps its name, its SSH host key, its Tailscale sign-in, the home folder of its user, and GOAT with its threads.
+
+## What the machine needs
+
+- A 64-bit PC that was sold with 8 GB of memory or more. The installer runs in memory.
+- A Linux that starts with GRUB, with its files on ext4 or XFS. LVM is fine, but `/boot` must be ext4 and outside it. Secure Boot and disk encryption must be off.
+- A network cable and an address from DHCP.
+- A user that logs in with an SSH key and has `sudo` without a password.
+
+The plan checks all of this and names what is missing. Everything on the disk is copied to your computer first, so it needs the space.
+
+## Look at the plan
+
+From a checkout of agOS, on Linux with Nix:
+
+```sh
+installer/remote USER@HOST
+```
+
+It takes some seconds. The plan shows the disk that it would erase and what happens to each folder:
+
+| In the plan | What happens |
+| --- | --- |
+| home folder, first | It travels in memory and is there at the first start: GOAT, SSH keys, settings, sign-ins of the coding tools |
+| home folder, rest | It comes back into the home folder: your projects, and all that no rule names |
+| home folder, made again | Caches and programs. It stays in the copy on your computer |
+| outside the home folder | `/etc`, `/srv`, volumes of Docker and more. It stays in the copy on your computer |
+| in no copy | Programs of the old Linux, images of containers and other downloads |
+
+No person picks files. The rules are in `installer/files.tsv`, each with its reason. A Git checkout and a file with the name `.env` are always in the copy, also inside a cache.
+
+## Install
+
+```sh
+installer/remote USER@HOST --erase SERIAL
+```
+
+`SERIAL` is in the last line of the plan. The command then does all of this:
+
+1. It sends the installer to the old Linux and starts it once, in memory.
+2. The installer downloads every program and copies the files to your computer. Both sides compare the checksums.
+3. It erases the disk, installs agOS and puts the files back. From here on it needs no connection.
+4. agOS starts and shows that it can be reached and that `agos-check` passes. Then it deletes the installer from its disk.
+
+The user is now `agent`: use `ssh agent@HOST`. The old home folder stays as a link, so old paths still work. [Use an installed machine](/agOS/guides/installed-machine/) says what comes next.
+
+## Give it your own config
+
+Without one, the machine gets the default programs, plus GOAT and Tailscale if it had them. To use your own, name the `config` folder of an agOS configuration with exactly one machine. `workspace.blood` and `schema` must be beside it:
+
+```sh
+installer/remote USER@HOST --config ~/agos/config --erase SERIAL
+```
+
+It refuses a config that would lock you out, such as one without your key.
+
+## When something fails
+
+Run the same command again, at any time. It asks the machine how far it is, and goes on from there.
+
+| When | What the machine does by itself |
+| --- | --- |
+| Before the disk is erased | A failure, or 150 seconds without your computer, brings the old Linux back. Its files are as they were |
+| While it installs | It needs no connection. If the install fails twice, the installer stays and answers `ssh root@HOST` |
+| agOS cannot be reached | It restarts after 5 minutes. After two such starts the installer comes back and answers `ssh root@HOST` |
+
+Two things need a person at the machine: a power cut between the erase and the first start of agOS, and a kernel that stops so early that its watchdog does not run yet.
+
+## The copy on your computer
+
+It is in `~/.local/state/agos/remote/HOST/`, and only you can read it. It has every sign-in of the old machine, so delete it when you miss nothing. `AGOS_REMOTE_STATE` names another folder. If a file was in the new home folder already, the new one stays, and `/var/lib/agos/not-put-back` on the machine has its name.
+
+Without Nix here, build the installer on another computer with `nix build .#remote-system`. Copy its folder, and name it in `AGOS_REMOTE_SYSTEM`.
+
+`dev/vm test remote` tries all of this on virtual machines with a stock Ubuntu. It takes too long for a pull request, so somebody runs it by hand.

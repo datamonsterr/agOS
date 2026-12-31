@@ -289,6 +289,23 @@ def send(machine, source, target):
     raise Stop(f"{source.name} does not arrive on {machine.host}. The old Linux runs, and nothing was erased. Run it again: it goes on from there")
 
 
+def get_early(machine, system):
+    """All downloads come while the old Linux still does its work, so a slow line does not make the machine be away
+    for longer. The checks of the config are here too."""
+    say(f"Get the programs, while {machine.facts['name']} still works")
+    top = re.search(r"init=(/nix/store/[^/ ]+)/init", (system / "cmdline").read_text())[1]
+    # Another one can still run, from a connection that broke.
+    machine.run(machine.user, "sudo -n systemctl stop agos-early.service")
+    command = f"sudo -n systemd-run --quiet --wait --pipe --collect --unit=agos-early --property=PrivateMounts=yes /bin/bash -s -- {top}"
+    with open(HERE / "over_ssh/early.sh", "rb") as script:
+        code, reason = follow_steps(machine.command(machine.user, command, talk=True), script)
+    machine.ask(machine.user, "sudo -n rm -rf --one-file-system /.agos-remote/early", seconds=300)
+    if code == 3:
+        say(f"This Linux cannot do that ({reason}). The installer gets them itself")
+    elif code:
+        raise Stop(f"{reason}. The old Linux of {machine.facts['name']} runs, and nothing was erased")
+
+
 def start_installer(machine, system, sums, own_config):
     facts = machine.facts
     state = make_state(machine, own_config)
@@ -299,6 +316,7 @@ def start_installer(machine, system, sums, own_config):
     for source, target in ((state, "/.agos-remote/state.tar"), (system / "kernel", "/boot/agos-remote/kernel"), (system / "initrd", "/boot/agos-remote/initrd"),
                            (system / "store.squashfs", "/.agos-remote/store.squashfs")):  # fmt: skip
         send(machine, source, target)
+    get_early(machine, system)
     words = [sums["store.squashfs"], sha256_of(state), sums["kernel"], sums["initrd"], facts["root_uuid"], facts["root_fs"], (system / "cmdline").read_text().strip()]
     before = machine.ask(machine.user, BOOT)
     machine.ask(machine.user, "sudo -n bash -s -- " + shlex.join(words), (HERE / "over_ssh/start.sh").read_bytes(), 900)
@@ -368,16 +386,16 @@ def live(machine, command, seconds=3600, **how):
     return subprocess.run(machine.command("root", f"{LIVE} {command}", talk="stdin" in how), timeout=seconds, capture_output=True, **how)
 
 
-def follow_steps(machine, command):
-    """Runs one command there, and shows its steps."""
-    process = subprocess.Popen(machine.command("root", f"{LIVE} {command}"), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+def follow_steps(command, stdin=subprocess.DEVNULL):
+    """Shows the steps of our program there. Gives its exit code, and the last thing that it said."""
+    process = subprocess.Popen(command, stdin=stdin, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace")
     last = "the connection was lost"
     for line in process.stderr:
         if line.startswith("step "):
             say(line[5:].strip())
         elif line.strip():
             last = line.strip().removeprefix("FAILED: ")
-    return None if process.wait() == 0 else last
+    return process.wait(), last
 
 
 def fetch(machine, name, folder):
@@ -483,8 +501,8 @@ def in_memory(machine, serial):
 
 def prepare(machine, watch, now):
     if not now["got"]:
-        reason = follow_steps(machine, "get")
-        if reason:
+        code, reason = follow_steps(machine.command("root", f"{LIVE} get"))
+        if code:
             if now["phase"] == "ready":
                 back_to_linux(machine, reason)
             raise Stop(f"{reason}. {machine.facts['name']} stays in the installer: run the same command again")

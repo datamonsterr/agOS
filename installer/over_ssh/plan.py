@@ -11,6 +11,8 @@ RESERVE = 1536 * MIB
 # The image, before anybody has made it.
 IMAGE = 2600 * MIB
 KERNEL = 100 * MIB
+# What a config needs beside the image, twice: as it comes, and as it travels.
+DOWNLOADS = 2560 * MIB
 SMALLEST_DISK = 20 * GB
 
 
@@ -25,7 +27,7 @@ def name_of(size):
     for unit, amount in (("GB", GB), ("MB", 1000**2)):
         if size >= amount:
             return f"{size / amount:.1f} {unit}" if size < 10 * amount else f"{size / amount:.0f} {unit}"
-    return f"{size // 1000} KB"
+    return f"{-(-size // 1000)} KB"
 
 
 def total(facts, *actions):
@@ -54,7 +56,7 @@ def reasons(facts, image=IMAGE, kernel=KERNEL, room=None):
         (facts["size"] >= SMALLEST_DISK, f"the disk has {name_of(facts['size'])}, and agOS needs {name_of(SMALLEST_DISK)}"),
         (facts["sector"] == 512, f"the disk has sectors of {facts['sector']} bytes, and the installer knows only 512"),
         (facts["root_fs"] in ("ext4", "xfs") and facts["root_uuid"], f"the root file system is {facts['root_fs']}, and the installer reads only ext4 and XFS"),
-        (facts["root_free"] >= image + 256 * MIB, f"/ has {name_of(facts['root_free'])} free, and the installer needs {name_of(image + 256 * MIB)}"),
+        (facts["root_free"] >= image + DOWNLOADS, f"/ has {name_of(facts['root_free'])} free, and the installer needs {name_of(image + DOWNLOADS)}"),
         (facts["boot_free"] >= kernel + 32 * MIB, f"/boot has {name_of(facts['boot_free'])} free, and the installer needs {name_of(kernel + 32 * MIB)}"),
         (facts["grub"], "it does not start with GRUB, or GRUB has a custom.cfg that is not ours"),
         # GRUB cannot write on LVM. Then the one-shot entry would start again and again.

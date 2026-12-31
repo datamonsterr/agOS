@@ -7,7 +7,7 @@ sidebar: { order: 1 }
 ---
 
 > [!WARNING]
-> Use a disposable Linux host with KVM and Nix. To put agOS on a real computer, [install it from a USB stick](/agOS/start/install/). Agents have passwordless sudo, so keep personal files and credentials out.
+> Use a disposable Linux host with KVM and Nix. To put agOS on a real computer, [install it from a USB stick](/agOS/start/install/) or [over SSH](/agOS/start/install-over-ssh/). Agents have passwordless sudo, so keep personal files and credentials out.
 
 ## Boot and check
 

@@ -41,6 +41,8 @@ in
     xfsprogs
     zstd
   ]);
+  # What a program from outside of Nix starts with, for early.sh.
+  environment.etc."agos-loader".source = "${pkgs.nix-ld}/libexec/nix-ld";
   environment.etc."agos-installer.json".text = builtins.toJSON { inherit bios uefi; };
 
   hardware.enableAllHardware = true;
@@ -49,6 +51,7 @@ in
   boot.kernelParams = [
     # A kernel that stops becomes a restart, and that is the old Linux.
     "panic=10"
+    "boot.panic_on_fail"
     "oops=panic"
     "softlockup_panic=1"
     "nmi_watchdog=panic"
@@ -60,6 +63,7 @@ in
     "console=tty0"
   ];
   systemd.settings.Manager.RuntimeWatchdogSec = "60s";
+  systemd.enableEmergencyMode = false;
   boot.supportedFilesystems = [
     "vfat"
     "ext4"
@@ -73,6 +77,7 @@ in
     kernelModules = [
       "loop"
       "overlay"
+      "squashfs"
       "dm-mod"
       "ext4"
       "xfs"
@@ -140,6 +145,12 @@ in
       upperdir = "/nix/.rw-store/store";
       workdir = "/nix/.rw-store/work";
     };
+  };
+
+  # For somebody who stands in front of it.
+  services.getty = {
+    greetingLine = "The agOS installer runs in memory. Do not turn this machine off. ssh root@\\n shows more, in /.agos-remote/log";
+    helpLine = lib.mkForce "";
   };
 
   networking.useNetworkd = true;

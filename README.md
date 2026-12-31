@@ -38,6 +38,9 @@ No Nix here? `dev/remote HOST dev/vm` does the same on another computer that has
 the stick and answer five short pages. After that, the same stick installs your next computers by itself.
 [How to install](https://datamonsterr.github.io/agOS/start/install/).
 
+`installer/remote USER@HOST` does it without a stick, on a computer that runs another Linux and answers SSH.
+Its name, home folder and sign-ins stay. [How to install over SSH](https://datamonsterr.github.io/agOS/start/install-over-ssh/).
+
 ## Change a machine
 
 1. Edit `config/machines.blood`.

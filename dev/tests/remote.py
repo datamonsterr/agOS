@@ -84,7 +84,9 @@ class Vm:
         kind = f"nvme,drive=disk,serial={SERIAL['uefi']}" if firmware == "uefi" else f"ide-hd,bus=ide.0,drive=disk,serial={SERIAL['bios']}"
         command = [
             TOOLS / "bin/qemu-system-x86_64", "-name", name, "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "4", "-m", memory,
-            "-display", "none", "-vga", "std", "-serial", f"file:{self.console}", "-qmp", f"unix:{control},server,nowait",
+            "-display", "none", "-vga", "std", "-chardev", f"socket,id=serial,path={WORK}/serial,server=on,wait=off,logfile={self.console}", "-serial", "chardev:serial", "-qmp", f"unix:{control},server,nowait",
+            # For a person who wants to look: connect to "serial" or "monitor".
+            "-monitor", f"unix:{WORK}/monitor,server,nowait",
             "-netdev", f"user,id=net,hostfwd=tcp:127.0.0.1:{PORT}-:22", "-device", "e1000e,id=nic,netdev=net",
             "-drive", f"file={disk},if=none,id=disk,format=qcow2,discard=unmap,cache=unsafe", "-device", f"{kind},bootindex=1", *more,
         ]  # fmt: skip
@@ -396,13 +398,14 @@ print(json.dumps(found))
 """
 
 
-def installed(firmware, before_keys):
+def installed(old):
     """The new system has all that the old one was."""
     assert ssh("agent", "hostname").strip() == "studio"
     assert ssh("agent", "readlink /home/dat").strip() == "/home/agent"
-    for name in ("ed25519", "rsa"):
-        assert ssh("agent", f"cat /etc/ssh/ssh_host_{name}_key.pub") == before_keys[name]
-    assert ssh("agent", "sudo cat /var/lib/tailscale/tailscaled.state").strip() == '{"_machinekey": "test"}'
+    now = identity("agent")
+    assert now == old, [name for name in old if now[name] != old[name]]
+    # A GOAT that finds no identity makes a new one, and then it is another host.
+    assert ssh("agent", "systemctl is-active goat2").strip() == "active"
     names = [*FIRST, *REST, *NOT_BACK, "script.sh", "shared"]
     found = json.loads(ssh("agent", f"cd /home/dat && sudo python3 -c {shlex.quote(LOOK)}", json.dumps(names)))
     for name, content in (FIRST | REST).items():
@@ -440,8 +443,11 @@ def names_files(text):
         assert re.search(rf"^ +[\d.]+ [KMG]B  {re.escape(name)}(/|$)", text, re.M), f"{name} is not in the plan:\n{text}"
 
 
-def host_keys():
-    return {n: ssh("dat", f"cat /etc/ssh/ssh_host_{n}_key.pub") for n in ("ed25519", "rsa")}
+IDENTITY = ["/etc/ssh/ssh_host_ed25519_key.pub", "/etc/ssh/ssh_host_rsa_key.pub", "/var/lib/tailscale/tailscaled.state", "/home/dat/.goat2/environment-id"]
+
+
+def identity(user="dat"):
+    return {name: ssh(user, f"sudo cat {name}") for name in IDENTITY}
 
 
 # The parts.
@@ -489,7 +495,7 @@ def comes_back(name, firmware, act=lambda machine, command: None, breaking=None)
 
 def killed():
     def act(machine, command):
-        command.until("Get the packages", 900)
+        command.until("Check the network and the clock", 1800)
         command.kill()
 
     comes_back("killed", "bios", act)
@@ -497,7 +503,7 @@ def killed():
 
 def no_network():
     def act(machine, command):
-        command.until("restarts into the installer", 600)
+        command.until("restarts into the installer", 1800)
         machine.cable(False)
         # Long enough for the start and the 150 seconds after it.
         time.sleep(330)
@@ -529,7 +535,7 @@ def bios_install():
     """The connection breaks when the erase begins, and it ends without us. Then the same command goes on."""
     with vm("bios-install", "bios", disk("bios", "bios-install")) as machine:
         wait_for("dat", 300)
-        keys = host_keys()
+        old = identity()
         command = Command("--erase", SERIAL["bios"], log="bios-install")
         command.until("Make the file systems", 1500)
         command.kill()
@@ -540,20 +546,20 @@ def bios_install():
         machine.cable(True)
         text = Command("--erase", SERIAL["bios"], log="bios-install").end(1800)
         finished(text, "bios")
-        installed("bios", keys)
+        installed(old)
         private_copy(plan)
-        restarts("bios", keys)
+        restarts(old)
 
 
 def uefi_install():
     with vm("uefi-install", "uefi", disk("uefi", "uefi-install")):
         wait_for("dat", 300)
-        keys = host_keys()
+        old = identity()
         text = Command("--erase", SERIAL["uefi"], log="uefi-install").end(2700)
         finished(text, "uefi")
-        installed("uefi", keys)
+        installed(old)
         private_copy(text)
-        restarts("uefi", keys)
+        restarts(old)
 
 
 def finished(text, name):
@@ -562,21 +568,21 @@ def finished(text, name):
     assert away - copy <= 15, "it was away for more than 15 minutes"
 
 
-def restarts(firmware, keys):
+def restarts(old):
     """It is really off the disk: the next start needs nothing of the installer."""
     boot = ssh("agent", "cat /proc/sys/kernel/random/boot_id")
     ssh("agent", "sudo systemctl reboot", check=False)
     time.sleep(5)
     wait_for("agent", 200, f"test $(cat /proc/sys/kernel/random/boot_id) != {boot.strip()}")
     time.sleep(10)
-    installed(firmware, keys)
+    installed(old)
 
 
 def gives_way(firmware):
     """An agOS without a network cannot be reached. The installer must be back after two starts, and the same command installs again."""
     with vm(f"{firmware}-way-back", firmware, disk(firmware, "way-back")) as machine:
         wait_for("dat", 300)
-        keys = host_keys()
+        old = identity()
         command = Command("--erase", SERIAL[firmware], log=f"{firmware}-way-back")
         command.until("Erase the disk", 1800)
         command.until("Make the file systems", 300)
@@ -593,7 +599,7 @@ def gives_way(firmware):
         assert "so the installer is back" in said, said
         text = Command("--erase", SERIAL[firmware], log=f"{firmware}-way-back").end(2700)
         assert "runs agOS: ssh agent@studio" in text
-        installed(firmware, keys)
+        installed(old)
 
 
 PARTS = {

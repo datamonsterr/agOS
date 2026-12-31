@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # After an install over SSH, the installer stays on the disk until this machine has shown that it works: SSH
 # answers, it has a way out, its tailnet is up when the old Linux was in one, and agos-check passes. If nobody
 # can reach it, it restarts. The boot loader counts the starts, and takes the installer after two of them.

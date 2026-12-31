@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # On the old Linux, as root: the next start, and only that one, is the installer. The disk keeps everything.
 #   bash -s -- IMAGE_SHA STATE_SHA KERNEL_SHA INITRD_SHA ROOT_UUID ROOT_FS OPTIONS <start.sh
 set -euo pipefail
