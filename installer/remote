@@ -39,6 +39,7 @@ PROGRAM = ["over_ssh/live.py", "over_ssh/files.py", "over_ssh/plan.py", "files.t
 LIVE = "python3 -B /.agos-remote/program/live.py"
 LOOK = "if [ -e /etc/agos-installer.json ]; then echo memory; elif [ -e /etc/agos/version ]; then echo agos; else echo linux; fi"
 BOOT = "cat /proc/sys/kernel/random/boot_id"
+LOST = "the connection was lost"
 BLOCK = 1 << 20
 
 
@@ -397,7 +398,7 @@ def live(machine, command, seconds=3600, **how):
 def follow_steps(command, stdin=subprocess.DEVNULL):
     """Shows the steps of our program there. Gives its exit code, and the last thing that it said."""
     process = subprocess.Popen(command, stdin=stdin, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace")
-    last = "the connection was lost"
+    last = LOST
     for line in process.stderr:
         if line.startswith("step "):
             say(line[5:].strip())
@@ -427,7 +428,7 @@ def fetch(machine, name, folder):
     reader.join(10)
     if process.wait():
         reason = [line.decode(errors="replace").strip() for line in lines if line.startswith(b"FAILED: ")]
-        return None, reason[-1][8:] if reason else "the connection was lost"
+        return None, reason[-1][8:] if reason else LOST
     return dict(sha256=digest.hexdigest(), size=size), None
 
 
@@ -440,7 +441,7 @@ def copy_files(machine, watch):
         say({"first": "Copy the files that come first", "home": "Copy the rest of the home folder", "kept": "Copy what is not put back"}[name])
         for left in (1, 0):
             archives[name], reason = fetch(machine, name, folder)
-            if archives[name] or not left:
+            if archives[name] or not left or reason != LOST:
                 break
             time.sleep(5)
         if not archives[name]:
