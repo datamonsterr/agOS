@@ -1,0 +1,540 @@
+"""The installer, in the memory of the machine. installer/remote calls it over SSH, as root.
+
+    adopt               take the name, the SSH host keys and the tailnet login from the disk
+    watch               says what happens, one JSON line for each change. While it runs, the old Linux waits
+    get                 download and check all that an install needs
+    pack NAME           one of the archives, to standard output: first, home or kept
+    put NAME SHA256     an archive from standard input, for a machine whose disk is erased already
+    accept SHA256...    the other side has the same archives
+    install SERIAL      erase that disk and install. It goes on without any connection
+"""
+
+import collections
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+import files
+import plan
+
+WORK = "/.agos-remote"
+OLD = "/old"
+ADOPTED = f"{WORK}/adopted"
+TAILNET = "/run/agos-tailnet"
+RECOVERY = "agos.recovery" in open("/proc/cmdline").read().split() if os.path.exists("/proc/cmdline") else False
+SERVERS = ("goat2", "t3code", "orca")
+AGENT = (1000, 100)
+ARCHIVES = ("first", "home", "kept")
+BLOCK = 1 << 20
+
+
+class Failed(Exception):
+    pass
+
+
+def run(*command, **options):
+    """Its output, or its last lines as the reason of the failure."""
+    done = subprocess.run(command, capture_output=True, text=True, errors="replace", **options)
+    if done.returncode:
+        lines = (done.stderr or done.stdout).strip().splitlines()
+        raise Failed(f"{os.path.basename(command[0])}: " + (" / ".join(lines[-4:]) or f"ended with {done.returncode}"))
+    return done.stdout
+
+
+def facts():
+    with open(f"{WORK}/facts.json") as file:
+        return json.load(file)
+
+
+def state(**changes):
+    """What `watch` shows. One writer at a time."""
+    with open(f"{WORK}/state.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(f"{WORK}/state.json") as file:
+                now = json.load(file)
+        except FileNotFoundError:
+            now = dict(phase="ready", step="", error="", archives={}, got=False, accepted=False)
+        if changes:
+            now.update(changes)
+            with open(f"{WORK}/state.new", "w") as file:
+                json.dump(now, file)
+            os.replace(f"{WORK}/state.new", f"{WORK}/state.json")
+    return now
+
+
+def step(text):
+    state(step=text)
+    print(f"step {text}", file=sys.stderr, flush=True)
+
+
+def available():
+    with open("/proc/meminfo") as file:
+        return next(int(line.split()[1]) * 1024 for line in file if line.startswith("MemAvailable"))
+
+
+def enough_memory(what):
+    if available() < plan.RESERVE:
+        raise Failed(f"too little memory is left after {what}: {plan.name_of(available())}, and the install needs {plan.name_of(plan.RESERVE)}")
+
+
+# The old disk. Only to read, and also a journal is not written back.
+
+
+def mount_old():
+    if os.path.ismount(OLD):
+        return
+    machine = facts()
+    run("vgchange", "-ay")
+    run("udevadm", "settle")
+    os.makedirs(OLD, exist_ok=True)
+    quiet = {"xfs": "ro,norecovery", "vfat": "ro", "ext2": "ro"}
+    for one in [dict(uuid=machine["root_uuid"], fs=machine["root_fs"], at="/"), *sorted(machine["filesystems"], key=lambda f: len(f["at"]))]:
+        run("mount", "-t", one["fs"], "-o", quiet.get(one["fs"], "ro,noload"), f"/dev/disk/by-uuid/{one['uuid']}", OLD + one["at"].rstrip("/"))
+
+
+def leave_old():
+    if os.path.ismount(OLD):
+        run("umount", "--recursive", OLD)
+    # An active volume holds the disk.
+    run("vgchange", "-an")
+    run("udevadm", "settle")
+
+
+def adopt():
+    os.makedirs(ADOPTED, mode=0o700, exist_ok=True)
+    machine = facts()
+    if RECOVERY:
+        # The disk is ours by now.
+        machine.update(root_uuid=next(w[10:] for w in open("/proc/cmdline").read().split() if w.startswith("agos.root=")), root_fs="xfs", filesystems=[])
+        with open(f"{WORK}/facts.json", "w") as file:
+            json.dump(machine, file)
+        state(phase="recovery")
+    mount_old()
+    names = [n for n in os.listdir(f"{OLD}/etc/ssh") if n.startswith("ssh_host_")]
+    for name in names:
+        shutil.copy2(f"{OLD}/etc/ssh/{name}", f"{ADOPTED}/{name}")
+        if name.startswith("ssh_host_ed25519_key"):
+            shutil.copy2(f"{OLD}/etc/ssh/{name}", f"/etc/ssh/{name}")
+    login = f"{OLD}/var/lib/tailscale/tailscaled.state"
+    if os.path.exists(login):
+        shutil.copyfile(login, f"{ADOPTED}/tailscaled.state")
+        # The installer works on a copy, so the new system gets it as it was.
+        if machine["tailnet"]:
+            os.makedirs(TAILNET, mode=0o700, exist_ok=True)
+            shutil.copyfile(login, f"{TAILNET}/tailscaled.state")
+    leave_old()
+    os.makedirs("/root/.ssh", mode=0o700, exist_ok=True)
+    with open("/root/.ssh/authorized_keys", "w") as file:
+        file.writelines(f"{key}\n" for key in machine["keys"])
+    with open("/proc/sys/kernel/hostname", "w") as file:
+        file.write(machine["name"])
+    write_network(machine["client_id"])
+
+
+def write_network(client_id):
+    """Asks for an address with the same words as the old Linux, so the answer is the same address."""
+    how = "ClientIdentifier=mac\n"
+    if client_id.startswith("ff") and len(client_id) > 14:
+        raw = ":".join(client_id[i:i + 2] for i in range(14, len(client_id), 2))
+        how = f"ClientIdentifier=duid\nDUIDType={int(client_id[10:14], 16)}\nDUIDRawData={raw}\nIAID={int(client_id[2:10], 16)}\n"
+    os.makedirs("/run/systemd/network", exist_ok=True)
+    with open("/run/systemd/network/10-agos.network", "w") as file:
+        file.write(f"[Match]\nType=ether\nKind=!*\n\n[Network]\nDHCP=ipv4\nIPv6AcceptRA=yes\n\n[DHCPv4]\n{how}")
+
+
+def next_address():
+    """agOS asks for an address in the way of dhcpcd. This asks what it will get, and takes nothing."""
+    routes = json.loads(run("ip", "-json", "-4", "route", "show", "default"))
+    if not routes:
+        return ""
+    done = subprocess.run(["dhcpcd", "--test", "--ipv4only", "--noarp", "--timeout", "15", routes[0]["dev"]], capture_output=True, text=True)
+    found = [line.partition("=")[2].strip("'\"") for line in done.stdout.splitlines() if line.startswith("new_ip_address=")]
+    return found[0] if found else ""
+
+
+# All that the install needs, while the old Linux can still come back.
+
+
+def base():
+    with open("/etc/agos-installer.json") as file:
+        return json.load(file)[facts()["firmware"]]
+
+
+def fleet():
+    return json.loads(run("agos-evaluate", f"{WORK}/config/config"))
+
+
+def wait_for_network(seconds=90):
+    import net
+
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            net.correct_clock(net.probe())
+            return
+        except net.NoNetwork as error:
+            if time.monotonic() > end:
+                raise Failed(str(error)) from error
+            time.sleep(2)
+
+
+def get():
+    machine = facts()
+    step("Check the network and the clock")
+    wait_for_network()
+    if machine["tailnet"]:
+        step("Sign in to the tailnet as this machine")
+        for _ in range(30):
+            if tailnet_runs():
+                break
+            time.sleep(2)
+        else:
+            raise Failed("the tailnet does not take the login of this machine")
+    step("Check the config")
+    config = fleet()
+    wrong = plan.wrong_config(machine, config)
+    if wrong:
+        raise Failed("this config does not fit the machine: " + "; ".join(wrong))
+    step("Get the packages of the config")
+    system = base()
+    paths = run(f"{system}/agos/compose", system, machine["name"], input=json.dumps(config)).split()
+    wanted = []
+    for path in paths:
+        recipe = f"{system}/agos/downloads/{os.path.basename(path)}"
+        wanted.append(os.path.realpath(recipe) if os.path.exists(recipe) else path)
+    if wanted:
+        again(lambda: run("xargs", "nix-store", "--realise", input="\n".join(wanted)))
+    for name in SERVERS:
+        if any(s["name"] == name for s in config[0]["services"]):
+            step(f"Get {name}")
+            again(lambda name=name: run("runuser", "-u", "agent", "--", "env", "HOME=/home/agent", "timeout", "900",
+                                        "bash", f"{system}/etc/agos/server", name, "--only-get"))  # fmt: skip
+    enough_memory("the downloads")
+    state(got=True, next_address=next_address())
+    step("All programs are in memory")
+
+
+def again(function, tries=3):
+    """A download can break, and the server is back a moment later."""
+    for left in reversed(range(tries)):
+        try:
+            return function()
+        except Failed:
+            if not left:
+                raise
+            time.sleep(5)
+
+
+def tailnet_runs():
+    done = subprocess.run(["tailscale", "status", "--json", "--peers=false"], capture_output=True, text=True)
+    return done.returncode == 0 and json.loads(done.stdout)["BackendState"] == "Running"
+
+
+# The files.
+
+
+def lists():
+    """{archive: [paths]}. Each has the folders above its files, so that they get their owner and mode back."""
+    machine = facts()
+    with open(f"{WORK}/program/files.tsv") as file:
+        rules = files.Rules(files.parse(file.read()), machine["home"])
+    devices = {os.lstat(OLD + at).st_dev for at in ["", *(f["at"] for f in machine["filesystems"])]}
+    found = {name: collections.OrderedDict() for name in ARCHIVES}
+    for action, path, _ in files.walk(OLD, rules, devices):
+        if action == "gone":
+            continue
+        top = machine["home"] if action in ("first", "home") else ""
+        into = found["kept" if action == "again" else action]
+        above = path[len(top) + 1:].split("/")[:-1]
+        for i in range(1, len(above) + 1):
+            into.setdefault("/".join(above[:i]))
+        if path != top:
+            into.setdefault(path[len(top) + 1:])
+    return found
+
+
+def pack(name):
+    if name not in ARCHIVES:
+        raise Failed(f"there is no archive {name}")
+    machine = facts()
+    mount_old()
+    if not os.path.exists(f"{WORK}/{name}.list"):
+        step("Look at all files")
+        for each, paths in lists().items():
+            with open(f"{WORK}/{each}.list", "wb") as file:
+                file.write(b"".join(os.fsencode(p) + b"\0" for p in paths))
+    step(f"Copy the files: {name}")
+    command = ["tar", "--create", "--null", "--no-recursion", "--verbatim-files-from", f"--files-from={WORK}/{name}.list",
+               "--numeric-owner", "--acls", "--xattrs", "--xattrs-include=user.*", "--xattrs-include=security.capability", "--sparse"]  # fmt: skip
+    if name == "kept":
+        command.append(f"--directory={OLD}")
+    else:
+        for kind, old, new in (("owner", machine["uid"], f"agent:{AGENT[0]}"), ("group", machine["gid"], f"users:{AGENT[1]}")):
+            with open(f"{WORK}/{kind}.map", "w") as file:
+                file.write(f"+{old} {new}\n")
+            command.append(f"--{kind}-map={WORK}/{kind}.map")
+        command.append(f"--directory={OLD}{machine['home']}")
+    copy = f"{WORK}/{name}.tar.zst"
+    inside = open(copy, "wb") if name != "kept" else None
+    digest, size, checked = hashlib.sha256(), 0, 0
+    with open(f"{WORK}/{name}.log", "w") as log:
+        tar = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=log)
+        zstd = subprocess.Popen(["zstd", "-3", "-T0", "-q", "-c"], stdin=tar.stdout, stdout=subprocess.PIPE, stderr=log)
+        tar.stdout.close()
+        while block := zstd.stdout.read(BLOCK):
+            digest.update(block)
+            sys.stdout.buffer.write(block)
+            if inside:
+                inside.write(block)
+                if size >= checked:
+                    checked = size + 32 * BLOCK
+                    if available() < plan.RESERVE:
+                        inside.close()
+                        inside = None
+                        os.remove(copy)
+                        if name == "first":
+                            raise Failed("the files that travel in memory do not fit. The biggest folders are in the plan: make them smaller, and run it again")
+            size += len(block)
+        sys.stdout.buffer.flush()
+        bad = tar.wait() or zstd.wait()
+    if inside:
+        inside.close()
+    if bad:
+        with open(f"{WORK}/{name}.log") as log:
+            raise Failed(f"a file of the old disk cannot be read: {log.read()[-600:].strip()}")
+    archives = state()["archives"]
+    archives[name] = dict(sha256=digest.hexdigest(), size=size, in_memory=os.path.exists(copy))
+    state(archives=archives)
+
+
+def put(name, wanted):
+    if name not in ("first", "home"):
+        raise Failed(f"there is no archive {name}")
+    step(f"Take the files: {name}")
+    digest, size = hashlib.sha256(), 0
+    with open(f"{WORK}/{name}.new", "wb") as file:
+        while block := sys.stdin.buffer.read(BLOCK):
+            if size % (32 * BLOCK) < BLOCK and available() < plan.RESERVE:
+                os.remove(f"{WORK}/{name}.new")
+                raise Failed(f"{name} does not fit in the memory")
+            digest.update(block)
+            file.write(block)
+            size += len(block)
+    if digest.hexdigest() != wanted:
+        raise Failed(f"{name} came with other bytes")
+    os.replace(f"{WORK}/{name}.new", f"{WORK}/{name}.tar.zst")
+    archives = state()["archives"]
+    archives[name] = dict(sha256=wanted, size=size, in_memory=True)
+    state(archives=archives)
+
+
+def accept(*sums):
+    archives = state()["archives"]
+    if len(sums) != len(ARCHIVES) or [archives.get(n, {}).get("sha256") for n in ARCHIVES] != list(sums):
+        raise Failed("the other side has other archives")
+    leave_old()
+    state(accepted=True)
+
+
+# The point of no return.
+
+
+def chosen_disk(serial):
+    """The one disk with this serial number, as the installer of the stick describes it."""
+    import disks
+
+    found = [d for d in disks.internal(disks.scan()) if d["serial"] == serial]
+    if len(found) != 1 or serial != facts()["serial"]:
+        raise Failed(f"{len(found)} disks in this machine have the serial number {serial}. Nothing was erased")
+    return found[0]
+
+
+def ready_to_erase(serial):
+    now = state()
+    if now["phase"] in ("erasing", "done"):
+        raise Failed(f"an install runs already: {now['step']}")
+    if not now["got"]:
+        raise Failed("not everything is in memory yet")
+    if not now["archives"].get("first", {}).get("in_memory"):
+        raise Failed("the files that come first are not in memory")
+    if now["phase"] == "ready" and not now["accepted"]:
+        raise Failed("nobody has said that the copy of the files is good")
+    enough_memory("the copy of the files")
+    leave_old()
+    return chosen_disk(serial)
+
+
+def begin(serial):
+    ready_to_erase(serial)
+    subprocess.run(["systemctl", "reset-failed", "agos-install.service"], capture_output=True)
+    run("systemd-run", "--unit=agos-install", "--collect", "--property=OOMScoreAdjust=-900", f"--property=StandardOutput=append:{WORK}/log",
+        f"--property=StandardError=append:{WORK}/log", f"--setenv=PATH={os.environ['PATH']}",
+        # Everything is here, so it asks no server.
+        "--setenv=NIX_CONFIG=substituters =", sys.executable, "-B", __file__, "erase", serial)  # fmt: skip
+
+
+def erase(serial):
+    """In a unit of its own. From its first line on, nothing may restart the machine before the end."""
+    try:
+        shown = ready_to_erase(serial)
+    except Failed as error:
+        state(error=str(error))
+        raise
+    os.umask(0o022)
+    import install
+
+    with open(f"{WORK}/erasing", "w"):
+        pass
+    state(phase="erasing", error="", started=time.time())
+    # A restart by the watchdog would find an empty disk.
+    subprocess.run(["busctl", "set-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
+                    "RuntimeWatchdogUSec", "t", "0"], capture_output=True)  # fmt: skip
+    note = lambda line: print(line, flush=True)  # noqa: E731
+    for left in (1, 0):
+        try:
+            install.install(None, {}, shown, step, lambda percent, text: note(f"{percent}% {text}"), note, config=f"{WORK}/config/config", more=more)
+            break
+        except (install.Failed, Failed, OSError) as error:
+            note(f"FAILED: {error}")
+            if not left:
+                state(phase="failed", error=str(error))
+                raise
+            step("Once more, from the start")
+    state(phase="done", step="Restart into agOS")
+    time.sleep(3)
+    run("systemctl", "reboot")
+
+
+def extract(name, home):
+    run("tar", "--extract", "--zstd", f"--file={WORK}/{name}.tar.zst", f"--directory={home}", "--numeric-owner", "--same-owner",
+        "--same-permissions", "--acls", "--xattrs", "--xattrs-include=*", "--skip-old-files")  # fmt: skip
+
+
+def more():
+    """What makes it this machine, and the way back to this installer."""
+    import install
+
+    root, home = install.ROOT, f"{install.ROOT}/home/agent"
+    machine, archives = facts(), state()["archives"]
+    step("Put the files back")
+    if os.path.isdir("/home/agent/.local"):
+        run("cp", "--archive", "/home/agent/.local", home)
+    extract("first", home)
+    everything = archives.get("home", {}).get("in_memory", False)
+    if everything:
+        extract("home", home)
+    step("Give it the identity of this machine")
+    os.makedirs(f"{root}/etc/ssh", exist_ok=True)
+    for name in os.listdir(ADOPTED):
+        if name.startswith("ssh_host_"):
+            shutil.copyfile(f"{ADOPTED}/{name}", f"{root}/etc/ssh/{name}")
+            os.chmod(f"{root}/etc/ssh/{name}", 0o644 if name.endswith(".pub") else 0o600)
+    if os.path.exists(f"{ADOPTED}/tailscaled.state"):
+        os.makedirs(f"{root}/var/lib/tailscale", mode=0o700, exist_ok=True)
+        shutil.copyfile(f"{ADOPTED}/tailscaled.state", f"{root}/var/lib/tailscale/tailscaled.state")
+        os.chmod(f"{root}/var/lib/tailscale/tailscaled.state", 0o600)
+    os.makedirs(f"{root}/var/lib/agos", exist_ok=True)
+    with open(f"{root}/var/lib/agos/remote.json", "w") as file:
+        json.dump(dict(id=machine["id"], old_user=machine["user"], everything=everything), file)
+    step("Keep the installer as the way back")
+    way_back(root, machine)
+
+
+GRUB = """
+# agOS installer: begin
+menuentry "agOS installer" --id agos-installer {{
+  search --no-floppy --set=root --fs-uuid {boot}
+  linux /agos-remote/kernel {options}
+  initrd /agos-remote/initrd
+}}
+set agos_starts=0
+load_env --file $prefix/agos-starts agos_starts
+if [ "$agos_starts" = 2 ]; then
+  set agos_starts=1
+  save_env --file $prefix/agos-starts agos_starts
+elif [ "$agos_starts" = 1 ]; then
+  set agos_starts=0
+  save_env --file $prefix/agos-starts agos_starts
+else
+  set default=agos-installer
+fi
+# agOS installer: end
+"""
+ENTRY = """title agOS installer
+version 0
+linux /agos-remote/kernel
+initrd /agos-remote/initrd
+options {options}
+sort-key zz-agos-installer
+"""
+
+
+def way_back(root, machine):
+    """After two starts of an agOS that did not confirm itself, the boot loader takes this installer again. See confirm.sh."""
+    os.makedirs(f"{root}/.agos-remote", mode=0o700, exist_ok=True)
+    os.makedirs(f"{root}/boot/agos-remote", mode=0o700, exist_ok=True)
+    for name in ("store.squashfs", "state.tar"):
+        shutil.copyfile(f"{WORK}/{name}", f"{root}/.agos-remote/{name}")
+    for name in ("kernel", "initrd"):
+        shutil.copyfile(f"/run/booted-system/{name}", f"{root}/boot/agos-remote/{name}")
+    if machine["tailnet"]:
+        with open(f"{root}/.agos-remote/tailnet", "w"):
+            pass
+    with open("/proc/cmdline") as file:
+        words = [w for w in file.read().split() if not w.startswith(("agos.root=", "agos.fs=", "agos.recovery", "BOOT_IMAGE=", "initrd="))]
+    uuid = run("findmnt", "--noheadings", "--output", "UUID", "--mountpoint", root).strip()
+    options = " ".join([*words, f"agos.root={uuid}", "agos.fs=xfs", "agos.recovery"])
+    if machine["firmware"] == "bios":
+        boot = run("findmnt", "--noheadings", "--output", "UUID", "--mountpoint", f"{root}/boot").strip()
+        run("grub-editenv", f"{root}/boot/grub/agos-starts", "create")
+        run("grub-editenv", f"{root}/boot/grub/agos-starts", "set", "agos_starts=2")
+        with open(f"{root}/boot/grub/grub.cfg", "a") as file:
+            file.write(GRUB.format(boot=boot, options=options))
+        run("grub-script-check", f"{root}/boot/grub/grub.cfg")
+    else:
+        entries = f"{root}/boot/loader/entries"
+        ours = [n for n in os.listdir(entries) if n.startswith("nixos-") and n.endswith("+3.conf")]
+        if len(ours) != 1:
+            raise Failed(f"systemd-boot has these entries, and not one that counts its starts: {os.listdir(entries)}")
+        os.rename(f"{entries}/{ours[0]}", f"{entries}/{ours[0][:-7]}+2.conf")
+        # The loader takes the newest entry with this name that has not failed.
+        with open(f"{entries}/nixos-agos-installer.conf", "w") as file:
+            file.write(ENTRY.format(options=options))
+    # The last one: with it, agOS knows that it has to confirm itself.
+    with open(f"{root}/.agos-remote/confirm", "w"):
+        pass
+
+
+def watch():
+    last = None
+    while True:
+        if not RECOVERY:
+            os.utime(f"{WORK}/alive")
+        now = state()
+        now.update(recovery=RECOVERY, id=facts()["id"])
+        # Also without a change: it finds out that nobody listens any more.
+        print(json.dumps(now) if now != last else "", flush=True)
+        last = now
+        time.sleep(2)
+
+
+def main():
+    commands = dict(adopt=adopt, watch=watch, get=get, pack=pack, put=put, accept=accept, install=begin, erase=erase)
+    if len(sys.argv) < 2 or sys.argv[1] not in commands:
+        sys.exit(__doc__)
+    try:
+        commands[sys.argv[1]](*sys.argv[2:])
+    except (Failed, OSError, subprocess.SubprocessError) as error:
+        print(f"FAILED: {error}", file=sys.stderr, flush=True)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    main()

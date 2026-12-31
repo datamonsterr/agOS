@@ -1,10 +1,10 @@
-# Starts before adoption. Only a verified, detached install may stop it. On failure or lost contact,
-# the old system is still the default. The installer has nothing mounted for writing.
-set -eu
+# The way back while the disk is untouched. It starts before anything that can fail, and restarts the machine
+# when nobody has been here for 150 seconds. The old Linux is still the default, and nothing is mounted for writing.
 cd /.agos-remote
-touch alive
-while [ ! -e erasing ]; do
+[ -e alive ] || touch alive
+until [ -e erasing ]; do
   if [ -e abort ] || [ "$(($(date +%s) - $(stat -c %Y alive)))" -ge 150 ]; then
+    echo "agOS installer: nobody is here, back to the old Linux" >/dev/kmsg
     echo b >/proc/sysrq-trigger
   fi
   sleep 2

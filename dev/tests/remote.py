@@ -1,29 +1,648 @@
-"""One disposable QEMU guest at a time. No argument or environment setting selects an SSH target."""
+"""Puts agOS over SSH on virtual machines that run a stock Ubuntu. "dev/vm test remote" runs all of it, and
+AGOS_PARTS="bios-install uefi-install" only these parts. It takes more than an hour, so no pull request waits for it.
 
+There is one machine at a time, with 8 GB of memory, as the limit in the plan says. Nothing here can reach
+another computer: the ssh of this test has one way out, and that is the port of the machine on 127.0.0.1."""
+
+import contextlib
+import hashlib
+import json
+import os
 from pathlib import Path
+import re
+import shlex
+import shutil
+import socket
+import subprocess
 import sys
+import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
-COMMAND = ROOT / "installer/remote"
+TOOLS = Path(sys.argv[1])
+SHARED = Path("/agos")
+# Not in .agos/: dev/remote would copy the disks back.
+WORK = Path(os.environ.get("AGOS_IMAGES") or (SHARED if SHARED.is_dir() else Path("/tmp")) / f"remote-test-{ROOT.name}")
+LOGS = ROOT / ".agos/remote"
+KEY = WORK / "key"
+PORT = 2322
+# What QEMU gives here is what Linux shows of a PC that was sold with 8 GB.
+MEMORY = 7835
+SERIAL = {"bios": "TEST-BIOS-1", "uefi": "TEST-UEFI-1"}
+# The way of the test into the machine, and of installer/remote too.
+SSH_CONFIG = f"""Host studio
+  ProxyCommand {WORK}/connect
+  IdentityFile {KEY}
+  IdentitiesOnly yes
+  StrictHostKeyChecking accept-new
+  UserKnownHostsFile {WORK}/known_hosts
+Host *
+  ProxyCommand false
+"""
+CONNECT = f"""#!{sys.executable}
+import os, socket, sys, threading
+link = socket.create_connection(("127.0.0.1", {PORT}))
+def out():
+    while data := link.recv(65536):
+        while data:
+            data = data[os.write(1, data):]
+    os._exit(0)
+threading.Thread(target=out, daemon=True).start()
+while data := os.read(0, 65536):
+    link.sendall(data)
+link.shutdown(socket.SHUT_WR)
+threading.Event().wait()
+"""
+CLOUD = """#cloud-config
+hostname: studio
+timezone: Asia/Ho_Chi_Minh
+ssh_deletekeys: true
+users:
+  - name: dat
+    uid: 1001
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys: ["{key}"]
+package_update: false
+package_upgrade: false
+"""
 
 
-def report(names, results):
-    for criterion, name in names.items():
-        print("ok  " if criterion in results else "FAIL", criterion, name, flush=True)
+def run(*command, **options):
+    return subprocess.run([str(c) for c in command], check=True, text=True, **options)
 
 
-def main(tools):
-    names = {"S10.5": "start once, return on failure and install after SSH stops",
-             "S10.6": "keep identity and unpushed files within 15 minutes plus the copy"}
-    passed = set()
+class Vm:
+    """A PC. BIOS has a SATA disk and UEFI has NVMe, so the names of the disk differ too."""
+
+    def __init__(self, name, firmware, disk, more=(), memory=MEMORY):
+        self.name, self.console = name, LOGS / f"{name}.console"
+        self.console.unlink(missing_ok=True)
+        control = WORK / "qmp"
+        control.unlink(missing_ok=True)
+        kind = f"nvme,drive=disk,serial={SERIAL['uefi']}" if firmware == "uefi" else f"ide-hd,bus=ide.0,drive=disk,serial={SERIAL['bios']}"
+        command = [
+            TOOLS / "bin/qemu-system-x86_64", "-name", name, "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "4", "-m", memory,
+            "-display", "none", "-vga", "std", "-serial", f"file:{self.console}", "-qmp", f"unix:{control},server,nowait",
+            "-netdev", f"user,id=net,hostfwd=tcp:127.0.0.1:{PORT}-:22", "-device", "e1000e,id=nic,netdev=net",
+            "-drive", f"file={disk},if=none,id=disk,format=qcow2,discard=unmap,cache=unsafe", "-device", f"{kind},bootindex=1", *more,
+        ]  # fmt: skip
+        if firmware == "uefi":
+            settings = Path(f"{disk}.fd")
+            if not settings.exists():
+                shutil.copyfile(TOOLS / "variables", settings)
+            command += ["-drive", f"if=pflash,format=raw,readonly=on,file={TOOLS}/firmware", "-drive", f"if=pflash,format=raw,file={settings}"]
+        self.process = subprocess.Popen([str(c) for c in command], stdin=subprocess.DEVNULL)
+        for _ in range(100):
+            with contextlib.suppress(OSError):
+                self.link = socket.socket(socket.AF_UNIX)
+                self.link.connect(str(control))
+                break
+            time.sleep(0.1)
+        self.replies = self.link.makefile("r")
+        self.replies.readline()
+        self.ask("qmp_capabilities")
+
+    def ask(self, command, **arguments):
+        self.link.sendall(json.dumps({"execute": command, "arguments": arguments}).encode() + b"\n")
+        while True:
+            reply = json.loads(self.replies.readline())
+            assert "error" not in reply, f"{command}: {reply}"
+            if "return" in reply:
+                return reply["return"]
+
+    def cable(self, on):
+        self.ask("set_link", name="nic", up=on)
+
+    def stop(self):
+        with contextlib.suppress(Exception):
+            self.ask("quit")
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            self.process.wait(10)
+        self.process.kill()
+        self.process.wait()
+
+
+@contextlib.contextmanager
+def vm(*args, **options):
+    machine = Vm(*args, **options)
     try:
-        assert COMMAND.is_file(), "missing installer/remote"
-        for firmware in ("bios", "uefi"):
-            exercise(tools, firmware)
-        passed.update(names)
+        yield machine
+    except BaseException:
+        with contextlib.suppress(Exception):
+            machine.ask("screendump", filename=str(LOGS / f"{machine.name}.png"), format="png")
+        raise
     finally:
-        report(names, passed)
+        machine.stop()
 
 
-if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+def ssh(user, command, data=None, seconds=300, check=True):
+    done = subprocess.run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "LogLevel=ERROR", "-l", user, "studio", command],
+                          input=data, stdin=subprocess.DEVNULL if data is None else None, capture_output=True, text=True, timeout=seconds)  # fmt: skip
+    assert not check or done.returncode == 0, f"{user}: {command[:200]}\n{done.stdout[-2000:]}{done.stderr[-2000:]}"
+    return done.stdout
+
+
+def wait_for(user, seconds, command="true"):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            if ssh(user, f"{command} && echo here", seconds=15, check=False).strip().endswith("here"):
+                return
+        time.sleep(2)
+    raise AssertionError(f"{user} cannot log in after {seconds} s")
+
+
+# The old Linux.
+
+# LVM and XFS, with /boot on a partition of its own, as many servers have it.
+TO_LVM = r"""set -euo pipefail
+disk=/dev/disk/by-id/virtio-target
+sfdisk -q "$disk" <<'P'
+label: gpt
+size=1MiB, type=21686148-6449-6E6F-744E-656564454649
+size=1GiB, type=L
+type=E6D6D379-F507-44C2-A23C-238F2A3DF928
+P
+udevadm settle
+mkfs.ext4 -q "$disk-part2"
+pvcreate -q "$disk-part3"
+vgcreate -q ubuntu-vg "$disk-part3"
+lvcreate -q -y -l 90%FREE -n ubuntu-lv ubuntu-vg
+mkfs.xfs -q /dev/ubuntu-vg/ubuntu-lv
+mount /dev/ubuntu-vg/ubuntu-lv /mnt
+mkdir /mnt/boot
+mount "$disk-part2" /mnt/boot
+rsync -aHAXx / /mnt
+rsync -aHAX /boot/ /mnt/boot --exclude /efi
+cat >/mnt/etc/fstab <<F
+UUID=$(blkid -s UUID -o value /dev/ubuntu-vg/ubuntu-lv) / xfs defaults 0 0
+UUID=$(blkid -s UUID -o value "$disk-part2") /boot ext4 defaults 0 0
+F
+rm -f /mnt/etc/default/grub.d/40-force-partuuid.cfg
+for d in dev proc sys run; do mount --rbind /$d /mnt/$d; done
+chroot /mnt grub-install --target=i386-pc "$disk"
+chroot /mnt update-initramfs -u
+chroot /mnt update-grub
+sync
+systemctl poweroff
+"""
+
+FIXTURE = r"""set -euo pipefail
+sudo systemctl disable --now apt-daily.timer apt-daily-upgrade.timer snapd.snap-repair.timer motd-news.timer fwupd-refresh.timer 2>/dev/null || true
+sudo touch /etc/cloud/cloud-init.disabled
+cd ~
+git config --global user.name Test
+git config --global user.email test@example.org
+mkdir -p .goat2/worktrees .local/share/goat2-host/versions/old .codex .claude .config/gh .cache/pip code .local/bin
+echo thread-1 >.goat2/threads.sqlite
+echo state >.local/share/goat2-host/state
+echo old-server >.local/share/goat2-host/versions/old/goat2-host
+(umask 077; echo codex-login >.codex/auth.json; echo claude-login >.claude/.credentials.json; echo gh-login >.config/gh/hosts.yml)
+git init -q --bare server.git
+git init -q -b main code/app
+cd code/app
+echo .env >.gitignore
+echo node_modules >>.gitignore
+echo one >file
+git add . && git commit -qm one
+git remote add origin ~/server.git && git push -q origin main
+echo two >file && git commit -qam "not pushed"
+echo SECRET=1 >.env
+mkdir -p node_modules/pkg && echo module >node_modules/pkg/index.js
+git worktree add -q ~/.goat2/worktrees/task -b task
+echo draft >~/.goat2/worktrees/task/draft
+cd ~
+mkdir -p site/node_modules/pkg && echo module >site/node_modules/pkg/index.js
+echo cached >.cache/pip/file
+mkdir -p tagged && printf 'Signature: 8a477f597d28d172789f06886806bc55\n' >tagged/CACHEDIR.TAG && echo x >tagged/entry
+git init -q .cache/checkout && echo work >.cache/checkout/notes
+echo hidden >.cache/.env.local
+mkdir -p "odd names" && printf x >"odd names/a
+b" && ln -s /home/dat/code/app "odd names/link" && printf hard >"odd names/1" && ln "odd names/1" "odd names/2"
+install -m 750 /dev/null script.sh && install -m 2775 -d shared
+sudo sh -c 'echo root >/home/dat/of-root; chmod 640 /home/dat/of-root'
+head -c 30000000 /dev/urandom >video
+sudo sh -c 'mkdir -p /srv/data /opt/tool /var/lib/docker/volumes/db/_data /var/lib/docker/overlay2/layer /root/bin /var/lib/tailscale
+echo served >/srv/data/file; echo tool >/opt/tool/run; echo table >/var/lib/docker/volumes/db/_data/table; echo layer >/var/lib/docker/overlay2/layer/file
+echo mine >/root/bin/mine; echo local >/usr/local/bin/local; echo "{\"_machinekey\": \"test\"}" >/var/lib/tailscale/tailscaled.state; chmod 600 /var/lib/tailscale/tailscaled.state
+useradd -m other; echo theirs >/home/other/file
+echo "0 3 * * * /home/dat/script.sh" | crontab -u dat -
+mkdir -p /usr/src/fix; cd /usr/src/fix; git init -q .; echo fix >fix'
+sync
+"""
+# Below the home folder of agent, with the owner and the mode that it must have. The first part must be there at the first start.
+FIRST = {
+    ".goat2/threads.sqlite": "thread-1", ".local/share/goat2-host/state": "state",
+    ".codex/auth.json": "codex-login", ".claude/.credentials.json": "claude-login", ".config/gh/hosts.yml": "gh-login", ".goat2/worktrees/task/draft": "draft",
+}  # fmt: skip
+REST = {
+    "code/app/file": "two", "code/app/.env": "SECRET=1", "code/app/node_modules/pkg/index.js": "module", ".cache/checkout/notes": "work",
+    ".cache/.env.local": "hidden", "odd names/a\nb": "x", "odd names/link": None, "odd names/2": "hard", "of-root": "root",
+}  # fmt: skip
+NOT_BACK = [".cache/pip/file", "site/node_modules/pkg/index.js", "tagged/entry", ".local/share/goat2-host/versions/old/goat2-host"]
+KEPT = {
+    "home/dat/.cache/pip/file": "cached", "home/dat/site/node_modules/pkg/index.js": "module", "home/dat/tagged/entry": "x",
+    "home/dat/.local/share/goat2-host/versions/old/goat2-host": "old-server", "srv/data/file": "served", "opt/tool/run": "tool", "home/other/file": "theirs",
+    "var/lib/docker/volumes/db/_data/table": "table", "root/bin/mine": "mine", "usr/local/bin/local": "local", "usr/src/fix/fix": "fix",
+    "var/spool/cron/crontabs/dat": None, "etc/fstab": None,
+}  # fmt: skip
+# Every file that is not a program or a log, with its content. Run on the old Linux before and after.
+MANIFEST = r"""
+import hashlib, os, stat, json
+found = {}
+def visit(folder):
+    for e in sorted(os.scandir(folder), key=lambda e: e.name):
+        i = e.stat(follow_symlinks=False)
+        if e.path in ("/proc", "/sys", "/dev", "/run", "/snap", "/var/log", "/usr/share", "/usr/lib", "/tmp", "/var/tmp", "/var/lib/systemd", "/var/lib/private",
+                      "/.agos-remote", "/boot/agos-remote", "/boot/grub/custom.cfg", "/boot/grub/grubenv", "/var/lib/snapd", "/var/lib/chrony", "/var/lib/NetworkManager",
+                      "/var/cache", "/var/lib/fwupd", "/var/lib/ubuntu-release-upgrader", "/var/lib/update-notifier", "/var/lib/landscape", "/etc/ld.so.cache"):
+            continue
+        what = [oct(i.st_mode), i.st_uid, i.st_gid]
+        if stat.S_ISREG(i.st_mode): what += [i.st_size, i.st_mtime_ns, hashlib.sha256(open(e.path, "rb").read()).hexdigest()]
+        if stat.S_ISLNK(i.st_mode): what.append(os.readlink(e.path))
+        found[e.path] = what
+        if stat.S_ISDIR(i.st_mode): visit(e.path)
+visit("/")
+print(json.dumps(found))
+"""
+
+
+def manifest():
+    return json.loads(ssh("dat", "sudo python3 -", MANIFEST))
+
+
+def same(before, after):
+    changed = {p: (before.get(p), after.get(p)) for p in before.keys() | after.keys() if before.get(p) != after.get(p)}
+    assert not changed, f"changed on the old Linux: {dict(list(changed.items())[:10])}"
+
+
+def disk(firmware, name):
+    """A new copy of the old Linux. Making the first one takes some minutes, so it stays."""
+    base = WORK / f"old-{firmware}.qcow2"
+    if not base.exists():
+        make_old(firmware, base)
+    copy = WORK / f"{name}.qcow2"
+    copy.unlink(missing_ok=True)
+    run(TOOLS / "bin/qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", base, copy)
+    if firmware == "uefi":
+        shutil.copyfile(f"{base}.fd", f"{copy}.fd")
+    (WORK / "known_hosts").unlink(missing_ok=True)
+    shutil.rmtree(WORK / "state", ignore_errors=True)
+    return copy
+
+
+def make_old(firmware, base):
+    seed = WORK / "seed"
+    seed.mkdir(exist_ok=True)
+    (seed / "user-data").write_text(CLOUD.format(key=KEY.with_suffix(".pub").read_text().strip()))
+    (seed / "meta-data").write_text("instance-id: studio\nlocal-hostname: studio\n")
+    run(TOOLS / "bin/xorriso", "-as", "genisoimage", "-quiet", "-output", WORK / "seed.iso", "-volid", "cidata", "-joliet", "-rock", seed / "user-data", seed / "meta-data",
+        stderr=subprocess.DEVNULL)  # fmt: skip
+    cd = ["-drive", f"file={WORK}/seed.iso,if=virtio,format=raw,readonly=on"]
+    new = Path(f"{base}.new")
+    new.unlink(missing_ok=True)
+    Path(f"{new}.fd").unlink(missing_ok=True)
+    (WORK / "known_hosts").unlink(missing_ok=True)
+    if firmware == "uefi":
+        run(TOOLS / "bin/qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", (TOOLS / "image").resolve(), new, "26G")
+        first = new
+    else:
+        first = WORK / "cloud.qcow2"
+        first.unlink(missing_ok=True)
+        run(TOOLS / "bin/qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", (TOOLS / "image").resolve(), first, "12G")
+        run(TOOLS / "bin/qemu-img", "create", "-q", "-f", "qcow2", new, "26G")
+        cd += ["-drive", f"file={new},if=none,id=target,format=qcow2,cache=unsafe", "-device", "virtio-blk-pci,drive=target,serial=target"]
+    with vm(f"make-{firmware}", firmware, first, cd) as machine:
+        wait_for("dat", 300)
+        ssh("dat", "cloud-init status --wait >/dev/null; true", seconds=300)
+        if firmware == "bios":
+            ssh("dat", "sudo bash -s", TO_LVM, 900, check=False)
+            machine.process.wait(120)
+    if firmware == "bios":
+        first.unlink()
+    with vm(f"fill-{firmware}", firmware, new) as machine:
+        wait_for("dat", 300)
+        ssh("dat", "bash -s", FIXTURE)
+        # The real GOAT server, so that it is a host with an identity of its own.
+        ssh("dat", "timeout 60 bash -s goat2", (ROOT / "nix/server.sh").read_text(), check=False)
+        ssh("dat", "test -s ~/.goat2/environment-id")
+        ssh("dat", "sudo systemctl poweroff", check=False)
+        machine.process.wait(120)
+    if firmware == "uefi":
+        Path(f"{new}.fd").rename(f"{base}.fd")
+    new.rename(base)
+
+
+# The command.
+
+
+class Command:
+    """installer/remote, and what it says while it runs."""
+
+    def __init__(self, *more, log):
+        self.lines, self.times = [], []
+        self.log = open(LOGS / f"{log}.log", "a")
+        self.process = subprocess.Popen([sys.executable, "-B", ROOT / "installer/remote", "dat@studio", *more], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, text=True, env=dict(os.environ, AGOS_REMOTE_STATE=str(WORK / "state")))  # fmt: skip
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
+
+    def read(self):
+        for line in self.process.stdout:
+            self.log.write(line)
+            self.log.flush()
+            self.lines.append(line.rstrip("\n"))
+            self.times.append(time.monotonic())
+
+    def until(self, text, seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            for i, line in enumerate(self.lines):
+                if text in line:
+                    return self.times[i]
+            assert self.process.poll() is None or self.reader.is_alive(), f"it ended without {text!r}:\n{self.text()}"
+            time.sleep(0.2)
+        raise AssertionError(f"no {text!r} after {seconds} s:\n{self.text()}")
+
+    def text(self):
+        return "\n".join(self.lines)
+
+    def end(self, seconds, code=0):
+        try:
+            self.process.wait(seconds)
+        except subprocess.TimeoutExpired:
+            self.kill()
+            raise AssertionError(f"it does not end:\n{self.text()}") from None
+        self.reader.join(5)
+        assert (self.process.returncode == 0) == (code == 0), f"it ended with {self.process.returncode}:\n{self.text()}"
+        return self.text()
+
+    def kill(self):
+        """As a power cut of this computer: also its connections are gone."""
+        subprocess.run(["pkill", "-KILL", "-P", str(self.process.pid)])
+        self.process.kill()
+
+
+LOOK = """
+import json, os, sys
+found = {}
+for path in json.load(sys.stdin):
+    if os.path.lexists(path):
+        info = os.lstat(path)
+        found[path] = [info.st_uid, oct(info.st_mode)[-4:], open(path).read().strip() if os.path.isfile(path) else None]
+print(json.dumps(found))
+"""
+
+
+def installed(firmware, before_keys):
+    """The new system has all that the old one was."""
+    assert ssh("agent", "hostname").strip() == "studio"
+    assert ssh("agent", "readlink /home/dat").strip() == "/home/agent"
+    for name in ("ed25519", "rsa"):
+        assert ssh("agent", f"cat /etc/ssh/ssh_host_{name}_key.pub") == before_keys[name]
+    assert ssh("agent", "sudo cat /var/lib/tailscale/tailscaled.state").strip() == '{"_machinekey": "test"}'
+    names = [*FIRST, *REST, *NOT_BACK, "script.sh", "shared"]
+    found = json.loads(ssh("agent", f"cd /home/dat && sudo python3 -c {shlex.quote(LOOK)}", json.dumps(names)))
+    for name, content in (FIRST | REST).items():
+        assert name in found, f"{name} is not there"
+        assert content is None or found[name][2] == content, f"{name}: {found[name]}"
+        assert found[name][0] == (0 if name == "of-root" else 1000), f"{name} belongs to {found[name][0]}"
+    assert [found[n][1] for n in ("script.sh", "shared", ".codex/auth.json", "of-root")] == ["0750", "2775", "0600", "0640"], found
+    assert not found.keys() & set(NOT_BACK), found.keys() & set(NOT_BACK)
+    # State has the paths of the old home folder in it: the worktree of Git, for example.
+    out = ssh("agent", "cd /home/dat/.goat2/worktrees/task && git status --short && git log --format=%s -1 main && git -C ../../../code/app worktree list && git -C /home/dat/code/app log --format=%s origin/main..main")
+    assert "?? draft" in out and out.count("not pushed") == 2 and "/home/dat/.goat2/worktrees/task" in out, out
+    assert ssh("agent", "ls -ld /.agos-remote /boot/agos-remote 2>/dev/null; sudo grep -rl 'agOS installer' /boot/grub /boot/loader 2>/dev/null; true") == ""
+    print(ssh("agent", "agos-check"), end="")
+
+
+def private_copy(text):
+    """On the computer that runs the command."""
+    state = WORK / "state/studio"
+    folder = next(state.glob("files-*"))
+    for path in [state, folder, *folder.iterdir()]:
+        assert path.stat().st_mode & 0o077 == 0, f"{path} is not private"
+    out = WORK / "kept"
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir()
+    subprocess.run([TOOLS / "bin/tar", "-x", "--zstd", "-f", folder / "kept.tar.zst", "-C", out, "--no-same-owner", *KEPT], check=True, env=dict(os.environ, PATH=f"{TOOLS}/bin"))
+    for name, content in KEPT.items():
+        assert content is None or (out / name).read_text().strip() == content, name
+    shutil.rmtree(out)
+    names_files(text)
+
+
+def names_files(text):
+    """The plan says of each file what happens to it. What is in no copy matters most."""
+    for name in ("/usr", "/boot", "/var/lib/docker", "/var/cache", "/usr/local", "/srv", "/etc", "/home/other", "~/.goat2", "~/code", "~/video", "~/.cache"):
+        assert re.search(rf"^ +[\d.]+ [KMG]B  {re.escape(name)}(/|$)", text, re.M), f"{name} is not in the plan:\n{text}"
+
+
+def host_keys():
+    return {n: ssh("dat", f"cat /etc/ssh/ssh_host_{n}_key.pub") for n in ("ed25519", "rsa")}
+
+
+# The parts.
+
+
+def looks(firmware):
+    """The plan changes nothing."""
+    with vm(f"{firmware}-plan", firmware, disk(firmware, "plan")):
+        wait_for("dat", 300)
+        time.sleep(20)
+        before = manifest()
+        text = Command(log=f"{firmware}-plan").end(300)
+        assert f"--erase {SERIAL[firmware]}" in text and "Nothing was changed" in text
+        names_files(text)
+        same(before, manifest())
+        wrong = Command("--erase", "WRONG", log=f"{firmware}-plan").end(300, 1)
+        assert "Nothing was changed" in wrong
+        same(before, manifest())
+
+
+def comes_back(name, firmware, act=lambda machine, command: None, breaking=None):
+    """`act` spoils an install before the erase, and the old Linux must be there again by itself."""
+    with vm(name, firmware, disk(firmware, name)) as machine:
+        wait_for("dat", 300)
+        time.sleep(20)
+        if breaking:
+            ssh("dat", "sudo bash -s", breaking)
+        before = manifest()
+        boot = ssh("dat", "cat /proc/sys/kernel/random/boot_id")
+        command = Command("--erase", SERIAL[firmware], log=name)
+        started = time.monotonic()
+        act(machine, command)
+        end = time.monotonic() + 900
+        while ssh("dat", "cat /proc/sys/kernel/random/boot_id", check=False) in ("", boot):
+            assert time.monotonic() < end, f"the old Linux did not come back:\n{command.text()}"
+            time.sleep(3)
+        print(f"--    {name}: the old Linux is back after {time.monotonic() - started:.0f} s")
+        same(before, manifest())
+        # GRUB has forgotten the installer.
+        assert "next_entry=agos-remote" not in ssh("dat", "sudo grub-editenv /boot/grub/grubenv list")
+        if command.process.poll() is None or name != "killed":
+            text = command.end(900, 1)
+            assert "old Linux" in text and "nothing was erased" in text, text
+
+
+def killed():
+    def act(machine, command):
+        command.until("Get the packages", 900)
+        command.kill()
+
+    comes_back("killed", "bios", act)
+
+
+def no_network():
+    def act(machine, command):
+        command.until("restarts into the installer", 600)
+        machine.cable(False)
+        # Long enough for the start and the 150 seconds after it.
+        time.sleep(330)
+        machine.cable(True)
+
+    comes_back("no-network", "uefi", act)
+
+
+def broken_image():
+    # Another byte after the last check on the old Linux, while it stops.
+    comes_back("broken-image", "bios", breaking="""cat >/etc/systemd/system/break.service <<'U'
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStop=/bin/sh -c 'printf X | dd of=/.agos-remote/store.squashfs bs=1 seek=900000000 conv=notrunc'
+[Install]
+WantedBy=multi-user.target
+U
+systemctl enable --now break.service
+""")
+
+
+def little_memory():
+    # The plan takes it for text that gets small.
+    comes_back("little-memory", "uefi", breaking="head -c 4200000000 /dev/urandom >/home/dat/.goat2/big; chown dat: /home/dat/.goat2/big")
+
+
+def bios_install():
+    """The connection breaks when the erase begins, and it ends without us. Then the same command goes on."""
+    with vm("bios-install", "bios", disk("bios", "bios-install")) as machine:
+        wait_for("dat", 300)
+        keys = host_keys()
+        command = Command("--erase", SERIAL["bios"], log="bios-install")
+        command.until("Make the file systems", 1500)
+        command.kill()
+        machine.cable(False)
+        plan = command.text()
+        time.sleep(60)
+        # agOS confirms itself only when somebody can reach it.
+        machine.cable(True)
+        text = Command("--erase", SERIAL["bios"], log="bios-install").end(1800)
+        finished(text, "bios")
+        installed("bios", keys)
+        private_copy(plan)
+        restarts("bios", keys)
+
+
+def uefi_install():
+    with vm("uefi-install", "uefi", disk("uefi", "uefi-install")):
+        wait_for("dat", 300)
+        keys = host_keys()
+        text = Command("--erase", SERIAL["uefi"], log="uefi-install").end(2700)
+        finished(text, "uefi")
+        installed("uefi", keys)
+        private_copy(text)
+        restarts("uefi", keys)
+
+
+def finished(text, name):
+    away, copy = map(float, re.search(r"away for ([\d.]+) minutes, and ([\d.]+) of them", text).groups())
+    print(f"--    {name}: away for {away} minutes, {copy} of them for the copy of the files")
+    assert away - copy <= 15, "it was away for more than 15 minutes"
+
+
+def restarts(firmware, keys):
+    """It is really off the disk: the next start needs nothing of the installer."""
+    boot = ssh("agent", "cat /proc/sys/kernel/random/boot_id")
+    ssh("agent", "sudo systemctl reboot", check=False)
+    time.sleep(5)
+    wait_for("agent", 200, f"test $(cat /proc/sys/kernel/random/boot_id) != {boot.strip()}")
+    time.sleep(10)
+    installed(firmware, keys)
+
+
+def gives_way(firmware):
+    """An agOS without a network cannot be reached. The installer must be back after two starts, and the same command installs again."""
+    with vm(f"{firmware}-way-back", firmware, disk(firmware, "way-back")) as machine:
+        wait_for("dat", 300)
+        keys = host_keys()
+        command = Command("--erase", SERIAL[firmware], log=f"{firmware}-way-back")
+        command.until("Erase the disk", 1800)
+        command.until("Make the file systems", 300)
+        machine.cable(False)
+        started = time.monotonic()
+        while machine.console.read_text(errors="replace").count("agOS installer: in memory") < 2:
+            time.sleep(5)
+            assert time.monotonic() - started < 2400, "the installer did not come back"
+        print(f"--    {firmware}: the installer is back {time.monotonic() - started:.0f} s after the erase")
+        command.kill()
+        machine.cable(True)
+        wait_for("root", 200, "test -e /etc/agos-installer.json")
+        said = Command(log=f"{firmware}-way-back").end(300, 1)
+        assert "so the installer is back" in said, said
+        text = Command("--erase", SERIAL[firmware], log=f"{firmware}-way-back").end(2700)
+        assert "runs agOS: ssh agent@studio" in text
+        installed(firmware, keys)
+
+
+PARTS = {
+    "bios-plan": lambda: looks("bios"), "uefi-plan": lambda: looks("uefi"),
+    "bios-install": bios_install, "uefi-install": uefi_install,
+    "killed": killed, "no-network": no_network, "broken-image": broken_image, "little-memory": little_memory,
+    "bios-way-back": lambda: gives_way("bios"), "uefi-way-back": lambda: gives_way("uefi"),
+}  # fmt: skip
+
+
+def prepare():
+    WORK.mkdir(parents=True, exist_ok=True)
+    LOGS.mkdir(parents=True, exist_ok=True)
+    if not KEY.exists():
+        run(TOOLS / "bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", KEY)
+    # Before any other ssh, also for installer/remote. It cannot leave this computer.
+    (WORK / "bin").mkdir(exist_ok=True)
+    (WORK / "ssh_config").write_text(SSH_CONFIG)
+    (WORK / "connect").write_text(CONNECT)
+    (WORK / "connect").chmod(0o755)
+    (WORK / "bin/ssh").write_text(f'#!/bin/sh\nexec {TOOLS}/bin/ssh -F {WORK}/ssh_config "$@"\n')
+    (WORK / "bin/ssh").chmod(0o755)
+    os.environ["PATH"] = f"{WORK}/bin:{TOOLS}/bin:{os.environ['PATH']}"
+    elsewhere = subprocess.run(["ssh", "-o", "BatchMode=yes", "root@example.org", "true"], capture_output=True)
+    assert elsewhere.returncode == 255, "the ssh of this test can reach another computer"
+
+
+def main():
+    prepare()
+    chosen = os.environ.get("AGOS_PARTS", "").split() or list(PARTS)
+    passed = set()
+    for name in chosen:
+        start = time.monotonic()
+        try:
+            PARTS[name]()
+            passed.add(name)
+            status = "ok  "
+        except (AssertionError, OSError, subprocess.SubprocessError, ValueError) as error:
+            status = "FAIL"
+            print(f"      {type(error).__name__}: {error}".replace("\n", "\n      "))
+        print(f"{status} -     remote: {name} ({time.monotonic() - start:.0f} s)", flush=True)
+    whole = {
+        "S10.5 agos-over-ssh-and-a-way-back": set(PARTS),
+        "S10.6 same-machine-after-15-minutes": {"bios-plan", "uefi-plan", "bios-install", "uefi-install"},
+    }
+    if len(chosen) == len(PARTS):
+        for criterion, parts in whole.items():
+            print("ok  " if parts <= passed else "FAIL", criterion, flush=True)
+    sys.exit(passed != set(chosen))
+
+
+main()

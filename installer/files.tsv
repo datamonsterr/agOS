@@ -1,34 +1,68 @@
-# Action, path below the old home, reason. A single name with **/ matches at any depth.
-# first travels in memory. cache and replace stay in the private archive. Everything else comes back.
-cache	**/CACHEDIR.TAG	The program marks this directory as a cache (valid signature only).
-cache	.cache	Freedesktop caches fill again on use.
-cache	**/node_modules	The JavaScript package manager installs dependencies again.
-cache	.npm/_cacache	npm can download its packages again.
-cache	.local/share/pnpm/store	pnpm can download its packages again.
-cache	.cargo/registry/cache	Cargo can fetch crate archives again.
-cache	.gradle/caches	Gradle builds these files again.
-cache	.m2/repository	Maven caches dependencies here.
-replace	.local/share/goat2-host/versions	agOS checks and installs the selected GOAT server version.
-replace	.local/bin/goat2	GOAT installs its own launcher.
-replace	.local/bin/goat2-host	The installed server must match its launcher.
-replace	.local/bin/goat2-pen	GOAT installs the matching Pen program.
-replace	.config/systemd/user/goat2-host.service	agOS starts GOAT as a system service.
-replace	.config/systemd/user/goat2-host.service.d	Overrides of the old user service do not apply.
-replace	.config/systemd/user/*.wants/goat2-host.service	Do not start a second GOAT.
-replace	.local/bin/claude	agOS provides Claude Code.
-replace	.local/share/claude/versions	agOS provides the Claude Code program.
-replace	.local/bin/codex	agOS provides Codex.
-replace	.local/bin/opencode	agOS provides OpenCode.
-replace	.opencode/bin	agOS provides OpenCode.
-first	.goat2	GOAT host identity, history, worktrees and settings.
-first	.local/share/goat2-host	GOAT server state.
-first	.ssh	The user's SSH keys and settings.
-first	.config	User settings, sign-ins and own services.
-first	.codex	Codex sign-in and sessions.
-first	.claude	Claude sign-in and sessions.
-first	.claude.json	Claude account settings.
-first	.gemini	Gemini account settings.
-first	.local/share/opencode	OpenCode sign-in and sessions.
-first	.local/share/goat2-provider-tools	GOAT provider settings.
-first	.netrc	Private service credentials.
-first	.git-credentials	Git logins.
+# What happens to each file of the old disk. Action, path, reason. Read by installer/over_ssh/files.py.
+# A path without a first / is below the home folder of the old user. A name after **/ matches at any depth there.
+#   first    travels in memory, so it is there at the first start
+#   home     comes back into the home folder. This is what happens without a line here
+#   again    not put back: a program gets it again. It stays in the private copy on your computer
+#   kept     outside the home folder. Not put back, and in the private copy. This is what happens without a line
+#   gone     in no copy. The plan lists it with its size
+# A Git checkout, and a file named .env, is never "again" or "gone", also when it is inside such a folder.
+again	**/CACHEDIR.TAG	The program itself marks this folder as a cache.
+again	**/node_modules	npm, pnpm and yarn install it again.
+again	.cache	The folder for what a program can make again.
+again	.npm/_cacache	npm downloads it again.
+again	.local/share/pnpm/store	pnpm downloads it again.
+again	.cargo/registry	Cargo downloads it again.
+again	.gradle/caches	Gradle makes it again.
+again	.m2/repository	Maven downloads it again.
+again	go/pkg/mod	Go downloads it again.
+again	.local/share/containers	Images of Podman. Its list of layers does not fit another machine.
+home	.local/share/containers/storage/volumes	Data that containers wrote.
+again	.local/share/goat2-host/versions	agOS gets the GOAT server itself.
+again	.local/share/goat2-host/delta-base	The GOAT updater downloads it again.
+again	.local/bin/goat2	agOS gets the GOAT server itself.
+again	.local/bin/goat2-host	agOS gets the GOAT server itself.
+again	.local/bin/goat2-pen	agOS gets the GOAT server itself.
+again	.local/bin/goat2-pen-rust	agOS gets the GOAT server itself.
+again	.config/systemd/user/goat2-host.service	In agOS, GOAT is a service of the system. Two would fight.
+again	.config/systemd/user/goat2-host.service.d	Settings of that old service.
+again	.config/systemd/user/*.wants/goat2-host.service	The link that starts that old service.
+again	.local/bin/claude	agOS has Claude Code.
+again	.local/share/claude/versions	agOS has Claude Code.
+again	.local/bin/codex	agOS has Codex.
+again	.local/bin/opencode	agOS has OpenCode.
+again	.opencode/bin	agOS has OpenCode.
+first	.goat2	GOAT: which host it is, threads, worktrees and logins.
+first	.local/share/goat2-host	State of the GOAT server.
+first	.local/share/goat2-provider-tools	Providers that GOAT has set up.
+first	.ssh	SSH keys and settings.
+first	.config	Settings and sign-ins, such as the one of GitHub.
+first	.codex	Codex: sign-in and sessions.
+first	.claude	Claude Code: sign-in and sessions.
+first	.claude.json	Claude Code: account and settings.
+first	.gemini	Gemini: sign-in and settings.
+first	.local/share/opencode	OpenCode: sign-in and sessions.
+first	.gitconfig	Name and settings for Git.
+first	.netrc	Sign-ins of command line programs.
+first	.git-credentials	Sign-ins of Git.
+gone	/usr	Programs of the old Linux.
+kept	/usr/local	Programs that somebody installed by hand.
+gone	/bin	Programs of the old Linux.
+gone	/sbin	Programs of the old Linux.
+gone	/lib	Programs of the old Linux.
+gone	/lib32	Programs of the old Linux.
+gone	/lib64	Programs of the old Linux.
+gone	/libx32	Programs of the old Linux.
+gone	/boot	Kernels of the old Linux.
+gone	/snap	Programs of the old Linux.
+gone	/var/lib/snapd	Programs of the old Linux.
+gone	/var/cache	Downloads of the old Linux.
+gone	/var/lib/apt	Lists of packages of the old Linux.
+gone	/nix/store	Nix gets it again.
+gone	/var/lib/docker	Images, and what containers wrote outside of a volume.
+kept	/var/lib/docker/volumes	Data that containers wrote.
+gone	/var/lib/containerd	Images of containers.
+gone	/var/lib/containers	Images, and what containers wrote outside of a volume.
+kept	/var/lib/containers/storage/volumes	Data that containers wrote.
+gone	/swapfile	Memory that was moved to the disk.
+gone	/swap.img	Memory that was moved to the disk.
+gone	/lost+found	Belongs to the file system.

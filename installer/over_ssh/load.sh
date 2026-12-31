@@ -1,28 +1,45 @@
-# Runs in the initrd. Even a mount with "ro" can write a journal unless told not to.
+# In the initrd: copies the installer from the disk into memory. The disk is only read, and is free after it.
+# Any failure restarts at once. The boot loader has forgotten this entry by then, so the old Linux starts.
 set -eu
+say() { echo "agOS installer: $*" >/dev/kmsg; }
+trap 'say "failed, restarting"; sleep 2; echo b >/proc/sysrq-trigger' EXIT
+options=ro
 for word in $(cat /proc/cmdline); do
   case $word in
     agos.root=*) uuid=${word#*=} ;;
     agos.fs=*) fs=${word#*=} ;;
     agos.image=*) image=${word#*=} ;;
     agos.state=*) state=${word#*=} ;;
+    agos.recovery) recovery=1 ;;
   esac
 done
-case $fs in
-  ext4) options=ro,noload ;;
-  xfs) options=ro,norecovery ;;
-  *) exit 1 ;;
-esac
-src=/dev/disk/by-uuid/$uuid
-for _ in $(seq 30); do
-  [ ! -b "$src" ] || break
-  vgchange -ay >/dev/null
+# "ro" alone still writes the journal back. Only our own disk may need that.
+if [ -z "${recovery:-}" ]; then
+  case $fs in
+    ext4) options=ro,noload ;;
+    xfs) options=ro,norecovery ;;
+  esac
+fi
+disk=/dev/disk/by-uuid/$uuid
+tries=0
+until [ -b "$disk" ]; do
+  tries=$((tries + 1))
+  [ "$tries" -le 60 ]
+  vgchange -ay >/dev/null 2>&1 || true
   sleep 1
 done
-mkdir /old
-mount -t "$fs" -o "$options" "$src" /old
+mkdir -p /old
+mount -t "$fs" -o "$options" "$disk" /old
 mkdir -m 700 /sysroot/.agos-remote
 cd /sysroot/.agos-remote
+say "copying into memory"
 cp /old/.agos-remote/store.squashfs /old/.agos-remote/state.tar .
+# The DHCP server knows the machine by this.
+mkdir -p /sysroot/etc
+[ ! -s /old/etc/machine-id ] || cp /old/etc/machine-id /sysroot/etc/machine-id
 umount /old
-printf '%s  store.squashfs\n%s  state.tar\n' "$image" "$state" | sha256sum --check -
+vgchange -an >/dev/null 2>&1 || true
+say "checking"
+printf '%s  store.squashfs\n%s  state.tar\n' "$image" "$state" | sha256sum -c - >/dev/null
+trap - EXIT
+say "in memory"

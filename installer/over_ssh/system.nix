@@ -1,4 +1,4 @@
-# A live system like the stick, with only its store on the old disk. Stage 1 moves it to RAM.
+# The system in memory. Like the one on the stick, but without a page: installer/remote uses it over SSH.
 {
   config,
   lib,
@@ -10,118 +10,100 @@
   ...
 }:
 let
-  tools = with pkgs; [
+  python = lib.getExe pkgs.python3;
+  installer = "/.agos-remote/program/live.py";
+in
+{
+  system.stateVersion = "26.11";
+  system.nixos.distroName = "agOS";
+  system.disableInstallerTools = true;
+  documentation.enable = false;
+  environment.defaultPackages = [ ];
+  environment.systemPackages = [
     agos-install-system
     (pkgs.callPackage ../../nix/agos { }).evaluate
-    coreutils
+  ]
+  ++ (with pkgs; [
+    blood
     curl
+    dhcpcd
     dosfstools
     e2fsprogs
     efibootmgr
     gnutar
     grub2
     gzip
-    iproute2
     jq
     lvm2
-    nix
-    openssh
     openssl
     python3
-    systemd
     tailscale
-    util-linux
     xfsprogs
     zstd
-  ];
-in
-{
-  system.stateVersion = "26.11";
-  system.disableInstallerTools = true;
-  documentation.enable = false;
-  environment.defaultPackages = [ ];
-  environment.systemPackages = tools;
+  ]);
+  environment.etc."agos-installer.json".text = builtins.toJSON { inherit bios uefi; };
+
+  hardware.enableAllHardware = true;
   hardware.enableRedistributableFirmware = true;
   boot.loader.grub.enable = false;
   boot.kernelParams = [
-    "boot.panic_on_fail"
+    # A kernel that stops becomes a restart, and that is the old Linux.
     "panic=10"
     "oops=panic"
     "softlockup_panic=1"
     "nmi_watchdog=panic"
+    # Its disk is only for the installer. Nothing mounts it or wakes up from it.
     "systemd.gpt_auto=0"
     "rd.systemd.gpt_auto=0"
     "noresume"
-    "console=tty0"
     "console=ttyS0,115200"
+    "console=tty0"
   ];
+  systemd.settings.Manager.RuntimeWatchdogSec = "60s";
   boot.supportedFilesystems = [
     "vfat"
     "ext4"
     "xfs"
-    "squashfs"
   ];
+  services.lvm.enable = true;
+  # By itself, udev would open the volumes of the old disk again while we erase them.
+  environment.etc."lvm/lvm.conf".text = "global/event_activation = 0";
+
   boot.initrd = {
     kernelModules = [
       "loop"
       "overlay"
       "dm-mod"
-    ];
-    availableKernelModules = [
-      "squashfs"
       "ext4"
       "xfs"
-      "ahci"
-      "ata_piix"
-      "nvme"
-      "vmd"
-      "xhci_pci"
-      "ehci_pci"
-      "usb_storage"
-      "uas"
-      "sd_mod"
-      "sr_mod"
-      "virtio_pci"
-      "virtio_blk"
-      "virtio_scsi"
-      "mmc_block"
-      "sdhci_pci"
-      "sdhci_acpi"
-      "megaraid_sas"
-      "mpt3sas"
-      "hpsa"
     ];
     services.lvm.enable = true;
     systemd = {
-      initrdBin = [ config.boot.initrd.systemd.package.util-linux ];
-      # Independent of udev, the old disk and the network. Also covers a blocked mount or copy.
       services.early-return = {
+        description = "Restart into the old Linux when this start takes too long";
         wantedBy = [ "sysinit.target" ];
         before = [ "sysinit.target" ];
         unitConfig.DefaultDependencies = false;
-        serviceConfig.ExecStart = "${pkgs.writeShellScript "early-return" ''
-          ${pkgs.coreutils}/bin/sleep 180
+        script = ''
+          sleep 400
           echo b >/proc/sysrq-trigger
-        ''}";
+        '';
       };
-      services.load-remote = {
-        requiredBy = [ "initrd.target" ];
-        before = [
-          "${utils.escapeSystemdPath "/sysroot/nix/.ro-store"}.mount"
-          "initrd-switch-root.target"
-        ];
-        unitConfig = {
-          RequiresMountsFor = "/sysroot";
-          OnFailure = "reboot.target";
-        };
+      services.load-installer = {
+        description = "Copy the installer into memory";
+        requiredBy = [ "initrd-fs.target" ];
+        before = [ "${utils.escapeSystemdPath "/sysroot/nix/.ro-store"}.mount" ];
+        requires = [ "sysroot.mount" ];
+        after = [ "sysroot.mount" ];
+        unitConfig.DefaultDependencies = false;
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          TimeoutStartSec = 170;
+          TimeoutStartSec = 390;
         };
         path = [
           pkgs.coreutils
-          config.boot.initrd.systemd.package.util-linux
+          pkgs.util-linux
           pkgs.lvm2
         ];
         script = builtins.readFile ./load.sh;
@@ -133,7 +115,7 @@ in
       fsType = "tmpfs";
       options = [
         "mode=0755"
-        "size=90%"
+        "size=95%"
       ];
     };
     "/nix/.ro-store" = {
@@ -147,7 +129,10 @@ in
     };
     "/nix/.rw-store" = {
       fsType = "tmpfs";
-      options = [ "mode=0755" ];
+      options = [
+        "mode=0755"
+        "size=95%"
+      ];
       neededForBoot = true;
     };
     "/nix/store".overlay = {
@@ -158,9 +143,18 @@ in
   };
 
   networking.useNetworkd = true;
-  networking.useDHCP = true;
+  # The program writes the settings of the network, with the words of the old Linux for the DHCP server.
+  networking.useDHCP = false;
   systemd.network.wait-online.enable = false;
+  networking.firewall.enable = false;
   nix.settings.experimental-features = [ "nix-command" ];
+  # The servers for agents are not from nixpkgs, and their installers run them once.
+  programs.nix-ld.enable = true;
+  users.users.agent = {
+    isNormalUser = true;
+    uid = 1000;
+  };
+  users.allowNoPasswordLogin = true;
   services.openssh = {
     enable = true;
     generateHostKeys = false;
@@ -175,59 +169,66 @@ in
       PermitRootLogin = "prohibit-password";
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
+      # A lost connection must end what it started, or the way back would wait.
+      ClientAliveInterval = 10;
+      ClientAliveCountMax = 3;
     };
   };
-  users.allowNoPasswordLogin = true;
-  systemd.services.sshd = {
-    requires = [ "agos-adopt.service" ];
-    after = [ "agos-adopt.service" ];
-  };
+
   systemd.services.agos-return = {
+    description = "Restart into the old Linux when nobody is here";
     wantedBy = [ "sysinit.target" ];
     before = [ "sysinit.target" ];
     unitConfig = {
       DefaultDependencies = false;
+      # Then there is no old Linux any more.
       ConditionKernelCommandLine = "!agos.recovery";
     };
     serviceConfig = {
       Restart = "on-failure";
       OOMScoreAdjust = -1000;
     };
-    path = [ pkgs.coreutils ];
     script = builtins.readFile ./return.sh;
   };
   systemd.services.agos-adopt = {
+    description = "Take the identity of this machine";
     wantedBy = [ "multi-user.target" ];
-    after = [
-      "local-fs.target"
-      "systemd-udev-settle.service"
+    requiredBy = [
+      "sshd.service"
+      "systemd-networkd.service"
     ];
-    wants = [ "systemd-udev-settle.service" ];
-    path = tools;
+    before = [
+      "sshd.service"
+      "systemd-networkd.service"
+      "agos-tailnet.service"
+    ];
+    after = [ "systemd-udevd.service" ];
+    unitConfig.DefaultDependencies = false;
+    path = [ "/run/current-system/sw" ];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
-      WorkingDirectory = "/.agos-remote";
     };
     script = ''
       umask 077
+      cd /.agos-remote
       tar -xf state.tar
-      ln -s ${uefi} uefi
-      ln -s ${bios} bios
       nix-store --load-db </nix/store/nix-path-registration
-      python3 -B live.py adopt
+      exec ${python} -B ${installer} adopt
     '';
   };
   systemd.services.agos-tailnet = {
+    description = "The tailnet, as this machine";
     wantedBy = [ "multi-user.target" ];
-    requires = [ "agos-adopt.service" ];
     after = [ "agos-adopt.service" ];
     unitConfig.ConditionPathExists = "/run/agos-tailnet/tailscaled.state";
+    # Its lines can have links for a sign-in.
     serviceConfig = {
       ExecStart = "${pkgs.tailscale}/bin/tailscaled --state=/run/agos-tailnet/tailscaled.state --statedir=/run/agos-tailnet --tun=userspace-networking --no-logs-no-support";
       Restart = "on-failure";
       StandardOutput = "null";
       StandardError = "null";
+      RuntimeDirectory = "tailscale";
     };
   };
 }

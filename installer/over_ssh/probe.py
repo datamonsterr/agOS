@@ -1,145 +1,210 @@
-"""Sent to the old Linux on stdin, together with files.py and the text of files.tsv. Read only."""
+"""Looks at the old Linux and changes nothing. installer/remote sends this and files.py to its Python."""
 
 import json
 import os
-from pathlib import Path
 import pwd
 import re
 import shutil
 import subprocess
 
+ESP = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+GRUB_ONLY = "21686148-6449-6e6f-744e-656564454649"
 
-def output(*command):
-    return subprocess.run(command, check=True, capture_output=True, text=True, timeout=30).stdout.strip()
+
+def output(*command, seconds=60):
+    environment = dict(os.environ, LC_ALL="C")
+    return subprocess.run(command, check=True, capture_output=True, text=True, timeout=seconds, env=environment).stdout.strip()
 
 
 def read(path):
     try:
-        return Path(path).read_text().strip()
-    except FileNotFoundError:
+        with open(path, errors="replace") as file:
+            return file.read().strip()
+    except OSError:
         return ""
 
 
 def reset_once(cfg):
-    # The stanza must clear next_entry AND write the result back. A comment about it is not enough.
-    return bool(re.search(r'(?m)^\s*if \[ "\$\{?next_entry\}?" \];? then\s+'
-                          r'set default=.*\n\s*set next_entry=(?:"")?\s+save_env next_entry\s*$', cfg))
+    """GRUB must forget the one-shot entry before it starts it, or the machine never comes back from it."""
+    return bool(re.search(r'if \[ "\$\{next_entry\}" \]\s*;\s*then\s+set default="\$\{next_entry\}"\s+'
+                          r'set next_entry=\s+save_env next_entry\s', cfg))
 
 
-def disks_for_root(problems):
-    columns = "NAME,TYPE,SIZE,RM,RO,TRAN,FSTYPE,UUID,MOUNTPOINTS,PARTTYPE,SERIAL,LOG-SEC"
+def mounts():
+    """{major:minor: [(folder, type)]}. The whole file system, and not a part of it that is shown twice."""
+    found = {}
+    for line in read("/proc/self/mountinfo").splitlines():
+        left, _, right = line.partition(" - ")
+        fields = left.split()
+        if fields[3] == "/":
+            folder = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
+            found.setdefault(fields[2], []).append((folder, right.split()[0]))
+    return found
+
+
+def family(disk):
+    yield disk
+    for child in disk.get("children") or []:
+        yield from family(child)
+
+
+def look_at_disks(problems):
+    """The disk of the root file system, and what else is on it."""
+    columns = "NAME,MAJ:MIN,TYPE,SIZE,RM,RO,TRAN,FSTYPE,UUID,PARTTYPE,SERIAL,MODEL,LOG-SEC"
     disks = json.loads(output("lsblk", "-Jbp", "-o", columns))["blockdevices"]
-
-    def family(disk):
-        yield disk
-        for child in disk.get("children", []):
-            yield from family(child)
-
-    def mounted(part):
-        return [p for p in part.get("mountpoints") or [] if p and p.startswith("/")]
-
-    root = [d for d in disks if any("/" in mounted(p) for p in family(d))]
-    disk = root[0] if root else {}
-    parts = list(family(disk))
-    name = disk.get("name")
-    by_id = sorted(str(p) for p in Path("/dev/disk/by-id").glob("*") if os.path.realpath(p) == name)
-    by_id.sort(key=lambda p: Path(p).name.startswith(("wwn-", "nvme-eui.", "nvme-nvme.")))
-    serial = (disk.get("serial") or "").strip()
-    unique = sum((d.get("serial") or "").strip() == serial for d in disks) == 1
-    source = next((p for p in parts if "/" in mounted(p)), {})
-    boot = next((p for p in parts if "/boot" in mounted(p)), source)
-    extras = []
+    mounted = mounts()
+    at = {p["name"]: sorted((f for f, _ in mounted.get(p["maj:min"], [])), key=len) for d in disks for p in family(d)}
+    roots = [d for d in disks if any("/" in at[p["name"]] for p in family(d))]
+    if not roots:
+        return dict(root_disks=0, others=[])
+    disk = roots[0]
+    parts = {p["name"]: p for p in family(disk)}.values()
+    root = next(p for p in parts if "/" in at[p["name"]])
+    boot = next((p for p in parts if "/boot" in at[p["name"]]), root)
+    others = []
+    filesystems = []
     for part in parts:
-        fs = part.get("fstype")
-        if part is disk or part is source or fs in ("LVM2_member", "swap"):
+        kind = part.get("fstype")
+        if part is disk or part is root or not kind or kind in ("LVM2_member", "swap"):
             continue
-        if not fs and part.get("parttype") == "21686148-6449-6e6f-744e-656564454649":
+        if (part.get("parttype") or "").lower() in (ESP, GRUB_ONLY) and not at[part["name"]]:
             continue
-        if part.get("type") not in ("part", "lvm"):
-            problems.append("unsupported array or device on the disk: " + part["name"])
-            continue
-        at = mounted(part)
-        if len(at) > 1 or not part["uuid"] or fs not in ("ext4", "xfs", "vfat"):
-            problems.append(f"cannot safely copy {part['name']} ({fs or 'unknown file system'})")
-            continue
-        extras.append(dict(uuid=part["uuid"], fs=fs, at=at[0] if at else "", size=part["size"], name=part["name"]))
-    for d in disks:
-        if d is not disk:
-            for p in family(d):
-                if any(at in ("/boot", "/boot/efi", "/home", "/var", "/usr") or at.startswith("/home/")
-                       for at in mounted(p)):
-                    problems.append("a required folder is on another disk: " + p["name"])
-                if p.get("uuid") and any(p["uuid"] == q.get("uuid") for q in parts):
-                    problems.append("a file system UUID is present on two disks")
-    return dict(disk=by_id[0] if by_id else "", root_disks=len(root), size=disk.get("size", 0),
-                serial=serial, unique=unique, sector=disk.get("log-sec", 0),
-                safe_disk=disk.get("type") == "disk" and not disk["rm"] and not disk["ro"] and disk["tran"] != "usb",
-                root_fs=source.get("fstype"), root_uuid=source.get("uuid"),
-                boot_fs=boot.get("fstype"), boot_type=boot.get("type"), boot_uuid=boot.get("uuid"),
-                encrypted=any(p.get("type") == "crypt" or p.get("fstype") in ("crypto_LUKS", "BitLocker")
-                              for p in parts), filesystems=extras)
-
-
-def keys_for(home, problems):
-    keys = []
-    for line in read(home / ".ssh/authorized_keys").splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        fields = line.split()
-        if len(fields) < 2 or not fields[0].startswith(("ssh-", "ecdsa-", "sk-")):
-            problems.append("an authorized key has options or a bad format; cannot transfer its restrictions")
+        if not at[part["name"]]:
+            problems.append(f"{part['name']} has a file system ({kind}) that is not mounted, so this cannot show what "
+                            "would be lost. Mount it, or delete it")
+        elif kind not in ("ext2", "ext3", "ext4", "xfs", "vfat"):
+            problems.append(f"{part['name']} at {at[part['name']][0]} has {kind}, and the installer reads only ext4, XFS and FAT")
         else:
+            filesystems.append(dict(uuid=part["uuid"], fs=kind, at=at[part["name"]][0]))
+    for other in disks:
+        if other is disk or other["type"] != "disk":
+            continue
+        for part in family(other):
+            for folder in at[part["name"]]:
+                if re.match(r"/(boot|home|var|usr|opt|srv|root|etc)(/|$)", folder):
+                    problems.append(f"{folder} is on another disk ({part['name']}), and agOS would not find it")
+        if other["size"] > 10**8 and not other["name"].startswith("/dev/zram"):
+            others.append(f"{other['name']} ({(other.get('model') or 'no name').strip()}, {other['size'] // 10**9} GB)")
+    names = sorted("/dev/disk/by-id/" + n for n in (os.listdir("/dev/disk/by-id") if os.path.isdir("/dev/disk/by-id") else [])
+                   if os.path.realpath("/dev/disk/by-id/" + n) == disk["name"])
+    names.sort(key=lambda n: n.split("/")[-1].startswith(("wwn-", "nvme-eui.", "nvme-nvme.")))
+    serial = (disk.get("serial") or "").strip()
+    return dict(
+        disk=names[0] if names else "", model=(disk.get("model") or "").strip(), serial=serial, size=disk["size"],
+        unique=sum((d.get("serial") or "").strip() == serial for d in disks) == 1,
+        sector=disk.get("log-sec"), root_disks=len(roots), others=others,
+        internal=disk["type"] == "disk" and not disk["rm"] and not disk["ro"] and disk.get("tran") != "usb",
+        arrays=sorted({p["type"] for p in parts} - {"disk", "part", "lvm"}),
+        encrypted=any(p["type"] == "crypt" or p.get("fstype") in ("crypto_LUKS", "BitLocker") for p in parts),
+        root_fs=root.get("fstype"), root_uuid=root.get("uuid"),
+        boot_fs=boot.get("fstype"), boot_uuid=boot.get("uuid"), boot_type=boot["type"], filesystems=filesystems,
+    )  # fmt: skip
+
+
+def look_at_keys(home):
+    """Keys with a restriction, such as from= or command=, work only in the file that they are in."""
+    keys, restricted = [], 0
+    for line in read(home + "/.ssh/authorized_keys").splitlines():
+        fields = line.split()
+        if not fields or line.lstrip().startswith("#"):
+            continue
+        if len(fields) > 1 and re.fullmatch(r"(ssh|ecdsa|sk)-[a-z0-9@.-]+", fields[0]):
             keys.append(" ".join(fields[:2]))
-    return list(dict.fromkeys(keys))
+        else:
+            restricted += 1
+    return dict(keys=list(dict.fromkeys(keys)), restricted_keys=restricted)
+
+
+def look_at_network():
+    routes = json.loads(output("ip", "-j", "-4", "route", "show", "default") or "[]")
+    nic = routes[0].get("dev", "") if routes else ""
+    if not nic:
+        return dict(nic="", wifi=False, dhcp=False, address="", client_id="")
+    info = json.loads(output("ip", "-j", "-4", "addr", "show", "dev", nic))
+    addresses = [a for n in info for a in n.get("addr_info", []) if a.get("scope") == "global"]
+    index = read(f"/sys/class/net/{nic}/ifindex")
+    # How it presents itself to the DHCP server. The installer does the same, so it gets the same address.
+    lease = re.search(r"^CLIENTID=([0-9a-f]+)$", read(f"/run/systemd/netif/leases/{index}"), re.M)
+    return dict(
+        nic=nic, wifi=os.path.isdir(f"/sys/class/net/{nic}/wireless"), address=addresses[0]["local"] if addresses else "",
+        virtual=not os.path.exists(f"/sys/class/net/{nic}/device"),
+        dhcp=any(a.get("dynamic") for a in addresses) or routes[0].get("protocol") == "dhcp",
+        client_id=lease[1] if lease else "",
+    )  # fmt: skip
+
+
+def look_at_grub(problems):
+    cfg = read("/boot/grub/grub.cfg")
+    needed = ("grub-reboot", "grub-editenv", "grub-script-check", "grub-mkrelpath", "systemd-run")
+    custom = read("/boot/grub/custom.cfg")
+    usable = all(map(shutil.which, needed)) and "custom.cfg" in cfg and (not custom or custom.startswith("# agOS\n"))
+    if usable:
+        waiting = re.search(r"^next_entry=(.+)$", output("grub-editenv", "/boot/grub/grubenv", "list"), re.M)
+        if waiting and waiting[1] != "agos-remote":
+            problems.append(f"GRUB has another one-shot entry already: {waiting[1]}")
+    return dict(grub=usable, resets=reset_once(cfg))
+
+
+def look_at_tailscale(problems):
+    path = "/var/lib/tailscale/tailscaled.state"
+    if not os.path.exists(path):
+        return dict(tailscale=False, tailnet=False, tailnet_address="")
+    tailnet, address = False, ""
+    if shutil.which("tailscale"):
+        try:
+            status = json.loads(output("tailscale", "status", "--json", "--peers=false"))
+            tailnet = status["BackendState"] == "Running"
+            address = next((a for a in (status.get("Self") or {}).get("TailscaleIPs") or [] if "." in a), "")
+        except (subprocess.SubprocessError, ValueError, KeyError):
+            problems.append("Tailscale does not say whether it is signed in. Look at: tailscale status")
+    if tailnet:
+        try:
+            with open(path) as file:
+                plain = "_machinekey" in json.load(file)
+        except ValueError:
+            plain = False
+        if not plain:
+            problems.append("the sign-in of Tailscale is locked to this Linux, so it cannot move")
+    return dict(tailscale=True, tailnet=tailnet, tailnet_address=address)
 
 
 def facts(user, rules):
     problems = []
-    home = Path(pwd.getpwnam(user).pw_dir)
-    if home.is_symlink() or str(home) != f"/home/{user}":
-        problems.append("the old home must be a directory below /home")
-    grub = Path("/boot/grub")
-    cfg = read(grub / "grub.cfg")
-    custom = grub / "custom.cfg"
-    needed = ["grub-reboot", "grub-editenv", "grub-script-check", "grub-mkrelpath", "systemd-run", "systemctl"]
-    usable = (all(shutil.which(c) for c in needed) and "custom.cfg" in cfg and
-              (not custom.exists() or read(custom).startswith("# agOS one-shot\n")))
-    if usable:
-        old = output("grub-editenv", str(grub / "grubenv"), "list")
-        if re.search(r"(?m)^next_entry=(?!agos-remote$).+", old):
-            problems.append("another one-shot boot is pending")
-    secure = list(Path("/sys/firmware/efi/efivars").glob("SecureBoot-*"))
-    firmware = "uefi" if Path("/sys/firmware/efi").is_dir() else "bios"
-    net = json.loads(output("ip", "-j", "-4", "route", "show", "default"))
-    nic = net[0].get("dev", "") if net else ""
-    addresses = json.loads(output("ip", "-j", "-4", "addr", "show", "dev", nic)) if nic else []
-    dhcp = any(a.get("dynamic") for n in addresses for a in n["addr_info"]) or any(r.get("protocol") == "dhcp" for r in net)
-    timezone = os.path.realpath("/etc/localtime").partition("/zoneinfo/")[2] or read("/etc/timezone")
-    ts = Path("/var/lib/tailscale/tailscaled.state")
-    tailnet = False
-    if ts.exists():
-        try:
-            plain = json.loads(ts.read_bytes())
-            if not isinstance(plain, dict):
-                raise ValueError("unrecognized Tailscale state")
-            if shutil.which("tailscale"):
-                status = json.loads(output("tailscale", "status", "--json", "--peers=false"))
-                tailnet = status["BackendState"] == "Running"
-            if tailnet and "_machinekey" not in plain:
-                problems.append("the tailnet login cannot be moved as a plain state file")
-        except (ValueError, KeyError, subprocess.SubprocessError):
-            problems.append("cannot verify the old Tailscale login")
-    disks = disks_for_root(problems)
-    summary = summarize(Path("/"), user, rules, disks["filesystems"]) if not problems else []
-    return dict(disks, user=user, home=str(home), arch=os.uname().machine,
-                mem=int(read("/proc/meminfo").splitlines()[0].split()[1]) // 1024,
-                name=os.uname().nodename, timezone=timezone, firmware=firmware,
-                secure_boot=any(f.read_bytes()[4:5] != b"\0" for f in secure),
-                boot_free=shutil.disk_usage("/boot").free, root_free=shutil.disk_usage("/").free,
-                grub=usable, resets=reset_once(cfg), nic=nic, wifi=Path("/sys/class/net", nic, "wireless").exists(),
-                dhcp=dhcp, keys=keys_for(home, problems),
-                host_key=" ".join(read("/etc/ssh/ssh_host_ed25519_key.pub").split()[:2]),
-                goat2=(home / ".goat2").is_dir() or (home / ".local/share/goat2-host").is_dir(),
-                t3code=(home / ".t3").is_dir(), orca=(home / ".config/orca").is_dir(),
-                tailscale=ts.is_file(), tailnet=tailnet, summary=summary, problems=problems)
+    home = pwd.getpwnam(user)
+    disks = look_at_disks(problems)
+    secure = [read_bytes(f"/sys/firmware/efi/efivars/{n}") for n in listed("/sys/firmware/efi/efivars") if n.startswith("SecureBoot-")]
+    place = Rules(rules, home.pw_dir)
+    devices = {os.lstat(at).st_dev for at in ["/"] + [f["at"] for f in disks.get("filesystems", [])]}
+    found = summarize("", place, devices)
+    # A restart ends what is only in memory. That includes work that is in no commit.
+    for line in read("/proc/self/mountinfo").splitlines():
+        folder, kind = line.split()[4], line.partition(" - ")[2].split()[0]
+        if kind == "tmpfs" and folder in ("/tmp", "/var/tmp", "/dev/shm"):
+            for work in checkouts(folder, {os.lstat(folder).st_dev}):
+                problems.append(f"{work} is a Git checkout that is only in memory. Move it below {home.pw_dir}")
+    zone = os.path.realpath("/etc/localtime").partition("/zoneinfo/")[2] or read("/etc/timezone")
+    return dict(
+        disks, **look_at_keys(home.pw_dir), **look_at_network(), **look_at_grub(problems), **look_at_tailscale(problems),
+        version=1, user=user, uid=home.pw_uid, gid=home.pw_gid, home=home.pw_dir, home_is_folder=os.path.isdir(home.pw_dir) and not os.path.islink(home.pw_dir),
+        name=os.uname().nodename.split(".")[0], arch=os.uname().machine,
+        system=re.sub(r'.*^PRETTY_NAME="?([^"\n]*).*', r"\1", read("/etc/os-release"), flags=re.S | re.M),
+        firmware="uefi" if os.path.isdir("/sys/firmware/efi") else "bios",
+        secure_boot=any(value[4:5] == b"\1" for value in secure),
+        mem=int(read("/proc/meminfo").split()[1]) // 1024,
+        timezone={"Etc/UTC": "UTC", "": "UTC"}.get(zone, zone),
+        boot_free=shutil.disk_usage("/boot").free, root_free=shutil.disk_usage("/").free,
+        host_key=" ".join(read("/etc/ssh/ssh_host_ed25519_key.pub").split()[:2]),
+        goat2=os.path.isdir(home.pw_dir + "/.goat2"), t3code=os.path.isdir(home.pw_dir + "/.t3"),
+        orca=os.path.isdir(home.pw_dir + "/.config/orca"),
+        files={action: sorted(((k, *v) for k, v in groups.items()), key=lambda g: -g[1]) for action, groups in found.items()},
+        problems=problems,
+    )  # fmt: skip
 
+
+def listed(folder):
+    return os.listdir(folder) if os.path.isdir(folder) else []
+
+
+def read_bytes(path):
+    with open(path, "rb") as file:
+        return file.read()

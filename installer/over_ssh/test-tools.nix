@@ -18,8 +18,8 @@ pkgs.linkFarm "agos-remote-test-tools" {
         openssh
         python3
         xorriso
-        coreutils
-        util-linux
+        gnutar
+        zstd
       ];
     }
   }/bin";

@@ -1,4 +1,5 @@
-# The same three files for every PC. The small archive of answers and scripts travels separately.
+# The installer that installer/remote starts in the memory of a machine: kernel, initrd, a squashfs with all that
+# a default install copies, and the words for the kernel. The same files for every machine.
 {
   lib,
   pkgs,
@@ -19,7 +20,8 @@ let
     ];
   };
   inherit (live.config.system.build) toplevel;
-  closure = pkgs.closureInfo { rootPaths = [ toplevel ] ++ packages; };
+  closure = import ../closure.nix { inherit pkgs; };
+  all = closure "agos-remote-paths" ([ toplevel ] ++ packages);
   store =
     pkgs.runCommand "agos-remote.squashfs"
       {
@@ -28,13 +30,13 @@ let
         unsafeDiscardReferences.out = true;
       }
       ''
-        cp ${closure}/registration nix-path-registration
-        SOURCE_DATE_EPOCH=0 mksquashfs nix-path-registration $(cat ${closure}/store-paths) "$out" \
-          -no-hardlinks -keep-as-directory -all-root -b 1048576 -comp zstd -Xcompression-level 8 \
+        cp ${all}/registration nix-path-registration
+        SOURCE_DATE_EPOCH=0 mksquashfs nix-path-registration $(cat ${all}/store-paths) "$out" \
+          -no-hardlinks -keep-as-directory -all-root -b 1048576 -comp zstd -Xcompression-level 15 \
           -processors "$NIX_BUILD_CORES" -root-mode 0755 -no-progress
       '';
 in
-pkgs.runCommand "agos-remote" { } ''
+pkgs.runCommand "agos-remote" { passthru = { inherit live; }; } ''
   mkdir "$out"
   cd "$out"
   ln -s ${toplevel}/kernel kernel

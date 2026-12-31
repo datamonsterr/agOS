@@ -1,6 +1,7 @@
 # Both installer bases run on a machine that we have never seen.
 { machine, lib, ... }:
 {
+  imports = [ ../installer/over_ssh/confirm.nix ];
   system.systemBuilderCommands = lib.mkAfter ''
     echo ${if machine.boot ? Bios then "bios" else "uefi"} >$out/agos/installed
   '';

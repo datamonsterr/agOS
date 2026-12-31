@@ -1,80 +1,136 @@
-"""Pure decisions. Nothing here connects to a machine or writes its disk."""
+"""What the plan decides, from what the probe found. Nothing here connects to a machine or writes on one."""
 
 import re
 
 MIB = 1024**2
-# MemTotal excludes what the firmware and kernel reserve on a machine sold with 8 GB.
-MIN_MEMORY = 7000
+GB = 1000**3
+# What Linux shows of the memory of a PC that was sold with 8 GB. The rest belongs to the firmware.
+MIN_MEMORY = 7000 * MIB
+# What the installer itself and one install need, beside the image and the files. See "Memory" in remote.sh.
 RESERVE = 1536 * MIB
-USER = r"[a-z_][a-z0-9_-]{0,31}"
+# The image, before anybody has made it.
+IMAGE = 2600 * MIB
+KERNEL = 100 * MIB
+SMALLEST_DISK = 20 * GB
 
 
 def target(value):
-    if not re.fullmatch(USER + r"@[A-Za-z0-9][A-Za-z0-9._:-]*", value):
-        raise ValueError("use USER@HOST, with an SSH host alias for special connection settings")
+    """The value goes to ssh, so it must not look like an option."""
+    if not re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}@[A-Za-z0-9][A-Za-z0-9._:-]*", value):
+        raise ValueError("use USER@HOST. HOST is an address, or a name of your ~/.ssh/config")
     return tuple(value.split("@"))
 
 
-def reasons(f, serial=None, boot_bytes=128 * MIB, store_bytes=3 * 1024**3):
-    problems = f["problems"].copy()
+def name_of(size):
+    for unit, amount in (("GB", GB), ("MB", 1000**2)):
+        if size >= amount:
+            return f"{size / amount:.1f} {unit}" if size < 10 * amount else f"{size / amount:.0f} {unit}"
+    return f"{size // 1000} KB"
+
+
+def total(facts, *actions):
+    return sum(group[1] for action in actions for group in facts["files"][action])
+
+
+def reasons(facts, image=IMAGE, kernel=KERNEL, room=None):
+    """Every reason why this machine cannot be installed this way. `room` is the free space for its files here."""
+    if not facts["root_disks"]:
+        return [*facts["problems"], "no disk holds the root file system"]
+    free = facts["mem"] * MIB - image - RESERVE
+    # Settings and sessions are text: they take less than half of their size, compressed.
+    moving = total(facts, "first") * 2 // 5
+    copy = total(facts, "first", "home", "again", "kept")
     checks = [
-        (f["arch"] == "x86_64", "agOS needs a 64-bit Intel or AMD processor"),
-        (f["root_disks"] == 1, "the root file system must be on one disk"),
-        (f["safe_disk"], "the disk must be an internal, writable disk"),
-        (re.fullmatch(r"/dev/disk/by-id/[a-zA-Z0-9._:+-]+", f["disk"]), "no stable name in /dev/disk/by-id"),
-        (f["size"] >= 20 * 10**9, "the disk needs at least 20 GB"),
-        (f["sector"] == 512, "the disk needs 512-byte logical sectors"),
-        (f["unique"] and re.fullmatch(r"[A-Za-z0-9._:+-]+", f["serial"]), "no unique disk serial number"),
-        (serial is None or serial == f["serial"], "the disk serial does not match --erase"),
-        (not f["encrypted"], "the installer cannot open an encrypted disk"),
-        (f["root_fs"] in ("ext4", "xfs") and f["root_uuid"], "the root must be ext4 or XFS with a UUID"),
-        (f["root_free"] >= store_bytes + 256 * MIB, "too little space for the installer on the old root"),
-        (f["boot_free"] >= boot_bytes + 32 * MIB, "too little space for the kernel and initrd on /boot"),
-        (f["boot_type"] == "part" and f["boot_fs"] in ("ext2", "ext3", "ext4"),
-         "GRUB needs /boot on a plain ext partition to reset a one-shot entry"),
-        (f["grub"], "no GRUB with grub-reboot and a free custom.cfg"),
-        (f["resets"], "GRUB does not clear a one-shot entry"),
-        (not f["secure_boot"], "turn Secure Boot off first"),
-        (f["mem"] >= MIN_MEMORY, "less than 8 GB of memory"),
-        (f["nic"] and not f["wifi"], "the installer needs wired Ethernet"),
-        (f["dhcp"], "the old address does not use DHCP"),
-        (f["host_key"], "the old SSH server needs an Ed25519 host key"),
-        (f["keys"], "no SSH public key for this user"),
-        (f["home"] == "/home/" + f["user"], "the account needs its own folder under /home"),
+        (facts["arch"] == "x86_64", "agOS needs a 64-bit Intel or AMD processor"),
+        (facts["mem"] * MIB >= MIN_MEMORY, f"it has {name_of(facts['mem'] * MIB)} of memory, and the installer needs a machine with 8 GB"),
+        (moving <= max(free, 0), f"about {name_of(moving)} of files must travel in memory, and {name_of(max(free, 0))} is free for them. "
+                                 f"The biggest: {biggest(facts['files']['first'])}"),
+        (facts["root_disks"] == 1, "its system is on more than one disk"),
+        (facts["internal"], "its system is on a disk that can be taken out, or that cannot be written"),
+        (not facts["arrays"], f"the installer cannot read this disk: it is part of {', '.join(facts['arrays'])}"),
+        (not facts["encrypted"], "the disk is encrypted, and the installer cannot open it"),
+        (re.fullmatch(r"/dev/disk/by-id/[A-Za-z0-9._:+-]+", facts["disk"]), "the disk has no name in /dev/disk/by-id"),
+        (facts["unique"] and re.fullmatch(r"[A-Za-z0-9._:+-]+", facts["serial"]), "the disk has no serial number of its own, so it cannot be confirmed"),
+        (facts["size"] >= SMALLEST_DISK, f"the disk has {name_of(facts['size'])}, and agOS needs {name_of(SMALLEST_DISK)}"),
+        (facts["sector"] == 512, f"the disk has sectors of {facts['sector']} bytes, and the installer knows only 512"),
+        (facts["root_fs"] in ("ext4", "xfs") and facts["root_uuid"], f"the root file system is {facts['root_fs']}, and the installer reads only ext4 and XFS"),
+        (facts["root_free"] >= image + 256 * MIB, f"/ has {name_of(facts['root_free'])} free, and the installer needs {name_of(image + 256 * MIB)}"),
+        (facts["boot_free"] >= kernel + 32 * MIB, f"/boot has {name_of(facts['boot_free'])} free, and the installer needs {name_of(kernel + 32 * MIB)}"),
+        (facts["grub"], "it does not start with GRUB, or GRUB has a custom.cfg that is not ours"),
+        # GRUB cannot write on LVM. Then the one-shot entry would start again and again.
+        (facts["boot_type"] == "part" and facts["boot_fs"] in ("ext2", "ext3", "ext4") and facts["resets"],
+         "GRUB cannot forget a one-shot entry here, so the old Linux would not come back. It needs /boot on ext4 and not on LVM"),
+        (not facts["secure_boot"], "Secure Boot is on. Turn it off in the firmware settings"),
+        (facts["nic"] and not facts["wifi"], "it has no network, or only Wi-Fi. Connect a cable"),
+        (not facts["nic"] or facts["wifi"] or not facts.get("virtual"), f"its network goes through {facts['nic']}, which is not a network card"),
+        (not facts["nic"] or facts["dhcp"], "its address is fixed and not from DHCP, so agOS would get another one"),
+        (facts["host_key"], "its SSH server has no Ed25519 key"),
+        (facts["keys"], f"{facts['user']} has no public key in ~/.ssh/authorized_keys"),
+        (re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", facts["name"]), f"agOS cannot keep the name {facts['name']}: use lower-case letters, digits and hyphens"),
+        (re.fullmatch(r"[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*", facts["timezone"]), f"it has no time zone that agOS knows: {facts['timezone']}"),
+        (facts["home"] == "/home/" + facts["user"] and facts["home_is_folder"], f"{facts['user']} must have a folder of its own, /home/{facts['user']}"),
+        (room is None or room >= copy, f"its files have up to {name_of(copy)}, and here only {name_of(room or 0)} is free. AGOS_REMOTE_STATE names another folder for them"),
+    ]  # fmt: skip
+    return facts["problems"] + [text for passed, text in checks if not passed]
+
+
+def biggest(groups, count=3):
+    return ", ".join(f"{name} ({name_of(size)})" for name, size, _ in groups[:count]) or "none"
+
+
+def describe(facts):
+    """The plan, line by line."""
+    files = facts["files"]
+    kept = [("home folder, first", "first", "in memory, so it is there at the first start"),
+            ("home folder, rest", "home", "comes back after the first start, or before it when memory is enough"),
+            ("home folder, made again", "again", "stays in the copy here: programs get it again"),
+            ("outside the home folder", "kept", "stays in the copy here, and is not put back"),
+            ("in no copy", "gone", "lost")]  # fmt: skip
+    lines = [
+        f"Machine    {facts['name']}: {facts['system']}, {facts['firmware'].upper()}, {name_of(facts['mem'] * MIB)} of memory, {facts['timezone']}",
+        f"Erases     {facts['model'] or 'a disk without a name'}, {name_of(facts['size'])}, serial number {facts['serial']}",
+        f"Stays      name, SSH host key{', sign-in of Tailscale' if facts['tailnet'] else ''}{', GOAT' if facts['goat2'] else ''}",
+        f"Changes    the user {facts['user']} becomes agent. /home/{facts['user']} stays as a link" if facts["user"] != "agent" else "User       agent",
     ]
-    return problems + [text for passed, text in checks if not passed]
+    for title, action, what in kept:
+        if files[action]:
+            lines.append(f"Files      {title}, {name_of(total(facts, action))}: {what}")
+            lines += [f"             {name_of(size):>8}  {name}" for name, size, _ in files[action]]
+    if facts["others"]:
+        lines.append(f"Untouched  {', '.join(facts['others'])}. agOS does not mount them")
+    if facts["restricted_keys"]:
+        lines.append(f"Note       {facts['restricted_keys']} SSH keys with a restriction stay in ~/.ssh/authorized_keys, and do not open the installer")
+    if facts["tailscale"] and not facts["tailnet"]:
+        lines.append("Note       Tailscale is not signed in, and it will not be on agOS")
+    return lines
 
 
-def answers(f):
-    from config import catalogue
-
-    present = dict(f, tailscale=f["tailnet"] or f.get("tailscale"))
-    selected = [item["id"] for group in catalogue() for item in group["items"]
-                if item["default"] and (not item["service"] or present.get(item["id"]))]
-    return dict(version=1, name=f["name"], disk=f["disk"], timezone=f["timezone"],
-                ssh_keys=f["keys"], bundle=selected, old_user=f["user"])
+def answers(facts, catalogue):
+    """The default bundle. A server that needs a sign-in comes only when the machine had it."""
+    selected = [item["id"] for group in catalogue for item in group["items"]
+                if item["default"] and (not item["service"] or facts.get(item["id"]))]  # fmt: skip
+    return dict(version=1, name=facts["name"], disk=facts["disk"], timezone=facts["timezone"],
+                ssh_keys=facts["keys"], bundle=selected, old_user=facts["user"])  # fmt: skip
 
 
-def verify_config(f, fleet):
+def wrong_config(facts, fleet):
+    """Why this config would lock everybody out, or lose what the machine is."""
     if len(fleet) != 1:
-        raise ValueError("the config must have exactly one machine")
+        return ["it must have exactly one machine"]
     machine = fleet[0]
-    boot = "Uefi" if f["firmware"] == "uefi" else {"Bios": {"disk": f["disk"]}}
-    if machine["name"] != f["name"] or machine["boot"] != boot:
-        raise ValueError("the name or boot disk of this config differs from the plan")
+    boot = "Uefi" if facts["firmware"] == "uefi" else {"Bios": {"disk": facts["disk"]}}
     keys = {tuple(k.split()[:2]) for k in machine["ssh_keys"]}
-    if not machine["ssh"] or any(tuple(k.split()[:2]) not in keys for k in f["keys"]):
-        raise ValueError("keep SSH on and include the old SSH public keys")
     services = {s["name"] for s in machine["services"]}
-    if (f["goat2"] and "goat2" not in services) or (f["tailnet"] and "tailscale" not in services):
-        raise ValueError("keep GOAT and Tailscale enabled when moving their identity")
-    old = f["user"]
-    alias = {"path": "/etc/tmpfiles.d/agos-old-home.conf", "text": f"L /home/{old} - - - - /home/agent\n"}
-    if old != "agent" and alias not in machine["files"]:
-        raise ValueError(f"the config needs the tmpfiles rule for /home/{old} from the generated config")
-
-
-def verify_space(available, needed=0):
-    if available < RESERVE + needed:
-        raise ValueError(f"too little free memory to install offline ({available // MIB} MiB available, "
-                         f"{(needed + RESERVE) // MIB} MiB needed)")
+    user = facts["user"]
+    link = f"L /home/{user} - - - - /home/agent"
+    checks = [
+        (machine["name"] == facts["name"], f'name must be "{facts["name"]}"'),
+        (machine["boot"] == boot, f"boot must be {boot}"),
+        (machine["ssh"], "ssh must be true"),
+        (all(tuple(k.split()[:2]) in keys for k in facts["keys"]), "ssh_keys must have every key that opens the machine now"),
+        (not facts["goat2"] or "goat2" in services, "services must have goat2(), because the machine runs GOAT"),
+        (not facts["tailnet"] or "tailscale" in services, "services must have tailscale(), because the machine is in a tailnet"),
+        (user == "agent" or any(f["path"].startswith("/etc/tmpfiles.d/") and link in f["text"].splitlines() for f in machine["files"]),
+         f'files must have a file in /etc/tmpfiles.d with the line "{link}"'),
+    ]  # fmt: skip
+    return [text for passed, text in checks if not passed]

@@ -70,5 +70,6 @@ while [[ ! -x $bin || ! $bin -ef $dest/$path ]]; do
   install_server "$1" &
   if ! wait "$!"; then echo "Could not install $1. Trying again in a minute." >&2; sleep 60; fi
 done
+[[ ${2:-} != --only-get ]] || exit 0
 # Some servers print one-time pairing links on startup. Keep them out of the journal.
 exec "$bin" "${args[@]}" >/dev/null 2>&1

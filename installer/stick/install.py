@@ -114,17 +114,19 @@ def boot_from_disk_next(device):
     return True
 
 
-def install(answers, secrets, shown, step, progress, log):
-    """All of it, on the disk that the page has shown. `step` gets the name of each step, `progress` a percentage and a text, `log` each line."""
+def install(answers, secrets, shown, step, progress, log, config=None, more=None):
+    """All of it, on the disk that the page has shown. `step` gets the name of each step, `progress` a percentage and a text, `log` each line.
+    `config` is a finished configuration, instead of answers. `more` adds its own files at the end, before the disk counts as installed."""
     kind = firmware()
     device = prepare(shown, kind, step)
     with tempfile.TemporaryDirectory(prefix="agos-config-", dir="/run") as work:
-        step("Write the configuration")
-        pathlib.Path(f"{work}/answers.json").write_text(json.dumps(answers))
-        log(run(sys.executable, f"{TOOLS}/config.py", f"{work}/answers.json", kind, f"{work}/agos", "--schema", f"{TOOLS}/schema"))
+        if not config:
+            step("Write the configuration")
+            pathlib.Path(f"{work}/answers.json").write_text(json.dumps(answers))
+            log(run(sys.executable, f"{TOOLS}/config.py", f"{work}/answers.json", kind, f"{work}/agos", "--schema", f"{TOOLS}/schema"))
         write_secrets(secrets)
         with subprocess.Popen(
-            ["agos-install-system", ROOT, f"{work}/agos/config"],
+            ["agos-install-system", ROOT, config or f"{work}/agos/config"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -145,6 +147,8 @@ def install(answers, secrets, shown, step, progress, log):
                     last = line
         if program.returncode:
             raise Failed(last or f"agos-install-system ended with {program.returncode}")
+    if more:
+        more()
     step("Finish the disk")
     run("sync", "-f", ROOT)
     unmount()
