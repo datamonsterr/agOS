@@ -26,6 +26,7 @@ pub fn service_unit(s: fleet.Service, path: str) -> str {
     // Only a command gives "$" a meaning.
     let run = quoted(s.run).replace("$$", "$$$$")
     let out = "[Unit]\nDescription=${s.name}, from the config\nAfter=network.target\nStartLimitIntervalSec=0\n"
+    if s.user is .Agent { out.push("After=agos-home.service\n") }
     out.push("X-Files=${nix_hash(files)}\n[Service]\nSlice=agos.slice\nStateDirectory=${s.name}\nWorkingDirectory=%S/${s.name}\n")
     out.push("Environment=${quoted("PATH=$path")}\nExecStart=/bin/sh -c $run\n$user$runs")
     out

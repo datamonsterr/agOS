@@ -290,7 +290,7 @@ class Saved(unittest.TestCase):
 class Net(unittest.TestCase):
     def test_its_own_name_is_not_in_use(self):
         """The router still knows the name that this machine had, with the address that it has now."""
-        known = {"lab-1": "10.0.0.2", "lab-2.lan": "10.0.0.9"}
+        known = {"lab-1": "192.0.2.2", "lab-2.lan": "192.0.2.9"}
 
         def ask(name, _):
             if name not in known:
@@ -299,7 +299,7 @@ class Net(unittest.TestCase):
 
         self.addCleanup(setattr, net.socket, "getaddrinfo", net.socket.getaddrinfo)
         self.addCleanup(setattr, net, "own_addresses", getattr(net, "own_addresses", None))
-        net.socket.getaddrinfo, net.own_addresses = ask, lambda: {"10.0.0.2"}
+        net.socket.getaddrinfo, net.own_addresses = ask, lambda: {"192.0.2.2"}
         self.assertEqual(net.names_in_use(["lab-1", "lab-2", "lab-3"]), {"lab-2"})
 
     def test_wifi_file(self):
@@ -317,8 +317,8 @@ class Net(unittest.TestCase):
 
     def test_addresses(self):
         # As "ip -json address show scope global up" answers on the stick.
-        links = [{}, {"ifname": "eth0", "addr_info": [{"family": "inet", "local": "10.0.2.15"}, {}]}, {"ifname": "eth1", "addr_info": [{}]}]
-        self.assertEqual(net.addresses_in(links), ["10.0.2.15"])
+        links = [{}, {"ifname": "eth0", "addr_info": [{"family": "inet", "local": "192.0.2.15"}, {}]}, {"ifname": "eth1", "addr_info": [{}]}]
+        self.assertEqual(net.addresses_in(links), ["192.0.2.15"])
 
     def test_key(self):
         shown = net.show_key(KEY + " me@laptop")
@@ -410,7 +410,7 @@ class Computer:
         self.blind, self.looks = None, 0
 
     memory = staticmethod(lambda: 8 << 30)
-    addresses = staticmethod(lambda: ["10.0.0.2"])
+    addresses = staticmethod(lambda: ["192.0.2.2"])
     zone = staticmethod(lambda: "Asia/Ho_Chi_Minh")
     correct_clock = staticmethod(lambda right: False)
     probe = staticmethod(time.time)

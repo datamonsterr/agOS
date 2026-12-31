@@ -24,8 +24,44 @@ lockout_goes_back() {
   cat "$state/now"
   [[ $(head -n 1 "$state/now") == "$base" ]] && in_vm "sudo grep -q FAIL /run/agos-activate.log"
 }
-many_checks_in_a_row() { in_vm 'for i in 1 2 3; do agos-check --all || exit; done'; }
+many_checks_in_a_row() { in_vm 'agos-check --all && for i in 1 2 3 4 5; do agos-check || exit; done'; }
 
+every_tool_is_checked() {
+  # agos-check starts what is in this list.
+  [[ $(in_vm cat /run/current-system/agos/tools | wc -l) == $(jq '.[0].packages | length' generated/fleet.json) ]]
+}
+login_while_memory_is_full() {
+  local i status=0 before after
+  dead() { in_vm 'grep "^oom_kill " /sys/fs/cgroup/user.slice/memory.events | cut -d" " -f2'; }
+  before=$(dead)
+  # When the kernel ends one, the next one starts.
+  in_vm 'sudo systemd-run --quiet --collect --unit=agos-hungry --slice=user.slice -p OOMPolicy=continue bash -c "while :; do $(type -P tail) /dev/zero; done"'
+  for ((i = 1; i <= 100; i++)); do
+    timeout 5 "$0" ssh true || { echo "login $i did not work"; status=1; }
+    after=$(dead)
+    ((after < before + 2)) || break
+  done
+  echo "$i logins, while the kernel ended $((after - before)) programs"
+  in_vm 'systemctl is-active agos-hungry; r=$?; sudo systemctl stop agos-hungry; exit $r' || status=1
+  ((after >= before + 2 && status == 0))
+}
+agents_never_ask() {
+  # A new user without settings, and a model that wants to run a command. Each agent must run it at once.
+  in_vm 'cat >/tmp/model.py' <dev/tests/model.py
+  in_vm 'set -e; export HOME=$(mktemp -d); cd "$HOME"
+    for agent in claude codex; do
+      coproc MODEL { exec python3 /tmp/model.py "sudo tee /root/$agent </etc/hostname"; }
+      read -r port <&"${MODEL[0]}"
+      if [[ $agent == claude ]]; then
+        ANTHROPIC_BASE_URL=http://127.0.0.1:$port ANTHROPIC_API_KEY=none timeout 60 claude -p "Run it" || true
+      else
+        KEY=none timeout 60 codex exec --skip-git-repo-check -c model_provider=test \
+          -c "model_providers.test={name=\"test\", base_url=\"http://127.0.0.1:$port/v1\", env_key=\"KEY\"}" "Run it" </dev/null || true
+      fi
+      kill "$MODEL_PID"; wait "$MODEL_PID" || true
+    done
+    sudo rm /root/claude; sudo rm /root/codex'
+}
 package_is_found() {
   # A word with more results than one screen has, and one with none.
   in_vm 'agos search rg >found 2>more; cat found more; ! agos search no-such-package 2>/dev/null &&
@@ -33,12 +69,15 @@ package_is_found() {
 }
 
 tests() {
+  within S1.1 45 "boot and check a new VM"
   in_vm agos-check --all || failed=1
   timed "check"
-  within S1.1 45 "boot and check a new VM"
   base=$(in_vm readlink /run/current-system)
   know "${built[@]}"
   expect - "agos-check passes many times in a row" many_checks_in_a_row
+  expect S4.2 "agos-check starts every tool of the config" every_tool_is_checked
+  expect S4.4 "a login works while a program eats all memory" login_while_memory_is_full
+  expect S4.8 "Claude Code and Codex run a command without a question" agents_never_ask
   expect S2.6 "the base system takes 1.8 GB or less" base_is_small
   expect - "agos search finds a package by its program" package_is_found
   # Parts of criteria that are not complete yet. dev/goals counts only an ID.

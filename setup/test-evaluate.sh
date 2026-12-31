@@ -38,12 +38,21 @@ want "a long config" '.[0].packages == [range(600) | "ạ\(.)ạạạạạạ�
 # shellcheck disable=SC2016
 packages '["${i}-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" for i in 0..1400]'
 refuse "a config that is too long" "is the most"
+# All problems at once, and for "agos apply" also the machines, so that it can look for more.
+cp "$work/before" "$machines"
+sed -i 's/open_ports: .*/open_ports: [22]/; s/name: "vm"/name: "V M"/' "$machines"
+refuse "a config with two problems (1)" "port 22 must be"
+refuse "a config with two problems (2)" 'machine "V M": use 1 to 63'
+if evaluate | grep -F '[{'; then echo "FAIL a wrong config prints machines"; exit 1; fi
+bash nix/agos/evaluate.sh --with-source "$work/config" >"$work/out"
+jq -e '(.problems | length) == 2 and .machines[0].name == "V M"' "$work/out" >"$work/jq" || { echo "FAIL the problems for agos apply"; head -c 1000 "$work/out"; exit 1; }
+echo "ok   the problems for agos apply"
 # "agos apply" also gets the files, byte for byte.
 cp "$work/before" "$machines"
 mkdir "$work/config/home"
 printf '// "quotes", ạ and \\n, and no new line at the end' >"$work/config/home/extra.blood"
 bash nix/agos/evaluate.sh --with-source "$work/config" >"$work/out"
-jq -e '.machines[0].name == "vm" and [.source[].path] == ["home/extra.blood", "machines.blood", "machines_tests.blood", "package.blood"]' "$work/out" >"$work/jq" ||
+jq -e '.machines[0].name == "vm" and (has("problems") | not) and [.source[].path] == ["home/extra.blood", "machines.blood", "machines_tests.blood", "package.blood"]' "$work/out" >"$work/jq" ||
   { echo "FAIL the files of the config"; head -c 1000 "$work/out"; exit 1; }
 for file in machines.blood home/extra.blood; do
   jq -j --arg path "$file" '.source[] | select(.path == $path).text' "$work/out" | cmp - "$work/config/$file" || { echo "FAIL $file is not the same"; exit 1; }

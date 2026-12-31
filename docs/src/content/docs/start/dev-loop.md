@@ -19,6 +19,6 @@ The first number is milliseconds for one edit. The second is the 95th percentile
 
 ## Check the change
 
-Run `dev/check` for static checks, then `dev/vm test` for a fresh VM per test part. Run `dev/goals M0` to compare results in `.agos/` with the first milestone. A newer file can invalidate an earlier run. S9.1 needs CI timing.
+Run `dev/check` for static checks, then `dev/vm test` for a fresh VM per test part. Run `dev/goals` to compare the results in `.agos/` with the marks in the specification, and `dev/goals M1` to see what a milestone still needs. A result counts only for the code that it tested. S9.1 is the time of CI, so only CI can measure it. When CI is red, `dev/why` prints every failure.
 
 For a speed experiment, commit one isolated change on a clean branch before `dev/try HOST`. It takes back a losing commit. Check `.agos/tries.tsv` before the next attempt.

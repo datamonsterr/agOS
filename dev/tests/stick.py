@@ -76,7 +76,7 @@ class Vm:
             "-display", "none", "-vga", "std", "-global", f"VGA.xres={screen[0]}", "-global", f"VGA.yres={screen[1]}",
             "-qmp", f"unix:{WORK}/{name}.qmp,server,nowait",
             "-serial", f"file:{self.console}", "-serial", f"unix:{WORK}/{name}.shell,server,nowait",
-            "-netdev", f"user,id=net,hostfwd=tcp:127.0.0.1:{port}-:22", "-device", "virtio-net-pci,netdev=net,romfile=",
+            "-netdev", f"user,id=net,net=192.0.2.0/24,hostfwd=tcp:127.0.0.1:{port}-:22", "-device", "virtio-net-pci,netdev=net,romfile=",
             "-drive", f"file={disk},if=none,id=disk,discard=unmap,cache=unsafe",
             "-device", "ahci,id=sata", "-device", f"ide-hd,bus=sata.0,drive=disk,id=disk0,serial=TEST-{name},model=Test disk" + ("" if firmware == "uefi" else ",bootindex=" + ("2" if stick_first else "1")),
             "-device", "qemu-xhci,id=usb", "-device", "usb-kbd,bus=usb.0",
@@ -311,13 +311,13 @@ def first():
         assert "screen form" not in machine.log()
         machine.slow_disk(0)
         machine.wait_for("screen form", 60)
-        machine.picture("check", "Is this computer ready?", "Online, 10.0.2.15")
+        machine.picture("check", "Is this computer ready?", "Online, 192.0.2.15")
         no_program_that_only_its_maker_gives_away(machine)
         # The page has a text and a way out when nothing answers it, and goes on by itself after that.
         machine.shell("systemctl stop agos-installer")
         machine.picture("no-answer", "The installer does not answer", "It tries again by itself", "restart the computer")
         machine.shell("systemctl start agos-installer")
-        machine.picture("check-again", "Is this computer ready?", "Online, 10.0.2.15")
+        machine.picture("check-again", "Is this computer ready?", "Online, 192.0.2.15")
         machine.key("ret")
         machine.picture("machine", "Name it, and choose its disk", "Test disk")
         # The list of time zones opens over the page, goes to what somebody types, and closes.
@@ -355,7 +355,7 @@ def first():
         machine.picture("working", "Installing lab-1", "Leave the stick in")
         machine.wait_for("screen done", 1500, also=["screen failed"])
         print(f"--    first: installed in {time.monotonic() - started:.0f} s")
-        machine.picture("done", "lab-1 is ready", "10.0.2.15", "Use this stick for your other machines")
+        machine.picture("done", "lab-1 is ready", "192.0.2.15", "Use this stick for your other machines")
         # The stick is still in, so the firmware has to choose the disk by itself.
         works(machine, "lab-1")
         machine.picture("first-start", *FIRST_START)
@@ -437,7 +437,9 @@ def main():
     SCREENS.mkdir(parents=True, exist_ok=True)
     WORK.mkdir(parents=True, exist_ok=True)
     for name in chosen:
-        start, now = time.monotonic(), time.time()
+        start = time.monotonic()
+        # dev/goals counts a result only for the same code, and only with its end.
+        code = subprocess.run(["dev/goals", "code"], capture_output=True, text=True, check=True).stdout.strip()
         results.clear()
         try:
             assert name == "first" or "first" not in broken, "it needs the part first"
@@ -449,10 +451,7 @@ def main():
             print(f"{type(error).__name__}: {error}")
         results.append(f"{status} -     stick: {name} ({time.monotonic() - start:.0f} s)")
         print("\n".join(results), flush=True)
-        # The time of the code that it tested, for dev/goals.
-        file = pathlib.Path(f".agos/vm-stick-{name}")
-        file.write_text("\n".join(results) + "\n")
-        os.utime(file, (now, now))
+        pathlib.Path(f".agos/vm-stick-{name}").write_text("\n".join([f"code {code}", *results, "end"]) + "\n")
     if not broken and "data" in chosen:
         shutil.rmtree(WORK)
     sys.exit(bool(broken))

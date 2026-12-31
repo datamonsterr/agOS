@@ -35,6 +35,7 @@ Its lesson: when an agent fails, the machine is the cause more often than the mo
 | A container that a service starts ends when the service restarts | Give each box a systemd unit of its own |
 | The renewed login of one machine ends the copies on the others | Copy only keys that never change by themselves (S7) |
 | Memory limits on `user.slice` miss Nix builds and containers of root | Limit `nix-daemon.service` and `machine.slice` too |
+| Agents wait for an answer, or a sandbox stops their `sudo` | Set their mode for the whole machine, not for each user |
 | Bash skips `BASH_ENV` when its input is a socket | Do not rely on shell startup files. Set the system `PATH` |
 | `nohup` servers stop too early or never | Use a systemd service |
 
@@ -42,5 +43,6 @@ Its lesson: when an agent fails, the machine is the cause more often than the mo
 
 - Undo, services and cleanup are unsolved in T3OS. They are the reason for agOS: S3, S5 and S6 in `SPEC.md`.
 - T3OS gives each agent a screen on the machine. agOS puts the screen in a box, so that installed apps go too.
-- Agent versions come from nixpkgs and not from hourly updates, so all machines stay the same.
+- Versions of agents are fixed: Claude Code in `nix/downloads.json`, and the others with nixpkgs. A weekly pull
+  request moves them and not an hourly update, so all machines stay the same.
 - The home network is not trusted. Only listed ports are open.

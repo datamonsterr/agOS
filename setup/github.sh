@@ -5,6 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=repos/${GH_REPO:-datamonsterr/agOS}
+# 15368 is GitHub Actions. Without it, everybody with a token could report a green "ci".
 ruleset='{
   "name": "main", "target": "branch", "enforcement": "active",
   "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
@@ -14,7 +15,7 @@ ruleset='{
       "require_code_owner_review": false, "require_last_push_approval": false, "required_review_thread_resolution": false,
       "allowed_merge_methods": ["squash", "rebase"]}},
     {"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": true,
-      "required_status_checks": [{"context": "ci"}]}}
+      "required_status_checks": [{"context": "ci", "integration_id": 15368}]}}
   ]
 }'
 if [[ ${1:-} != --check ]]; then
@@ -46,7 +47,7 @@ want "workflows may open pull requests" /actions/permissions/workflow '.can_appr
 want "the title of a pull request becomes the commit" "" '.squash_merge_commit_title == "PR_TITLE" and (.allow_merge_commit | not)'
 want "the docs page comes from a workflow" /pages '.build_type == "workflow"'
 want "a release cannot change later" /immutable-releases '.enabled'
-want "main needs a green ci on the newest main" /rules/branches/main 'any(.[]; .type == "required_status_checks" and .parameters.strict_required_status_checks_policy and any(.parameters.required_status_checks[]; .context == "ci"))'
+want "main needs a green ci on the newest main" /rules/branches/main 'any(.[]; .type == "required_status_checks" and .parameters.strict_required_status_checks_policy and any(.parameters.required_status_checks[]; .context == "ci" and .integration_id == 15368))'
 want "there is a key that signs releases" /environments/release/secrets 'any(.secrets[]; .name == "AGOS_RELEASE_KEY")'
 want "only main can use that key" /environments/release/deployment-branch-policies '[.branch_policies[].name] == ["main"]'
 exit "$wrong"

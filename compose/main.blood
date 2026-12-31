@@ -11,6 +11,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let base = args[0].clone()
         let config = std.json.decode<Config>(std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?)?
         let all = config.machines
+        for problem in config.problems { std.sys.Stdio.eprintln(problem) }
         let built_for = std.json.decode<fleet.Machine>(std.sys.Fs.read_text("$base/agos/machine.json")?)?
         let index = Index { text: std.sys.Fs.read_text("$base/agos/packages")? }
         let .Some(at) = all.find_index({ m => m.name == args[1] }) else {
@@ -19,7 +20,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         let wrong = problems(base, all[at], built_for, index)?
         for problem in wrong { std.sys.Stdio.eprintln(explain(problem)) }
-        if wrong.len() > 0 { return 1 }
+        if wrong.len() + config.problems.len() > 0 { return 1 }
         if args.len() == 2 {
             for path in package_paths(all[at], index) { std.sys.Stdio.write_out("$path\n")? }
             return 0
@@ -38,7 +39,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 
 /// What "agos evaluate --with-source" gives us.
 @derive(std.Json)
-priv struct Config { machines: Vec<fleet.Machine>, source: Vec<Source> }
+priv struct Config {
+    machines: Vec<fleet.Machine>
+    source: Vec<Source>
+    /// What the schema found. We add what only the base system and the package index can tell.
+    problems: Vec<str> = []
+}
 
 priv struct Wrong { text: str }
 

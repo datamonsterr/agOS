@@ -10,7 +10,7 @@ A machine starts as a Blood value. `agos evaluate config` runs the fleet in Bloo
 
 ## What belongs to the base
 
-`flake.nix` clears the fleet package lists before Nix builds the base. The base still contains the machine’s boot settings, ports, memory limits and the tools needed to apply changes. Changing these settings requires a new base.
+`flake.nix` clears the packages, services, files and open ports of the fleet before Nix builds the base. The base still contains the machine’s boot settings, SSH keys, memory limits and the tools needed to apply changes. Changing these settings requires a new base.
 
 ## Why a tool change is faster
 
