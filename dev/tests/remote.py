@@ -290,8 +290,11 @@ def same(before, after):
 
 def disk(firmware, name):
     """A new copy of the old Linux. Making the first one takes some minutes, so it stays."""
-    base = WORK / f"old-{firmware}.qcow2"
+    recipe = [str((TOOLS / "image").resolve()), CLOUD, TO_LVM, FIXTURE, (ROOT / "nix/server.sh").read_text()]
+    base = WORK / f"old-{firmware}-{hashlib.sha256(json.dumps(recipe).encode()).hexdigest()[:12]}.qcow2"
     if not base.exists():
+        for old in WORK.glob(f"old-{firmware}*"):
+            old.unlink()
         make_old(firmware, base)
     # Only the disk of the last part stays, for somebody who looks for the reason of a failure.
     for old in WORK.glob("*.qcow2*"):
