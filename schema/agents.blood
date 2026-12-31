@@ -1,0 +1,94 @@
+namespace fleet
+
+priv fn empty_object() -> std.json.Value {
+    std.json.Value.Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Skill {
+    pub name: str
+    pub text: str = ""
+    pub from: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Prompt {
+    pub name: str
+    pub description: str
+    pub text: str
+    pub claude: std.json.Value = empty_object()
+    pub codex: std.json.Value = empty_object()
+    pub opencode: std.json.Value = empty_object()
+}
+
+@derive(std.Json, Eq, Show)
+pub enum McpKind {
+    Program { command: str, args: Vec<str> }
+    Url { url: str }
+}
+
+/// A variable of a Program or a header of a Url: `before`, and then the value of `from` when the agent starts.
+@derive(std.Json, Eq, Show)
+pub struct Key {
+    pub name: str
+    pub from: str
+    pub before: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Mcp {
+    pub name: str
+    pub kind: McpKind
+    pub env: Vec<EnvVar> = []
+    pub keys: Vec<Key> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Agents {
+    pub instructions: str = ""
+    pub skills: Vec<Skill> = []
+    pub commands: Vec<Prompt> = []
+    pub subagents: Vec<Prompt> = []
+    pub mcp: Vec<Mcp> = []
+    pub claude: std.json.Value = empty_object()
+    pub codex: std.json.Value = empty_object()
+    pub codex_rules: str = ""
+    pub opencode: std.json.Value = empty_object()
+}
+
+pub fn empty_agents() -> Agents {
+    Agents {}
+}
+
+/// Reasons that a machine's agent settings are refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum AgentsInvalid {
+    /// `kind` is "skill", "command", "subagent", or "mcp".
+    BadAgentName { name: str, kind: str, item: str }
+    /// `kind` is "skill", "command", "subagent", or "mcp".
+    DuplicateAgentName { name: str, kind: str, item: str }
+    BadSkillFrontmatter { name: str, skill: str }
+    /// `program` is "claude", "codex", or "opencode".
+    AgentSettingConflict { name: str, program: str, key: str }
+    BadKeyBefore { name: str, server: str, header: str }
+    SecretInAgents { name: str, path: str }
+}
+
+pub fn AgentsInvalid.explain(p: AgentsInvalid) -> str {
+    match p {
+        .BadAgentName { name, kind, item } =>
+            "machine \"$name\": agent $kind \"$item\": use only a-z, 0-9 and -, and do not leave it empty"
+        .DuplicateAgentName { name, kind, item } =>
+            "machine \"$name\": agent $kind \"$item\" is listed twice (skills and commands share names)"
+        .BadSkillFrontmatter { name, skill } =>
+            "machine \"$name\": agent skill \"$skill\": start SKILL.md with frontmatter naming \"$skill\" and a non-empty description"
+        .AgentSettingConflict { name, program, key } =>
+            "machine \"$name\": agent $program setting \"$key\" conflicts with a profile field or a base setting; remove it or use the field of its own"
+        .BadKeyBefore { name, server, header } =>
+            "machine \"$name\": agent mcp \"$server\" header \"$header\": before is only allowed for Authorization because Codex cannot write another prefix"
+        .SecretInAgents { name, path } =>
+            "machine \"$name\": remove the private key or token from \"$path\". Everybody on the machine can read the store"
+    }
+}
+
+pub fn agents_problems(m: Machine) -> Vec<AgentsInvalid> { [] }

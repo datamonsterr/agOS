@@ -1,0 +1,326 @@
+namespace compose
+
+const BASE_CODEX: str = """
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+[mcp_servers.box]
+command = "agos-box"
+args = ["mcp"]
+default_tools_approval_mode = "approve"
+"""
+
+priv fn agent_leaf(leaves: Vec<(str, str, bool)>, path: str) -> Option<str> {
+    for (p, text, _) in leaves {
+        if p == path { return .Some(text.clone()) }
+    }
+    .None
+}
+
+priv fn has_leaf_containing(leaves: Vec<(str, str, bool)>, needle: str) -> bool {
+    for (p, _, _) in leaves {
+        if p.contains(needle) { return true }
+    }
+    false
+}
+
+priv fn aj(text: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse(text)?
+}
+
+priv fn json_field(text: str, key: str) -> Option<std.json.Value> {
+    let val = std.json.Value.parse(text) catch { std.json.Bad { .. } => return .None }
+    let .Object { keys, values } = val else { return .None }
+    for i in 0..keys.len() {
+        if keys.get(i) == key { return .Some(values.get(i).clone()) }
+    }
+    .None
+}
+
+priv fn json_str_at(text: str, path: Vec<str>) -> Option<str> {
+    let cur = std.json.Value.parse(text) catch { std.json.Bad { .. } => return .None }
+    for seg in path {
+        let .Object { keys, values } = cur else { return .None }
+        let next: Option<std.json.Value> = .None
+        for i in 0..keys.len() {
+            if keys.get(i) == seg {
+                next = .Some(values.get(i).clone())
+                break
+            }
+        }
+        let .Some(v) = next else { return .None }
+        cur = v
+    }
+    if cur is .Str { value } { .Some(value) } else { .None }
+}
+
+priv fn toml_unquote_basic(raw: str) -> Option<str> {
+    if raw.len() < 2 || raw.byte(0) != '"' { return .None }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 1
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == '"' { return (try out.to_str()).ok() }
+        if b == '\\' {
+            i += 1
+            if i >= raw.len() { return .None }
+            match raw.byte(i) {
+                '"' => out.push_byte('"')
+                '\\' => out.push_byte('\\')
+                'n' => out.push_byte('\n')
+                'r' => out.push_byte('\r')
+                't' => out.push_byte('\t')
+                'b' => out.push_byte(8)
+                'f' => out.push_byte(12)
+                _ => return .None
+            }
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn toml_string_value(doc: str, key: str) -> Option<str> {
+    let prefix = "$key = "
+    for line in doc.lines() {
+        let t = line.trim()
+        if t.starts_with(prefix) {
+            return toml_unquote_basic(t[prefix.len()..].trim())
+        }
+    }
+    .None
+}
+
+priv fn tricky_agent_text() -> str {
+    "Say \"hi\" 'there' \\ line1\nline2 café 雪"
+}
+
+priv fn find_plugin_mcp(leaves: Vec<(str, str, bool)>) -> Option<(str, str)> {
+    let .Some(managed) = agent_leaf(leaves, "agents/claude-code/managed-settings.d/profile.json") else {
+        return .None
+    }
+    let .Some(dir) = json_str_at(managed, ["env", "CLAUDE_CODE_PLUGIN_DIRS"]) else {
+        return .None
+    }
+    let rel = if dir.starts_with("/etc/") {
+        "agents/${dir["/etc/".len()..]}"
+    } else if dir.starts_with("/run/current-system/home/") {
+        dir["/run/current-system/home/".len()..].clone()
+    } else {
+        return .None
+    }
+    let .Some(plugin) = agent_leaf(leaves, "$rel/.claude-plugin/plugin.json") else { return .None }
+    let .Some(mcp) = agent_leaf(leaves, "$rel/.mcp.json") else { return .None }
+    .Some((plugin, mcp))
+}
+
+test "H11 empty profile keeps the base codex config and writes no other agent files" {
+    let leaves = agent_leaves(fleet.empty_home(), BASE_CODEX)
+    let .Some(codex) = agent_leaf(leaves, "agents/codex/config.toml") else {
+        assert false
+        return
+    }
+    assert codex.starts_with(BASE_CODEX)
+    assert codex.contains("approval_policy = \"never\"")
+    assert codex.contains("sandbox_mode = \"danger-full-access\"")
+    assert codex.contains("[mcp_servers.box]")
+    assert !has_leaf_containing(leaves, ".claude.json")
+    assert !has_leaf_containing(leaves, "managed-mcp.json")
+    assert !has_leaf_containing(leaves, "codex/AGENTS.md")
+    assert agent_leaf(leaves, "agents/claude-code/.claude/rules/profile.md") == .None
+    assert agent_leaf(leaves, "agents/opencode/AGENTS.md") == .None
+}
+
+test "H11 instructions, skill, command and subagent render for all three from one source" {
+    let tricky = tricky_agent_text()
+    let h = fleet.empty_home()
+    h.agents = fleet.Agents {
+        instructions: tricky.clone()
+        skills: [fleet.Skill { name: "my-skill", text: "---\nname: my-skill\ndescription: Skill \"desc\"\n---\n$tricky\n" }]
+        commands: [fleet.Prompt { name: "my-cmd", description: "Cmd desc", text: "Run $tricky" }]
+        subagents: [fleet.Prompt { name: "my-agent", description: "Agent \"desc\" café", text: tricky.clone() }]
+    }
+    let leaves = agent_leaves(h, BASE_CODEX)
+
+    // Never write forbidden files.
+    assert !has_leaf_containing(leaves, ".claude.json")
+    assert !has_leaf_containing(leaves, "managed-mcp.json")
+    assert !has_leaf_containing(leaves, "codex/AGENTS.md")
+
+    // Claude Code
+    assert agent_leaf(leaves, "agents/claude-code/.claude/rules/profile.md") == .Some(tricky.clone())
+    let .Some(cl_skill) = agent_leaf(leaves, "agents/claude-code/.claude/skills/my-skill/SKILL.md") else { assert false; return }
+    assert cl_skill.contains("name: my-skill") && cl_skill.contains(tricky)
+    let .Some(cl_cmd) = agent_leaf(leaves, "agents/claude-code/.claude/commands/my-cmd.md") else { assert false; return }
+    assert cl_cmd.contains("Cmd desc") && cl_cmd.contains(tricky)
+    let .Some(cl_agent) = agent_leaf(leaves, "agents/claude-code/.claude/agents/my-agent.md") else { assert false; return }
+    assert cl_agent.contains("my-agent") && cl_agent.contains(tricky)
+
+    // Codex
+    let .Some(cx_cfg) = agent_leaf(leaves, "agents/codex/config.toml") else { assert false; return }
+    assert cx_cfg.starts_with(BASE_CODEX)
+    assert toml_string_value(cx_cfg, "developer_instructions") == .Some(tricky.clone())
+    let .Some(cx_skill) = agent_leaf(leaves, "agents/codex/skills/my-skill/SKILL.md") else { assert false; return }
+    assert cx_skill.contains(tricky)
+    let .Some(cx_cmd) = agent_leaf(leaves, "agents/codex/skills/my-cmd/SKILL.md") else { assert false; return }
+    assert cx_cmd.contains("Cmd desc") && cx_cmd.contains(tricky)
+    let .Some(cx_cmd_yaml) = agent_leaf(leaves, "agents/codex/skills/my-cmd/agents/openai.yaml") else { assert false; return }
+    assert cx_cmd_yaml.contains("allow_implicit_invocation: false")
+    let .Some(cx_agent) = agent_leaf(leaves, "agents/codex/agents/my-agent.toml") else { assert false; return }
+    assert toml_string_value(cx_agent, "name") == .Some("my-agent")
+    assert toml_string_value(cx_agent, "description") == .Some("Agent \"desc\" café")
+    assert toml_string_value(cx_agent, "developer_instructions") == .Some(tricky.clone())
+
+    // OpenCode
+    assert agent_leaf(leaves, "agents/opencode/AGENTS.md") == .Some(tricky.clone())
+    let .Some(oc_cfg) = agent_leaf(leaves, "agents/opencode/opencode.json") else { assert false; return }
+    assert json_field(oc_cfg, "instructions") is .Some(.List { .. })
+    assert oc_cfg.contains("/etc/opencode/AGENTS.md")
+    let .Some(oc_skill) = agent_leaf(leaves, "agents/opencode/skills/my-skill/SKILL.md") else { assert false; return }
+    assert oc_skill.contains(tricky)
+    let .Some(oc_cmd) = agent_leaf(leaves, "agents/opencode/commands/my-cmd.md") else { assert false; return }
+    assert oc_cmd.contains("Cmd desc") && oc_cmd.contains(tricky)
+    let .Some(oc_agent) = agent_leaf(leaves, "agents/opencode/agents/my-agent.md") else { assert false; return }
+    assert oc_agent.contains("my-agent") && oc_agent.contains(tricky)
+}
+
+test "H11 a skill with from does not write an inline SKILL.md" {
+    let h = fleet.empty_home()
+    h.agents.skills = [fleet.Skill { name: "ext-skill", from: "skills/ext-skill" }]
+    let leaves = agent_leaves(h, BASE_CODEX)
+    assert agent_leaf(leaves, "agents/codex/config.toml") is .Some(_)
+    assert agent_leaf(leaves, "agents/claude-code/.claude/skills/ext-skill/SKILL.md") == .None
+    assert agent_leaf(leaves, "agents/codex/skills/ext-skill/SKILL.md") == .None
+    assert agent_leaf(leaves, "agents/opencode/skills/ext-skill/SKILL.md") == .None
+}
+
+test "H12 program MCP with plain env, same-name key and renamed key renders for all three" {
+    let h = fleet.empty_home()
+    h.agents.mcp = [
+        fleet.Mcp {
+            name: "same"
+            kind: .Program { command: "/bin/mcp", args: ["a"] }
+            env: [fleet.EnvVar { name: "LOG_LEVEL", value: "info" }]
+            keys: [fleet.Key { name: "SAME_KEY", from: "SAME_KEY", before: "" }]
+        },
+        fleet.Mcp {
+            name: "ren"
+            kind: .Program { command: "/bin/mcp", args: ["b"] }
+            env: []
+            keys: [
+                fleet.Key { name: "MCP_KEY", from: "MY_KEY", before: "" },
+                fleet.Key { name: "AUTH", from: "MY_KEY", before: "Bearer " },
+            ]
+        },
+    ]
+    let leaves = agent_leaves(h, BASE_CODEX)
+
+    // Claude Code plugin folder named by managed env.CLAUDE_CODE_PLUGIN_DIRS.
+    let .Some((plugin, mcp)) = find_plugin_mcp(leaves) else { assert false; return }
+    assert json_str_at(plugin, ["name"]) == .Some("agos")
+    assert json_str_at(mcp, ["mcpServers", "same", "command"]) == .Some("/bin/mcp")
+    assert json_str_at(mcp, ["mcpServers", "same", "env", "LOG_LEVEL"]) == .Some("info")
+    assert json_str_at(mcp, ["mcpServers", "same", "env", "SAME_KEY"]) == .Some("$${SAME_KEY}")
+    assert json_str_at(mcp, ["mcpServers", "ren", "env", "MCP_KEY"]) == .Some("$${MY_KEY}")
+    assert json_str_at(mcp, ["mcpServers", "ren", "env", "AUTH"]) == .Some("Bearer $${MY_KEY}")
+
+    // Codex keeps base box server, uses env_vars for same-name key, and /bin/sh wrapper for renamed/prefixed keys.
+    let .Some(cx) = agent_leaf(leaves, "agents/codex/config.toml") else { assert false; return }
+    assert cx.contains("[mcp_servers.box]")
+    assert cx.contains("[mcp_servers.same]") && cx.contains("SAME_KEY") && cx.contains("LOG_LEVEL")
+    assert cx.contains("[mcp_servers.ren]") && cx.contains("/bin/sh") && cx.contains("MCP_KEY") && cx.contains("MY_KEY") && cx.contains("Bearer ")
+
+    // OpenCode uses mcp.servers.<name> and {env:NAME}.
+    let .Some(oc) = agent_leaf(leaves, "agents/opencode/opencode.json") else { assert false; return }
+    assert json_str_at(oc, ["mcp", "servers", "same", "type"]) == .Some("local")
+    assert json_str_at(oc, ["mcp", "servers", "same", "environment", "LOG_LEVEL"]) == .Some("info")
+    assert json_str_at(oc, ["mcp", "servers", "same", "environment", "SAME_KEY"]) == .Some("{env:SAME_KEY}")
+    assert json_str_at(oc, ["mcp", "servers", "ren", "environment", "MCP_KEY"]) == .Some("{env:MY_KEY}")
+    assert json_str_at(oc, ["mcp", "servers", "ren", "environment", "AUTH"]) == .Some("Bearer {env:MY_KEY}")
+}
+
+test "H12 url MCP with Authorization Bearer and custom header renders for all three" {
+    let h = fleet.empty_home()
+    h.agents.mcp = [
+        fleet.Mcp {
+            name: "web"
+            kind: .Url { url: "http://127.0.0.1:8089/mcp" }
+            env: []
+            keys: [
+                fleet.Key { name: "Authorization", from: "MY_KEY", before: "Bearer " },
+                fleet.Key { name: "X-Key", from: "MY_KEY", before: "" },
+            ]
+        },
+    ]
+    let leaves = agent_leaves(h, BASE_CODEX)
+
+    let .Some((_, mcp)) = find_plugin_mcp(leaves) else { assert false; return }
+    assert json_str_at(mcp, ["mcpServers", "web", "type"]) == .Some("http")
+    assert json_str_at(mcp, ["mcpServers", "web", "url"]) == .Some("http://127.0.0.1:8089/mcp")
+    assert json_str_at(mcp, ["mcpServers", "web", "headers", "Authorization"]) == .Some("Bearer $${MY_KEY}")
+    assert json_str_at(mcp, ["mcpServers", "web", "headers", "X-Key"]) == .Some("$${MY_KEY}")
+
+    let .Some(cx) = agent_leaf(leaves, "agents/codex/config.toml") else { assert false; return }
+    assert cx.contains("[mcp_servers.web]")
+    assert cx.contains("http://127.0.0.1:8089/mcp")
+    assert cx.contains("bearer_token_env_var = \"MY_KEY\"")
+    assert cx.contains("env_http_headers") && cx.contains("X-Key") && cx.contains("MY_KEY")
+
+    let .Some(oc) = agent_leaf(leaves, "agents/opencode/opencode.json") else { assert false; return }
+    assert json_str_at(oc, ["mcp", "servers", "web", "type"]) == .Some("remote")
+    assert json_str_at(oc, ["mcp", "servers", "web", "url"]) == .Some("http://127.0.0.1:8089/mcp")
+    assert json_str_at(oc, ["mcp", "servers", "web", "headers", "Authorization"]) == .Some("Bearer {env:MY_KEY}")
+    assert json_str_at(oc, ["mcp", "servers", "web", "headers", "X-Key"]) == .Some("{env:MY_KEY}")
+}
+
+test "H13 claude splits managed and H7 settings, codex appends settings and rules, opencode uses H7" {
+    let h = fleet.empty_home()
+    h.agents.claude = aj("{\"model\":\"claude-sonnet-5-5\",\"statusLine\":{\"type\":\"command\",\"command\":\"echo \\\"STATUS café\\\"\"},\"permissions\":{\"deny\":[\"Bash(touch /tmp/no*)\"]},\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo hi\"}]}]},\"env\":{\"PROF_ENV\":\"val\\n2\"}}")?
+    h.agents.codex = aj("{\"model\":\"gpt-prof\",\"tui\":{\"status_line\":[\"model-name\",\"current-dir\"]}}")?
+    h.agents.codex_rules = "prefix_rule(pattern=[\"touch\",\"/tmp/no\"], decision=\"forbidden\")\n"
+    h.agents.opencode = aj("{\"model\":\"fake/prof-model\",\"permissions\":[{\"action\":\"shell\",\"resource\":\"touch /tmp/no*\",\"effect\":\"deny\"}]}")?
+    h.agents.subagents = [
+        fleet.Prompt {
+            name: "reader"
+            description: "Read only"
+            text: "Only read."
+            claude: aj("{\"tools\":\"Read\"}")?
+            codex: aj("{\"sandbox_mode\":\"read-only\"}")?
+            opencode: aj("{\"permission\":{\"edit\":\"deny\"}}")?
+        },
+    ]
+    let leaves = agent_leaves(h, BASE_CODEX)
+
+    // Claude managed settings keep permissions, hooks, env; H7 merge file keeps model and statusLine.
+    let .Some(cl_managed) = agent_leaf(leaves, "agents/claude-code/managed-settings.d/profile.json") else { assert false; return }
+    assert json_field(cl_managed, "permissions") is .Some(_)
+    assert json_field(cl_managed, "hooks") is .Some(_)
+    assert json_str_at(cl_managed, ["env", "PROF_ENV"]) == .Some("val\n2")
+    assert json_field(cl_managed, "model") == .None
+    assert json_field(cl_managed, "statusLine") == .None
+
+    let .Some(cl_user) = agent_leaf(leaves, "merge/.claude/settings.json") else { assert false; return }
+    assert json_str_at(cl_user, ["model"]) == .Some("claude-sonnet-5-5")
+    assert json_str_at(cl_user, ["statusLine", "command"]) == .Some("echo \"STATUS café\"")
+
+    // Codex keeps base, adds model and tui.status_line, and writes profile.rules verbatim.
+    let .Some(cx) = agent_leaf(leaves, "agents/codex/config.toml") else { assert false; return }
+    assert cx.starts_with(BASE_CODEX)
+    assert toml_string_value(cx, "model") == .Some("gpt-prof")
+    assert cx.contains("[tui]") && cx.contains("status_line = [\"model-name\", \"current-dir\"]")
+    assert agent_leaf(leaves, "agents/codex/rules/profile.rules") == .Some(h.agents.codex_rules)
+
+    // OpenCode user settings go to merge/.config/opencode/opencode.json so projects can override model.
+    let .Some(oc_user) = agent_leaf(leaves, "merge/.config/opencode/opencode.json") else { assert false; return }
+    assert json_str_at(oc_user, ["model"]) == .Some("fake/prof-model")
+
+    // Subagent carries per-program settings.
+    let .Some(cl_sub) = agent_leaf(leaves, "agents/claude-code/.claude/agents/reader.md") else { assert false; return }
+    assert cl_sub.contains("tools:") && cl_sub.contains("Read")
+    let .Some(cx_sub) = agent_leaf(leaves, "agents/codex/agents/reader.toml") else { assert false; return }
+    assert toml_string_value(cx_sub, "sandbox_mode") == .Some("read-only")
+    let .Some(oc_sub) = agent_leaf(leaves, "agents/opencode/agents/reader.md") else { assert false; return }
+    assert oc_sub.contains("permission") && oc_sub.contains("deny")
+}
