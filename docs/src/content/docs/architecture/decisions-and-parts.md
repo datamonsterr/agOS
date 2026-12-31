@@ -15,3 +15,9 @@ The core controls evaluation and activation. Keeping packages in nixpkgs preserv
 ## Read the parts table
 
 The [parts table](/agOS/project/specification/#parts) records which tools to take and which ideas to copy. Check the linked criterion before relying on a feature. S8.1 covers starting a box. S8.7 separately tracks publishing a portable image. A working local screen says nothing about image availability.
+
+## Why the installer works like this
+
+- **The stick is the configuration.** Without that, another computer, a server or an account would have to exist first. The first install writes the answers on the stick, and you can edit them on any computer.
+- **It never evaluates Nix.** The stick has a finished system, so an install needs a copy and one small config.
+- **Its page is a web page in Chromium.** Chromium also draws without a graphics driver, and an agent can test the page.

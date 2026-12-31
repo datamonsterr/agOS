@@ -18,6 +18,10 @@ LONGEST_LOG = 20000
 OTHER_DISKS = "The disks of this computer have changed. Nothing was erased. Look at them again"
 
 
+def disk_text(disk):
+    return f"{disk['model']}, {disk['size']}"
+
+
 class Flow:
     """`machine` is the computer: see Machine in __main__.py, and the one in the tests."""
 
@@ -25,7 +29,10 @@ class Flow:
         self.machine = machine
         self.bundle = bundle
         self.known = {item["id"] for group in bundle for item in group["items"]}
+        self.titles = {item["id"]: item["title"] for group in bundle for item in group["items"]}
         self.lock = threading.RLock()
+        self.joining = threading.Lock()  # one Wi-Fi at a time
+        self.pause = 15  # seconds between two tries of the saved Wi-Fi
         self.changed = threading.Condition(self.lock)
         self.screen = "starting"
         # Another number when the page has to be made again, also after this program has started again.
@@ -55,7 +62,7 @@ class Flow:
         self.log = collections.deque(maxlen=LONGEST_LOG)
         self.done = None
         # What is on the stick now, and whether a secret ever was.
-        self.kept = {"secrets": False, "erase": False, "ever": False, "error": None}
+        self.kept = {"secrets": False, "erase": False, "ever": False, "error": None, "text": ""}
 
     # What the page sees.
 
@@ -102,7 +109,8 @@ class Flow:
 
     def name(self, disk=None):
         """The next free one. A machine that this stick has installed before keeps its name. Some cheap disks all
-        have the same serial, so it says nothing when two machines have it, or when the network has that name."""
+        have the same serial, so it says nothing when two machines have it, when it is on another kind of disk,
+        or when the network has that name."""
         if self.damaged:
             return ""
         before = self.names_before(disk) if disk else []
@@ -111,8 +119,23 @@ class Flow:
         wanted = (self.answers or {}).get("name", "agos-1")
         return saved.next_name(wanted, {m["name"] for m in self.machines} | self.taken)
 
-    def names_before(self, disk):
-        return [m["name"] for m in self.machines if disk["serial"] and m.get("serial") == disk["serial"]]
+    def names_before(self, disk, same=True):
+        """The machines that had this disk. With `same` False, those that had another one with its serial."""
+        found = [m for m in self.machines if disk["serial"] and m.get("serial") == disk["serial"]]
+        return [m["name"] for m in found if (m.get("disk") in (None, disk_text(disk))) == same]
+
+    def warnings(self, bundle):
+        """What works, and is probably not what somebody wants. For the last page before the install."""
+        chosen = set(bundle)
+        servers = " and ".join(self.titles[i] for i in ("goat2", "t3code", "orca") if i in chosen and i in self.titles)
+        found = []
+        if servers and "git" not in chosen:
+            found.append(f"{servers} cannot work on code without Git.")
+        if servers and "ssh" not in chosen:
+            found.append(f"Without SSH, you can use {servers} only at the machine itself.")
+        if "tailscale" in chosen and "ssh" not in chosen:
+            found.append("Without SSH, nobody can log in over Tailscale.")
+        return found
 
     def show(self, screen, **values):
         with self.lock:
@@ -158,7 +181,8 @@ class Flow:
         found = self.machine.stick.load(self.known)
         with self.lock:
             self.answers, self.problem = found["answers"], found["problem"]
-            self.machines, self.secrets = found["machines"], found["secrets"]
+            # What somebody has typed since the start is newer.
+            self.machines, self.secrets = found["machines"], {**found["secrets"], **self.secrets}
             self.keys, self.writable, self.damaged = found["keys"], found["writable"], found["damaged"]
             self.kept["ever"] = bool(found["secrets"])
         self.look_at_disks()
@@ -208,15 +232,15 @@ class Flow:
                 self.say("Waiting for the network")
                 if not self.wait_for_network(20) and not self.saved_wifi():
                     self.show("network")
-                    with self.lock:
-                        self.changed.wait_for(lambda: self.network["state"] == "ok" or self.screen != "network")
-                        if self.screen != "network":
-                            return
+                    if not self.wait_on_page():
+                        return
             elif not looked_for_names:
                 self.look_for_names()
                 looked_for_names = True
             else:
                 break
+        if decided["do"] == "start" and not asked and (others := self.names_before(decided["disk"], same=False)):
+            asked = f"The disk has the same serial number as the one of {others[0]}, and is another disk. So this computer gets a new name"
         if decided["do"] == "ask" or asked:
             self.show("ask", notice=asked)
             return
@@ -271,21 +295,34 @@ class Flow:
         with self.lock:
             return self.changed.wait_for(lambda: self.network["state"] == "ok", seconds)
 
+    def wait_on_page(self):
+        """Nobody may be there, and a Wi-Fi can come back later. True with a network, False when a person has
+        chosen something else."""
+        while True:
+            with self.lock:
+                self.changed.wait_for(lambda: self.network["state"] == "ok" or self.screen != "network", self.pause)
+                if self.screen != "network" or self.network["state"] == "ok":
+                    return self.screen == "network"
+            self.saved_wifi()
+
     def saved_wifi(self):
         wifi = self.secrets.get("wifi")
         if not wifi:
             return False
         try:
-            self.machine.connect(wifi["ssid"], wifi.get("password", ""))
+            with self.joining:
+                if self.network["state"] != "ok":
+                    self.machine.connect(wifi["ssid"], wifi.get("password", ""))
         except (net.NoNetwork, saved.Bad, KeyError) as error:
             self.note(f"The Wi-Fi of the stick: {error}")
             return False
         return self.wait_for_network(20)
 
     def join_wifi(self, ssid, password):
-        self.machine.connect(ssid, password)
-        with self.lock:
-            self.secrets["wifi"] = {"ssid": ssid, "password": password}
+        with self.joining:
+            self.machine.connect(ssid, password)
+            with self.lock:
+                self.secrets["wifi"] = {"ssid": ssid, "password": password}
         if not self.wait_for_network(15):
             raise net.NoNetwork(self.network["error"] or f"{ssid} has no internet")
 
@@ -395,7 +432,7 @@ class Flow:
         record = {
             "name": answers["name"],
             "installed": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d"),
-            "disk": f"{self.disk['model']}, {self.disk['size']}",
+            "disk": disk_text(self.disk),
             "serial": self.disk["serial"],
         }
         error = None
@@ -466,7 +503,19 @@ class Flow:
         found = self.machine.stick.load(self.known)
         secrets = bool(found["secrets"])
         erase = bool(found["answers"] and found["answers"]["erase_without_asking"])
-        return {"secrets": secrets, "erase": erase, "ever": self.kept["ever"] or secrets, "error": error}
+        return {"secrets": secrets, "erase": erase, "ever": self.kept["ever"] or secrets, "error": error, "text": self.promise(secrets, error)}
+
+    def promise(self, secrets, error):
+        """What this stick does on the next computer. Nobody reads it after an install without a person, but
+        then a name that is not on the stick can come twice."""
+        if self.unattended:
+            return f"The stick could not remember the name {self.answers['name']}: {error}. The next computer could get the same one." if error else ""
+        if error:
+            return f"The stick could not save this configuration: {error}"
+        rest = "With one empty disk it installs by itself, and with data on its disk it wants one key."
+        if self.secrets.get("wifi") and not secrets:
+            return f"Your configuration is saved on the stick now, without the Wi-Fi password. Start another computer from it: without a cable, it asks for the Wi-Fi first. {rest}"
+        return f"Your configuration is saved on the stick now. Start another computer from it. {rest}"
 
     def restart_now(self):
         with self.lock:

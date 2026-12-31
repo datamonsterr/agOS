@@ -132,7 +132,7 @@ def boot_from_disk_next(device, old_parts):
     return True
 
 
-def install(answers, secrets, shown, step, progress, log, seen=None):
+def install(answers, secrets, shown, step, progress, log, seen=None, check_downloads=lambda ids: None):
     """All of it, on the disk that the page has shown, see prepare(). `step` gets the name of each step, `progress` a percentage and a text, `log` each line."""
     kind = firmware()
     with tempfile.TemporaryDirectory(prefix="agos-config-") as work:
@@ -142,6 +142,10 @@ def install(answers, secrets, shown, step, progress, log, seen=None):
         log(run(sys.executable, f"{TOOLS}/config.py", f"{work}/answers.json", kind, f"{work}/agos", "--schema", f"{TOOLS}/schema"))
         # Says all that is wrong at once, such as an unknown time zone or package.
         run("agos-install-system", "--check", f"{work}/agos/config")
+        if wifi := secrets.get("wifi"):
+            net.psk_file(wifi["ssid"], wifi.get("password", ""))
+        step("Look for the downloads")
+        check_downloads(answers["bundle"])
         device = prepare(shown, kind, step, seen)
         write_secrets(secrets, answers["bundle"])
         with subprocess.Popen(
@@ -155,11 +159,12 @@ def install(answers, secrets, shown, step, progress, log, seen=None):
             last = ""
             for line in program.stdout:
                 line = line.rstrip()
-                log(line)
                 word, _, rest = line.partition(" ")
                 if word == "step":
                     step(rest)
-                elif word == "progress" and rest.split(" ")[0].isdigit():
+                    continue
+                log(line)
+                if word == "progress" and rest.split(" ")[0].isdigit():
                     percent, _, text = rest.partition(" ")
                     progress(min(int(percent), 100), text)
                 elif line:

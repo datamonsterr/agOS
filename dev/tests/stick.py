@@ -251,17 +251,55 @@ def saved(name):
     return json.loads(on_stick("mtype", f"::agos/{name}"))
 
 
-def works(machine, name):
-    """The installed system: its name, its own check, and its configuration."""
+# One command of each choice, to see that the machine has what was chosen, and nothing else.
+COMMANDS = {
+    "tailscale": "tailscale", "cloudflared": "cloudflared", "claude-code": "claude", "codex": "codex", "opencode": "opencode", "gemini-cli": "gemini", "pi": "pi", "qwen-code": "qwen",
+    "goose": "goose", "aider": "aider", "gh": "gh", "nodejs": "pnpm", "bun": "bun", "python": "uv", "c": "gcc", "chromium": "chromium", "containers": "docker-compose", "shell": "ast-grep",
+    "media": "ffmpeg", "rust": "cargo", "go": "go", "deno": "deno", "restic": "restic",
+}  # fmt: skip
+
+
+def works(machine, name, chosen):
+    """The installed system: its name, its own check, its configuration, and what was chosen for it."""
     machine.wait_for_ssh()
     done = machine.ssh("hostname; sudo -n id -u; ls -l /home/agent/agos /home/agent/agos/config")
     assert done.stdout.startswith(f"{name}\n0\n"), done
+    items = {i["id"]: i for g in BUNDLE for i in g["items"]}
+    servers = [i for i in chosen if "first_start_mb" in items[i]]
+    if servers:
+        # The machine downloads these itself, at its first start.
+        states = " ".join(f"/var/lib/{s}/agos-state" for s in servers)
+        machine.wait_until(lambda: machine.ssh(f"cat {states}").stdout.split() == ["running"] * len(servers), 600)
     check = machine.ssh("agos-check")
     print("\n".join(f"     {line}" for line in check.stdout.splitlines()))
     assert check.returncode == 0, check.stdout + check.stderr
+    there = machine.ssh("for c in " + " ".join(COMMANDS.values()) + "; do command -v $c >/dev/null && echo $c; done; true").stdout.split()
+    assert sorted(there) == sorted(COMMANDS[i] for i in chosen if i in COMMANDS), (there, chosen)
+    services = machine.ssh("cat /run/current-system/agos/services").stdout
+    for item in items.values():
+        if item["service"]:
+            assert (f"\n{item['service']}" in f"\n{services}") == (item["id"] in chosen), (item["id"], services)
     apply = machine.ssh("agos apply ~/agos/config", 300)
     assert "live already" in apply.stdout, apply
-    return done.stdout
+
+
+def identity(machine):
+    """What no two machines may share."""
+    lines = machine.ssh("hostname; cat /etc/machine-id; cut -d' ' -f2 /etc/ssh/ssh_host_*_key.pub").stdout.split()
+    assert len(lines) >= 3, lines
+    return lines
+
+
+def turn(machine, one):
+    """Turns one choice on or off, from the button Continue and back to it."""
+    first = next(n for n, g in enumerate(BUNDLE) if one in [i["id"] for i in g["items"]])
+    after = BUNDLE[first:]
+    ids = [i["id"] for i in after[0]["items"]]
+    # Back, the groups below with their two buttons, and the choices below in this group.
+    way = 1 + sum(len(g["items"]) + 2 for g in after[1:]) + len(ids) - ids.index(one)
+    machine.key("up", times=way)
+    machine.key("spc")
+    machine.key("down", times=way)
 
 
 def choose_software(machine):
@@ -335,8 +373,24 @@ def first():
         machine.key("ret")
         machine.picture("software", "What should it have?", "to download")
         chosen = choose_software(machine)
+        if CHOICE == "default":
+            # The last page says it when something important is missing.
+            turn(machine, "git")
+            machine.key("ret")
+            machine.picture("access-first", "Who can reach it?", "laptop")
+            machine.key("ret")
+            machine.picture("summary-warns", "Ready to install", "cannot work on code without Git")
+            machine.key("esc")
+            machine.picture("access-back", "Who can reach it?")
+            machine.key("esc")
+            machine.picture("software-back", "What should it have?")
+            turn(machine, "git")
         machine.key("ret")
         machine.picture("access", "Who can reach it?", "laptop")
+        if "tailscale" in chosen:
+            machine.key("up", times=3)
+            machine.picture("access-tailscale", "Use a reusable key for more than one machine")
+            machine.key("down", times=3)
         # Without its only key it cannot go on. With the key again, the page does not say so any more.
         to_key = 6 + 2 * ("tailscale" in chosen)
         machine.key("up", times=to_key)
@@ -358,7 +412,8 @@ def first():
         print(f"--    first: installed in {time.monotonic() - started:.0f} s")
         machine.picture("done", "lab-1 is ready", "192.0.2.15", "Use this stick for your other machines")
         # The stick is still in, so the firmware has to choose the disk by itself.
-        works(machine, "lab-1")
+        works(machine, "lab-1", chosen)
+        (WORK / "identity").write_text("\n".join(identity(machine)))
         machine.picture("first-start", *FIRST_START)
     answers = saved("answers.json")
     assert (answers["name"], sorted(answers["bundle"]), len(answers["ssh_keys"])) == ("lab-1", sorted(chosen), 1), answers
@@ -375,7 +430,7 @@ def again():
         time.sleep(40)
         assert not {"screen ask", "screen working"} & set(machine.log().splitlines())
         machine.pull_out()
-        works(machine, "lab-1")
+        works(machine, "lab-1", saved("answers.json")["bundle"])
     remove_disk("first")
 
 
@@ -394,12 +449,16 @@ def second():
         print(f"--    second: installed in {time.monotonic() - started:.0f} s")
         machine.picture("done", "lab-2 is ready", "Pull out the stick")
         machine.pull_out()
-        works(machine, "lab-2")
+        works(machine, "lab-2", saved("answers.json")["bundle"])
         minutes = (time.monotonic() - powered_on) / 60
         print(f"--    second: from power on to a machine that passes its check in {minutes:.1f} minutes")
         machine.picture("first-start", *FIRST_START)
+        same = set(identity(machine)) & set((WORK / "identity").read_text().split())
+        assert not same, f"both machines have {same}"
         assert minutes <= 15, f"{minutes:.1f} minutes"
-        proves("S10.1 empty-machine-in-15-minutes")
+        # Only what an owner gets counts.
+        if CHOICE == "default":
+            proves("S10.1 empty-machine-in-15-minutes")
     assert [m["name"] for m in saved("machines.json")["machines"]] == ["lab-1", "lab-2"]
     remove_disk("second")
 
@@ -423,13 +482,17 @@ def data():
         machine.key("ret")
         machine.wait_for("screen done", 1500, also=["screen failed"])
         machine.picture("done", f"{name} is ready", "Pull out the stick")
-        works(machine, name)
+        works(machine, name, saved("answers.json")["bundle"])
         machine.picture("first-start", *FIRST_START)
     remove_disk("data")
-    # The criterion is about all kinds of machines.
+    # The criterion is about all kinds of machines. A result counts only for the same code.
     others = [pathlib.Path(f".agos/vm-stick-{part}") for part in ("again", "second")]
-    if all(file.exists() and "FAIL" not in file.read_text() for file in others):
+    if all(file.exists() and file.read_text().startswith(f"code {code()}\n") and "FAIL" not in file.read_text() for file in others):
         proves("S10.7 stick-installs-the-next-machine")
+
+
+def code():
+    return subprocess.run(["dev/goals", "code"], capture_output=True, text=True, check=True).stdout.strip()
 
 
 def main():
@@ -440,7 +503,7 @@ def main():
     for name in chosen:
         start = time.monotonic()
         # dev/goals counts a result only for the same code, and only with its end.
-        code = subprocess.run(["dev/goals", "code"], capture_output=True, text=True, check=True).stdout.strip()
+        now = code()
         results.clear()
         try:
             assert name == "first" or "first" not in broken, "it needs the part first"
@@ -452,7 +515,7 @@ def main():
             print(f"{type(error).__name__}: {error}")
         results.append(f"{status} -     stick: {name} ({time.monotonic() - start:.0f} s)")
         print("\n".join(results), flush=True)
-        pathlib.Path(f".agos/vm-stick-{name}").write_text("\n".join([f"code {code}", *results, "end"]) + "\n")
+        pathlib.Path(f".agos/vm-stick-{name}").write_text("\n".join([f"code {now}", *results, "end"]) + "\n")
     if not broken and "data" in chosen:
         shutil.rmtree(WORK)
     sys.exit(bool(broken))

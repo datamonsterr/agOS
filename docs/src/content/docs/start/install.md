@@ -9,7 +9,7 @@ sidebar: { order: 0 }
 > [!WARNING]
 > The installer erases a whole disk. Agents on agOS have full control of the machine, so use one that has nothing else on it.
 
-You need a 64-bit PC with 4 GB of memory, an empty disk of 20 GB or more, and internet. The stick needs 4 GB.
+You need a 64-bit PC with 4 GB of memory, an empty disk of 20 GB or more, and internet. The stick needs 4 GB. A network is always needed, by cable or Wi-Fi: the installer sets the clock from it, and looks for each download before it erases anything.
 
 ## Make the stick
 
@@ -68,7 +68,7 @@ The next machine gets the next free name: after `agos-1` comes `agos-2`. The sti
 
 On the last page there are two choices, and both are off:
 
-- **Keep the Wi-Fi password and the Tailscale key on the stick.** Who finds the stick can then read them. Without this, you type them on each machine. If you change your mind, make a new Tailscale key: the memory of a stick can hold an old copy.
+- **Keep the Wi-Fi password and the Tailscale key on the stick.** Who finds the stick can then read them. Without this, you type them on each machine. For more than one machine, make a reusable Tailscale key. If you change your mind, make a new Tailscale key: the memory of a stick can hold an old copy.
 - **Erase the disk of other machines without asking.** A machine with one disk is then erased after 30 seconds, also when it has data. Use this only for a stick that stays with you.
 
 ## Files on the stick
