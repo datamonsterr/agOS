@@ -563,6 +563,43 @@ runpy.run_path(os.environ["HOME_LINKS"])
                 self.apply(self.empty)
                 self.assertEqual(json.loads(target.read_text()), {"theme": "dark", "n": 2})
 
+    def test_h7_switch_from_our_link_to_a_writable_file(self):
+        for link, path in (("prefs", "prefs"), ("tool", "tool/prefs"), ("old/link", "old")):
+            with self.subTest(link=link, path=path):
+                original = self.system(link)
+                self.apply(original)
+                target = self.home / path
+                profile = self.merge_system({path: '{"theme":1}'})
+                self.apply(profile, "check")
+                self.assertTrue((self.home / link).is_symlink())
+                self.apply(profile)
+                self.assertFalse(target.is_symlink())
+                self.assertEqual(target.read_text(), '{"theme":1}')
+                self.apply(self.empty)
+                self.assertFalse(target.exists())
+
+    def test_h7_switch_to_a_link_explains_how_to_keep_personal_settings(self):
+        for path, link in (("prefs", "prefs"), ("tool/prefs", "tool"), ("file", "file/inside")):
+            with self.subTest(path=path, link=link):
+                self.apply(self.merge_system({path: '{"theme":1}'}))
+                message = self.apply(self.system(link), "check", False)
+                self.assertIn("first apply", message.lower())
+                self.assertIn("without ~/" + path.split("/")[0], message)
+                self.assertEqual((self.home / path).read_text(), '{"theme":1}')
+                self.apply(self.empty)
+
+    def test_h7_only_our_link_can_give_way(self):
+        self.apply(self.system("tool"))
+        (self.home / "tool").unlink()
+        personal = self.root / "personal"
+        personal.mkdir()
+        (self.home / "tool").symlink_to(personal)
+        profile = self.merge_system({"tool/prefs": '{"theme":1}'})
+        self.assertIn("tool", self.apply(profile, "check", False))
+        self.apply(profile, success=None)
+        self.assertTrue((self.home / "tool").is_symlink())
+        self.assertEqual(list(personal.iterdir()), [])
+
     def test_h7_check_finds_unwritable_folders_before_switch(self):
         profile = self.merge_system({"dir/file": '{"theme":"new"}'})
         folder = self.home / "dir"

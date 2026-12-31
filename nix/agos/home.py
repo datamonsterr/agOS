@@ -246,6 +246,14 @@ def each(paths, action):
                 failed = True
 
 
+def blocked_link(path, obstacle):
+    if any(p == obstacle or p.startswith(obstacle + "/") for p in managed):
+        warn(f"First apply the profile without ~/{obstacle} to restore your settings. "
+             f"Move any remaining files aside before linking ~/{path}")
+    else:
+        warn(f"Move ~/{obstacle} aside or remove ~/{path} from the home profile, then run agos apply again")
+
+
 def plan(path):
     # Trailing slashes mark only folders we create. Never take over an existing empty one.
     missing = False
@@ -253,7 +261,7 @@ def plan(path):
         k = None if missing else kind(folder)
         if k == "other" or (k == "link" and folder not in old):
             if check:
-                warn(f"Move ~/{folder} aside and run agos apply again to link ~/{path}")
+                blocked_link(path, folder)
             return
         missing = k != "folder"
         if missing or folder + "/" in old:
@@ -262,18 +270,22 @@ def plan(path):
         if missing or gives_way(path):
             writable(path)
         else:
-            warn(f"Move ~/{path} aside or remove it from the home profile, then run agos apply again")
+            blocked_link(path, path)
 
 
 def plain(path):
     bad = obstruction(path)
     if bad:
+        if check and bad in old and kind(bad) == "link":
+            return None
         raise ValueError(f"~/{bad} is not a folder")
     try:
         info = os.lstat(path)
     except FileNotFoundError:
         return None
     if not stat.S_ISREG(info.st_mode):
+        if check and gives_way(path):
+            return None
         raise ValueError(f"~/{path} is not a plain file")
     return info
 
@@ -287,9 +299,9 @@ def can_write(path, tmp, interrupted=False):
     folder = existing_parent(path)
     if not os.access(folder, os.R_OK | os.W_OK | os.X_OK):
         raise PermissionError(errno.EACCES, "folder is not writable for agent", folder)
-    if kind(path) and not os.access(path, os.W_OK):
+    if plain(path) and not os.access(path, os.W_OK):
         raise PermissionError(errno.EACCES, "file is not writable for agent", path)
-    if kind(tmp) and not (interrupted and plain(tmp)):
+    if plain(tmp) and not interrupted:
         raise FileExistsError(errno.EEXIST, "is in the way", tmp)
 
 
@@ -464,6 +476,8 @@ def merge_settings(path):
             notice(message)
         return
     todo = active | saved.keys()
+    if check:
+        managed.update(saved)
     if todo or writing:
         can_write(path, path + ".new", True)
     if not todo:
@@ -522,8 +536,10 @@ try:
         discard_stages()
         each(old, interrupted)
     desired = wanted.copy()
+    if check:
+        managed = set()
+        each([settings], merge_settings)
     each(sorted(wanted), plan)
-    each([settings], merge_settings)
     journal = old | desired
     removed = sorted(old - desired, reverse=True)
     if check:
@@ -536,6 +552,7 @@ try:
     if journal != old:
         save(journal)
     each(removed, remove)
+    each([settings], merge_settings)
     each(sorted(wanted), add)
     if journal != desired and not pending:
         # The journal repairs missing additions at boot. Removals must reach disk before we forget them.
