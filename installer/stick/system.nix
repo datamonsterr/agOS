@@ -27,8 +27,8 @@ let
           + part(b"IDAT", zlib.compress(line * ${toString height})) + part(b"IEND", b""))
       PY
     '';
-  # The program that shows the page also shows an arrow in the middle of the screen, before anybody has moved
-  # a mouse. So its arrow is one pixel without a color. Chromium has its own, for when somebody moves it.
+  # Cage and Chromium both show an arrow in the middle of the screen, before there is a page, and it stays until
+  # somebody moves the mouse. So their arrow is one pixel without a color. The page has its own.
   noArrow = pkgs.runCommand "no-arrow" { nativeBuildInputs = [ pkgs.python3 ]; } ''
     mkdir -p $out/default/cursors
     python3 - <<'PY'
@@ -318,7 +318,7 @@ in
     serviceConfig = {
       # -m last: one screen when there are two. -s: Ctrl+Alt+F2 opens a console.
       ExecStart = ''
-        ${lib.getExe pkgs.cage} -s -m last -- ${lib.getExe' pkgs.coreutils "env"} -u XCURSOR_PATH ${lib.getExe pkgs.chromium} --kiosk --ozone-platform=wayland \
+        ${lib.getExe pkgs.cage} -s -m last -- ${lib.getExe pkgs.chromium} --kiosk --ozone-platform=wayland \
           --enable-logging=stderr \
           --disable-gpu --no-first-run --no-default-browser-check --noerrdialogs --disable-infobars \
           --disable-session-crashed-bubble --password-store=basic --disable-pinch --disable-sync \

@@ -77,8 +77,9 @@ class Vm:
         for old in ("qmp", "shell"):
             (WORK / f"{name}.{old}").unlink(missing_ok=True)
         disk = WORK / f"{name}.qcow2"
+        # vmport=off: with it, Linux takes the mouse of VMware, and that one does not hear mouse().
         command = [
-            "qemu-system-x86_64", "-name", name, "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "4", "-m", str(MEMORY),
+            "qemu-system-x86_64", "-name", name, "-machine", "q35,accel=kvm,vmport=off", "-cpu", "host", "-smp", "4", "-m", str(MEMORY),
             "-display", "none", "-vga", "std", "-global", f"VGA.xres={screen[0]}", "-global", f"VGA.yres={screen[1]}",
             "-qmp", f"unix:{WORK}/{name}.qmp,server,nowait",
             "-serial", f"file:{self.console}", "-serial", f"unix:{WORK}/{name}.shell,server,nowait",
@@ -373,7 +374,10 @@ def choose_software(machine):
 
 def mouse_shows_when_it_moves(machine):
     still = machine.pixels()
-    machine.mouse(60, 60)
+    # As a hand does it: the page cannot tell from the first event alone that something moved.
+    for _ in range(5):
+        machine.mouse(12, 12)
+        time.sleep(0.1)
     machine.wait_until(lambda: machine.pixels() != still, 10)
     machine.picture("mouse", "Software")
     # The keys hide it again, so it was not there before.
