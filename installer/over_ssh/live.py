@@ -479,9 +479,21 @@ def erase(serial):
     run("systemctl", "reboot")
 
 
-def extract(name, home):
-    run("tar", "--extract", "--zstd", f"--file={WORK}/{name}.tar.zst", f"--directory={home}", "--numeric-owner", "--same-owner",
-        "--same-permissions", "--acls", "--xattrs", "--xattrs-include=*", "--skip-old-files")  # fmt: skip
+def unescape(name):
+    """The bytes of a name that tar has printed."""
+    return name.encode("latin-1", "backslashreplace").decode("unicode_escape").encode("latin-1")
+
+
+def extract(name, home, root):
+    """What the new system has at the same place stays. The list says so, as in put-back.sh."""
+    done = subprocess.run(["tar", "--extract", "--zstd", f"--file={WORK}/{name}.tar.zst", f"--directory={home}", "--numeric-owner", "--same-owner",
+        "--same-permissions", "--acls", "--xattrs", "--xattrs-include=*", "--skip-old-files", "--warning=existing-file", "--quoting-style=escape"],
+        env=dict(os.environ, LC_ALL="C"), capture_output=True, text=True, errors="replace")  # fmt: skip
+    if done.returncode:
+        raise Failed(f"tar: {' / '.join(done.stderr.strip().splitlines()[-4:])}")
+    names = [line[5:-23] for line in done.stderr.splitlines() if line.startswith("tar: ") and line.endswith(": skipping existing file")]
+    with open(f"{root}/var/lib/agos/not-put-back", "a") as file:
+        file.writelines(name + "\n" for name in names if not os.path.isdir(os.path.join(os.fsencode(home), unescape(name))))
 
 
 def more():
@@ -491,12 +503,15 @@ def more():
     root, home = install.ROOT, f"{install.ROOT}/home/agent"
     machine, archives = facts(), state()["archives"]
     step("Put the files back")
+    os.makedirs(f"{root}/var/lib/agos", exist_ok=True)
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(f"{root}/var/lib/agos/not-put-back")
     if os.path.isdir("/home/agent/.local"):
         run("cp", "--archive", "/home/agent/.local", home)
-    extract("first", home)
+    extract("first", home, root)
     everything = archives.get("home", {}).get("in_memory", False)
     if everything:
-        extract("home", home)
+        extract("home", home, root)
     step("Give it the identity of this machine")
     os.makedirs(f"{root}/etc/ssh", exist_ok=True)
     for name in os.listdir(ADOPTED):
@@ -507,7 +522,6 @@ def more():
         os.makedirs(f"{root}/var/lib/tailscale", mode=0o700, exist_ok=True)
         shutil.copyfile(f"{ADOPTED}/tailscaled.state", f"{root}/var/lib/tailscale/tailscaled.state")
         os.chmod(f"{root}/var/lib/tailscale/tailscaled.state", 0o600)
-    os.makedirs(f"{root}/var/lib/agos", exist_ok=True)
     with open(f"{root}/var/lib/agos/remote.json", "w") as file:
         json.dump(dict(id=machine["id"], old_user=machine["user"], everything=everything), file)
     step("Keep the installer as the way back")

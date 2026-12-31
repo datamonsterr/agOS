@@ -529,6 +529,10 @@ IDENTITY = ["/etc/ssh/ssh_host_ed25519_key.pub", "/etc/ssh/ssh_host_rsa_key.pub"
 NO_GOAT = "rm -rf ~/.goat2 ~/.local/share/goat2-host ~/.local/bin/goat2* && git -C ~/code/app worktree prune"
 
 
+# agOS keeps its config here, so this old file cannot come back.
+TAKEN = "mkdir -p ~/agos/config && echo of the old Linux >~/agos/config/machines.blood"
+
+
 def identity(user="dat"):
     found = {name: ssh(user, f"sudo cat {name} 2>/dev/null || true") for name in IDENTITY}
     return found | {"tailnet": ssh(user, "tailscale ip -4 2>/dev/null || true")}
@@ -631,6 +635,7 @@ def bios_install():
     with tailnet(), vm("bios-install", "bios", disk("bios", "bios-install")) as machine:
         wait_for("dat", 300)
         sign_in()
+        ssh("dat", TAKEN)
         old = identity()
         command = Command("--erase", SERIAL["bios"], log="bios-install")
         command.erasing(1500)
@@ -651,9 +656,14 @@ def uefi_install():
     with tailnet(), vm("uefi-install", "uefi", disk("uefi", "uefi-install")):
         wait_for("dat", 300)
         sign_in()
+        ssh("dat", TAKEN)
+        # More than the memory holds beside the installer, so it comes back when agOS runs.
+        big = ssh("dat", "head -c 3500000000 /dev/urandom | tee ~/big | sha256sum")
         old = identity()
         text = Command("--erase", SERIAL["uefi"], log="uefi-install").end(2700)
         finished(text, "uefi")
+        assert "Send the rest of the home folder" in text, text
+        assert ssh("agent", "sha256sum <~/big") == big
         installed(old)
         private_copy(text)
         restarts(old)
@@ -663,6 +673,10 @@ def finished(text, name):
     away, copy = map(float, re.search(r"away for ([\d.]+) minutes, and ([\d.]+) of them", text).groups())
     print(f"--    {name}: away for {away} minutes, {copy} of them for the copy of the files")
     assert away - copy <= 15, "it was away for more than 15 minutes"
+    # Not lost without a word.
+    assert "files were there already" in text, text
+    assert "agos/config/machines.blood" in ssh("agent", "cat /var/lib/agos/not-put-back").splitlines()
+    assert "of the old Linux" not in ssh("agent", "cat ~/agos/config/machines.blood")
 
 
 def restarts(old):
@@ -738,13 +752,13 @@ def main():
             status = "FAIL"
             print(f"      {type(error).__name__}: {error}".replace("\n", "\n      "))
         print(f"{status} -     remote: {name} ({time.monotonic() - start:.0f} s)", flush=True)
-    whole = {
-        "S10.5 agos-over-ssh-and-a-way-back": set(PARTS),
-        "S10.6 same-machine-after-15-minutes": {"bios-plan", "uefi-plan", "bios-install", "uefi-install"},
-    }
     if len(chosen) == len(PARTS):
-        for criterion, parts in whole.items():
-            print("ok  " if parts <= passed else "FAIL", criterion, flush=True)
+
+        def proves(criterion, *parts):
+            print("ok  " if set(parts) <= passed else "FAIL", criterion, flush=True)
+
+        proves("S10.5 agos-over-ssh-and-a-way-back", *PARTS)
+        proves("S10.6 same-machine-after-15-minutes", "bios-plan", "uefi-plan", "bios-install", "uefi-install")
     sys.exit(passed != set(chosen))
 
 

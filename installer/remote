@@ -551,7 +551,6 @@ def on_agos(machine):
     if not machine.record.get("back"):
         # Its own clock: this command may not have been there.
         machine.remember(back=int(machine.ask("agent", "systemctl show --timestamp=unix --property=ActiveEnterTimestamp --value sshd.service").strip().lstrip("@")))
-    left = []
     if ours and ours["id"] == machine.record.get("id") and not machine.record.get("finished"):
         if not ours["everything"]:
             path = Path(machine.record["files"]) / "home.tar.zst"
@@ -563,7 +562,6 @@ def on_agos(machine):
                 done = subprocess.run(machine.command("agent", f"sudo -n bash -c {shlex.quote(script)}", talk=True), stdin=file, capture_output=True)
             if done.returncode:
                 raise Stop(f"the rest of the home folder is not back: {last_lines(done.stderr)}. agOS runs. Run the same command again: it goes on from there")
-            left = done.stdout.split()
         say("Wait until agOS has confirmed itself")
         for _ in range(120):
             if machine.run("agent", "test ! -e /.agos-remote").returncode == 0:
@@ -585,8 +583,9 @@ def on_agos(machine):
     away = record["back"] - record["left"]
     say(f"{machine.facts['name']} runs agOS: ssh agent@{machine.host}")
     say(f"It was away for {away / 60:.1f} minutes, and {record['copy_seconds'] / 60:.1f} of them were the copy of its files")
-    if left and left[-1] != "0":
-        say(f"{left[-1]} files were there already and stay as they are. Their names: /var/lib/agos/not-put-back. The old ones are in the copy")
+    left = len(machine.ask("agent", "cat /var/lib/agos/not-put-back").splitlines())
+    if left:
+        say(f"{left} files were there already, and the new ones stay. Their names: /var/lib/agos/not-put-back. The old ones are in the copy")
     say(f"The copy of all its files, with its sign-ins, is in {record['files']}. Delete it when you miss nothing")
 
 
