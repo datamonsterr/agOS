@@ -1,5 +1,9 @@
 // The numbers here are made up. Real ones are only in docs/goals/results.jsonl.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fromSamples, isOld, parseGoals, parseResults, statusOf, summarize } from './goals.mjs';
 
@@ -81,6 +85,44 @@ test('the worst goal is first, and the table has the last 10 results', () => {
   assert.deepEqual(recent.map(r => r.value), [11, 10, 9, 8, 7, 6, 5, 4, 3, 2]);
 });
 
+test('two missed targets of 0 are both infinitely far, and are in order with the others', () => {
+  const zero = id => goal(id, metric('left', 0, { unit: 'count', of: 'max' }));
+  const three = [goal('G1', metric('a', 100)), zero('G2'), zero('G3')];
+  const left = id => result(3, { goal: id, metric: 'left', unit: 'count' });
+  const results = parseResults(lines(result(200), left('G2'), left('G3')), three);
+  for (const list of [three, [three[1], three[0], three[2]], [three[1], three[2], three[0]]]) {
+    assert.deepEqual(summarize(list, results).map(g => g.id), ['G2', 'G3', 'G1']);
+  }
+});
+
+test('the time decides which result is the newest, not the line', () => {
+  const late = result(90, { time: '2027-01-02T00:00:00Z' });
+  assert.equal(first(late, result(200)).latest.value, 90);
+  assert.deepEqual(summary('G1', late, result(200), result(300)).recent.map(r => r.value), [90, 300, 200]);
+});
+
+test('two branches that both append a result can be rebased', t => {
+  const repo = mkdtempSync(join(tmpdir(), 'goals-'));
+  t.after(() => rmSync(repo, { recursive: true }));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false',
+    '-c', 'core.hooksPath=/dev/null', ...args], { cwd: repo, env, stdio: 'pipe' });
+  const file = join(repo, 'docs/goals/results.jsonl');
+  const append = (...results) => { appendFileSync(file, lines(...results)); git('commit', '-qam', 'result'); };
+  git('init', '-q', '-b', 'main');
+  mkdirSync(join(repo, 'docs/goals'), { recursive: true });
+  copyFileSync(new URL('../../.gitattributes', import.meta.url), join(repo, '.gitattributes'));
+  writeFileSync(file, lines(result(200)));
+  git('add', '.');
+  git('commit', '-qm', 'start');
+  git('switch', '-qc', 'other');
+  append(result(150, { time: '2027-01-02T00:00:00Z' }), result(151, { time: '2027-01-02T00:00:00Z', metric: 'b' }));
+  git('switch', '-q', 'main');
+  append(result(120, { time: '2027-01-03T00:00:00Z' }));
+  git('rebase', 'main', 'other');
+  assert.deepEqual(parseResults(readFileSync(file, 'utf8'), goals).map(r => r.value), [200, 150, 151, 120]);
+});
+
 test('a value is p95 by nearest rank, the median or the maximum', () => {
   const samples = Array.from({ length: 20 }, (_, i) => 20 - i);
   assert.equal(fromSamples(samples), 19);
@@ -104,7 +146,7 @@ test('broken results are refused with their line', () => {
   refused({ samples: undefined }, /no samples/);
   refused({ samples: [] }, /list of numbers/);
   refused({ host: 'my-laptop' }, /reference, other, github/);
-  refused({ time: '2026-12-31T00:00:00Z' }, /before the line above/);
+  refused({}, /same as line 1/);
   refused({ time: 'yesterday' }, /time must be like/);
   refused({ commit: 'main' }, /not a commit/);
   refused({ eval: 'new' }, /hash of eval/);

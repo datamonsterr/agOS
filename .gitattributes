@@ -1,0 +1,2 @@
+# Many agents add results at the same time. Git keeps the lines of both.
+docs/goals/results.jsonl merge=union

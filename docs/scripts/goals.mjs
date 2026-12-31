@@ -48,9 +48,12 @@ export function fromSamples(samples, of = 'p95') {
 
 export function parseResults(text, goals) {
   const results = [];
+  const seen = new Map();
   for (const [i, line] of text.split('\n').entries()) {
     if (!line.trim()) continue;
     const refuse = why => { throw Error(`${resultsFile}, line ${i + 1}: ${why}`); };
+    if (seen.has(line.trim())) refuse(`it is the same as line ${seen.get(line.trim())}`);
+    seen.set(line.trim(), i + 1);
     let result;
     try { result = JSON.parse(line); } catch (error) { refuse(error.message); }
     if (!result || typeof result !== 'object') refuse('it is not a JSON object');
@@ -62,7 +65,6 @@ export function parseResults(text, goals) {
     if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(result.time) || Number.isNaN(Date.parse(result.time))) {
       refuse(`the time must be like 2027-01-01T02:00:00Z, not ${result.time}`);
     }
-    if (results.length && result.time < results.at(-1).time) refuse(`${result.time} is before the line above it. Only append`);
     if (!/^[0-9a-f]{7,40}$/.test(result.commit)) refuse(`"${result.commit}" is not a commit`);
     if (!/^(probe|[0-9a-f]{12})$/.test(result.eval)) refuse('eval must be the 12 first characters of the hash of eval/');
     if (!isNumber(result.value)) refuse('the value must be a number of 0 or more');
@@ -80,7 +82,8 @@ export function parseResults(text, goals) {
     }
     results.push(result);
   }
-  return results;
+  // Agents append at the same time, and Git joins their lines in any order. Equal times keep the order of the file.
+  return results.sort((a, b) => a.time < b.time ? -1 : a.time > b.time ? 1 : 0);
 }
 
 export function statusOf(value, target) {
@@ -105,6 +108,12 @@ function summarizeMetric(metric, results) {
 const distance = goal => Math.max(...goal.metrics.map(({ latest, target }) =>
   !latest ? 0 : latest.value === 0 ? 0 : latest.value / target));
 
+/** Compares, because the distance from a target of 0 is infinite, and Infinity - Infinity is not a number. */
+function further(a, b) {
+  const [left, right] = [distance(a), distance(b)];
+  return left > right ? -1 : left < right ? 1 : 0;
+}
+
 /** All that the pages show, except "old", which depends on the day somebody looks. Worst goal first. */
 export function summarize(goals, results) {
   return goals.map(goal => {
@@ -118,7 +127,7 @@ export function summarize(goals, results) {
       measured: metrics.flatMap(m => m.latest?.time ?? []).sort()[0],
       recent: own.slice(-10).reverse(),
     };
-  }).sort((a, b) => statuses.indexOf(a.status) - statuses.indexOf(b.status) || distance(b) - distance(a));
+  }).sort((a, b) => statuses.indexOf(a.status) - statuses.indexOf(b.status) || further(a, b));
 }
 
 export function isOld(time, now = Date.now()) {
