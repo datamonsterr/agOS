@@ -37,10 +37,11 @@ The installer first looks at the disks, and reads places on each one that looks 
 Use the arrow keys, Space and Enter, or a mouse. There are five pages.
 
 1. **Is this computer ready?** It checks memory, network and clock. Without a cable, choose a Wi-Fi here.
-2. **Machine.** Its name, its disk and the time zone.
-3. **Software.** Start with **Recommended**, **Minimal** or **GOAT**, add your languages, and change single parts in the list. Most of the default choice is on the stick. The page counts what the machine still downloads.
-4. **Access.** Your SSH keys: from GitHub by user name, from the stick, or typed. A Tailscale key is optional. Compare the fingerprints with `ssh-keygen -lf KEY.pub`.
-5. **Erase and install.** Nothing on a disk changes before you press this button.
+2. **Machine.** Its name and the time zone.
+3. **Disk.** Each internal disk, with what is on it. agOS uses the whole disk and cannot share it with another system. Only a single empty disk is chosen for you.
+4. **Software.** Start with **Recommended**, **Minimal** or **GOAT**, add your languages, and change single parts in the list. Most of the default choice is on the stick. The page counts what the machine still downloads.
+5. **Access.** Your SSH keys: from GitHub by user name, from the stick, or typed. A Tailscale key is optional. Compare the fingerprints with `ssh-keygen -lf KEY.pub`.
+6. **Erase and install.** Nothing on a disk changes before you press this button.
 
 ![The last page before the install, with the disk that it erases](../../../assets/install/summary.png)
 

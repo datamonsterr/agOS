@@ -139,20 +139,27 @@ function wifiPanel() {
   return node;
 }
 
+const usableDisks = () => state.disks.filter(d => !d.refused);
+
 function diskRows(change) {
-  return state.disks.map(d => {
-    const now = d.content ? $('span', { class: 'data' }, `Has ${d.content}`) : 'Empty';
-    const text = [$('b', {}, d.model), $('small', {}, [d.device, d.serial].filter(Boolean).join(', '))];
-    if (d.too_small) return $('div', { class: 'row off' }, $('span'), $('span', {}, text), $('span', { class: 'side' }, d.size, $('br'), 'Too small, agOS needs 20 GB'));
-    return row('radio', 'disk', form.disk === d.path, text, [d.size, $('br'), now], () => change(d));
+  const rows = [...state.disks, ...state.no_choice.disks].map(d => {
+    const text = [$('b', {}, d.model), $('small', {}, [d.kind, d.device, d.serial].filter(Boolean).join(', '))];
+    const side = [d.size, $('br'), d.content ? $('span', { class: 'data' }, d.content[0].toUpperCase() + d.content.slice(1)) : d.refused ? '' : 'Empty'];
+    if (d.refused) return $('div', { class: 'row off' }, $('span'), $('span', {}, text, $('small', {}, `${d.refused}.`)), $('span', { class: 'side' }, side));
+    const node = row('radio', 'disk', form.disk === d.path, text, side, () => change(d));
+    // Seen only when this disk is chosen.
+    if (d.partitions.length) node.append($('span', { class: 'parts' }, d.partitions.flatMap(p => [p.name, p.size, p.holds, p.label].map(t => $('span', {}, t)))));
+    return node;
   });
+  return state.no_choice.removable ? [...rows, $('p', { class: 'help' }, 'USB disks and cards are not shown.')] : rows;
 }
 
 function noDisk() {
+  const refused = state.disks.filter(d => d.refused && !d.too_small);
   return $('div', { class: 'notice' }, $('p', {}, $('b', {}, 'There is no disk that agOS can use.')),
     $('p', {}, state.raid
       ? 'The firmware hides the disks behind a RAID controller. Restart, open its settings, and change the mode of the disks from RAID, RST or Optane to AHCI.'
-      : 'It needs an internal disk with 20 GB or more. USB disks and cards are not offered.'));
+      : refused.length ? refused.map(d => `${d.model}: ${d.refused}.`).join(' ') : 'It needs an internal disk with 20 GB or more. USB disks and cards are not offered.'));
 }
 // What the owner agrees to is the disks as this page has shown them.
 const marks = () => state.disks.map(d => d.mark);
@@ -163,6 +170,7 @@ const diskOf = path => state.disks.find(d => d.path === path);
 const STEPS = [
   { name: 'Check', view: checksView },
   { name: 'Machine', view: machineView },
+  { name: 'Disk', view: diskView },
   { name: 'Software', view: bundleView },
   { name: 'Access', view: accessView, when: () => form.bundle.has('ssh') || form.bundle.has('tailscale') },
   { name: 'Install', view: summaryView },
@@ -180,7 +188,7 @@ function checksView() {
   let waited = 0, last = '';
   node.update = () => {
     const c = state.checks;
-    const usable = state.disks.filter(d => !d.too_small);
+    const usable = usableDisks();
     const net = c.network;
     const lines = [
       [c.memory.state === 'ok' ? 'ok' : 'wrong', 'Memory', `${c.memory.gb} GB` + { ok: '', little: '. agOS wants 4 GB, so agents have little room', bad: '. This is not enough for agOS' }[c.memory.state]],
@@ -211,27 +219,35 @@ function checksView() {
 function machineView() {
   form.name ??= state.name;
   if (!form.zoneChanged) form.zone = state.zone;
-  const usable = state.disks.filter(d => !d.too_small);
-  if (!diskOf(form.disk)) form.disk = usable.length === 1 ? usable[0].path : null;
   const name = $('input', { type: 'text', value: form.name, maxLength: 63, spellcheck: false, id: 'name' });
   name.addEventListener('input', () => { form.name = name.value.trim(); });
   const zone = $('select', {}, zones.map(z => $('option', { value: z }, z.replaceAll('_', ' '))));
   zone.value = form.zone;
   zone.addEventListener('change', () => { form.zone = zone.value; form.zoneChanged = true; });
-  const list = $('div', { class: 'list' });
-  const node = page('Name it, and choose its disk', '', [
+  return page('Name and time zone', '', [
     $('div', { class: 'two' }, $('label', { class: 'field' }, 'Name', name), $('label', { class: 'field' }, 'Time zone', zone)),
-    $('h2', {}, 'Disk'), list,
   ], [back(() => move(-1)), go('Continue', () => {
     if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(form.name)) { name.focus(); throw Error('A name has a-z, 0-9 and -, with no - at the start or end'); }
+    move(1);
+  })]);
+}
+
+const WHOLE_DISK = 'agOS uses the whole disk. Everything on it is erased. It cannot share a disk with another system.';
+
+function diskView() {
+  const list = $('div', { class: 'list' });
+  const node = page('Which disk?', WHOLE_DISK, [list], [back(() => move(-1)), go('Continue', () => {
     if (!form.disk) throw Error('Choose a disk');
     move(1);
   })]);
   let last = '';
   node.update = () => {
-    const now = JSON.stringify(state.disks);
+    const now = JSON.stringify([state.disks, state.no_choice]);
     if (now === last) return;
     last = now;
+    const usable = usableDisks();
+    // Only an empty disk is chosen before somebody has looked at it, and only when there is no other one.
+    if (!usable.some(d => d.path === form.disk)) form.disk = usable.length === 1 && !usable[0].content ? usable[0].path : null;
     list.replaceChildren(...diskRows(d => { form.disk = d.path; }), ...(usable.length ? [] : [noDisk()]));
   };
   return node;
@@ -335,7 +351,7 @@ function accessView() {
 
 function summaryView() {
   const disk = diskOf(form.disk);
-  if (!disk) { step = 1; return STEPS[1].view(); }
+  if (!disk) { step = STEPS.findIndex(s => s.view === diskView); return diskView(); }
   const keys = form.bundle.has('ssh') ? [...form.keys.values()].filter(k => k.on) : [];
   const titles = state.bundle.flatMap(g => g.items).filter(i => form.bundle.has(i.id)).map(i => i.title);
   const software = $('small'), warning = $('div');
@@ -370,7 +386,7 @@ function countdownView() {
 }
 
 function askView() {
-  const usable = state.disks.filter(d => !d.too_small);
+  const usable = usableDisks();
   form.disk = usable.length === 1 ? usable[0].path : null;
   const start = erase('', () => { if (!form.disk) throw Error('Choose a disk'); return api('install', { disk: form.disk, seen }); });
   const name = $('b');
@@ -381,7 +397,7 @@ function askView() {
   };
   label();
   const seen = marks();
-  return page('Erase this computer and install agOS?', '', [
+  return page('Erase this computer and install agOS?', WHOLE_DISK, [
     state.notice && $('p', { class: 'notice' }, state.notice, '.'),
     $('p', {}, 'It gets the name ', name, ' and the software that you chose for this stick.'),
     $('div', { class: 'list' }, diskRows(d => { form.disk = d.path; label(); start.focus(); })),
@@ -546,9 +562,10 @@ function show() {
   main.replaceChildren(node);
   delete main.dataset.trouble;
   shown = { view: state.view, node };
-  const now = { form: step, working: 4, failed: 4, done: 5, ask: 4, countdown: 4 }[state.screen] ?? -1;
-  document.getElementById('rail').replaceChildren(...[...(state.unattended ? [STEPS[4]] : STEPS), { name: 'Restart' }].map((s, i, all) => {
-    const at = i === all.length - 1 ? 5 : state.unattended ? 4 : i;
+  const install = STEPS.length - 1, restart = STEPS.length;
+  const now = { form: step, working: install, failed: install, done: restart, ask: install, countdown: install }[state.screen] ?? -1;
+  document.getElementById('rail').replaceChildren(...[...(state.unattended ? [STEPS[install]] : STEPS), { name: 'Restart' }].map((s, i, all) => {
+    const at = i === all.length - 1 ? restart : state.unattended ? install : i;
     return $('li', { class: at === now ? 'now' : at < now ? 'past' : '', ...(at === now ? { 'aria-current': 'step' } : {}) }, s.name);
   }));
   document.getElementById('hint').textContent = state.screen === 'form' ? 'Arrows or Tab move, Space selects, Enter goes on, Esc goes back' : '';

@@ -47,6 +47,7 @@ class Flow:
         self.writable = False
         self.disks = []
         self.raid = False
+        self.no_choice = {"disks": [], "removable": False}
         self.sticks = []
         self.notice = None  # why it asks again
         self.network = {"state": "waiting", "error": None}
@@ -78,6 +79,7 @@ class Flow:
                 "checks": self.checks(),
                 "disks": [{**d, "name": self.name(d)} for d in self.disks],
                 "raid": self.raid,
+                "no_choice": self.no_choice,
                 "notice": self.notice,
                 "name": self.name(),
                 "zone": answers.get("timezone") or self.zone,
@@ -203,9 +205,9 @@ class Flow:
 
     def look_at_disks(self):
         self.say("Looking at the disks")
-        found, raid, sticks = self.machine.scan(self.say)
+        found, raid, sticks, no_choice = self.machine.scan(self.say)
         with self.lock:
-            self.disks, self.raid, self.sticks = found, raid, sticks
+            self.disks, self.raid, self.sticks, self.no_choice = found, raid, sticks, no_choice
 
     def two_sticks(self):
         """Linux can take either of them for its own files. So nobody knows whose answers these are."""
@@ -368,7 +370,7 @@ class Flow:
     def begin(self, given, seen):
         """Checks the answers of the page and starts. `given` can have only a disk: the rest is saved. `seen`
         has the marks of the disks as the page has shown them: the owner agreed to erase one of these."""
-        now, raid, sticks = self.machine.scan()
+        now, raid, sticks, no_choice = self.machine.scan()
         with self.lock:
             if self.screen not in ("form", "ask", "failed"):
                 raise saved.Bad("an install runs already")
@@ -395,7 +397,7 @@ class Flow:
                     raise saved.Bad(f"this disk has {disk['size']}, and agOS needs 20 GB")
             if "tailscale_key" in given:
                 self.secrets["tailscale_key"] = given["tailscale_key"].strip()
-            self.answers, self.disks, self.raid, self.sticks = answers, now, raid, sticks
+            self.answers, self.disks, self.raid, self.sticks, self.no_choice = answers, now, raid, sticks, no_choice
             self.damaged = False
             if not disk or not same:
                 self.show("ask", notice=OTHER_DISKS)

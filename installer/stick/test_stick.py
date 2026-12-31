@@ -78,6 +78,35 @@ class Disks(unittest.TestCase):
         self.assertEqual(self.names(disk("mmcblk0", tran="mmc", card="SD"), disk("mmcblk1boot0"), disk("zram0"), disk("loop1"), disk("sdf", size=0)), [])
         self.assertEqual(self.names(disk("mmcblk1", tran="mmc", card="MMC"), disk("vda", tran="virtio")), ["/dev/mmcblk1", "/dev/vda"])
 
+    def test_says_why_a_disk_is_no_choice(self):
+        def why(*found):
+            return [d["refused"] for d in disks.internal(found)]
+
+        self.assertEqual(why(STICK, NVME, WINDOWS), [None, None])
+        self.assertEqual(why(disk("sdc", 8 * GB), disk("sdd", parts=[{"mountpoints": ["/mnt"]}])), ["Too small, agOS needs 20 GB", "In use: /dev/sdd1 is in use at /mnt"])
+        old = {**AGOS, "model": "Old"}
+        self.assertEqual(why(old, NVME), [None, "Old has agOS, and this computer could start from the wrong disk"])
+        self.assertEqual(why(cut_off("sda"), NVME)[1], "Old has agOS, and this computer could start from the wrong disk")
+        locked = disk("sde", ro=True, model="Locked")
+        self.assertEqual([(d["model"], d["refused"]) for d in disks.no_choice([STICK, NVME, locked])["disks"]], [("Locked", "Read-only")])
+
+    def test_says_when_there_are_usb_disks(self):
+        self.assertFalse(disks.no_choice([STICK, NVME, disk("loop1"), disk("sr0", type="rom", rm=True)])["removable"])
+        for other in (disk("sdc", tran="usb"), disk("mmcblk0", tran="mmc", card="SD")):
+            self.assertTrue(disks.no_choice([STICK, NVME, other])["removable"])
+            self.assertEqual(disks.no_choice([STICK, NVME, other])["disks"], [])
+
+    def test_describes_a_disk_for_its_owner(self):
+        kinds = [(NVME, "NVMe"), (disk("sda", tran="sata", rota=False), "SSD"), (disk("sda", tran="sata", rota=True), "Hard disk"),
+                 (disk("vda", tran="virtio", rota=True), ""), (disk("mmcblk1", tran="mmc", card="MMC", rota=False), "eMMC")]  # fmt: skip
+        for one, name in kinds:
+            self.assertEqual(disks.describe(one)["kind"], name)
+        parts = [{"fstype": "vfat", "size": 104857600, "label": "SYSTEM"}, {"parttypename": "Microsoft reserved"}, {"fstype": "ntfs", "size": 255 * GB}, {}]
+        self.assertEqual([tuple(p.values()) for p in disks.describe(disk("sda", parts=parts))["partitions"]], [
+            ("sda1", "105 MB", "FAT", "SYSTEM"), ("sda2", "1 GB", "Microsoft reserved", ""), ("sda3", "255 GB", "NTFS", ""), ("sda4", "1 GB", "unknown", "")])  # fmt: skip
+        self.assertEqual([p["holds"] for p in disks.describe(disk("sda", fstype="ext4"))["partitions"]], ["ext4"])
+        self.assertEqual(disks.describe(NVME)["partitions"], [])
+
     def test_says_what_is_on_it(self):
         self.assertIsNone(disks.content(NVME))
         self.assertEqual(disks.content(WINDOWS), "Windows, 3 partitions")
@@ -476,7 +505,7 @@ class Computer:
         if self.blind:
             raise OSError(self.blind)
         found = [*self.sticks, *self.found]
-        return disks.internal(found), False, disks.sticks(found)
+        return disks.internal(found), False, disks.sticks(found), disks.no_choice(found)
 
     def has_address(self):
         return self.online

@@ -11,6 +11,7 @@ and the results for dev/goals in .agos/vm-stick-PART."""
 
 import base64
 import contextlib
+import hashlib
 import json
 import os
 import pathlib
@@ -69,7 +70,7 @@ def plain(text):
 
 
 class Vm:
-    def __init__(self, name, firmware, stick_first=False, stick=True, port=2222, screen=(1024, 768)):
+    def __init__(self, name, firmware, stick_first=False, stick=True, port=2222, screen=(1024, 768), other=None):
         self.name, self.port, self.number = name, port, 0
         self.console = WORK / f"{name}.log"
         self.console.unlink(missing_ok=True)
@@ -90,6 +91,8 @@ class Vm:
             # A stick, and not a CD: the firmware and Linux take other ways to it.
             order = ",bootindex=1" if stick_first else "" if firmware == "uefi" else ",bootindex=2"
             command += ["-drive", f"file={STICK},if=none,id=stick,format=raw,cache=writethrough", "-device", f"usb-storage,bus=usb.0,drive=stick,id=stick,removable=on{order}"]
+        if other:
+            command += ["-drive", f"file={other},if=none,id=other,format=raw,cache=unsafe", "-device", "ide-hd,bus=sata.1,drive=other,serial=TEST-other,model=Old disk"]
         if firmware == "uefi":
             settings = WORK / f"{name}.fd"
             if not settings.exists():
@@ -257,6 +260,36 @@ def new_disk(name, size="24G"):
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", WORK / f"{name}.qcow2", size], check=True)
 
 
+def disk_with_data(name):
+    """Something of Windows, and a partition with files."""
+    raw = WORK / f"{name}.raw"
+    with raw.open("wb") as file:
+        file.truncate(24 << 30)
+    parts = "label: gpt\nsize=16MiB, type=E3C9E316-0B5C-4DB8-817D-F92DF00215AE\ntype=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n"
+    subprocess.run(["sfdisk", "-q", raw], input=parts, text=True, check=True)
+    subprocess.run(["mkfs.ext4", "-q", "-F", "-L", "photos", "-E", f"offset={17 << 20}", raw, "1000000"], check=True)
+    return raw
+
+
+def fingerprint(file):
+    """Of each byte that somebody has written, and of the places where nobody has."""
+    found, at, end = hashlib.sha256(), 0, file.stat().st_size
+    with file.open("rb") as disk:
+        while at < end:
+            try:
+                start = os.lseek(disk.fileno(), at, os.SEEK_DATA)
+            except OSError:
+                break  # the rest is empty
+            at = os.lseek(disk.fileno(), start, os.SEEK_HOLE)
+            disk.seek(start)
+            found.update(f"{start} {at} ".encode())
+            while start < at:
+                part = disk.read(min(1 << 20, at - start))
+                found.update(part)
+                start += len(part)
+    return found.hexdigest()
+
+
 def on_stick(*command):
     """mtools on the third partition of the stick."""
     start = int(json.loads(subprocess.run(["sfdisk", "--json", STICK], capture_output=True, text=True, check=True).stdout)["partitiontable"]["partitions"][2]["start"])
@@ -369,7 +402,9 @@ def first():
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test@laptop", "-f", KEY], check=True)
     on_stick("mcopy", f"{KEY}.pub", "::test.pub")
     new_disk("first")
-    with vm("first", "uefi") as machine:
+    other = disk_with_data("first-other")
+    before = fingerprint(other)
+    with vm("first", "uefi", other=other) as machine:
         # So slow that the page says for a while what it does.
         machine.slow_disk(4 << 20)
         machine.wait_until(lambda: "graphical boot menu" in machine.log(), 60)
@@ -387,9 +422,9 @@ def first():
         machine.shell("systemctl start agos-installer")
         machine.picture("check-again", "Is this computer ready?", "Online, 192.0.2.15")
         machine.key("ret")
-        machine.picture("machine", "Name it, and choose its disk", "Test disk")
+        machine.picture("machine", "Name and time zone", "Asia")
         # The list of time zones opens over the page, goes to what somebody types, and closes.
-        machine.key("up", times=3)
+        machine.key("up", times=2)
         machine.key("spc")
         machine.type("asia/to")
         machine.picture("time-zones", "Asia/Tokyo")
@@ -399,6 +434,13 @@ def first():
         machine.key("ctrl-a")
         machine.type("lab-1")
         machine.picture("machine-named", "lab-1")
+        machine.key("ret")
+        # With two disks, none is chosen before a person does it. The one with data shows what it has.
+        machine.picture("disk", "Which disk?", "Everything on it is erased", "Test disk", "Old disk", "2 partitions", without="photos")
+        machine.key("down", "spc")
+        machine.picture("disk-with-data", "Microsoft reserved", "ext4", "photos")
+        machine.key("up", "spc")
+        machine.picture("disk-chosen", "Test disk", without="photos")
         machine.key("ret")
         machine.picture("software", "Software", "Start with", "to download")
         mouse_shows_when_it_moves(machine)
@@ -439,7 +481,7 @@ def first():
         machine.picture("access-again", "Who can reach it?", "laptop", without="SSH needs a key")
         machine.key("down", times=to_key)
         machine.key("ret")
-        machine.picture("summary", "Ready to install", "lab-1", "SSH with 1 key")
+        machine.picture("summary", "Ready to install", "lab-1", "SSH with 1 key", "Erase Test disk and install")
         started = time.monotonic()
         machine.key("ret")
         machine.wait_for("screen working", 20)
@@ -452,6 +494,8 @@ def first():
         (WORK / "identity").write_text("\n".join(identity(machine)))
         machine.picture("first-start", *FIRST_START)
         machine.switch_off()
+    assert fingerprint(other) == before, "the other disk is not the same any more"
+    other.unlink()
     answers = saved("answers.json")
     assert (answers["name"], sorted(answers["bundle"]), len(answers["ssh_keys"])) == ("lab-1", sorted(chosen), 1), answers
     assert [m["name"] for m in saved("machines.json")["machines"]] == ["lab-1"]
@@ -508,16 +552,12 @@ def data():
     bundle = [*START["goat"], "rust", *PRESETS["languages"]["rust"]]
     (WORK / "answers.json").write_text(json.dumps({**saved("answers.json"), "bundle": bundle}))
     on_stick("mcopy", "-o", WORK / "answers.json", "::agos/answers.json")
-    raw = WORK / "data.raw"
-    with raw.open("wb") as file:
-        file.truncate(24 << 30)
-    subprocess.run(["sfdisk", "-q", raw], input="label: gpt\nsize=16MiB, type=E3C9E316-0B5C-4DB8-817D-F92DF00215AE\ntype=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n", text=True, check=True)
-    subprocess.run(["mkfs.ext4", "-q", "-F", "-E", f"offset={17 << 20}", raw, "1000000"], check=True)
+    raw = disk_with_data("data")
     subprocess.run(["qemu-img", "convert", "-O", "qcow2", raw, WORK / "data.qcow2"], check=True)
     raw.unlink()
     with vm("data", "uefi", screen=(1920, 1080)) as machine:
         machine.wait_for("screen ask", 180, also=["screen countdown", "screen form"])
-        machine.picture("ask", "Erase this computer and install agOS?", "Test disk", "Press Enter to erase it and install")
+        machine.picture("ask", "Erase this computer and install agOS?", "Test disk", "photos", "Press Enter to erase it and install")
         time.sleep(15)
         assert "screen working" not in machine.log()
         machine.key("ret")

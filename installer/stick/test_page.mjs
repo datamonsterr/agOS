@@ -45,8 +45,8 @@ class Element {
 
 const document = new Element('document');
 
-/** The page at its step "Software", and what a person can do there. */
-function open(chosen = null, gone = {}) {
+/** The page at one of its steps, and what a person can do there. */
+function open(chosen = null, gone = {}, name = 'Software', disks = [], no_choice = { disks: [], removable: false }) {
   const body = new Element('body'), main = new Element('main');
   Object.assign(document, { children: [], listeners: {}, activeElement: body, body, createElement: tag => new Element(tag) });
   document.append(body);
@@ -55,22 +55,32 @@ function open(chosen = null, gone = {}) {
   document.getElementById = id => document.querySelector(`#${id}`);
   const context = vm.createContext({ document, console, AbortSignal, performance, Element, setTimeout() {}, fetch: () => new Promise(() => {}), ResizeObserver: class { observe() {} } });
   vm.runInContext(read('ui/app.js'), context);
-  const state = { screen: 'form', view: 'form', chosen, bundle, presets, disks: [], stick_keys: [], chosen_keys: [] };
+  const state = { screen: 'form', view: 'form', chosen, bundle, presets, disks, no_choice, raid: false, stick_keys: [], chosen_keys: [] };
   const run = code => vm.runInContext(code, context);
   // The page asks for its state all the time, and each answer is a new one.
   const answer = () => { context.answer = structuredClone(state); run('state = answer; shown?.node.update?.()'); };
   answer();
   context.gone = gone;
-  run('sizes.gone = gone; step = 2; show()');
+  context.name = name;
+  run('sizes.gone = gone; step = STEPS.findIndex(s => s.name === name); show()');
   answer();
   return {
     chosen: () => [...run('form.bundle')].sort(),
     start: () => main.querySelectorAll('input[name=start]').map((input, i) => input.checked && presets.start[i].id).filter(Boolean),
     own: () => main.querySelector('.own').textContent,
+    disk: () => run('form.disk'),
+    text: selector => main.querySelectorAll(selector).map(node => node.textContent),
     title: () => main.querySelector('h1').textContent,
     item: id => main.querySelector(`input[name=${id}]`),
     names: () => main.querySelectorAll('input').map(input => input.name),
-    press(...keys) { for (const key of keys) for (const work of document.listeners.keydown) work({ key, target: document.activeElement, preventDefault() {} }); },
+    press(...keys) {
+      for (const key of keys) {
+        const target = document.activeElement;
+        for (const work of document.listeners.keydown) work({ key, target, preventDefault() {} });
+        // A browser does this by itself.
+        if (key === 'Enter' && target.tag === 'button') target.click();
+      }
+    },
     choose(id) { main.querySelectorAll('input[name=start]')[presets.start.findIndex(s => s.id === id)].click(); answer(); },
     turn(id) { this.item(id).click(); answer(); },
   };
@@ -130,6 +140,41 @@ test('what its maker has taken away is off, and the start option stays', () => {
   assert.equal(page.item('codex').disabled, true);
   page.choose('goat');
   assert.deepEqual([page.start(), page.chosen()], [['goat'], without(items('goat'), 'codex')]);
+});
+
+const disk = (path, content = null, more = {}) => ({ path, device: path, model: `Model ${path}`, serial: '', size: '500 GB', kind: 'SSD', content, partitions: content ? [{ name: 'p1', size: '1 GB', holds: 'NTFS', label: 'Photos' }] : [], refused: null, ...more });
+
+test('the only empty disk is chosen, and Enter goes on', () => {
+  for (const disks of [[disk('a')], [disk('a'), disk('b', null, { refused: 'Too small', too_small: true })]]) {
+    const page = open(null, {}, 'Disk', disks);
+    assert.equal(page.title(), 'Which disk?');
+    assert.equal(page.disk(), 'a');
+    page.press('Enter');
+    assert.equal(page.title(), 'Software');
+  }
+});
+
+test('with several disks, or with data on the only one, a person must choose', () => {
+  for (const disks of [[disk('a', 'Windows')], [disk('a'), disk('b')], [disk('a'), disk('b', 'Linux')]]) {
+    const page = open(null, {}, 'Disk', disks);
+    assert.equal(page.disk(), null);
+    document.getElementById('go').click();
+    assert.equal(page.title(), 'Which disk?');
+    page.press('Enter');
+    assert.equal(page.disk(), 'a');
+    assert.equal(page.title(), 'Which disk?');
+    page.press('Enter');
+    assert.equal(page.title(), 'Software');
+  }
+});
+
+test('a disk that cannot be used is there with its reason, and cannot be chosen', () => {
+  const page = open(null, {}, 'Disk', [disk('a', 'Linux'), disk('b', null, { refused: 'In use' })], { disks: [disk('c', null, { refused: 'Read-only' })], removable: true });
+  assert.equal(page.names().length, 1);
+  const rows = page.text('.row').join();
+  for (const text of ['In use.', 'Read-only.', 'Photos']) assert.ok(rows.includes(text), text);
+  assert.ok(page.text('.help').join().includes('USB disks and cards are not shown'));
+  assert.deepEqual(open(null, {}, 'Disk', [disk('a')]).text('.help'), []);
 });
 
 test('the arrows go around', () => {

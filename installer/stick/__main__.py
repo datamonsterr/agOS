@@ -40,7 +40,7 @@ class Machine:
     def scan(self, say=lambda text: None):
         subprocess.run(["udevadm", "settle", "--timeout=10"], check=False)
         found = disks.scan(say)
-        return disks.internal(found), disks.raid_hides_disks(disks.pci_classes()), disks.sticks(found)
+        return disks.internal(found), disks.raid_hides_disks(disks.pci_classes()), disks.sticks(found), disks.no_choice(found)
 
     def zone(self):
         return net.zone_of_network(disks.read(ZONES))
