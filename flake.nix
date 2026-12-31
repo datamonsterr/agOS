@@ -161,6 +161,8 @@
             pkgs.e2fsprogs.bin
             pkgs.mtools
             pkgs.python3
+            # It reads what is on the screen.
+            (pkgs.tesseract.override { enableLanguages = [ "eng" ]; })
           ];
         };
         # Everything that the scripts in dev/ need.

@@ -28,7 +28,8 @@ class Flow:
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
         self.screen = "starting"
-        self.view = 0  # another number when the page has to be made again
+        # Another number when the page has to be made again, also after this program has started again.
+        self.view = time.monotonic_ns() // 1_000_000
         self.problem = None  # why the saved configuration is not used
         self.answers = None  # of the stick, or of the page
         self.secrets = {}
@@ -47,8 +48,9 @@ class Flow:
         self.disk = None
         self.unattended = False
         self.steps = []
-        self.percent, self.text = 0, ""
+        self.percent, self.text = 0, "Starting"
         self.error = None
+        self.watching = False
         self.log = collections.deque(maxlen=LONGEST_LOG)
         self.done = None
         # What is on the stick now, and whether a secret ever was.
@@ -128,6 +130,25 @@ class Flow:
     # From the start to the first question.
 
     def start(self):
+        print("screen starting", flush=True)
+        self.guarded(self.first_look)
+
+    def guarded(self, work, *args):
+        """For what no page waits for. Without this, the page would show the same screen for ever."""
+        try:
+            work(*args)
+        except Exception as error:
+            self.note(traceback.format_exc())
+            self.show("trouble", error={"text": str(error) or type(error).__name__, "saved": False})
+
+    def say(self, text):
+        """What it does before the first question."""
+        with self.lock:
+            if self.screen == "starting":
+                self.text = text
+
+    def first_look(self):
+        self.say("Reading the configuration on this stick")
         found = self.machine.stick.load(self.known)
         with self.lock:
             self.answers, self.problem = found["answers"], found["problem"]
@@ -137,14 +158,17 @@ class Flow:
         self.look_at_disks()
         if self.two_sticks():
             return
-        threading.Thread(target=self.watch_network, daemon=True).start()
+        if not self.watching:
+            self.watching = True
+            threading.Thread(target=self.watch_network, daemon=True).start()
         if self.answers:
             self.go_on()
         else:
             self.show("form")
 
     def look_at_disks(self):
-        found, raid, sticks = self.machine.scan()
+        self.say("Looking at the disks")
+        found, raid, sticks = self.machine.scan(self.say)
         with self.lock:
             self.disks, self.raid, self.sticks = found, raid, sticks
 
@@ -175,6 +199,7 @@ class Flow:
                 self.show("no-disk")
                 return
             if self.network["state"] != "ok":
+                self.say("Waiting for the network")
                 if not self.wait_for_network(20) and not self.saved_wifi():
                     self.show("network")
                     with self.lock:
@@ -200,6 +225,7 @@ class Flow:
         self.install({**self.answers, "name": self.name(self.disk), "disk": self.disk["path"]}, self.disks)
 
     def look_for_names(self):
+        self.say("Looking for machines that have this name already")
         near = itertools.islice(saved.names_like(self.answers["name"]), 12)
         self.taken = self.machine.names_in_use(list(near))
 
@@ -209,16 +235,16 @@ class Flow:
         """Goes on for ever: a cable can come at any time."""
         guessed = False
         while True:
-            if not self.machine.has_address():
-                now = {"state": "none", "error": None}
-            else:
-                # Whatever another server answers, this loop must go on.
-                try:
+            # Whatever another server answers, this loop must go on.
+            try:
+                if self.machine.has_address():
                     right = self.machine.probe()
                     self.clock_corrected = self.machine.correct_clock(right) or self.clock_corrected
                     now = {"state": "ok", "error": None}
-                except Exception as error:
-                    now = {"state": "bad", "error": str(error) or type(error).__name__}
+                else:
+                    now = {"state": "none", "error": None}
+            except Exception as error:
+                now = {"state": "bad", "error": str(error) or type(error).__name__}
             with self.lock:
                 if now != self.network:
                     self.network = now
@@ -269,10 +295,15 @@ class Flow:
             self.show("form", unattended=False)
 
     def look_again(self):
-        """After somebody has added a disk or changed the firmware settings."""
+        """After somebody has added a disk, or after something went wrong."""
+        with self.lock:
+            if self.screen == "trouble":
+                self.show("starting", text="Looking at the disks")
+                threading.Thread(target=self.start, daemon=True).start()
+                return
         self.look_at_disks()
         if self.screen == "no-disk" and any(not d["too_small"] for d in self.disks):
-            threading.Thread(target=self.go_on, daemon=True).start()
+            threading.Thread(target=self.guarded, args=(self.go_on,), daemon=True).start()
 
     def again(self):
         """A machine that has agOS is only installed again when a person says so."""
@@ -316,7 +347,7 @@ class Flow:
                 self.show("ask", notice=OTHER_DISKS)
                 return
             self.show("working", disk=disk, steps=[], percent=0, text="", error=None)
-        threading.Thread(target=self.install, args=({**answers, "disk": disk["path"]}, now), daemon=True).start()
+        threading.Thread(target=self.guarded, args=(self.install, {**answers, "disk": disk["path"]}, now), daemon=True).start()
 
     # The install.
 
@@ -339,11 +370,7 @@ class Flow:
             local = self.machine.install(answers, dict(self.secrets), self.disk, self.step, self.progress, self.note, seen)
         except self.machine.other_disks as error:
             self.note(str(error))
-            if self.unattended:
-                self.go_on(OTHER_DISKS)
-            else:
-                self.look_at_disks()
-                self.show("ask", notice=OTHER_DISKS)
+            self.guarded(self.ask_again)
             return
         except Exception as error:  # Whatever it is, the owner must see it.
             if not isinstance(error, self.machine.expected):
@@ -383,6 +410,13 @@ class Flow:
             if local:
                 self.deadline = time.monotonic() + 30
         self.machine.restart(lambda: None if self.deadline is None else self.deadline - time.monotonic(), lambda: False)
+
+    def ask_again(self):
+        if self.unattended:
+            self.go_on(OTHER_DISKS)
+        else:
+            self.look_at_disks()
+            self.show("ask", notice=OTHER_DISKS)
 
     def failed(self, error):
         self.note(f"failed: {error}")

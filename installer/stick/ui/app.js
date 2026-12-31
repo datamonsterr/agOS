@@ -14,7 +14,7 @@ const $ = (tag, props = {}, ...children) => {
 };
 
 async function api(path, body) {
-  const options = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  const options = body === undefined ? { signal: AbortSignal.timeout(15000) } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   const answer = await fetch('/api/' + path, options);
   const value = path === 'log' ? await answer.text() : await answer.json();
   if (!answer.ok) throw Error(value.error);
@@ -483,11 +483,32 @@ function doneView() {
 }
 
 function startingView() {
-  return page('One moment', 'Looking at this computer and its network.', [], []);
+  const now = $('p', { class: 'hero', role: 'status' });
+  const node = page('Looking at this computer', 'Nothing is changed on it.', [now], []);
+  node.update = () => { now.textContent = `${state.text}.`; };
+  return node;
+}
+
+function troubleView() {
+  return page('The installer had an error', '', [
+    $('p', { class: 'notice' }, state.error.text), wayOut()], [go('Look again', () => api('disks', {}))]);
+}
+
+const wayOut = () => $('p', {}, 'If this stays, restart the computer. For the cause, press Ctrl+Alt+F2 and type ', $('code', {}, 'journalctl -b -u agos-installer -u agos-screen'), '.');
+
+// The page is never empty: this needs no answer of the installer, and no other part of the page.
+function noView(title, error) {
+  console.error(error?.stack || error);
+  const text = String(error?.message || error);
+  if (shown === null && main.dataset.trouble === title + text) return;
+  shown = null;
+  main.dataset.trouble = title + text;
+  main.replaceChildren($('form', {}, $('header', {}, $('h1', {}, title), $('p', {}, 'It tries again by itself.')),
+    $('div', { class: 'body' }, $('p', { class: 'notice' }, text), wayOut())));
 }
 
 const VIEWS = {
-  starting: startingView, countdown: countdownView, ask: askView, network: networkView, 'no-disk': noDiskView, 'two-sticks': sticksView,
+  starting: startingView, trouble: troubleView, countdown: countdownView, ask: askView, network: networkView, 'no-disk': noDiskView, 'two-sticks': sticksView,
   agos: agosView, working: workingView, failed: failedView, done: doneView,
 };
 
@@ -498,7 +519,9 @@ function show() {
     form.bundle ??= new Set(state.chosen || state.bundle.flatMap(g => g.items).filter(i => i.default).map(i => i.id));
   }
   const node = state.screen === 'form' ? STEPS[step].view() : VIEWS[state.screen]();
+  node.update?.(); // before it is on the screen: with an error in it, the page would be half empty
   main.replaceChildren(node);
+  delete main.dataset.trouble;
   shown = { view: state.view, node };
   const now = { form: step, working: 4, failed: 4, done: 5, ask: 4, countdown: 4 }[state.screen] ?? -1;
   document.getElementById('rail').replaceChildren(...[...(state.unattended ? [STEPS[4]] : STEPS), { name: 'Restart' }].map((s, i, all) => {
@@ -506,17 +529,27 @@ function show() {
     return $('li', { class: at === now ? 'now' : at < now ? 'past' : '', ...(at === now ? { 'aria-current': 'step' } : {}) }, s.name);
   }));
   document.getElementById('hint').textContent = state.screen === 'form' ? 'Tab moves, Space selects, Enter goes on, Esc goes back' : '';
-  node.update?.();
   // With one disk, Enter goes on. With more, somebody has to choose first.
   const open = node.querySelector('input[name=disk]') && !node.querySelector('input[name=disk]:checked');
   (open ? node.querySelector('input[name=disk]') : node.querySelector('#go:enabled') || node.querySelector('button:enabled'))?.focus();
 }
 
+let answered = performance.now();
 async function loop() {
+  let now = null;
   try {
-    state = await api('state');
-    if (shown?.view !== state.view) show(); else shown.node.update?.();
-  } catch (error) { console.error(error); }
+    now = await api('state');
+    answered = performance.now();
+  } catch (error) {
+    // It starts again by itself when it ends, and that takes a moment.
+    if (performance.now() - answered > 4000) noView(error.name === 'Error' ? 'The installer has a problem' : 'The installer does not answer', error);
+  }
+  if (now) {
+    state = now;
+    try {
+      if (shown?.view !== state.view) show(); else shown.node.update?.();
+    } catch (error) { noView('This page has an error', error); }
+  }
   setTimeout(loop, 400);
 }
 
@@ -539,6 +572,10 @@ async function counted() {
   sizes = await api('sizes').catch(() => sizes);
   if (!sizes.ready) setTimeout(counted, 2000);
 }
-api('zones').then(found => { zones = found; });
+async function named() {
+  zones = await api('zones').catch(() => zones);
+  if (!zones.length) setTimeout(named, 1000);
+}
+named();
 counted();
 loop();

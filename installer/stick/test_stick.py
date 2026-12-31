@@ -2,6 +2,7 @@
 
 import base64
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -13,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 
 import disks
@@ -21,6 +23,10 @@ import install
 import net
 import saved
 import sizes
+
+spec = importlib.util.spec_from_file_location("page", pathlib.Path(__file__).with_name("__main__.py"))
+page = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(page)
 
 GB = disks.GB
 BUNDLE = [{"title": "Access", "items": [{"id": "ssh", "packages": []}, {"id": "claude-code", "packages": ["claude-code"]}]}]
@@ -284,6 +290,11 @@ class Net(unittest.TestCase):
             file = net.write_wifi(folder, "x", "12345678")
             self.assertEqual(os.stat(file).st_mode & 0o777, 0o600)
 
+    def test_addresses(self):
+        # As "ip -json address show scope global up" answers on the stick.
+        links = [{}, {"ifname": "eth0", "addr_info": [{"family": "inet", "local": "10.0.2.15"}, {}]}, {"ifname": "eth1", "addr_info": [{}]}]
+        self.assertEqual(net.addresses_in(links), ["10.0.2.15"])
+
     def test_key(self):
         shown = net.show_key(KEY + " me@laptop")
         self.assertEqual((shown["type"], shown["comment"]), ("ssh-ed25519", "me@laptop"))
@@ -328,6 +339,7 @@ class Computer:
         self.found, self.online, self.breaks = list(found), True, None
         self.installed, self.wifi, self.restarts, self.before_erase = [], [], [], lambda: None
         self.sticks = [STICK]
+        self.blind, self.looks = None, 0
 
     memory = staticmethod(lambda: 8 << 30)
     addresses = staticmethod(lambda: ["10.0.0.2"])
@@ -335,7 +347,10 @@ class Computer:
     correct_clock = staticmethod(lambda right: False)
     probe = staticmethod(time.time)
 
-    def scan(self):
+    def scan(self, say=None):
+        self.looks += 1
+        if self.blind:
+            raise OSError(self.blind)
         found = [*self.sticks, *self.found]
         return disks.internal(found), False, disks.sticks(found)
 
@@ -738,6 +753,64 @@ class Flow(unittest.TestCase):
         self.begin(run, {"disk": "/dev/sda"})
         self.wait(run, "done")
         self.assertEqual(self.machine.installed[0][0]["name"], "a")
+
+    def test_says_what_it_does_before_the_first_question(self):
+        said, real = [], flow.Flow.say
+        self.addCleanup(setattr, flow.Flow, "say", real)
+        flow.Flow.say = lambda run, text: (real(run, text), said.append(run.state()["text"]))
+        self.wait(self.flow(NVME, answers={"name": "agos-1"}), "done")
+        self.assertEqual(said[:2], ["Reading the configuration on this stick", "Looking at the disks"])
+        self.assertIn("Looking for machines that have this name already", said)
+
+        def lsblk(*_, **__):
+            return subprocess.CompletedProcess([], 0, json.dumps({"blockdevices": [{**NVME, "path": "/dev/not-there"}]}))
+
+        self.addCleanup(setattr, disks.subprocess, "run", subprocess.run)
+        disks.subprocess.run = lsblk
+        read = []
+        disks.scan(read.append)
+        self.assertRegex(read[0], "^Reading .+, .+ [GT]B, to see if it is empty")
+
+    def test_a_look_that_fails_is_on_the_page(self):
+        real = Computer.__init__
+
+        def blind(computer, *args):
+            real(computer, *args)
+            computer.blind = "lsblk is broken"
+
+        self.addCleanup(setattr, Computer, "__init__", real)
+        Computer.__init__ = blind
+        run = self.flow(WINDOWS)
+        shown = self.wait(run, "trouble")
+        self.assertEqual(shown["error"]["text"], "lsblk is broken")
+        self.machine.blind = None
+        run.look_again()
+        self.wait(run, "form")
+
+    def test_an_error_in_an_answer_is_an_answer_too(self):
+        run = self.flow(WINDOWS)
+        self.wait(run, "form")
+        server = page.serve(run, None, 0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def ask(path, body=None):
+            request = urllib.request.Request(f"http://127.0.0.1:{server.server_port}{path}", body, {"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(request) as answer:
+                    return answer.status, json.load(answer)
+            except urllib.error.HTTPError as error:
+                with error:
+                    return error.code, json.load(error)
+
+        self.assertEqual(ask("/api/state")[1]["screen"], "form")
+        self.machine.memory = lambda: {}["family"]
+        for _ in range(3):
+            self.assertEqual(ask("/api/state"), (500, {"error": "KeyError: 'family'"}))
+        self.assertEqual("\n".join(run.log).count("Traceback"), 1)
+        self.machine.blind = "lsblk is broken"
+        self.assertEqual(ask("/api/disks", b"{}"), (500, {"error": "OSError: lsblk is broken"}))
 
     def test_refuses_two_installs_and_a_disk_that_is_gone(self):
         run = self.flow(WINDOWS)

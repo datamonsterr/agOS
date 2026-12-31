@@ -23,13 +23,17 @@ class NoNetwork(Exception):
 
 def has_address():
     out = subprocess.run(["ip", "-json", "route", "show", "default"], capture_output=True, text=True)
-    return bool(json.loads(out.stdout or "[]"))
+    return any(json.loads(out.stdout or "[]"))
 
 
 def addresses():
     out = subprocess.run(["ip", "-json", "address", "show", "scope", "global", "up"], capture_output=True, text=True)
-    links = json.loads(out.stdout or "[]")
-    return [a["local"] for link in links for a in link.get("addr_info", []) if a["family"] == "inet"]
+    return addresses_in(json.loads(out.stdout or "[]"))
+
+
+def addresses_in(links):
+    """What "scope" and "up" leave out is still in the list, as an empty {}."""
+    return [a["local"] for link in links for a in link.get("addr_info", []) if a.get("family") == "inet"]
 
 
 def probe():

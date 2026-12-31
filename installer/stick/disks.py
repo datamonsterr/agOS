@@ -162,12 +162,16 @@ def changed(before, now, ours=None):
     return sorted(map(what, before)) != sorted(map(what, now))
 
 
+def name(disk):
+    parts = ((disk.get("vendor") or "").strip(), (disk.get("model") or "").strip())
+    return re.sub(r"[\s_]+", " ", " ".join(p for p in parts if p and p != "ATA")) or "Disk without a name"
+
+
 def describe(disk):
-    name = " ".join(p for p in ((disk.get("vendor") or "").strip(), (disk.get("model") or "").strip()) if p and p != "ATA")
     return {
         "path": disk.get("id") or disk["path"],
         "device": disk["path"],
-        "model": re.sub(r"[\s_]+", " ", name) or "Disk without a name",
+        "model": name(disk),
         "serial": (disk.get("serial") or "").strip(),
         "size": size_name(disk["size"]),
         "content": content(disk),
@@ -289,7 +293,7 @@ def stable_names():
     return names
 
 
-def scan():
+def scan(say=lambda text: None):
     out = subprocess.run(["lsblk", "--json", "--bytes", "--output", COLUMNS], capture_output=True, text=True, check=True)
     disks = json.loads(out.stdout)["blockdevices"]
     names = stable_names()
@@ -299,5 +303,6 @@ def scan():
         disk["seq"] = read(f"/sys/block/{disk['name']}/diskseq")
         disk["card"] = read(f"/sys/block/{disk['name']}/device/type")
         if is_internal(disk) and not disk.get("children") and not disk.get("fstype"):
+            say(f"Reading {name(disk)}, {size_name(disk['size'])}, to see if it is empty. A slow disk can take a minute")
             disk["written"] = is_written_now(disk)
     return disks
