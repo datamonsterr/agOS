@@ -627,18 +627,21 @@ def hang():
     comes_back("hang", "uefi", act)
 
 
-def broken_image():
-    # Another byte after the last check on the old Linux, while it stops.
-    comes_back("broken-image", "bios", breaking="""cat >/etc/systemd/system/break.service <<'U'
+# Another byte after the last check on the old Linux, while it stops.
+SPOIL = """cat >/etc/systemd/system/break.service <<'U'
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStop=/bin/sh -c 'printf X | dd of=/.agos-remote/store.squashfs bs=1 seek=900000000 conv=notrunc'
+ExecStop=/bin/sh -c 'printf X | dd of=/.agos-remote/FILE bs=1 seek=90000000 conv=notrunc'
 [Install]
 WantedBy=multi-user.target
 U
 systemctl enable --now break.service
-""")
+"""
+
+
+def broken_image():
+    comes_back("broken-image", "bios", breaking=SPOIL.replace("FILE", "store.squashfs"))
 
 
 def little_memory():
@@ -706,13 +709,16 @@ def restarts(old):
 
 
 def gives_way(firmware):
-    """An agOS without a network cannot be reached. The installer must be back after two starts, and the same command installs again."""
+    """An agOS without a network cannot be reached. The installer must be back after two starts, and the same command installs again.
+    Also, the downloads of the old Linux arrive broken in the memory. Then the installer gets them itself."""
     with vm(f"{firmware}-way-back", firmware, disk(firmware, "way-back")) as machine:
         wait_for("dat", 300)
         ssh("dat", NO_GOAT)
+        ssh("dat", "sudo bash -s", SPOIL.replace("FILE", "early.nar"))
         old = identity()
         command = Command("--erase", SERIAL[firmware], log=f"{firmware}-way-back")
         command.erasing(1800)
+        assert "No good download from the old Linux is here" in command.text(), command.text()
         machine.cable(False)
         started = time.monotonic()
         while machine.console.read_text(errors="replace").count("agOS installer: in memory") < 2:

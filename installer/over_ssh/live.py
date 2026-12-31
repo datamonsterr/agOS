@@ -205,6 +205,7 @@ def early():
 
 def use_early():
     if not os.path.exists(f"{WORK}/early.sha256"):
+        step("No good download from the old Linux is here, so get it again")
         return
     with open(f"{WORK}/early.nar", "rb") as file:
         run("nix-store", "--import", stdin=file)
