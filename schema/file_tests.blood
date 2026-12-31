@@ -57,6 +57,11 @@ test "a File without mode, owner or group defaults them, also from older JSON" {
     assert std.json.decode<File>(std.json.encode(full))? == full
 }
 
+test "When.OnDemand roundtrips through JSON" {
+    let s = Service { name: "ondev", run: "true", when: .OnDemand }
+    assert std.json.decode<Service>(std.json.encode(s))? == s
+}
+
 test "FileInvalid reasons explain the machine, path and value without leaking keys" {
     let cases: Vec<(FileInvalid, str)> = [
         (.BadFileMode { name: "box", path: "/etc/a", mode: "0888" }, "0888"),
@@ -74,9 +79,9 @@ test "FileInvalid reasons explain the machine, path and value without leaking ke
     assert !secret_msg.contains("PRIVATE KEY-----")
 }
 
-test "invalid File modes are refused and valid octal modes are accepted" {
+test "invalid File modes are refused and 3 or 4 octal digits are accepted" {
     let bad: Vec<str> = [
-        "0888", "060a", "-rw-", "0600\n", "0600\\", "00600", "600", "rwx",
+        "0888", "888", "060a", "-rw-", "0600\n", "0600\\", "00600", "60", "rwx",
         " 0600", "0600 ", "060\t", file_with_ctl("06", 0, "0"), file_with_ctl("06", 27, "0"), file_with_ctl("06", 127, "0"),
     ]
     for mode in bad {
@@ -85,7 +90,7 @@ test "invalid File modes are refused and valid octal modes are accepted" {
             FileInvalid.BadFileMode { name: "box", path: "/etc/app/a.conf", mode: mode.clone() }.to_invalid()
         ]
     }
-    for mode in ["", "0000", "0400", "0440", "0600", "0644", "0755"] {
+    for mode in ["", "0000", "0400", "0440", "0600", "0644", "0755", "600", "644", "755"] {
         let f = File { path: "/etc/app/a.conf", text: "x", mode: mode.clone() }
         assert problems(file_machine([f])) == []
     }
@@ -138,13 +143,16 @@ test "a private key in any etc file is refused without printing the key" {
     }
 }
 
-test "sudoers, pam.d, systemd and authorized_keys.d stay refused while base files are allowed" {
+test "reserved system paths stay refused while network, resolved and base files are allowed" {
     let refused: Vec<str> = [
         "/etc/passwd", "/etc/static/x",
         "/etc/sudoers", "/etc/sudoers.d/10-agent", "/etc/sudoers.bak",
         "/etc/pam.d", "/etc/pam.d/login",
-        "/etc/systemd", "/etc/systemd/system/foo.service",
+        "/etc/systemd/system", "/etc/systemd/system/foo.service",
+        "/etc/systemd/user", "/etc/systemd/user/foo.service",
         "/etc/ssh/authorized_keys.d", "/etc/ssh/authorized_keys.d/agent",
+        "/etc/agos", "/etc/agos/version",
+        "/etc/udev/hwdb.d", "/etc/udev/hwdb.d/99-test.hwdb",
     ]
     for path in refused {
         assert problems(file_machine([File { path: path.clone(), text: "" }])) == [
@@ -154,10 +162,36 @@ test "sudoers, pam.d, systemd and authorized_keys.d stay refused while base file
     let allowed: Vec<str> = [
         "/etc/ssh/sshd_config", "/etc/hosts", "/etc/udev/rules.d/99-test.rules",
         "/etc/dbus-1/system.d/test.conf", "/etc/sysctl.d/90-test.conf",
+        "/etc/systemd/network/10-test.network", "/etc/systemd/resolved.conf.d/10-test.conf",
         "/etc/pam.d2/x", "/etc/systemd-extra/x", "/etc/ssh/authorized_keys.d2/x",
     ]
     for path in allowed {
         assert problems(file_machine([File { path: path.clone(), text: "" }])) == []
+    }
+}
+
+test "paths ending in .mode, .uid or .gid are refused" {
+    for path in ["/etc/app/a.conf.mode", "/etc/app/a.conf.uid", "/etc/app/a.conf.gid"] {
+        let found = problems(file_machine([File { path: path.clone(), text: "0600" }]))
+        assert found.len() == 1 && explain(found[0]).contains(path)
+    }
+    assert problems(file_machine([File { path: "/etc/app/a.mode.conf", text: "ok" }])) == []
+}
+
+test "files in live folders without the required ending are refused" {
+    let bad_paths: Vec<str> = [
+        "/etc/sysctl.d/90-a",
+        "/etc/sysctl.d/90-a.rules",
+        "/etc/modules-load.d/90-a",
+        "/etc/modprobe.d/90-a",
+        "/etc/tmpfiles.d/90-a",
+        "/etc/udev/rules.d/90-a",
+        "/etc/udev/rules.d/90-a.conf",
+        "/etc/dbus-1/system.d/90-a",
+    ]
+    for path in bad_paths {
+        let found = problems(file_machine([File { path: path.clone(), text: "ok\n" }]))
+        assert found.len() == 1 && explain(found[0]).contains(path)
     }
 }
 
@@ -180,15 +214,28 @@ test "control characters and trailing backslashes in live-folder files are refus
     for path in live_paths {
         for text in bad_texts {
             let found = problems(file_machine([File { path: path.clone(), text: text.clone() }]))
-            assert found.len() == 1
-            assert explain(found[0]).contains(path)
+            assert found.len() == 1 && explain(found[0]).contains(path)
         }
     }
 }
 
-test "sysctl returns a sysctl.d file with the key and value" {
+test "wildcards and forbidden keys in sysctl.d files are refused" {
+    let bad_lines: Vec<str> = [
+        "net.ipv4.conf.*.forwarding = 1\n",
+        "kernel.modules_disabled = 1\n",
+        "net.ipv4.route.flush = 1\n",
+        "vm.drop_caches = 3\n",
+    ]
+    for line in bad_lines {
+        let found = problems(file_machine([File { path: "/etc/sysctl.d/90-a.conf", text: line.clone() }]))
+        assert found.len() == 1 && explain(found[0]).contains("/etc/sysctl.d/90-a.conf")
+    }
+}
+
+test "sysctl returns /etc/sysctl.d/90-agos-KEY.conf with the key and value" {
     let p = sysctl("vm.swappiness", "10")
-    let f = single_file(p, "/etc/sysctl.d/", ".conf")
+    let f = single_file(p, "/etc/sysctl.d/90-agos-", ".conf")
+    assert f.path.contains("vm.swappiness")
     assert no_ctl_or_trailing_bs(f.text) && has_kv_line(f.text, "vm.swappiness", "10")
 
     let m = sample()
@@ -215,7 +262,7 @@ test "module and no_module return modules-load.d and modprobe.d files" {
     let f_block = single_file(blocked, "/etc/modprobe.d/", ".conf")
     assert no_ctl_or_trailing_bs(f_block.text)
     assert f_block.text.lines().any { l => l.trim() == "blacklist dummy" }
-    assert f_block.text.lines().any { l => l.trim() == "install dummy /bin/false" }
+    assert f_block.text.lines().any { l => l.trim() == "install dummy /run/current-system/sw/bin/false" }
 
     let m = sample()
     m.parts = [module("dummy"), module("veth")]
@@ -223,10 +270,10 @@ test "module and no_module return modules-load.d and modprobe.d files" {
     assert join_parts(m).files.len() == 2
 }
 
-test "folder returns a tmpfiles.d file with path, owner, mode and optional age" {
+test "folder returns /etc/tmpfiles.d/00-agos-NAME.conf with path, owner, mode and age" {
     let def = folder("/srv/app")
     assert def == folder("/srv/app", "agent", "0755", "")
-    let f_def = single_file(def, "/etc/tmpfiles.d/", ".conf")
+    let f_def = single_file(def, "/etc/tmpfiles.d/00-agos-", ".conf")
     assert no_ctl_or_trailing_bs(f_def.text)
     assert f_def.text.lines().any { l =>
         let t = l.trim()
@@ -236,7 +283,7 @@ test "folder returns a tmpfiles.d file with path, owner, mode and optional age" 
     }
 
     let aged = folder("/srv/cache", "nobody", "0750", "10d")
-    let f_aged = single_file(aged, "/etc/tmpfiles.d/", ".conf")
+    let f_aged = single_file(aged, "/etc/tmpfiles.d/00-agos-", ".conf")
     assert no_ctl_or_trailing_bs(f_aged.text)
     assert f_aged.text.lines().any { l =>
         let t = l.trim()
@@ -259,11 +306,16 @@ test "folder returns a tmpfiles.d file with path, owner, mode and optional age" 
     assert join_parts(m).files.len() == 2
 }
 
-test "sys_value returns a udev rule that writes the sysfs attribute" {
+test "sys_value returns /etc/tmpfiles.d/00-agos-NAME.conf with a w line for /sys" {
     let p = sys_value("/sys/block/vda/queue/scheduler", "none")
-    let f = single_file(p, "/etc/udev/rules.d/", ".rules")
+    let f = single_file(p, "/etc/tmpfiles.d/00-agos-", ".conf")
     assert no_ctl_or_trailing_bs(f.text)
-    assert f.text.contains("ATTR{queue/scheduler}=\"none\"")
+    assert f.text.lines().any { l =>
+        let t = l.trim()
+        (t.starts_with("w ") || t.starts_with("w+ ")) &&
+            t.contains("/sys/block/vda/queue/scheduler") &&
+            t.contains("none")
+    }
 
     let m = sample()
     m.parts = [p, sys_value("/sys/class/net/lo/mtu", "65536")]
@@ -275,6 +327,10 @@ test "bad inputs to live-file helpers are refused by problems" {
     let bad_parts: Vec<Part> = [
         sysctl("vm.swappiness\nkernel.panic", "10"),
         sysctl("vm.swappiness", "10\\"),
+        sysctl("net.ipv4.conf.*.forwarding", "1"),
+        sysctl("kernel.modules_disabled", "1"),
+        sysctl("net.ipv4.route.flush", "1"),
+        sysctl("vm.drop_caches", "3"),
         module("dummy\nfoo"),
         module("dummy", "numdummies=2\\"),
         no_module("dummy\\"),

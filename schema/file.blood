@@ -17,17 +17,17 @@ pub fn Machine.all_files(m: Machine) -> Vec<File> {
     all
 }
 
-/// A kernel setting in /etc/sysctl.d.
+/// A kernel setting in /etc/sysctl.d/90-agos-KEY.conf.
 pub fn sysctl(key: str, value: str) -> Part { Part {} }
 
 /// A kernel module loaded now and at each start, with optional module options.
 pub fn module(name: str, options: str = "") -> Part { Part {} }
 
-/// A kernel module blocked from loading, also when a device or modprobe asks for it.
+/// A kernel module blocked with `blacklist` and `install NAME /run/current-system/sw/bin/false`.
 pub fn no_module(name: str) -> Part { Part {} }
 
-/// A folder made with tmpfiles.d, with optional age for deleting old files.
+/// A folder made with /etc/tmpfiles.d/00-agos-NAME.conf, with optional age for deleting old files.
 pub fn folder(path: str, owner: str = "agent", mode: str = "0755", delete_after: str = "") -> Part { Part {} }
 
-/// A value written to a file in /sys now and when its device appears later.
+/// A value written to a file in /sys at each start. For a later device, use a udev rule as text.
 pub fn sys_value(path: str, value: str) -> Part { Part {} }

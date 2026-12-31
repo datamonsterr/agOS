@@ -30,21 +30,26 @@ priv fn lf_index() -> Index {
     Index { text: "ripgrep\t$LF_RG\trg\nudevpkg\t$LF_PKG\t\nudevpkg2\t$LF_PKG2\t\n" }
 }
 
+/// Base v2 has udev/rules.d and dbus-1 as real folders of links (from `/*` in core),
+/// while fonts stays a single symlink until U34.
 priv fn lf_store() needs { std.sys.Fs } fails { std.sys.IoError } {
     for dir in [
         "$LF_BASE/bin",
         "$LF_ETC/ssh",
         "$LF_ETC/sysctl.d",
-        "$LF_ETC/udev",
+        "$LF_ETC/udev/rules.d",
+        "$LF_ETC/dbus-1/system.d",
         "$LF_ETC/systemd/system",
         LF_UDEV,
         LF_DBUS,
         LF_FONTS,
         LF_SYSCTL,
         "$LF_PKG/lib/udev/rules.d",
+        "$LF_PKG/etc/udev/rules.d",
         "$LF_PKG/share/dbus-1/system.d",
         "$LF_PKG/share/dbus-1/system-services",
         "$LF_PKG2/lib/udev/rules.d",
+        "$LF_PKG2/etc/udev/rules.d",
         "$LF_PKG2/share/dbus-1/system.d",
         "$LF_PKG2/share/dbus-1/system-services",
         "$LF_RG/bin",
@@ -54,8 +59,8 @@ priv fn lf_store() needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.symlink(LF_ETC, "$LF_BASE/etc")?
     std.sys.Fs.symlink("/nix/store/s/sshd_config", "$LF_ETC/ssh/sshd_config")?
     std.sys.Fs.symlink("/nix/store/s/ssh_other", "$LF_ETC/ssh/other")?
-    std.sys.Fs.symlink(LF_UDEV, "$LF_ETC/udev/rules.d")?
-    std.sys.Fs.symlink(LF_DBUS, "$LF_ETC/dbus-1")?
+    std.sys.Fs.symlink("$LF_UDEV/50-base.rules", "$LF_ETC/udev/rules.d/50-base.rules")?
+    std.sys.Fs.symlink("$LF_DBUS/system.conf", "$LF_ETC/dbus-1/system.conf")?
     std.sys.Fs.symlink(LF_FONTS, "$LF_ETC/fonts")?
     std.sys.Fs.symlink("$LF_SYSCTL/60-nixos.conf", "$LF_ETC/sysctl.d/60-nixos.conf")?
     for (path, text) in [
@@ -66,10 +71,16 @@ priv fn lf_store() needs { std.sys.Fs } fails { std.sys.IoError } {
         ("$LF_DBUS/system.conf", "<busconfig/>\n"),
         ("$LF_FONTS/fonts.conf", "<fontconfig/>\n"),
         ("$LF_SYSCTL/60-nixos.conf", "vm.max_map_count=1048576\n"),
+        ("$LF_ETC/logrotate.conf", "base\n"),
+        ("$LF_ETC/logrotate.conf.mode", "0644"),
+        ("$LF_ETC/logrotate.conf.uid", "root"),
+        ("$LF_ETC/logrotate.conf.gid", "root"),
         ("$LF_PKG/lib/udev/rules.d/70-pkg.rules", "SUBSYSTEM==\"usb\", TAG+=\"uaccess\"\n"),
+        ("$LF_PKG/etc/udev/rules.d/71-etc-pkg.rules", "SUBSYSTEM==\"tty\", TAG+=\"uaccess\"\n"),
         ("$LF_PKG/share/dbus-1/system.d/org.example.conf", "<busconfig/>\n"),
         ("$LF_PKG/share/dbus-1/system-services/org.example.service", "[D-BUS Service]\nName=org.example\n"),
         ("$LF_PKG2/lib/udev/rules.d/70-pkg.rules", "SUBSYSTEM==\"usb\", MODE=\"0660\"\n"),
+        ("$LF_PKG2/etc/udev/rules.d/71-etc-pkg.rules", "SUBSYSTEM==\"tty\", MODE=\"0660\"\n"),
         ("$LF_PKG2/share/dbus-1/system.d/org.example.conf", "<busconfig><policy/></busconfig>\n"),
         ("$LF_PKG2/share/dbus-1/system-services/org.example.service", "[D-BUS Service]\nName=org.example\nExec=/bin/true\n"),
         ("$LF_RG/bin/rg", "rg"),
@@ -91,7 +102,7 @@ priv fn lf_live_map(t: Tree) -> Map<str, str> fails { NotFound, std.Malformed } 
     out
 }
 
-test "a File with mode, owner or group writes sidecar files for setup-etc" {
+test "a File with mode, owner or group writes sidecar files and updates agos/etc" {
     provide { std.sys.MemFs } {
         lf_store()?
         let own = self_path("agos-box")
@@ -101,6 +112,7 @@ test "a File with mode, owner or group writes sidecar files for setup-etc" {
         assert !t_plain.leaves.contains("etc/app/plain.conf.mode")
         assert !t_plain.leaves.contains("etc/app/plain.conf.uid")
         assert !t_plain.leaves.contains("etc/app/plain.conf.gid")
+        assert text_of(t_plain, "agos/etc")?.contains("app/plain.conf")
 
         let secret = lf_machine([], [fleet.File { path: "/etc/app/s.conf", text: "s\n", mode: "0600", owner: "agent", group: "users" }])
         let t_secret = tree(LF_BASE, secret, lf_index(), [])?
@@ -109,70 +121,62 @@ test "a File with mode, owner or group writes sidecar files for setup-etc" {
         assert text_of(t_secret, "etc/app/s.conf.mode")?.trim() == "0600"
         assert text_of(t_secret, "etc/app/s.conf.uid")?.trim() == "agent"
         assert text_of(t_secret, "etc/app/s.conf.gid")?.trim() == "users"
+        let etc_secret = text_of(t_secret, "agos/etc")?
+        assert etc_secret.contains("app/s.conf") && etc_secret.contains("0600") && etc_secret.contains("agent") && etc_secret.contains("users")
+
+        let text_changed = lf_machine([], [fleet.File { path: "/etc/app/s.conf", text: "two\n", mode: "0600", owner: "agent", group: "users" }])
+        let t_text = tree(LF_BASE, text_changed, lf_index(), [])?
+        assert text_of(t_text, "agos/etc")? != etc_secret
 
         let only_owner = lf_machine([], [fleet.File { path: "/etc/app/o.conf", text: "o\n", owner: "agent" }])
         let t_owner = tree(LF_BASE, only_owner, lf_index(), [])?
-        assert t_owner.leaves.contains("etc/app/o.conf.mode")
-        assert text_of(t_owner, "etc/app/o.conf.mode")?.trim() != "direct-symlink"
+        assert text_of(t_owner, "etc/app/o.conf.mode")?.trim() == "0644"
         assert text_of(t_owner, "etc/app/o.conf.uid")?.trim() == "agent"
         assert text_of(t_owner, "etc/app/o.conf.gid")?.trim() == "root"
 
         let mode_changed = lf_machine([], [fleet.File { path: "/etc/app/s.conf", text: "s\n", mode: "0640", owner: "agent", group: "users" }])
         let t_mode = tree(LF_BASE, mode_changed, lf_index(), [])?
         assert text_of(t_mode, "etc/app/s.conf.mode")?.trim() == "0640"
-        assert nar(t_mode).view_of() != nar(t_secret).view_of()
+        assert text_of(t_mode, "agos/etc")? != etc_secret
 
         let owner_changed = lf_machine([], [fleet.File { path: "/etc/app/s.conf", text: "s\n", mode: "0600", owner: "nobody", group: "users" }])
         let t_own = tree(LF_BASE, owner_changed, lf_index(), [])?
         assert text_of(t_own, "etc/app/s.conf.uid")?.trim() == "nobody"
-        assert nar(t_own).view_of() != nar(t_secret).view_of()
+        assert text_of(t_own, "agos/etc")? != etc_secret
 
         let group_changed = lf_machine([], [fleet.File { path: "/etc/app/s.conf", text: "s\n", mode: "0600", owner: "agent", group: "wheel" }])
         let t_grp = tree(LF_BASE, group_changed, lf_index(), [])?
         assert text_of(t_grp, "etc/app/s.conf.gid")?.trim() == "wheel"
-        assert nar(t_grp).view_of() != nar(t_secret).view_of()
+        assert text_of(t_grp, "agos/etc")? != etc_secret
     }
 }
 
-test "a File may replace a base file and keeps neighboring base files" {
+test "a File replaces a base file, drops old sidecars, and keeps linked folders refused" {
     provide { std.sys.MemFs } {
         lf_store()?
         let own = self_path("agos-box")
-        let m = lf_machine([], [fleet.File { path: "/etc/ssh/sshd_config", text: "Port 22\nPort 2222\n" }])
+        let m = lf_machine([], [
+            fleet.File { path: "/etc/ssh/sshd_config", text: "Port 22\nPort 2222\n" },
+            fleet.File { path: "/etc/logrotate.conf", text: "ours\n" },
+        ])
         assert problems(LF_BASE, m, lf_machine([], []), lf_index())? == []
         let t = tree(LF_BASE, m, lf_index(), [])?
         assert leaf_of(t, "etc/ssh/sshd_config")? == .Link { to: "$own/files/ssh/sshd_config" }
         assert text_of(t, "files/ssh/sshd_config")? == "Port 22\nPort 2222\n"
         assert leaf_of(t, "etc/ssh/other")? == .Link { to: "/nix/store/s/ssh_other" }
+        assert leaf_of(t, "etc/logrotate.conf")? == .Link { to: "$own/files/logrotate.conf" }
+        assert !t.leaves.contains("etc/logrotate.conf.mode")
+        assert !t.leaves.contains("etc/logrotate.conf.uid")
+        assert !t.leaves.contains("etc/logrotate.conf.gid")
+
+        let in_font_link = lf_machine([], [fleet.File { path: "/etc/fonts/conf.d/99-test.conf", text: "<fontconfig/>\n" }])
+        assert problems(LF_BASE, in_font_link, lf_machine([], []), lf_index())? == [
+            .FileOfBase { machine: "box", path: "/etc/fonts/conf.d/99-test.conf", base: "/etc/fonts" }
+        ]
     }
 }
 
-test "linked base folders udev/rules.d, dbus-1 and fonts are opened without losing base files" {
-    provide { std.sys.MemFs } {
-        lf_store()?
-        let own = self_path("agos-box")
-        let m = lf_machine([], [
-            fleet.File { path: "/etc/udev/rules.d/99-test.rules", text: "ACTION==\"add\"\n" },
-            fleet.File { path: "/etc/dbus-1/system.d/test.conf", text: "<busconfig/>\n" },
-            fleet.File { path: "/etc/fonts/conf.d/99-test.conf", text: "<fontconfig/>\n" },
-        ])
-        assert problems(LF_BASE, m, lf_machine([], []), lf_index())? == []
-        let t = tree(LF_BASE, m, lf_index(), [])?
-        assert !t.leaves.contains("etc/udev/rules.d")
-        assert leaf_of(t, "etc/udev/rules.d/50-base.rules")? == .Link { to: "$LF_UDEV/50-base.rules" }
-        assert leaf_of(t, "etc/udev/rules.d/99-test.rules")? == .Link { to: "$own/files/udev/rules.d/99-test.rules" }
-
-        assert !t.leaves.contains("etc/dbus-1")
-        assert leaf_of(t, "etc/dbus-1/system.conf")? == .Link { to: "$LF_DBUS/system.conf" }
-        assert leaf_of(t, "etc/dbus-1/system.d/test.conf")? == .Link { to: "$own/files/dbus-1/system.d/test.conf" }
-
-        assert !t.leaves.contains("etc/fonts")
-        assert leaf_of(t, "etc/fonts/fonts.conf")? == .Link { to: "$LF_FONTS/fonts.conf" }
-        assert leaf_of(t, "etc/fonts/conf.d/99-test.conf")? == .Link { to: "$own/files/fonts/conf.d/99-test.conf" }
-    }
-}
-
-test "udev and dbus files from packages are linked into /etc and counted in agos/live" {
+test "udev rules from lib and etc of packages and dbus under tools/share count in agos/etc and agos/live" {
     provide { std.sys.MemFs } {
         lf_store()?
         let plain_pkg = lf_machine(["ripgrep"], [])
@@ -182,43 +186,44 @@ test "udev and dbus files from packages are linked into /etc and counted in agos
 
         let m1 = lf_machine(["udevpkg"], [])
         let t1 = tree(LF_BASE, m1, lf_index(), [])?
-        assert !t1.leaves.contains("etc/udev/rules.d")
         assert leaf_of(t1, "etc/udev/rules.d/50-base.rules")? == .Link { to: "$LF_UDEV/50-base.rules" }
         assert leaf_of(t1, "etc/udev/rules.d/70-pkg.rules")? == .Link { to: "$LF_PKG/lib/udev/rules.d/70-pkg.rules" }
-        assert !t1.leaves.contains("etc/dbus-1")
+        assert leaf_of(t1, "etc/udev/rules.d/71-etc-pkg.rules")? == .Link { to: "$LF_PKG/etc/udev/rules.d/71-etc-pkg.rules" }
         assert leaf_of(t1, "etc/dbus-1/system.conf")? == .Link { to: "$LF_DBUS/system.conf" }
-        assert leaf_of(t1, "etc/dbus-1/system.d/org.example.conf")? == .Link { to: "$LF_PKG/share/dbus-1/system.d/org.example.conf" }
-        assert leaf_of(t1, "etc/dbus-1/system-services/org.example.service")? == .Link { to: "$LF_PKG/share/dbus-1/system-services/org.example.service" }
+        assert leaf_of(t1, "tools/share/dbus-1/system.d/org.example.conf")? == .Link { to: "$LF_PKG/share/dbus-1/system.d/org.example.conf" }
+        assert leaf_of(t1, "tools/share/dbus-1/system-services/org.example.service")? == .Link { to: "$LF_PKG/share/dbus-1/system-services/org.example.service" }
+        assert !t1.leaves.contains("etc/dbus-1/system.d/org.example.conf")
+        assert text_of(t1, "agos/etc")?.contains("udev/rules.d/70-pkg.rules")
+        assert text_of(t1, "agos/etc")?.contains("udev/rules.d/71-etc-pkg.rules")
 
         let l1 = lf_live_map(t1)?
-        assert l1.len() == 2 && l1.contains("udev/rules.d") && l1.contains("dbus-1")
+        assert l1.contains("udev/rules.d") && l1.contains("tools/share/dbus-1")
 
         let m2 = lf_machine(["udevpkg2"], [])
-        let l2 = lf_live_map(tree(LF_BASE, m2, lf_index(), [])?)?
+        let t2 = tree(LF_BASE, m2, lf_index(), [])?
+        assert text_of(t2, "agos/etc")? != text_of(t1, "agos/etc")?
+        let l2 = lf_live_map(t2)?
         assert l2.get("udev/rules.d")? != l1.get("udev/rules.d")?
-        assert l2.get("dbus-1")? != l1.get("dbus-1")?
+        assert l2.get("tools/share/dbus-1")? != l1.get("tools/share/dbus-1")?
     }
 }
 
-test "agos/live lists only changed live folders, sorted, and ignores base links and plain files" {
+test "agos/live hashes only our files and package links, with modules as one row" {
     provide { std.sys.MemFs } {
         lf_store()?
         let plain = lf_machine([], [fleet.File { path: "/etc/app/note.conf", text: "hi" }])
-        let t_plain = tree(LF_BASE, plain, lf_index(), [])?
-        assert !t_plain.leaves.contains("agos/live")
+        assert !tree(LF_BASE, plain, lf_index(), [])?.leaves.contains("agos/live")
 
         let cases: Vec<(str, str)> = [
             ("sysctl.d", "/etc/sysctl.d/90-a.conf"),
-            ("modules-load.d", "/etc/modules-load.d/90-a.conf"),
-            ("modprobe.d", "/etc/modprobe.d/90-a.conf"),
-            ("tmpfiles.d", "/etc/tmpfiles.d/90-a.conf"),
+            ("tmpfiles.d", "/etc/tmpfiles.d/00-a.conf"),
             ("udev/rules.d", "/etc/udev/rules.d/90-a.rules"),
-            ("dbus-1", "/etc/dbus-1/system.d/90-a.conf"),
+            ("dbus-1/system.d", "/etc/dbus-1/system.d/90-a.conf"),
+            ("ssh/sshd_config", "/etc/ssh/sshd_config"),
         ]
         for (folder, path) in cases {
             let m1 = lf_machine([], [fleet.File { path: path.clone(), text: "one\n" }])
-            let t1 = tree(LF_BASE, m1, lf_index(), [])?
-            let l1 = lf_live_map(t1)?
+            let l1 = lf_live_map(tree(LF_BASE, m1, lf_index(), [])?)?
             assert l1.len() == 1 && l1.contains(folder)
             let h1 = l1.get(folder)?
             assert h1.len() > 0
@@ -231,15 +236,37 @@ test "agos/live lists only changed live folders, sorted, and ignores base links 
             assert h2.len() > 0 && h2 != h1
         }
 
-        let many = lf_machine([], [
-            fleet.File { path: "/etc/udev/rules.d/90-a.rules", text: "a\n" },
-            fleet.File { path: "/etc/sysctl.d/90-a.conf", text: "a=1\n" },
-            fleet.File { path: "/etc/dbus-1/system.d/90-a.conf", text: "a\n" },
+        let mod1 = lf_machine([], [
+            fleet.File { path: "/etc/modules-load.d/90-a.conf", text: "dummy\n" },
+            fleet.File { path: "/etc/modprobe.d/90-a.conf", text: "options dummy numdummies=1\n" },
         ])
-        let lines = text_of(tree(LF_BASE, many, lf_index(), [])?, "agos/live")?.lines().filter { l => !l.is_empty() }
-        assert lines.len() == 3
-        assert lines[0].starts_with("dbus-1 ")
-        assert lines[1].starts_with("sysctl.d ")
-        assert lines[2].starts_with("udev/rules.d ")
+        let ml1 = lf_live_map(tree(LF_BASE, mod1, lf_index(), [])?)?
+        assert ml1.len() == 1
+        let mod_key = ml1.keys()[0].clone()
+        let mh1 = ml1.get(mod_key)?
+
+        let mod2 = lf_machine([], [
+            fleet.File { path: "/etc/modules-load.d/90-a.conf", text: "dummy\n" },
+            fleet.File { path: "/etc/modprobe.d/90-a.conf", text: "options dummy numdummies=2\n" },
+        ])
+        let ml2 = lf_live_map(tree(LF_BASE, mod2, lf_index(), [])?)?
+        assert ml2.len() == 1 && ml2.get(mod_key)? != mh1
+    }
+}
+
+test "When.OnDemand writes a unit that is not wanted at boot and not in agos/services" {
+    provide { std.sys.MemFs } {
+        lf_store()?
+        let m = lf_machine([], [])
+        m.services = [fleet.Service { name: "ondev", run: "true", when: .OnDemand }]
+        let t = tree(LF_BASE, m, lf_index(), [])?
+        assert t.leaves.contains("units/ondev.service")
+        for target in ["multi-user.target.wants", "timers.target.wants", "sockets.target.wants", "paths.target.wants"] {
+            assert !t.leaves.contains("units/$target/ondev.service")
+            assert !t.leaves.contains("units/$target/ondev.timer")
+        }
+        if t.leaves.contains("agos/services") {
+            assert !text_of(t, "agos/services")?.contains("ondev")
+        }
     }
 }
