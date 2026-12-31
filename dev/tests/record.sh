@@ -13,8 +13,9 @@ says_what_to_do() {
 # Ten steps, one failed action, and two places where no video can be.
 ten_steps() {
   as_agent 'agos box open "file://$PWD/record.html"; title start
-    # The title comes before the first picture.
-    for _ in $(seq 40); do ! place ab8012 >/dev/null 2>&1 || break; sleep 0.1; done
+    # The title comes before the first picture, and a new browser draws its window more than once.
+    still() { place ab8012 && mv /tmp/place.ppm /tmp/old.ppm && sleep 0.5 && agos box shot /tmp/place.ppm && cmp /tmp/place.ppm /tmp/old.ppm; }
+    for _ in $(seq 20); do ! still >/dev/null 2>&1 || break; sleep 0.2; done
     button=$(place 12ab34) text=$(place ab1234) box=($(place 3412ab)) send=$(place ab8012)
     agos box record start "Ten steps"
     agos box open "file://$PWD/record.html?key=hunter1"; sleep 1
