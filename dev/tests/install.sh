@@ -21,8 +21,19 @@ fi
 mkfs.xfs -q -L agos-root "$root"
 udevadm settle
 mount --mkdir -t xfs "$root" /mnt
+config=/home/agent/target/config
+if agos-install-system /mnt "$config" >/tmp/no-boot 2>&1; then exit 1; fi
+grep -F "/mnt/boot is not mounted" /tmp/no-boot
+test ! -e /mnt/nix
 mount --mkdir "$boot" /mnt/boot
-agos-install-system /mnt /home/agent/target/config
+agos-install-system /mnt "$config"
+# A retry on the same mounts must leave a bootable machine with the same system.
+if [[ $1 == bios ]]; then
+  profile() { readlink "/mnt/nix/var/nix/profiles/$(readlink /mnt/nix/var/nix/profiles/system)"; }
+  system=$(profile)
+  agos-install-system /mnt "$config"
+  test "$(profile)" = "$system"
+fi
 umount /mnt/boot /mnt
 GUEST
 }
@@ -58,6 +69,9 @@ installed() {
     test "$(stat -c %a:%u:%g /etc/ssh/authorized_keys.d/agent)" = 444:0:0
     test -w ~/agos/config/machines.blood
     test "$(sudo -n id -u)" = 0
+    for _ in {1..10}; do loginctl list-sessions --no-legend | grep -q "agent .*tty1" && break; sleep 1; done
+    test -e /run/agetty.autologged
+    loginctl list-sessions --no-legend | grep "agent .*tty1"
     test -z "$(find ~/agos ! -user agent -print -quit)"
     systemctl is-active systemd-timesyncd iwd
     test -e /dev/disk/by-label/agos-root
@@ -69,9 +83,22 @@ installed() {
     sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT'
 }
 
+update_target() {
+  in_vm "bash -es -- $1" <<'GUEST'
+api=$(mktemp -d)
+trap 'rm -rf "$api"' EXIT
+mkdir -p "$api/repos/datamonsterr/agOS/releases"
+printf '{"tag_name":"v%s"}\n' "$(cat /etc/agos/version)" >"$api/repos/datamonsterr/agOS/releases/latest"
+result=$(AGOS_API=file://"$api" agos-update)
+grep -F "base-$1 with /home/agent/agos/config" <<<"$result"
+grep -F "is the newest" <<<"$result"
+! systemctl is-active --quiet agos-update.timer
+GUEST
+}
+
 # An established session survives closing the port. Verify both firewall families before reopening.
 rotate_key() {
-  ssh-keygen -q -t ed25519 -N '' -f "$work/other" || return
+  ssh-keygen -q -t ed25519 -C install-test -N '' -f "$work/other" || return
   in_vm 'set -e
     read -r key
     cd ~/agos/config
@@ -92,30 +119,87 @@ rotate_key() {
 
 # Optional live run, since the publishers distribute these only to the end machine.
 servers_answer() {
-  in_vm 'set -e
-    for _ in {1..150}; do
-      if goat2-host status 2>/dev/null | jq -e ".running" >/dev/null &&
+  in_vm 'set -eo pipefail
+    for _ in {1..120}; do
+      if timeout 5 goat2-host status 2>/dev/null | jq -e ".running" >/dev/null &&
          curl -fsS --max-time 2 http://127.0.0.1:3773/ >/dev/null 2>&1 &&
-         orca-ide status --json >/dev/null 2>&1 &&
+         timeout 5 orca-ide status --json >/dev/null 2>&1 &&
          ss -Hln "sport = :6768" | grep -q "127.0.0.1:6768"; then
-        echo "--    GOAT 2, T3 Code and Orca answered"
+        read -r uptime _ </proc/uptime
+        echo "--    GOAT 2, T3 Code and Orca answered after $uptime s of uptime"
         break
       fi
       sleep 4
     done
-    goat2-host status | jq -e ".running"
+    sleep 15
+    for service in goat2 t3code orca tailscale; do
+      systemctl show -p ActiveState -p NRestarts -p MainPID "$service"
+      group=$(systemctl show -P ControlGroup "$service")
+      anon=$(grep "^anon " "/sys/fs/cgroup$group/memory.stat" | cut -d" " -f2)
+      echo "--    $service memory in bytes: $(systemctl show -P MemoryCurrent "$service") total, $anon anonymous"
+    done
+    echo "--    disk bytes used on / and /boot: $(df -B1 --output=used / /boot | tail -n+2 | xargs)"
+    test -n "${uptime:-}"
+    timeout 5 goat2-host status | jq -e ".running"
     curl -fsS --max-time 5 http://127.0.0.1:3773/ >/dev/null
-    orca-ide status --json >/dev/null
+    timeout 5 orca-ide status --json >/dev/null
     for port in 3773 6768; do ss -Hltn "sport = :$port" | grep "127.0.0.1:$port"; done
     for service in goat2 t3code orca; do
       pid=$(systemctl show -P MainPID "$service")
       test "$pid" -gt 1
-      grep -zq "^XDG_RUNTIME_DIR=/run/user/1000$" "/proc/$pid/environ"
-      grep -zq "^PATH=.*/run/current-system/tools/bin" "/proc/$pid/environ"
+      if ss -Hltn --cgroup | grep -F "/$service.service" | grep -vE "127\.0\.0\.1:|\[::1\]:"; then exit 1; fi
+      # Check the three values that a child of the server gets. Do not log the environment.
+      (
+        unset PATH XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
+        while IFS= read -r -d "" value; do
+          case $value in PATH=*|XDG_RUNTIME_DIR=*|DBUS_SESSION_BUS_ADDRESS=*) export "$value" ;; esac
+        done <"/proc/$pid/environ"
+        test "$XDG_RUNTIME_DIR" = /run/user/1000
+        for program in claude codex git; do type -P "$program" >/dev/null; done
+        systemctl --user is-active default.target
+      )
     done
-    tailscale status --json | jq -e ".BackendState == \"NeedsLogin\""
+    tailscale status --json | jq -e ".BackendState == \"NeedsLogin\" and (.AuthURL | startswith(\"https://login.tailscale.com/\"))"
     tailscale debug prefs | jq -e ".OperatorUser == \"agent\""
     agos-check'
+}
+
+# Use a synthetic key in the disposable guest. Never expose a key or a login URL in test output.
+refused_key() {
+  in_vm 'sudo bash -es' <<'GUEST'
+key=/var/lib/tailscale/authkey
+test ! -e "$key"
+umask 077
+probe=$(mktemp /run/key.XXXXXXXX)
+printf 'tskey-auth-%s\n' "$(cat /proc/sys/kernel/random/uuid)" >"$probe"
+trap 'rm -f "$probe"' EXIT
+systemctl stop tailscale
+install -m 600 "$probe" "$key"
+systemctl set-property --runtime tailscale.service IPAddressDeny=any
+systemctl start tailscale
+for _ in {1..80}; do
+  journalctl -bu tailscale -o cat | grep -q 'could not check the key' && break
+  sleep 1
+done
+journalctl -bu tailscale -o cat | grep -q 'could not check the key'
+cmp "$probe" "$key"
+systemctl set-property --runtime tailscale.service IPAddressDeny=
+systemctl restart tailscale
+for _ in {1..60}; do
+  [[ -e /run/tailscale/agos-key-refused ]] && break
+  sleep 1
+done
+test ! -e "$key"
+test -e /run/tailscale/agos-key-refused
+if journalctl -bu tailscale -o cat | grep -Fq -f "$probe"; then exit 1; fi
+GUEST
+  local status=$?
+  ((status == 0)) || return "$status"
+  in_vm 'set -e
+    hello=$(agos hello)
+    grep -F "Tailscale refused" <<<"$hello"
+    if grep -Fq "https://login.tailscale.com/" <<<"$hello"; then exit 1; fi
+    script --quiet --return --command "agos hello" /dev/null | grep -Fq "Sign in to Tailscale at https://login.tailscale.com/"'
 }
 
 disk_tests() (
@@ -127,12 +211,12 @@ disk_tests() (
   case ${AGOS_FIRMWARE:-} in bios|uefi|"") ;; *) echo "Unknown firmware"; exit 2 ;; esac
   for mode in bios uefi; do
     [[ -z ${AGOS_FIRMWARE:-} || $mode == "$AGOS_FIRMWARE" ]] || continue
-    truncate -s 16G "$image"
+    truncate -s 24G "$image"
     if [[ $EUID == 0 ]]; then chown -R 1000 "$work"; fi
     extra_qemu="-drive file=$image,format=raw,if=none,id=target -device virtio-blk-pci,drive=target,serial=agos-target"
     up "$vm" "$key"
     know "$tools"
-    ssh-keygen -q -t ed25519 -N '' -f "$work/test"
+    ssh-keygen -q -t ed25519 -C install-test -N '' -f "$work/test"
     jq -n --slurpfile groups installer/bundle.json --arg full "${AGOS_SERVERS:-}" --rawfile key "$work/test.pub" '{name:"desk", version:1, disk:"/dev/disk/by-id/virtio-agos-target",
       timezone:"Asia/Ho_Chi_Minh", ssh_keys:[$key|rtrimstr("\n")], bundle:(if $full == "1" then [$groups[0][].items[] | select(.default).id] else ["ssh","git"] end)}' >"$work/answers"
     python3 installer/config.py "$work/answers" "$mode" "$work/target"
@@ -147,10 +231,12 @@ disk_tests() (
     if ! boot_disk "$mode"; then echo "FAIL -     boot $mode"; exit 1; fi
     if [[ ${AGOS_SERVERS:-} == 1 ]]; then expect - "the downloaded servers answer" servers_answer; fi
     expect - "the $mode installation has its config and takes an edit" installed
+    expect - "the updater selects the $mode base and local config" update_target "$mode"
     expect - "change SSH keys and access without a new base" rotate_key
     halt
     if ! boot_disk "$mode"; then echo "FAIL -     restart $mode"; exit 1; fi
     expect - "the $mode installation keeps an edit across a restart" in_vm 'sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos-check'
+    if [[ ${AGOS_SERVERS:-} == 1 ]]; then expect - "keep an offline key and offer login after refusal" refused_key; fi
     halt
     rm "$image" "$work/test" "$work/test.pub" "$work/other" "$work/other.pub"
   done
