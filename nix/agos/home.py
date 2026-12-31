@@ -118,26 +118,30 @@ def discard_stages():
                             os.unlink(e.path)
 
 
-def save(paths):
+def save_list(path, text):
     os.makedirs(directory, exist_ok=True)
     # The kernel drops an unfinished write on close, even after a cut. linkat creates the
     # staging name exclusively and never follows an existing symlink at the destination.
     with open(os.open(directory, os.O_TMPFILE | os.O_WRONLY, 0o600), "w") as f:
-        f.write(header + "\n".join(sorted(paths)) + "\n")
+        f.write(text)
         f.flush()
         fd = f.fileno()
         os.fsync(fd)
-        name = f"home.new-{os.fstat(fd).st_ino}"
+        name = f"home.new-{os.fstat(fd).st_ino}" if path == state else "settings.new"
         folder = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.link(f"/proc/self/fd/{fd}", name, dst_dir_fd=folder)
         finally:
             os.close(folder)
         try:
-            os.replace(directory + "/" + name, state)
+            os.replace(directory + "/" + name, path)
         except OSError:
             discard_stages()
             raise
+
+
+def save(paths):
+    save_list(state, header + "\n".join(sorted(paths)) + "\n")
     settle([state, *parents(state)] if not old else [state])
 
 
@@ -301,11 +305,9 @@ def stage(path, tmp, text, mode):
 
 def record(saved, writing):
     import json
-    tmp = settings + ".new"
     created = [p for p in parents(settings) if not kind(p)]
     if saved or writing:
-        stage(settings, tmp, json.dumps({"agos-settings": saved, "writing": writing}), 0o600)
-        os.replace(tmp, settings)
+        save_list(settings, json.dumps({"agos-settings": saved, "writing": writing}))
     else:
         os.unlink(settings)
     settle([settings, *created])
@@ -349,7 +351,7 @@ def previous():
     if info:
         with open(tmp, "rb") as f:
             prefix = b'{"agos-settings":'
-            if stat.S_IMODE(info.st_mode) != 0o600 or not prefix.startswith(f.read(len(prefix))):
+            if stat.S_IMODE(info.st_mode) != 0o600 or f.read(len(prefix)) != prefix:
                 raise ValueError(f"~/{tmp} is in the way")
         if not check:
             os.unlink(tmp)

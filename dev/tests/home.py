@@ -533,6 +533,19 @@ runpy.run_path(os.environ["HOME_LINKS"])
                 self.assertFalse((self.home / "file").exists())
                 conflict.unlink()
 
+    def test_h7_an_empty_private_file_is_not_a_settings_list(self):
+        tmp = self.state.parent / "settings.new"
+        tmp.parent.mkdir(parents=True)
+        tmp.touch(mode=0o600)
+        profile = self.merge_system({"file": '{"theme":1}'})
+        proc = self.start(profile, "check")
+        _, error = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 3, error)
+        self.assertIn("settings.new", error)
+        self.assertIn("settings.new", self.apply(profile, "link", success=None))
+        self.assertEqual(tmp.read_bytes(), b"")
+        self.assertFalse((self.home / "file").exists())
+
     def test_h7_undo_restores_values_and_removes_only_our_files(self):
         import json
         (self.home / "old").write_text('{"k":"mine","other":null}')

@@ -83,7 +83,7 @@ if [[ $new != "$now" ]]; then
 fi
 live=$now
 [[ ! -e /run/agos-live ]] || live=$(</run/agos-live)
-repair= limit=()
+repair='' limit=()
 # The program can change a key even when the whole system is the same. A release from before
 # merges leaves the list alone on undo, so the next release must also look for that list.
 if [[ -d $new/home/merge || -d $now/home/merge || -e ~agent/.local/state/agos/settings ]]; then
