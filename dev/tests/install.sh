@@ -1,8 +1,11 @@
 # shellcheck shell=bash disable=SC2034,SC2154
-# A second disk in the development VM becomes the only disk of a new machine.
+# A second disk in the development VM becomes the only disk of a new machine, which starts with BIOS here.
+# install-uefi.sh does the same with UEFI. With AGOS_SERVERS=1, it gets all that the installer turns on, with
+# the real downloads from their makers.
+mode=${mode:-bios}
 # shellcheck source=dev/tests/update.sh
 . dev/tests/update.sh
-builds=(install-tools boot-test dev-next-uefi dev-next-bios dev-release-key)
+builds=(install-tools boot-test "dev-next-$mode" dev-release-key)
 
 fill_disk() {
   local mode=$1
@@ -238,48 +241,41 @@ GUEST
 }
 
 disk_tests() (
-  local vm=$1 key=$2 tools=$4 boot_test=$5 mode extra_qemu image work
-  local -A next_base=([uefi]=$6 [bios]=$7)
-  local release_key=$8
+  local vm=$1 key=$2 tools=$4 boot_test=$5 next_base=$6 release_key=$7 extra_qemu image work
   timed "download and build"
   work=$(mktemp -d "$PWD/.agos/disk.XXXXXXXX")
   image=$work/target.raw
   trap 'halt; rm -rf "$work"' EXIT
-  case ${AGOS_FIRMWARE:-} in bios|uefi|"") ;; *) echo "Unknown firmware"; exit 2 ;; esac
-  for mode in bios uefi; do
-    [[ -z ${AGOS_FIRMWARE:-} || $mode == "$AGOS_FIRMWARE" ]] || continue
-    truncate -s 24G "$image"
-    if [[ $EUID == 0 ]]; then chown -R 1000 "$work"; fi
-    extra_qemu="-drive file=$image,format=raw,if=none,id=target -device virtio-blk-pci,drive=target,serial=agos-target"
-    up "$vm" "$key"
-    know "$tools"
-    ssh-keygen -q -t ed25519 -C install-test -N '' -f "$work/test"
-    jq -n --slurpfile groups installer/bundle.json --arg full "${AGOS_SERVERS:-}" --rawfile key "$work/test.pub" '{name:"desk", version:1, disk:"/dev/disk/by-id/virtio-agos-target",
-      timezone:"Asia/Ho_Chi_Minh", ssh_keys:[$key|rtrimstr("\n")], bundle:(if $full == "1" then [$groups[0][].items[] | select(.default).id] else ["ssh","git"] end)}' >"$work/answers"
-    python3 installer/config.py "$work/answers" "$mode" "$work/target"
-    tar -C "$work" -c target | in_vm 'tar -xm'
-    if ! fill_disk "$mode"; then echo "FAIL -     install $mode"; exit 1; fi
-    timed "install $mode"
-    halt
-    install -m 600 "$work/test" "$state/key"
-    cp -L "$boot_test/variables" "$state/vars"
-    if [[ $EUID == 0 ]]; then chown 1000 "$state/vars"; fi
-    chmod u+w "$state/vars"
-    if ! boot_disk "$mode"; then echo "FAIL -     boot $mode"; exit 1; fi
-    if [[ ${AGOS_SERVERS:-} == 1 ]]; then
-      expect - "a download says how far it is, and goes on after a restart" downloads_go_on
-      expect - "the downloaded servers answer" servers_answer
-    fi
-    expect - "the $mode installation has its config and takes an edit" installed
-    expect - "a new release brings its $mode base, and the config stays" updates "$mode" "${next_base[$mode]}" "$release_key"
-    expect - "change SSH keys and access without a new base" rotate_key
-    halt
-    if ! boot_disk "$mode"; then echo "FAIL -     restart $mode"; exit 1; fi
-    expect - "the $mode installation keeps an edit across a restart" in_vm 'sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos-check &&
-      test "$(cat /etc/agos/version)" = 9.9.9'
-    if [[ ${AGOS_SERVERS:-} == 1 ]]; then expect - "keep an offline key and offer login after refusal" refused_key; fi
-    halt
-    rm "$image" "$work/test" "$work/test.pub" "$work/other" "$work/other.pub"
-  done
+  truncate -s 24G "$image"
+  if [[ $EUID == 0 ]]; then chown -R 1000 "$work"; fi
+  extra_qemu="-drive file=$image,format=raw,if=none,id=target -device virtio-blk-pci,drive=target,serial=agos-target"
+  up "$vm" "$key"
+  know "$tools"
+  ssh-keygen -q -t ed25519 -C install-test -N '' -f "$work/test"
+  jq -n --slurpfile groups installer/bundle.json --arg full "${AGOS_SERVERS:-}" --rawfile key "$work/test.pub" '{name:"desk", version:1, disk:"/dev/disk/by-id/virtio-agos-target",
+    timezone:"Asia/Ho_Chi_Minh", ssh_keys:[$key|rtrimstr("\n")], bundle:(if $full == "1" then [$groups[0][].items[] | select(.default).id] else ["ssh","git"] end)}' >"$work/answers"
+  python3 installer/config.py "$work/answers" "$mode" "$work/target"
+  tar -C "$work" -c target | in_vm 'tar -xm'
+  if ! fill_disk "$mode"; then echo "FAIL -     install $mode"; exit 1; fi
+  timed "install $mode"
+  halt
+  install -m 600 "$work/test" "$state/key"
+  cp -L "$boot_test/variables" "$state/vars"
+  if [[ $EUID == 0 ]]; then chown 1000 "$state/vars"; fi
+  chmod u+w "$state/vars"
+  if ! boot_disk "$mode"; then echo "FAIL -     boot $mode"; exit 1; fi
+  if [[ ${AGOS_SERVERS:-} == 1 ]]; then
+    expect - "a download says how far it is, and goes on after a restart" downloads_go_on
+    expect - "the downloaded servers answer" servers_answer
+  fi
+  expect - "the $mode installation has its config and takes an edit" installed
+  expect - "a new release brings its $mode base, and the config stays" updates "$mode" "$next_base" "$release_key"
+  expect - "change SSH keys and access without a new base" rotate_key
+  halt
+  if ! boot_disk "$mode"; then echo "FAIL -     restart $mode"; exit 1; fi
+  expect - "the $mode installation keeps an edit across a restart" in_vm 'sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos-check &&
+    test "$(cat /etc/agos/version)" = 9.9.9'
+  if [[ ${AGOS_SERVERS:-} == 1 ]]; then expect - "keep an offline key and offer login after refusal" refused_key; fi
+  halt
   exit "$failed"
 )
