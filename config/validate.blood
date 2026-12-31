@@ -1,0 +1,68 @@
+namespace fleet
+
+priv fn is_host_name(name: str) -> bool {
+    if name.len() == 0 || name.len() > 63 { return false }
+    if name.starts_with("-") || name.ends_with("-") { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// "type base64 comment", with a key of at least 68 characters, as the shortest type (ed25519) has.
+priv fn is_ssh_key(key: str) -> bool {
+    let known = key.starts_with("ssh-") || key.starts_with("ecdsa-") || key.starts_with("sk-")
+    known && key.contains(" AAAA") && key.len() >= 80
+}
+
+/// Everything about one machine that would lock you out or never start.
+pub fn problems(m: Machine) -> Vec<Invalid> {
+    let found: Vec<Invalid> = []
+    if !is_host_name(m.name) { found.push(.BadName { name: m.name.clone() }) }
+    if m.role is .Agent && m.ssh_keys.len() == 0 { found.push(.NoSshKey { name: m.name.clone() }) }
+    for i in 0..m.ssh_keys.len() {
+        if !is_ssh_key(m.ssh_keys[i]) { found.push(.BadSshKey { name: m.name.clone(), key: m.ssh_keys[i].clone() }) }
+    }
+    for i in 0..m.open_ports.len() {
+        let port = m.open_ports[i]
+        if port == 0 || port == 22 || port > 65535 { found.push(.BadPort { name: m.name.clone(), port }) }
+        for j in 0..i {
+            if m.open_ports[j] == port { found.push(.DuplicatePort { name: m.name.clone(), port }) }
+        }
+    }
+    if m.watchdog_secs > 0 && m.watchdog_secs < 10 {
+        found.push(.WatchdogTooShort { name: m.name.clone(), secs: m.watchdog_secs })
+    }
+    if m.agent_memory_percent < 10 || m.agent_memory_percent > 95 {
+        found.push(.BadMemoryPercent { name: m.name.clone(), percent: m.agent_memory_percent })
+    }
+    found
+}
+
+/// Everything that is wrong with the fleet, so one run is enough to fix all of it.
+pub fn fleet_problems(machines: Vec<Machine>) -> Vec<Invalid> {
+    let found: Vec<Invalid> = []
+    for i in 0..machines.len() {
+        for problem in problems(machines[i]) { found.push(problem.clone()) }
+        for j in 0..i {
+            if machines[j].name == machines[i].name { found.push(.DuplicateName { name: machines[i].name.clone() }) }
+        }
+    }
+    found
+}
+
+/// What is wrong and how to fix it, for the person or agent who wrote the config.
+pub fn explain(problem: Invalid) -> str {
+    match problem {
+        .BadName { name } => "machine \"$name\": use 1 to 63 of a-z, 0-9 and -, with no - at the start or end"
+        .DuplicateName { name } => "machine \"$name\": two machines have this name"
+        .NoSshKey { name } => "machine \"$name\": add a key to ssh_keys, or nobody can log in"
+        .BadSshKey { name, key } => "machine \"$name\": \"$key\" is not an SSH public key, such as the line in id_ed25519.pub"
+        .BadPort { name, port } => "machine \"$name\": port $port must be 1 to 65535, and not 22, which is always open"
+        .DuplicatePort { name, port } => "machine \"$name\": port $port is listed twice"
+        .WatchdogTooShort { name, secs } => "machine \"$name\": watchdog_secs is $secs, use 10 or more, or 0 for off"
+        .BadMemoryPercent { name, percent } => "machine \"$name\": agent_memory_percent is $percent, use 10 to 95"
+    }
+}

@@ -1,0 +1,8 @@
+/// Describes every machine in the fleet and prints it as JSON for the Nix layer.
+Package {
+    name: "fleet"
+    version: "0.1.0"
+    entry: "fleet.main"
+    toolchain: "0.0.28"
+    caps: [.Stdio]
+}
