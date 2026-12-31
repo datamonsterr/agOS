@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# The rules of this repository, as code. Prints every broken one. Needs only Git, jq and grep.
+#   BASE=origin/main dev/rules    also compares with another version. CI does this
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit
+broken=0
+rule() { echo "$1"; broken=1; }
+# Our own files: not the fork, and not the skill that comes with Blood.
+ours() { find . -type f -not -path './.git/*' -not -path './.agos/*' -not -path './core/*' -not -path './.agents/skills/blood/*' "$@"; }
+in_ours() { ours -not -path './dev/rules' -print0 | xargs -0 grep -nIE -- "$1"; }
+
+# The fork of NixOS only shrinks: areas move to Blood, not back.
+if [[ -s core/module-limit && -s core/nixos/modules/module-list.nix ]]; then
+  now=$(grep -c '^  \./' core/nixos/modules/module-list.nix) limit=$(<core/module-limit)
+  before=$(git show "${BASE:-origin/main}:core/module-limit" 2>/dev/null || echo 9999)
+  ((now == limit)) || rule "core/ has $now modules, and core/module-limit says $limit. Set it to the real number"
+  ((limit <= before)) || rule "core/ grew from $before to $limit modules. Build it in Blood instead"
+else
+  rule "core/ is missing or empty"
+fi
+[[ $(cat core/UPSTREAM 2>/dev/null) == "$(jq -r .nodes.nixpkgs.locked.rev flake.lock)" ]] ||
+  rule "core/ and flake.lock have different nixpkgs versions: run setup/update.sh nixpkgs"
+found=$(grep -srnE '^(<{7}|>{7}) ' core config nix dev setup .github)
+[[ -z $found ]] || rule "Conflict marks: $found"
+
+# Agents.
+[[ -z $(ours -name CLAUDE.md) ]] || rule "There is a CLAUDE.md. Claude reads AGENTS.md only without one"
+for skill in .agents/skills/*/; do
+  [[ -f .claude/skills/$(basename "$skill")/SKILL.md ]] || rule "Claude does not see $skill: link it in .claude/skills"
+done
+while read -r path; do
+  [[ -e $path ]] || rule "The docs name $path, and it does not exist"
+done < <(grep -ohE '`(dev|setup|config|core|nix|generated|\.agents)/[A-Za-z0-9_./-]*' AGENTS.md README.md .agents/skills/{nixos,agent-machine}/SKILL.md | tr -d '`' | sort -u)
+
+# Goals.
+milestone=$(grep -oE '^\| \*\*M[0-9]+' SPEC.md | grep -oE 'M[0-9]+' | head -n 1)
+missing=$(dev/goals tests "$milestone" | grep '^none')
+[[ -z $missing ]] || rule "Criteria of $milestone without a test: $missing"
+unknown=$(comm -23 <(grep -rhoE '(start|run|expect|within) S[0-9]+\.[0-9]+' dev nix/agos | grep -oE 'S[0-9.]+' | sort -u) <(grep -oE '^\| S[0-9]+\.[0-9]+' SPEC.md | cut -c3- | sort -u))
+[[ -z $unknown ]] || rule "Tests report criteria that are not in SPEC.md: $unknown"
+
+# Versions.
+[[ $(jq -r .version blood-toolchain.json) == "$(sed -nE 's/^ *toolchain: "(.*)"$/\1/p' config/package.blood)" ]] ||
+  rule "blood-toolchain.json and config/package.blood have different Blood versions"
+version=$(<version.txt)
+[[ $(jq -r '."."' .release-please-manifest.json) == "$version" && $(grep -c "^Version: $version " README.md) == 1 ]] ||
+  rule "README.md, version.txt and .release-please-manifest.json have different versions"
+
+# Config: each reason to refuse one has a test.
+while read -r reason; do
+  grep -q "== \[.*\.$reason {" config/validate_tests.blood || rule "Invalid.$reason has no test in config/validate_tests.blood"
+done < <(sed -n '/enum Invalid/,/^}/s/^ *\([A-Z][A-Za-z]*\).*/\1/p' config/schema.blood)
+
+# This repository is public.
+found=$(in_ours '-----BEGIN [A-Z ]*PRIVATE KEY|\b(192\.168|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9]+\.[0-9]+\b|[a-z0-9-]+\.ts\.net|[A-Za-z0-9._%+-]+@(gmail|outlook|icloud|yahoo)\.[a-z]+')
+[[ -z $found ]] || rule "Private data: $found"
+if [[ -n ${BASE:-} ]]; then
+  # GitHub makes a merge commit only for the test, and dev/merge keeps the address out of main.
+  git log --no-merges --format='%ae%n%ce' "$BASE..HEAD" | grep -qvE '@users\.noreply\.github\.com$|^noreply@github\.com$' &&
+    rule "A commit has a private e-mail address. Use the GitHub noreply address"
+fi
+
+# Workflows. zizmor checks the rest.
+found=$(grep -nE 'echo .*\$\(.*GITHUB_(OUTPUT|ENV)' .github/workflows/*.yml)
+[[ -z $found ]] || rule "Set the variable on its own line first, or a failure is lost: $found"
+exit "$broken"

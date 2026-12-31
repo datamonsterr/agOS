@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Says which criteria of SPEC.md pass, from the last results of dev/check and dev/vm test in .agos/.
+#
+#   dev/goals M0         passes only when every criterion of the milestone has a passing test.
+#                        This is the finish line for a /goal session
+#   dev/goals            passes when SPEC.md is true: each ✅ has a passing test, and no test that
+#                        passes is still ⬜. CI runs this
+#   dev/goals tests M0   lists the criteria of the milestone that have no test yet
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tests=
+if [[ ${1:-} == tests ]]; then tests=1; shift; fi
+milestone=${1:-}
+[[ -z $milestone || $milestone =~ ^M[0-9]+$ ]] || { sed -n '2,9p' "$0"; exit 2; }
+
+# The lines "ok ID name" and "FAIL ID name". Or, for "tests", every ID that a script can report.
+lines() {
+  if [[ -n $tests ]]; then
+    grep -rhoE '(start|run|expect|within|echo "(ok|FAIL)) +S[0-9]+\.[0-9]+ ' dev nix/agos .github/workflows | sed -E 's/.*(S[0-9.]+) /ok \1 test/'
+    return
+  fi
+  local file new
+  for file in .agos/*; do
+    [[ -f $file && $file != */vm-loop ]] || continue
+    new=$(find . -newer "$file" -type f -not -path './.git/*' -not -path './.agos/*' -not -name '*.md' -print -quit)
+    if [[ -n $new ]]; then echo "goals: $file is older than $new. Run it again" >&2; else grep -hE '^(ok|FAIL) ' "$file" || true; fi
+  done
+}
+
+declare -A result
+failed=0
+while read -r status id name; do
+  if [[ $status == FAIL ]]; then failed=1; echo "FAIL  $id $name"; fi
+  [[ $id == S*.* ]] || continue
+  # One failed test fails the criterion.
+  [[ ${result[$id]:-} == FAIL ]] || result[$id]=$status
+done < <(lines)
+
+wanted=
+if [[ -n $milestone ]]; then
+  # "S1, S2.1 to S2.3, S4" in the milestone table, as a list of IDs
+  row=$(grep -E "^\| \*\*$milestone " SPEC.md | cut -d'|' -f4 || true)
+  [[ -n $row ]] || { echo "goals: there is no $milestone in SPEC.md" >&2; exit 2; }
+  while IFS= read -r part; do
+    read -r from _ to <<<"$part"
+    [[ $from == *.* ]] || { wanted+=" $from."; continue; }
+    last=${to:-$from}
+    for ((i = ${from#*.}; i <= ${last#*.}; i++)); do wanted+=" ${from%.*}.$i "; done
+  done < <(tr ',' '\n' <<<"$row")
+fi
+
+done=0 all=0
+while IFS='|' read -r _ id text mark _; do
+  id=${id// /} mark=${mark// /} text=${text# }
+  [[ -z $milestone || "$wanted " == *" $id "* || "$wanted " == *" ${id%.*}. "* ]] || continue
+  all=$((all + 1))
+  now=${result[$id]:-none}
+  if [[ $now == ok ]]; then done=$((done + 1)); fi
+  if [[ -n $milestone ]]; then
+    [[ $now == ok ]] || { failed=1; printf '%-5s %-5s %s\n' "$now" "$id" "$text"; }
+  elif [[ $now == ok && $mark != ✅ ]]; then
+    failed=1; echo "$id passes: mark it ✅ in SPEC.md"
+  elif [[ $now != ok && $mark == ✅ ]]; then
+    failed=1; echo "$id is ✅ in SPEC.md, but its test says: $now"
+  fi
+done < <(grep -E '^\| S[0-9]+\.[0-9]+ \|' SPEC.md)
+echo "$done of $all criteria $([[ -n $tests ]] && echo "have a test" || echo pass)${milestone:+ in $milestone}"
+exit "$failed"

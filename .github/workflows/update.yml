@@ -1,0 +1,48 @@
+# Once a week: one pull request for a new nixpkgs and one for a new Blood, each fully tested.
+name: Update
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+permissions: {}
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        input: [nixpkgs, blood]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        if: matrix.input == 'nixpkgs'
+      - id: update
+        # On two lines: a conflict must stop this job.
+        run: |
+          version=$(setup/update.sh "$INPUT")
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+        env:
+          INPUT: ${{ matrix.input }}
+          GH_TOKEN: ${{ github.token }}
+      - uses: peter-evans/create-pull-request@e5b5aa8e18f676760a46ca8f5678522165749f77 # v8.1.5
+        id: pr
+        with:
+          branch: update/${{ matrix.input }}
+          title: "feat: update ${{ matrix.input }} to ${{ steps.update.outputs.version }}"
+          commit-message: "feat: update ${{ matrix.input }} to ${{ steps.update.outputs.version }}"
+          body: The weekly update. CI builds and tests it like any other change.
+          delete-branch: true
+      - if: contains(fromJSON('["created", "updated"]'), steps.pr.outputs.pull-request-operation)
+        run: gh workflow run ci.yml --ref "update/$INPUT"
+        env:
+          INPUT: ${{ matrix.input }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

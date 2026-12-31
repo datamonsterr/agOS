@@ -1,0 +1,29 @@
+# After a merge: keeps a release pull request ready.
+# Merging the release pull request makes the release, and machines with auto_update install it.
+name: Release
+on:
+  push:
+    branches: [main]
+permissions: {}
+concurrency:
+  group: release
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        id: release
+      - name: Test the release pull request
+        if: steps.release.outputs.prs_created == 'true'
+        run: gh workflow run ci.yml --ref "$BRANCH"
+        env:
+          BRANCH: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Runs a command from this repository on another Linux computer that has only Docker and KVM.
+# The container there stays, so the VM and the downloads are ready for the next run.
+#
+#   dev/remote HOST dev/vm
+#   dev/remote HOST dev/check
+#   dev/remote HOST --remove     deletes the container and its downloads
+set -euo pipefail
+host=${1:?usage: dev/remote HOST COMMAND...}
+shift
+cd "$(dirname "$0")/.."
+if [[ ${1:-} == --remove ]]; then
+  # shellcheck disable=SC2029
+  ssh "$host" 'docker rm -f agos-dev; docker volume rm agos-dev-nix; rm -rf ~/.cache/agos-dev'
+  exit
+fi
+[[ $# -gt 0 ]] || set -- dev/vm
+# Each copy of the repository has its own folder there, so agents in two worktrees do not meet.
+copy=$(cksum <<<"$HOSTNAME $PWD")
+copy=${copy%% *}
+mkdir -p .agos
+rsync -a --delete --mkpath --exclude .git --exclude result --exclude .agos ./ "$host:.cache/agos-dev/$copy/"
+status=0
+# shellcheck disable=SC2029 # the quoted command goes to the other side on purpose
+ssh "$host" "bash -s -- $copy $(printf '%q ' "$@")" <<'REMOTE' || status=$?
+set -euo pipefail
+copy=$1
+shift
+if [[ -z $(docker ps -q --filter name='^agos-dev$') ]]; then
+  docker rm -f agos-dev >/dev/null 2>&1 || true
+  docker run -d --init --name agos-dev --device /dev/kvm --memory 6g \
+    -v agos-dev-nix:/nix -v "$HOME/.cache/agos-dev:/agos" \
+    -e NIX_CONFIG='experimental-features = nix-command flakes' nixos/nix:2.36.1 \
+    sh -c 'for f in passwd group; do cp -L /etc/$f /etc/$f.new && mv /etc/$f.new /etc/$f; done; touch /tmp/ready; exec sleep infinity' >/dev/null
+  # "docker exec" cannot follow the links that the image has there.
+  until docker exec -u 0:0 agos-dev test -e /tmp/ready 2>/dev/null; do sleep 0.2; done
+fi
+# shellcheck disable=SC2016
+docker exec -i -u 0:0 -w "/agos/$copy" -e USER=root -e HOME=/root agos-dev /root/.nix-profile/bin/bash -c '
+  set -e
+  export PATH=/root/tools/bin:/root/.nix-profile/bin
+  key=$(cat flake.nix flake.lock nix/blood.nix blood-toolchain.json | sha256sum)
+  if [[ $key != "$(cat /root/tools-key 2>/dev/null)" ]]; then
+    nix build --out-link /root/tools "path:$PWD#tools"
+    echo "$key" >/root/tools-key
+  fi
+  exec "$@"' bash "$@" </dev/null
+REMOTE
+# The results, for dev/goals here.
+rsync -a "$host:.cache/agos-dev/$copy/.agos/" .agos/ 2>/dev/null || true
+exit "$status"
