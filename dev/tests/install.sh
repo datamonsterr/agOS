@@ -117,14 +117,29 @@ installed() {
     sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT'
 }
 
-# With BIOS, the first menu has the new system already, so it finds the partition full. With UEFI, the first one
-# only names the old system by its own path, and removes what nobody needs. setup/test-boot.py has the rest.
+# Leaves 8 MB in /boot. No system needs the file, so what writes the menu has to remove it.
+fill='fill() {
+  local size=$(($(df -B1 --output=avail /boot | tail -n 1) - 8000000))
+  if [[ -d /boot/kernels ]]; then fallocate -l "$size" /boot/kernels/junk.efi; else head -c "$size" /dev/zero >/boot/EFI/nixos/junk.efi; fi
+  df -h /boot
+}
+'
+# With BIOS, the first menu of an update has the new system already, so it finds the partition full. With UEFI,
+# the first one only names the old system by its own path, needs no space, and removes the file. So here the next
+# try after an update that stopped finds it full: the new initrd is not there. The restart at the end needs it.
 made_space() { # MODE
   in_vm 'sudo bash -es' <<<"mode=$1
-"'full=$(grep -c "/boot is full" /run/agos-activate.log || true)
+$fill"'set -o pipefail
     find /boot -type f -size +100k -exec ls -l {} +
-    echo "found it full: $full"
-    [[ $mode != bios ]] || ((full > 0))
+    [[ -z $(find /boot -name junk.efi) ]]
+    if [[ $mode == bios ]]; then grep "/boot is full" /run/agos-activate.log; exit; fi
+    profile=/nix/var/nix/profiles/system
+    initrd=/boot$(sed -n "s/^initrd //p" "$(grep -l "init=$profile/init" /boot/loader/entries/nixos-*.conf)")
+    hash=$(sha256sum "$initrd")
+    rm "$initrd"
+    fill
+    "$(realpath "$profile")/bin/switch-to-configuration" boot </dev/null 2>&1 | tee /dev/stderr | grep "/boot is full"
+    sha256sum --check <<<"$hash"
     [[ -z $(find /boot -name junk.efi) ]]'
 }
 # The timer waits up to a minute more, and this test does not. A real update must not start here.
@@ -156,10 +171,7 @@ updates() { # MODE NEXT_BASE RELEASE_KEY
   if [[ $1 == bios ]]; then rm "$web/firmware.tar.zst" || return; fi
   send || return
   # The update has no space in /boot until it removes this file, which no system needs.
-  in_vm 'sudo bash -es' <<<"mode=$1
-"'size=$(($(df -B1 --output=avail /boot | tail -n 1) - 8000000))
-    if [[ $mode == bios ]]; then fallocate -l "$size" /boot/kernels/junk.efi; else head -c "$size" /dev/zero >/boot/EFI/nixos/junk.efi; fi
-    df -h /boot' || return
+  in_vm 'sudo bash -es' <<<"$fill"fill || return
   # The machine knows only the real key, which no test has.
   in_vm 'cat >key && sudo mount --bind key /etc/agos/release.pub && sudo AGOS_RELEASES="file://$HOME/web" agos-update' <"$3/public" >"$state/updated" || { cat "$state/updated"; return 1; }
   cat "$state/updated"
