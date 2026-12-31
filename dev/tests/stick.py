@@ -437,9 +437,14 @@ def first():
         machine.key("ret")
         # With two disks, none is chosen before a person does it. The one with data shows what it has.
         machine.picture("disk", "Which disk?", "Everything on it is erased", "Test disk", "Old disk", "2 partitions", without="photos")
-        machine.key("down", "spc")
+        # Linux gives the names sda and sdb in any order, so the test looks which one comes first.
+        machine.key("spc")
+        time.sleep(1)
+        data_first = any(plain("photos") in plain(way) for way in read(machine.look("disk-first")))
+        if not data_first:
+            machine.key("down", "spc")
         machine.picture("disk-with-data", "Microsoft reserved", "ext4", "photos")
-        machine.key("up", "spc")
+        machine.key("down" if data_first else "up", "spc")
         machine.picture("disk-chosen", "Test disk", without="photos")
         machine.key("ret")
         machine.picture("software", "Software", "Start with", "to download")
