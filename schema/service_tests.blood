@@ -1,0 +1,291 @@
+namespace fleet
+
+priv fn svc_machine(services: Vec<Service>) -> Machine {
+    let m = sample()
+    m.services = services.clone()
+    m
+}
+
+priv fn svc(name: str) -> Service {
+    Service { name: name.clone(), run: "true" }
+}
+
+priv fn with_ctl(prefix: str, b: u8, suffix: str) -> str {
+    let raw: Vec<u8> = std.bytes.of_str(prefix)
+    raw.push(b)
+    for i in 0..suffix.len() { raw.push(suffix.byte(i)) }
+    std.text.from_utf8(raw) ?? ""
+}
+
+test "a service without env, on_fail or more defaults them, also from older JSON" {
+    let s = svc("app")
+    assert s.env == [] && s.on_fail == "" && s.more == ""
+    let old = std.json.encode(s)
+        .replace(",\"env\":[]", "")
+        .replace(",\"on_fail\":\"\"", "")
+        .replace(",\"more\":\"\"", "")
+    assert !old.contains("\"env\"") && !old.contains("\"on_fail\"") && !old.contains("\"more\"")
+    let decoded = std.json.decode<Service>(old)?
+    assert decoded == s
+}
+
+test "new Service, When and User variants roundtrip through JSON" {
+    let s = Service {
+        name: "sock"
+        run: "app"
+        when: .OnConnect { to: "127.0.0.1:9000" }
+        user: .Named { name: "nobody" }
+        open_ports: [8088]
+        env: [EnvVar { name: "FOO", value: "a\nb" }]
+        on_fail: "cat >/dev/null"
+        more: "[Service]\nMemoryMax=512M\n"
+    }
+    let decoded = std.json.decode<Service>(std.json.encode(s))?
+    assert decoded == s
+
+    let bare_connect = Service { name: "direct", run: "app", when: .OnConnect {}, open_ports: [8089] }
+    assert bare_connect.when == .OnConnect { to: "" }
+    assert std.json.decode<Service>(std.json.encode(bare_connect))? == bare_connect
+
+    let watch = Service { name: "watch", run: "app", when: .OnChange { path: "/etc/watch" } }
+    assert std.json.decode<Service>(std.json.encode(watch))? == watch
+}
+
+test "ServiceInvalid reasons explain the machine, service and value" {
+    let cases: Vec<(ServiceInvalid, str)> = [
+        (.BadEnvName { name: "box", service: "app", var: "BAD=NAME" }, "BAD=NAME"),
+        (.BadEnvValue { name: "box", service: "app", var: "TOK" }, "TOK"),
+        (.BadUserName { name: "box", service: "app", user: "bad user" }, "bad user"),
+        (.BadWatchPath { name: "box", service: "app", path: "rel/path" }, "rel/path"),
+        (.BadConnectTarget { name: "box", service: "app", to: "bad\ntarget" }, "bad\ntarget"),
+        (.NoSocket { name: "box", service: "app" }, "OnConnect"),
+        (.ReservedDirective { name: "box", service: "app", key: "User" }, "User"),
+        (.RetargetedUnit { name: "box", service: "app", section: "Timer", key: "Unit" }, "Timer"),
+        (.RestartModeWithOnFail { name: "box", service: "app" }, "RestartMode"),
+        (.LoadCredentialWithKeys { name: "box", service: "app" }, "LoadCredential"),
+        (.UnexpectedSection { name: "box", service: "app", section: "Timer" }, "Timer"),
+        (.TrailingBackslash { name: "box", service: "app", field: "more" }, "more"),
+    ]
+    for (reason, token) in cases {
+        let msg = reason.explain()
+        assert msg.contains("\"box\"") && msg.contains("\"app\"") && msg.contains(token)
+        assert reason.to_invalid() == .Area { text: msg }
+    }
+}
+
+test "bad env variable names are refused" {
+    let bad: Vec<str> = ["", "1ABC", "A=B", "A B", "A-B", "A\nB", "A\rB", with_ctl("A", 0, "B"), "A\\"]
+    for var in bad {
+        let s = svc("app")
+        s.env = [EnvVar { name: var.clone(), value: "ok" }]
+        assert problems(svc_machine([s])) == [
+            ServiceInvalid.BadEnvName { name: "box", service: "app", var: var.clone() }.to_invalid()
+        ]
+    }
+    let ok = svc("app")
+    ok.env = [
+        EnvVar { name: "A", value: "" },
+        EnvVar { name: "_PRIVATE_2", value: "x" },
+        EnvVar { name: "lower_ok", value: "y" },
+    ]
+    assert problems(svc_machine([ok])) == []
+}
+
+test "control characters other than LF in env values are refused, while LF and text survive" {
+    let bad: Vec<str> = [with_ctl("a", 0, "b"), with_ctl("a", 13, "b"), with_ctl("a", 27, "b"), with_ctl("a", 127, "b")]
+    for val in bad {
+        let s = svc("app")
+        s.env = [EnvVar { name: "V", value: val.clone() }]
+        assert problems(svc_machine([s])) == [
+            ServiceInvalid.BadEnvValue { name: "box", service: "app", var: "V" }.to_invalid()
+        ]
+    }
+    let ok = svc("app")
+    ok.env = [EnvVar { name: "ODD", value: "  '\"$$HOME $${X} $$$$ 100% %n \\n café 雪\nnext  " }]
+    assert problems(svc_machine([ok])) == []
+}
+
+test "bad named users are refused" {
+    let bad: Vec<str> = ["", "Root", "a b", "a\nb", "a\\", with_ctl("a", 0, "b"), "0user"]
+    for user in bad {
+        let s = svc("app")
+        s.user = .Named { name: user.clone() }
+        assert problems(svc_machine([s])) == [
+            ServiceInvalid.BadUserName { name: "box", service: "app", user: user.clone() }.to_invalid()
+        ]
+    }
+    for user in ["nobody", "pg-user", "svc_1"] {
+        let s = svc("app")
+        s.user = .Named { name: user.clone() }
+        assert problems(svc_machine([s])) == []
+    }
+}
+
+test "bad OnChange watch paths are refused" {
+    let bad: Vec<str> = ["", "etc/watch", "./watch", "/etc/a\nb", "/etc/a\rb", with_ctl("/etc/", 0, "a"), "/etc/watch\\"]
+    for path in bad {
+        let s = svc("app")
+        s.when = .OnChange { path: path.clone() }
+        assert problems(svc_machine([s])) == [
+            ServiceInvalid.BadWatchPath { name: "box", service: "app", path: path.clone() }.to_invalid()
+        ]
+    }
+    for path in ["/etc/watch", "/var/lib/watch/sub"] {
+        let s = svc("app")
+        s.when = .OnChange { path: path.clone() }
+        assert problems(svc_machine([s])) == []
+    }
+}
+
+test "OnConnect requires a socket and valid target" {
+    let missing = svc("app")
+    missing.when = .OnConnect {}
+    assert problems(svc_machine([missing])) == [
+        ServiceInvalid.NoSocket { name: "box", service: "app" }.to_invalid()
+    ]
+
+    let with_port = svc("app")
+    with_port.when = .OnConnect {}
+    with_port.open_ports = [8088]
+    assert problems(svc_machine([with_port])) == []
+
+    let with_section = svc("app")
+    with_section.when = .OnConnect {}
+    with_section.more = "[Socket]\nListenStream=/run/app.sock\n"
+    assert problems(svc_machine([with_section])) == []
+
+    for bad_to in ["127.0.0.1:9000\nExecStart=/bin/sh", "127.0.0.1:9000\r", with_ctl("a", 0, "b"), "127.0.0.1:9000\\"] {
+        let s = svc("app")
+        s.when = .OnConnect { to: bad_to.clone() }
+        s.open_ports = [8088]
+        assert problems(svc_machine([s])) == [
+            ServiceInvalid.BadConnectTarget { name: "box", service: "app", to: bad_to.clone() }.to_invalid()
+        ]
+    }
+    for ok_to in ["", "127.0.0.1:9000", "[::1]:9000", "/run/backend.sock"] {
+        let s = svc("app")
+        s.when = .OnConnect { to: ok_to.clone() }
+        s.open_ports = [8088]
+        assert problems(svc_machine([s])) == []
+    }
+}
+
+test "reserved directives in more are refused" {
+    for key in ["User", "Group", "DynamicUser", "Slice", "ExecStart"] {
+        let s = svc("app")
+        s.more = "[Service]\n$key=value\n"
+        assert problems(svc_machine([s])) == [
+            ServiceInvalid.ReservedDirective { name: "box", service: "app", key: key.clone() }.to_invalid()
+        ]
+    }
+    let cleared = svc("app")
+    cleared.more = "[Service]\n  ExecStart = \n"
+    assert problems(svc_machine([cleared])) == [
+        ServiceInvalid.ReservedDirective { name: "box", service: "app", key: "ExecStart" }.to_invalid()
+    ]
+    let ok = svc("app")
+    ok.more = "[Unit]\nAfter=local-fs.target\n[Service]\n# User=root\n; ExecStart=/bin/sh\nMemoryMax=2G\nType=oneshot\nRemainAfterExit=yes\nRestart=no\nAmbientCapabilities=CAP_NET_BIND_SERVICE\nProtectSystem=strict\nReadWritePaths=/var/lib/app\n"
+    assert problems(svc_machine([ok])) == []
+}
+
+test "Unit in Timer or Path and Service in Socket are refused" {
+    let bad_timer = svc("t")
+    bad_timer.when = .At { calendar: "daily" }
+    bad_timer.more = "[Timer]\nUnit=other.service\n"
+    assert problems(svc_machine([bad_timer])) == [
+        ServiceInvalid.RetargetedUnit { name: "box", service: "t", section: "Timer", key: "Unit" }.to_invalid()
+    ]
+
+    let bad_path = svc("p")
+    bad_path.when = .OnChange { path: "/etc/watch" }
+    bad_path.more = "[Path]\nUnit=\n"
+    assert problems(svc_machine([bad_path])) == [
+        ServiceInvalid.RetargetedUnit { name: "box", service: "p", section: "Path", key: "Unit" }.to_invalid()
+    ]
+
+    let bad_socket = svc("k")
+    bad_socket.when = .OnConnect {}
+    bad_socket.open_ports = [8088]
+    bad_socket.more = "[Socket]\nService=other.service\n"
+    assert problems(svc_machine([bad_socket])) == [
+        ServiceInvalid.RetargetedUnit { name: "box", service: "k", section: "Socket", key: "Service" }.to_invalid()
+    ]
+
+    let ok_timer = svc("t")
+    ok_timer.when = .At { calendar: "daily" }
+    ok_timer.more = "[Timer]\nPersistent=false\n"
+    assert problems(svc_machine([ok_timer])) == []
+}
+
+test "RestartMode together with on_fail is refused" {
+    for mode in ["direct", "debug"] {
+        let s = svc("app")
+        s.on_fail = "echo failed"
+        s.more = "[Service]\nRestartMode=$mode\n"
+        assert problems(svc_machine([s])) == [
+            ServiceInvalid.RestartModeWithOnFail { name: "box", service: "app" }.to_invalid()
+        ]
+    }
+    let without_hook = svc("app")
+    without_hook.more = "[Service]\nRestartMode=direct\n"
+    assert problems(svc_machine([without_hook])) == []
+
+    let with_restart = svc("app")
+    with_restart.on_fail = "echo failed"
+    with_restart.more = "[Service]\nRestart=always\n"
+    assert problems(svc_machine([with_restart])) == []
+}
+
+test "sections in more that this service has no unit for are refused" {
+    let cases: Vec<(When, str)> = [
+        (.Always, "Timer"),
+        (.Always, "Socket"),
+        (.Always, "Path"),
+        (.Always, "Install"),
+        (.Always, "Bogus"),
+        (.At { calendar: "daily" }, "Socket"),
+        (.At { calendar: "daily" }, "Path"),
+        (.OnConnect {}, "Timer"),
+        (.OnConnect {}, "Path"),
+        (.OnChange { path: "/etc/watch" }, "Timer"),
+        (.OnChange { path: "/etc/watch" }, "Socket"),
+    ]
+    for (when, section) in cases {
+        let s = svc("app")
+        s.when = when.clone()
+        if when is .OnConnect { .. } { s.open_ports = [8088] }
+        s.more = "[$section]\nFoo=bar\n"
+        assert problems(svc_machine([s])) == [
+            ServiceInvalid.UnexpectedSection { name: "box", service: "app", section: section.clone() }.to_invalid()
+        ]
+    }
+}
+
+test "a trailing backslash in more is refused" {
+    for text in ["[Service]\nDescription=foo\\", "[Service]\nMemoryMax=1G\\\nRestart=no\n"] {
+        let s = svc("app")
+        s.more = text.clone()
+        assert problems(svc_machine([s])) == [
+            ServiceInvalid.TrailingBackslash { name: "box", service: "app", field: "more" }.to_invalid()
+        ]
+    }
+}
+
+test "LoadCredential is allowed while Service has no keys field" {
+    let s = svc("app")
+    s.more = "[Service]\nLoadCredential=demo:/run/agos-keys/demo\n"
+    assert problems(svc_machine([s])) == []
+}
+
+test "several service problems are reported together" {
+    let s = svc("app")
+    s.env = [EnvVar { name: "BAD=1", value: "v" }]
+    s.on_fail = "echo hi"
+    s.more = "[Service]\nUser=root\nRestartMode=direct\n[Timer]\nOnCalendar=daily\n"
+    let found = problems(svc_machine([s]))
+    assert found.len() == 4
+    assert found.contains(ServiceInvalid.BadEnvName { name: "box", service: "app", var: "BAD=1" }.to_invalid())
+    assert found.contains(ServiceInvalid.ReservedDirective { name: "box", service: "app", key: "User" }.to_invalid())
+    assert found.contains(ServiceInvalid.RestartModeWithOnFail { name: "box", service: "app" }.to_invalid())
+    assert found.contains(ServiceInvalid.UnexpectedSection { name: "box", service: "app", section: "Timer" }.to_invalid())
+}

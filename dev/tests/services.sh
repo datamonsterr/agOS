@@ -75,7 +75,14 @@ broken_service_goes_back() {
     ! in_vm 'systemctl cat broken || systemctl is-active broken' && in_vm cat /etc/app/app.conf
 }
 silent_port_goes_back() { goes_back "nothing listens on port 8085" 8090 "" "Service { name: \"deaf\", run: \"sleep 100\", open_ports: [8085] }"; }
-bad_time_goes_back() { goes_back "never" 8090 "" "Service { name: \"never\", run: \"true\", when: .At { calendar: \"99:99\" } }"; }
+bad_time_is_refused() {
+  local before
+  before=$(system)
+  ! config 8090 "" "Service { name: \"never\", run: \"true\", when: .At { calendar: \"99:99\" } }" >"$state/refused" 2>&1 || return
+  cat "$state/refused"
+  grep -q "never" "$state/refused" && ! grep -q "so this machine is back on" "$state/refused" &&
+    [[ $(system) == "$before" && $(outside 8081) == one ]] && in_vm systemctl is-active steady
+}
 
 failed_job_is_repaired() {
   local job='Service { name: "repair", run: "exit 3", when: .At { calendar: "2099-01-01 00:00:00" } }'
@@ -203,7 +210,7 @@ tests() {
   timed "go live"
   expect - "a service that ends goes back, with its last lines" broken_service_goes_back
   expect - "a service that does not listen on its port goes back" silent_port_goes_back
-  expect - "a time that systemd does not know goes back" bad_time_goes_back
+  expect - "a time that systemd does not know is refused before the switch" bad_time_is_refused
   expect - "a switch that was cut off is finished by the next one (S3.5)" cut_off_switch_is_finished
   expect - "a new service that fails after a cut is still refused" cut_off_switch_checks_new_service
   expect - "a broken service is still refused after a cut during agos-check" cut_off_switch_checks_new_service check
