@@ -1,0 +1,15 @@
+namespace compose
+
+test "a folder comes before a name that only starts like it" {
+    let paths: Vec<str> = ["a-b", "a/c", "a"]
+    paths.sort_by { a, b => before(a, b) }
+    assert paths == ["a", "a/c", "a-b"]
+}
+
+test "an archive has the bytes of nix-store --dump" {
+    let t = Tree.new()
+    t.put("b", .Link { to: "/x" })
+    t.put("a/c", .File { bytes: b"hi", run: false })
+    t.put("a-b", .EmptyDir)
+    assert std.enc.hex_str(std.crypto.sha256(nar(t).view_of())) == "30c440d837cc06a578999a6df952194ac7ca91abe51cd1a44f8ddb94516b37bc"
+}

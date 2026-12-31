@@ -5,9 +5,10 @@ set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+copy() { cp -r "$repo/workspace.blood" "$repo/config" "$repo/schema" "$repo/compose" "$repo/generated" "$repo/setup" "$1"; }
 refuse() {
   rm -rf "$work/r" && mkdir "$work/r"
-  cp -r "$repo/config" "$repo/generated" "$repo/setup" "$work/r"
+  copy "$work/r"
   sed -i "$2" "$work/r/config/machines.blood"
   if cmp -s "$repo/config/machines.blood" "$work/r/config/machines.blood"; then
     echo "FAIL $1: the test changed nothing" >&2; exit 1
@@ -25,7 +26,7 @@ refuse "both problems of one machine" 's/open_ports: \[\]/open_ports: [22]/; s/a
 refuse "port 22" 's/open_ports: \[\]/open_ports: [22]/' 'machine "vm": port 22'
 
 # Two broken things in one run
-mkdir "$work/two" && cp -r "$repo/config" "$repo/generated" "$repo/setup" "$repo/dev" "$repo/blood-toolchain.json" "$work/two"
+mkdir "$work/two" && copy "$work/two" && cp -r "$repo/dev" "$repo/blood-toolchain.json" "$work/two"
 echo '[]' >"$work/two/generated/fleet.json"
 echo 'exit $unquoted' >>"$work/two/setup/blood.sh"
 AGOS_NO_NESTING=1 "$work/two/dev/check" config >"$work/out" 2>&1 && { echo "FAIL two failures: the check passed" >&2; exit 1; }

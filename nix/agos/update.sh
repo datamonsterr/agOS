@@ -16,7 +16,8 @@ fi
 echo "agos-update: $current -> $latest"
 system=$(nix build --no-link --print-out-paths \
   "github:$repo/$latest#nixosConfigurations.$(</proc/sys/kernel/hostname).config.system.build.toplevel")
-agos-activate "$system" || {
+config=$(nix flake prefetch --json "github:$repo/$latest" | jq -er .storePath)/config
+agos-apply --base "$system" "$config" || {
   mkdir -p "${failed%/*}"
   echo "$latest" >"$failed"
   exit 1

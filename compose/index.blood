@@ -1,0 +1,66 @@
+namespace compose
+
+/// The package index: one line for each package, sorted by bytes, with tabs between its three parts.
+/// They are the name, the store paths with spaces between them, and its program or nothing.
+pub struct Index { pub text: str }
+
+@derive(Eq, Show)
+pub struct Package { pub name: str, pub paths: Vec<str>, pub program: str }
+
+priv fn name_of(line: view str) -> view str from { line } {
+    let at = std.bytes.find_byte(line, 0, line.len(), '\t')
+    line[0..at]
+}
+
+/// Looks in the middle again and again, because the index of all packages has 88,000 lines.
+pub fn Index.find(index: Index, name: str) -> Option<Package> {
+    let text: [u8] = index.text
+    let low: u64 = 0
+    let high = text.len()
+    while low < high {
+        // The line around the middle
+        let middle = (low + high) / 2
+        let start = middle
+        while start > low && text[start - 1] != '\n' { start -= 1 }
+        let end = std.bytes.find_byte(text, middle, text.len(), '\n')
+        let line: view str = index.text[start..end]
+        match name.cmp(name_of(line)) {
+            .Less => { high = start }
+            .Greater => { low = end + 1 }
+            .Equal => {
+                let parts = line.to_owned().split("\t")
+                if parts.len() != 3 { return .None }
+                return .Some(Package { name: name.clone(), paths: parts[1].split(" "), program: parts[2].clone() })
+            }
+        }
+    }
+    .None
+}
+
+/// How many letters to add, remove or change to get from one name to the other.
+priv fn distance(a: [u8], b: [u8]) -> u64 {
+    let row: Vec<u64> = [i for i in 0..b.len() + 1]
+    for i in 0..a.len() {
+        let corner = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let change = corner + (if a[i] == b[j] { 0 } else { 1 })
+            corner = row[j + 1]
+            row[j + 1] = std.num.min(change, std.num.min(row[j], corner) + 1)
+        }
+    }
+    row[b.len()]
+}
+
+/// Up to three names like this one, the best first. A name that contains the other is close.
+pub fn closest(index: Index, name: str) -> Vec<str> {
+    let near: Vec<(u64, str)> = []
+    for line in index.text.lines() {
+        let other = name_of(line)
+        let apart = if other.contains(name) || name.contains(other) { 1 } else { distance(name, other) }
+        if apart <= 1 + name.len() / 3 { near.push((apart, other.to_owned())) }
+    }
+    near.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    near.truncate(3)
+    [n.1.clone() for n in near]
+}

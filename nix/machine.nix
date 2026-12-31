@@ -13,10 +13,45 @@ let
     MemoryMax = "${toString machine.agent_memory_percent}%";
     MemorySwapMax = "1G";
   };
-  agos = pkgs.callPackage ./agos { packages = map package machine.packages; };
+  agos = pkgs.callPackage ./agos { };
   box = pkgs.callPackage ../boxes { };
+  # What a config can name. The format is in compose/index.blood.
+  index = pkgs.writeText "agos-packages" (
+    lib.concatMapStrings (
+      name:
+      let
+        p = package name;
+        outputs = map (o: p.${o}) p.meta.outputsToInstall;
+      in
+      "${name}\t${lib.concatStringsSep " " outputs}\t${baseNameOf (lib.getExe p)}\n"
+    ) (lib.sort lib.lessThan (lib.splitString "\n" (lib.trim (builtins.readFile ./packages))))
+  );
+  # The default entry of the boot menu names the profile and not one system, so a change of the config
+  # never writes the menu. Only when the profile has this system: see "keep" in agos/activate.sh.
+  startProfile = entry: ''
+    PATH=${
+      lib.makeBinPath [
+        pkgs.coreutils
+        pkgs.gnused
+      ]
+    }
+    system=$(realpath "$1") profile=/nix/var/nix/profiles/system
+    if [ "$(realpath "$profile")" = "$system" ]; then
+      sed -i "0,\|init=$system/init|s||init=$profile/init|" ${entry}
+    fi
+  '';
 in
 {
+  # This is the base system. "agos apply" adds the part that is in the config, see compose/.
+  system.systemBuilderCommands = ''
+    mkdir $out/agos
+    ln -s ${index} $out/agos/packages
+    ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
+    ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
+  '';
+  # The tools of the config. After what a user installed, and before the base system.
+  environment.profiles = lib.mkOrder 1400 [ "/run/current-system/tools" ];
+
   environment.etc."agos/version".source = ../version.txt;
   # The updater installs a release only if agos-check passes on it, and goes back if not.
   systemd.services.agos-update = {
@@ -63,24 +98,27 @@ in
   environment.systemPackages = [
     pkgs.blood
     agos.main
+    agos.apply
+    agos.undo
     agos.check
     agos.activate
     agos.update
     box
-  ]
-  ++ map package machine.packages;
+  ];
 
   boot.loader = {
     grub = lib.mkIf (bios != null) {
       enable = true;
       device = bios.disk;
       configurationLimit = 20;
+      extraInstallCommands = startProfile "/boot/grub/grub.cfg";
     };
     systemd-boot = lib.mkIf (bios == null) {
       enable = true;
       configurationLimit = 20;
       # A new system that does not start three times gives way to the last good one.
       bootCounting.enable = true;
+      extraInstallCommands = startProfile "/boot/loader/entries/nixos-*.conf";
     };
     efi.canTouchEfiVariables = bios == null;
   };

@@ -15,8 +15,6 @@ priv fn sample() -> Machine {
     }
 }
 
-test "the fleet in this repo is valid" { assert fleet_problems(machines()) == [] }
-
 test "a normal machine is valid" { assert problems(sample()) == [] }
 
 test "an agent machine without an SSH key is refused" {

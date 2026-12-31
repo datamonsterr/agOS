@@ -8,6 +8,7 @@
   busybox-sandbox-shell,
   coreutils,
   curl,
+  findutils,
   gnugrep,
   gnused,
   jq,
@@ -16,7 +17,7 @@
   podman,
   systemd,
   util-linux,
-  packages,
+  blood,
 }:
 let
   # A program built for a normal Linux, which only starts with nix-ld.
@@ -50,14 +51,31 @@ rec {
     runtimeEnv = {
       FOREIGN = foreign;
       SHELL_ROOT = busybox-sandbox-shell;
-      TOOLS = lib.concatStringsSep " " (map (p: baseNameOf (lib.getExe p)) packages);
     };
     text = builtins.readFile ./check.sh;
+  };
+  apply = writeShellApplication {
+    name = "agos-apply";
+    runtimeInputs = [
+      activate
+      blood
+      coreutils
+      nix
+      util-linux
+    ];
+    text = builtins.readFile ./apply.sh;
+  };
+  undo = writeShellApplication {
+    name = "agos-undo";
+    runtimeInputs = [ activate ];
+    text = builtins.readFile ./undo.sh;
   };
   activate = writeShellApplication {
     name = "agos-activate";
     runtimeInputs = [
       coreutils
+      findutils
+      gnugrep
       nix
       systemd
       util-linux
@@ -67,7 +85,7 @@ rec {
   update = writeShellApplication {
     name = "agos-update";
     runtimeInputs = [
-      activate
+      apply
       coreutils
       curl
       jq

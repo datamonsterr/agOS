@@ -1,0 +1,69 @@
+namespace compose
+
+/// A system that is ready for "nix-store --import".
+pub struct Ready { pub path: str, pub archive: std.bytes.Bytes }
+
+/// The hash in a store path, as Nix makes it: 256 bits folded to 160, and written from the last to the first.
+pub fn nix_hash(data: [u8]) -> str {
+    let full = std.crypto.sha256(data)
+    let digest: Vec<u8> = Vec.filled(20, 0)
+    for i in 0..32 { digest[i % 20] = digest[i % 20] ^ full[i] }
+    let letters: [u8] = "0123456789abcdfghijklmnpqrsvwxyz"
+    let out = std.bytes.Bytes.new()
+    for k in 0..32 {
+        let bit: u64 = (31 - k) * 5
+        let at = bit / 8
+        let low = digest[at].to_u64() >> (bit % 8)
+        let high = if at + 1 < 20 { digest[at + 1].to_u64() << (8 - bit % 8) } else { 0 }
+        out.push_byte(letters[(low | high) & 31])
+    }
+    out.to_str() ?? ""
+}
+
+priv fn hash_of(path: str) -> str { path[11..43] }
+
+/// Which of these store paths the bytes name. Nix finds references in the same way, and its cleanup
+/// keeps what they point to.
+pub fn references(bytes: [u8], known: Vec<str>) -> Vec<str> {
+    let by_hash: Map<str, str> = Map.new()
+    for path in known { by_hash.insert(hash_of(path).clone(), path.clone()) }
+    let found: Set<str> = Set.new()
+    let at: u64 = 0
+    loop {
+        at = std.bytes.find(bytes, at, bytes.len(), "/nix/store/")
+        if at + 43 > bytes.len() { break }
+        let hash = std.bytes.to_str(bytes[at + 11..at + 43]) ?? ""
+        if by_hash.get_cloned(hash) is .Some(path) { let _ = found.insert(path) }
+        at += 11
+    }
+    let out = found.items()
+    out.sort()
+    out
+}
+
+/// Gives the tree its store path: the hash of all that is in it. So the same config has the same path.
+pub fn ready(tree: Tree, name: str, known: Vec<str>) -> Ready {
+    let data = nar(tree)
+    let path = "/nix/store/${nix_hash(data.view_of())}-$name"
+    let hash = hash_of(path)
+    let at: u64 = 0
+    loop {
+        at = std.bytes.find(data.view_of(), at, data.len(), SELF_HASH)
+        if at == data.len() { break }
+        for i in 0..32 { data.set(at + i, hash.byte(i)) }
+        at += 32
+    }
+    let refs = references(data.view_of(), known)
+    // The format of "nix-store --export": one path, then its references, no builder and no signature.
+    let out = std.bytes.Bytes.with_capacity(data.len() + 4096)
+    out.push_u64_le(1)
+    out.push_bytes(data.view_of())
+    out.push_u64_le(0x4558494e)
+    word(mut out, path)
+    out.push_u64_le(refs.len())
+    words(mut out, refs)
+    word(mut out, "")
+    out.push_u64_le(0)
+    out.push_u64_le(0)
+    Ready { path, archive: out }
+}

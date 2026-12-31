@@ -22,7 +22,7 @@ case ${1:-} in
     name=blood-$version-linux-x86_64.tar.gz
     sha256=$(jq -er --arg n "$name" '.assets[] | select(.name == $n).digest | ltrimstr("sha256:")' <<<"$release")
     jq -n --arg version "$version" --arg sha256 "$sha256" '{$version, $sha256}' >blood-toolchain.json
-    sed -i -E "s/^( *toolchain: )\"[^\"]*\"/\1\"$version\"/" config/package.blood
+    sed -i -E "s/^( *toolchain: )\"[^\"]*\"/\1\"$version\"/" workspace.blood
     # The skill for agents comes from the same archive, so it fits the compiler.
     dir=$(mktemp -d)
     trap 'rm -rf "$dir"' EXIT

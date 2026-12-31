@@ -67,7 +67,7 @@ script can check are in `dev/rules`, not in text.
 | S2.4 | CI builds one signed **base system** for each release: kernel, drivers, services. A machine gets it with one download, without an account, and never evaluates Nix | ⬜ |
 | S2.5 | Tools, services, users, network and SSH are in Blood. The number of Nix modules in `core/` never goes up | ⬜ |
 
-## S3. Blood configures the machine (`config/`, `compose/`)
+## S3. Blood configures the machine (`config/`, `schema/`, `compose/`)
 
 Blood reads the config, takes the base system, and makes a new one with your tools, services and
 settings. It writes the files itself and no Nix code, so there is nothing to translate and nothing
@@ -76,8 +76,8 @@ to evaluate. Packages are the same store paths as in NixOS, so new nixpkgs versi
 | | Done when | |
 |---|---|---|
 | S3.1 | Edit to live takes 2 s or less for a tool, service, container, port or setting | ⬜ |
-| S3.2 | A program in a config that is not in the package index fails the check, with the closest names | ⬜ |
-| S3.3 | `agos undo` takes 1 s or less, and survives a restart | ⬜ |
+| S3.2 | A program in a config that is not in the package index fails the check, with the closest names | ✅ |
+| S3.3 | `agos undo` takes back a change of the config in 1 s or less, and a new base system in 5 s. It survives a restart | ✅ |
 | S3.4 | Two agents that change things at once both succeed | ⬜ |
 | S3.5 | A power cut at any step leaves the old or the new system. A Blood `verify` model covers every order of steps | ⬜ |
 | S3.6 | **Home profiles:** the config also holds the user's shell, Git, editor and agent settings. All machines share a profile, and one machine can change a part of it. It never destroys a file that it did not write, and goes back like the system | ⬜ |
@@ -213,6 +213,8 @@ outside of it is root.
 | Fork the NixOS core, not the packages | The core decides the speed. 100,000 packages are already built in the official cache, and a changed one would compile on your machine |
 | Build in two parts: a base from CI, and the machine's own part in Blood | Only this removes the Nix evaluation from the machine. The language alone does not: one change took 3.67 s to evaluate from Nix, and 3.64 s from JSON |
 | Move from Nix to Blood step by step | The system boots and passes its tests after every step |
+| The tools of a config have a folder of their own, before the one of the base | Adding them to the folder of the base copies its 2,500 links. That took 0.29 s, and this takes 0.04 s |
+| The boot menu names the default system, and not one version of it | So a change or an undo writes one link and never the boot loader |
 | Services in Blood only, no NixOS modules from outside | Every change stays live in seconds. The cost: we write the few lines for a service that nixpkgs has a module for |
 | Agents merge when `ci` is green | A person who approves each change is the slowest part. Any change can be taken back |
 | Two repositories | This public one has the system. A private one has your machines and encrypted keys, and names the agOS release that they run |

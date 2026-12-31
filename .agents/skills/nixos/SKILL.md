@@ -5,7 +5,8 @@ description: Change or debug the Nix side of agOS - core/, nix/*.nix, flake.nix,
 
 # NixOS in agOS
 
-- A choice about one machine goes in `config/*.blood`. How NixOS does it goes in `nix/machine.nix`.
+- A choice about one machine goes in `config/*.blood`. `compose/` makes the system from it and the base, and
+  what is not in `compose/` yet is in `nix/machine.nix`.
 - `core/nixos` is our fork of the NixOS modules. Change it freely, but it may only shrink.
 - Packages come unchanged from nixpkgs. A changed package misses the official cache and compiles for hours.
 - Something is missing in the fork? Build it in Blood (S2.5). To see how NixOS does it, look in nixpkgs.
@@ -36,6 +37,7 @@ nix eval --json .#nixosConfigurations.vm.config.systemd.slices.user.sliceConfig 
 
 ## Speed
 
-- Evaluation is the slow part of a small change, about 3.6 s on the reference box, also with JSON.
-- `dev/vm metric` prints the median of 5 edits in milliseconds. Keep a change only if it is 10% better.
+- Nix builds only the base system. Its evaluation takes about 3.6 s on the reference box, so what changes often
+  belongs in `compose/`, which needs none.
+- `dev/vm metric` prints the milliseconds that 95% of 20 edits stay under. `dev/try` keeps only what is faster.
 - `nix eval` shows errors faster than a build. `dev/check nix` does it for every machine.

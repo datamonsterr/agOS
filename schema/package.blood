@@ -1,0 +1,6 @@
+/// What a machine can have, and the checks. The config and compose both use it.
+Package {
+    name: "schema"
+    version: "0.1.0"
+    caps: []
+}

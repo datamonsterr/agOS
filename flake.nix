@@ -31,7 +31,10 @@
           ++ extra;
         };
       fleet = lib.listToAttrs (
-        map (m: lib.nameValuePair m.name m) (builtins.fromJSON (builtins.readFile ./generated/fleet.json))
+        # The packages of a machine are not part of its base system, see compose/.
+        map (m: lib.nameValuePair m.name (m // { packages = [ ]; })) (
+          builtins.fromJSON (builtins.readFile ./generated/fleet.json)
+        )
       );
       # Our fork of the NixOS core. The packages in "pkgs" are the official ones.
       ours = machine ./core pkgs;

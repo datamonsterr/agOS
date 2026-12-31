@@ -1,0 +1,122 @@
+namespace compose
+
+const BASE: str = "/nix/store/0000000000000000000000000000000b-base"
+const RG: str = "/nix/store/00000000000000000000000000000001-rg"
+const FD: str = "/nix/store/00000000000000000000000000000002-fd"
+
+priv fn machine(packages: Vec<str>) -> fleet.Machine {
+    fleet.Machine {
+        name: "box"
+        role: .Test
+        boot: .Uefi
+        state_version: "26.11"
+        ssh_keys: []
+        open_ports: []
+        packages: packages.clone()
+        watchdog_secs: 0
+        auto_update: false
+        agent_memory_percent: 80
+    }
+}
+
+priv fn index() -> Index { Index { text: "fd\t$FD\tfd\npython3\t$FD $RG\t\nripgrep\t$RG\trg\n" } }
+
+/// A small base system and two packages, which both have a manual.
+priv fn store() needs { std.sys.Fs } fails { std.sys.IoError } {
+    for dir in ["$BASE/bin", "$BASE/specialisation", "$RG/bin", "$RG/share/man/man1", "$RG/share/zsh", "$FD/bin", "$FD/share/man/man1"] {
+        std.sys.Fs.make_dir_all(dir)?
+    }
+    std.sys.Fs.symlink("/nix/store/k/bzImage", "$BASE/kernel")?
+    for (path, text) in [
+        ("$BASE/activate", "system=$BASE\n"), ("$BASE/init", "program"), ("$BASE/kernel-params", "quiet"),
+        ("$BASE/bin/switch", "$BASE/bin/x"), ("$RG/bin/rg", "rg"), ("$RG/bin/.rg-wrapped", ""), ("$RG/bin/both", ""),
+        ("$RG/share/man/man1/rg.1", ""), ("$FD/bin/fd", "fd"), ("$FD/bin/both", ""), ("$FD/share/man/man1/fd.1", ""),
+    ] { std.sys.write_text(path, text)? }
+}
+
+priv fn leaf_of(t: Tree, path: str) -> Leaf fails { NotFound } { t.leaves.get(path)? }
+
+test "a tool in the config is in the new system, and the rest is the base" {
+    provide { std.sys.MemFs } {
+        store()?
+        let t = tree(BASE, machine(["ripgrep", "fd"]), index())?
+        assert leaf_of(t, "tools/bin/rg")? == .Link { to: "$RG/bin/rg" }
+        assert leaf_of(t, "tools/bin/fd")? == .Link { to: "$FD/bin/fd" }
+        assert leaf_of(t, "agos/tools")? == .File { bytes: b"rg\nfd\n", run: false }
+        assert leaf_of(t, "base")? == .Link { to: BASE }
+        assert leaf_of(t, "kernel")? == .Link { to: "/nix/store/k/bzImage" }
+        assert leaf_of(t, "kernel-params")? == .Link { to: "$BASE/kernel-params" }
+        assert leaf_of(t, "specialisation")? == .EmptyDir
+    }
+}
+
+test "files that name the base name the new system, and init is a real file" {
+    provide { std.sys.MemFs } {
+        store()?
+        let t = tree(BASE, machine([]), index())?
+        let own = self_path("agos-box")
+        assert leaf_of(t, "activate")? is .File { bytes, .. } && std.bytes.to_str(bytes)? == "system=$own\n"
+        assert leaf_of(t, "bin/switch")? is .File { bytes, .. } && std.bytes.to_str(bytes)? == "$own/bin/x"
+        assert leaf_of(t, "init")? is .File { .. }
+    }
+}
+
+test "a folder that two packages have is opened, and one that a single package has is a link" {
+    provide { std.sys.MemFs } {
+        store()?
+        let t = tree(BASE, machine(["ripgrep", "fd"]), index())?
+        assert leaf_of(t, "tools/share/man/man1/rg.1")? == .Link { to: "$RG/share/man/man1/rg.1" }
+        assert leaf_of(t, "tools/share/man/man1/fd.1")? == .Link { to: "$FD/share/man/man1/fd.1" }
+        assert leaf_of(t, "tools/share/zsh")? == .Link { to: "$RG/share/zsh" }
+        assert !t.leaves.contains("tools/share/man")
+    }
+}
+
+test "the first package wins, and the insides of wrapped programs stay hidden" {
+    provide { std.sys.MemFs } {
+        store()?
+        let t = tree(BASE, machine(["fd", "ripgrep"]), index())?
+        assert leaf_of(t, "tools/bin/both")? == .Link { to: "$FD/bin/both" }
+        assert !t.leaves.contains("tools/bin/.rg-wrapped")
+    }
+}
+
+test "the new system keeps the base and its packages in the store, and no others" {
+    provide { std.sys.MemFs } {
+        store()?
+        let new = system(BASE, machine(["ripgrep"]), index())?
+        let all = std.text.from_utf8_lossy(new.archive.view_of())
+        assert all.contains(BASE) && all.contains(RG) && !all.contains(FD)
+        assert references(new.archive.view_of(), [BASE, RG, FD]) == [RG, BASE]
+    }
+}
+
+test "a package that does not exist is refused with the closest names" {
+    let m = machine(["ripgrap", "python", "zzzzzzzz"])
+    assert problems(m, machine([]), index()) == [
+        .UnknownPackage { machine: "box", name: "ripgrap", closest: ["ripgrep"] },
+        .UnknownPackage { machine: "box", name: "python", closest: ["python3"] },
+        .UnknownPackage { machine: "box", name: "zzzzzzzz", closest: [] },
+    ]
+}
+
+test "a setting of the base system is refused, and not ignored" {
+    let m = machine([])
+    m.open_ports = [80]
+    assert problems(m, machine([]), index()) == [.NeedsNewBase { machine: "box", setting: "open_ports" }]
+}
+
+test "every setting is either ours or one of the base" {
+    // A new field in Machine must be handled here, or a change of it would be lost without a word.
+    let fields = std.json.encode(machine([])).split("\":").len() - 1
+    assert base_settings(machine([])).len() + 1 == fields
+}
+
+test "every line of the index is found, and nothing between them" {
+    for name in ["fd", "python3", "ripgrep"] {
+        assert index().find(name) is .Some(p) && p.name == name
+    }
+    for name in ["", "a", "f", "fdd", "python", "ripgrep2", "z"] { assert index().find(name) is .None }
+    assert index().find("python3") == .Some(Package { name: "python3", paths: [FD, RG], program: "" })
+    assert (Index { text: "" }).find("a") is .None
+}
