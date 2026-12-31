@@ -528,7 +528,7 @@ function show() {
     const at = i === all.length - 1 ? 5 : state.unattended ? 4 : i;
     return $('li', { class: at === now ? 'now' : at < now ? 'past' : '', ...(at === now ? { 'aria-current': 'step' } : {}) }, s.name);
   }));
-  document.getElementById('hint').textContent = state.screen === 'form' ? 'Tab moves, Space selects, Enter goes on, Esc goes back' : '';
+  document.getElementById('hint').textContent = state.screen === 'form' ? 'Arrows or Tab move, Space selects, Enter goes on, Esc goes back' : '';
   // With one disk, Enter goes on. With more, somebody has to choose first.
   const open = node.querySelector('input[name=disk]') && !node.querySelector('input[name=disk]:checked');
   (open ? node.querySelector('input[name=disk]') : node.querySelector('#go:enabled') || node.querySelector('button:enabled'))?.focus();
@@ -555,16 +555,29 @@ async function loop() {
 
 document.addEventListener('keydown', event => {
   if (state?.screen === 'done') api('stay', {}).catch(() => {});
+  document.body.classList.add('keys');
+  // An open list has its own keys.
+  if (event.target.matches?.('select:open')) return;
   const field = event.target.matches?.('input, select');
-  if (event.key === 'Enter' && (field || event.target === document.body)) { event.preventDefault(); document.getElementById('go')?.click(); }
+  if (event.key === 'Enter' && (field || event.target === document.body)) {
+    event.preventDefault();
+    // On a disk that is not chosen, it chooses. It must not go on with another one.
+    if (event.target.matches('input[type=radio]:not(:checked)')) event.target.click(); else document.getElementById('go')?.click();
+  }
   if (event.key === 'Escape' && state?.screen === 'form' && step > 0) move(-1);
-  if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.target.matches('input[type=radio], select')) {
+  // They only move. A browser would also choose another disk or time zone on the way.
+  if (event.key.startsWith('Arrow') && event.target.matches('input[type=radio], select')) event.preventDefault();
+  if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && event.target.id !== 'log') {
+    event.preventDefault();
     const all = [...main.querySelectorAll('input, button, select')].filter(node => !node.disabled && node.offsetParent);
     const next = all[all.indexOf(event.target) + (event.key === 'ArrowDown' ? 1 : -1)];
-    if (next) { event.preventDefault(); next.focus(); }
+    next?.focus();
   }
 });
 document.addEventListener('pointerdown', () => { if (state?.screen === 'done') api('stay', {}).catch(() => {}); });
+// The arrow of the mouse shows only when somebody moves it.
+document.body.classList.add('keys');
+document.addEventListener('pointermove', event => { if (event.movementX || event.movementY) document.body.classList.remove('keys'); });
 // A right click has no use here.
 document.addEventListener('contextmenu', event => event.preventDefault());
 
