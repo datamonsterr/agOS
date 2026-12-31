@@ -12,7 +12,7 @@ The first local console logs in as `agent` on boot. Anyone with the keyboard can
 
 With SSH selected, use `ssh agent@ADDRESS` with the private half of a key you listed. Without SSH, port 22 is closed from outside. The machine still checks its own SSH server over loopback.
 
-If there is no address, connect Ethernet or use `iwctl` to join Wi-Fi. With Tailscale selected, the machine uses the installer key once and deletes it after sign-in. Without a key, open the link on the console. To request a new one, run `tailscale up --operator=agent`.
+If there is no address, connect Ethernet or use `iwctl` to join Wi-Fi. With Tailscale selected, the machine deletes the installer key after sign-in or an explicit rejection. If it cannot reach Tailscale, it keeps the key and retries. With a rejected or missing key, open the link on the console. To request a new one, run `tailscale up --operator=agent`.
 
 ## Start work
 
@@ -31,3 +31,5 @@ The servers run as `agent` and use that user's credentials. Sign in to the codin
 Edit `~/agos/config/machines.blood`. Run `agos apply ~/agos/config`. The first run with no edits should say that the config is live already. See the [machine fields](/agOS/reference/config-schema/) and [how to undo a change](/agOS/guides/apply-and-undo/).
 
 Add a new public key and test another login before taking out an old key. If you turn `ssh` off, use the console to turn it back on. Keep the machine name, boot method and state version from the installation.
+
+The [manual updater](/agOS/guides/releases-and-updates/) uses this same local config. Automatic updates are off.

@@ -26,7 +26,7 @@ hello
 
 Evaluation prints fleet JSON or reports errors without changing the system. Apply checks the selected machine against the base, suggests close matches for unknown packages and fetches missing store paths. It switches to the composed system and runs its checks. From inside the config directory both commands accept an omitted folder.
 
-Packages, [services](/agOS/guides/services/), files in `/etc` and open ports can change on the current base. For a change to memory limits or other base settings, follow the [VM tutorial](/agOS/start/first-machine/).
+Packages, [services](/agOS/guides/services/), files in `/etc` and open ports can change on the current base. On an [installed machine](/agOS/guides/installed-machine/), the SSH keys and time zone can change too. For a change to memory limits or other base settings, follow the [VM tutorial](/agOS/start/first-machine/).
 
 ## Step back
 
