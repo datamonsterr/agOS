@@ -90,6 +90,24 @@ in
   environment.etc."agos/version".text = config.system.nixos.label;
   # Who may sign a release. setup/github.sh makes the key.
   environment.etc."agos/release.pub".source = lib.mkDefault ./release.pub;
+  # A global setting that the agent writes must still win.
+  environment.etc.gitconfig.text = ''
+    [include]
+      path = /run/current-system/home/git/config
+  '';
+  systemd.services.agos-home = {
+    description = "Link the home files of the running system";
+    wantedBy = [ "multi-user.target" ];
+    before = [
+      "network.target"
+      "sshd.service"
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "agent";
+      ExecStart = "${lib.getExe agos.home} link /run/current-system";
+    };
+  };
   # The updater installs a release only if agos-check passes on it, and goes back if not.
   systemd.services.agos-update = {
     description = "Install the newest agOS release";
@@ -150,6 +168,7 @@ in
     agos.main
     agos.apply
     agos.evaluate
+    agos.home
     agos.undo
     agos.check
     agos.activate

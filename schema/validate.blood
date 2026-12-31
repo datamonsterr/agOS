@@ -27,6 +27,16 @@ priv fn only_has(text: str, more: str) -> bool {
     true
 }
 
+priv fn is_home_path(path: str) -> bool {
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    for c: u32 in path.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return false }
+    }
+    true
+}
+
 priv fn is_etc_path(path: str) -> bool {
     if !path.starts_with("/etc/") || !only_has(path, "/._-+@:") { return false }
     let parts = path.split("/")
@@ -74,6 +84,83 @@ priv fn service_problems(m: Machine, mut found: Vec<Invalid>) {
     }
 }
 
+priv fn git_word(word: str) -> bool {
+    for i in 0..word.len() {
+        if !std.text.is_ascii_alnum(word.byte(i)) && word.byte(i) != '-' { return false }
+    }
+    !word.is_empty()
+}
+
+// Check before quoting. An error about a key or folder must not print a pasted secret either.
+priv fn git_text(mut found: Vec<Invalid>, name: str, path: str, text: str) -> bool {
+    if text.contains("PRIVATE KEY-----") {
+        found.push(.SecretInHome { name: name.clone(), path: path.clone() })
+    } else if text.contains("\u{0}") {
+        found.push(.NulInGit { name: name.clone(), path: path.clone() })
+    } else { return true }
+    false
+}
+
+priv fn check_git(mut found: Vec<Invalid>, name: str, path: str, identity: Vec<str>, settings: Vec<GitSetting>) {
+    for text in identity { let _ = git_text(mut found, name, path, text) }
+    for s in settings {
+        let _ = git_text(mut found, name, path, s.value)
+        if !git_text(mut found, name, path, s.key) { continue }
+        // The part between the first and last dots can itself be a URL.
+        let parts = s.key.split(".")
+        let variable = parts[parts.len() - 1]
+        if parts.len() < 2 || !git_word(parts[0]) || !git_word(variable) || !std.text.is_ascii_alpha(variable.byte(0)) ||
+            (parts.len() == 3 && parts[1].is_empty()) || s.key.contains("\n") || s.key.contains("\r") {
+            found.push(.BadGitSetting { name: name.clone(), key: s.key.clone() })
+        }
+    }
+}
+
+priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
+    let paths: Set<str> = Set.new()
+    // The agent must still be able to write global Git settings and the list of links.
+    for path in [".gitconfig", ".config/git/config", ".local/state/agos/home"] { let _ = paths.insert(path.clone()) }
+    if !m.home.git.ignore.is_empty() { let _ = paths.insert(".config/git/ignore") }
+    for file in m.home.files {
+        if !is_home_path(file.path) {
+            found.push(.BadHomePath { name: m.name.clone(), path: file.path.clone() })
+        } else if !paths.insert(file.path.clone()) {
+            found.push(.HomeFileTwice { name: m.name.clone(), path: file.path.clone() })
+        }
+        if file.text.contains("PRIVATE KEY-----") {
+            found.push(.SecretInHome { name: m.name.clone(), path: file.path.clone() })
+        }
+    }
+    // Look after collecting all paths, so the order of a file and its parent does not matter.
+    for path in paths.items_view() {
+        for i in 0..path.len() {
+            if path.byte(i) == '/' && paths.contains_str(path[0..i]) {
+                found.push(.HomeFileTwice { name: m.name.clone(), path: path.clone() })
+                break
+            }
+        }
+    }
+    let git = m.home.git
+    check_git(mut found, m.name, "git/config", [git.name.clone(), git.email.clone()], git.settings)
+    for pattern in git.ignore { let _ = git_text(mut found, m.name, ".config/git/ignore", pattern) }
+    for i in 0..git.folders.len() {
+        let f = git.folders[i]
+        if git_text(mut found, m.name, "git/config", f.folder) &&
+            ((!f.folder.starts_with("~/") && !f.folder.starts_with("/")) || f.folder.contains("\n") || f.folder.contains("\r")) {
+            found.push(.BadGitFolder { name: m.name.clone(), folder: f.folder.clone() })
+        }
+        check_git(mut found, m.name, "git/folder-$i", [f.name.clone(), f.email.clone()], f.settings)
+    }
+    match git.signing {
+        .Off => {}
+        .Ssh { key } | .Gpg { key } => {
+            let _ = git_text(mut found, m.name, "git/config", key)
+            if key.is_empty() { found.push(.NoSigningKey { name: m.name.clone() }) }
+        }
+    }
+    if git.lfs && !m.packages.contains("git-lfs") { found.push(.NoGitLfs { name: m.name.clone() }) }
+}
+
 /// Everything about one machine that would lock you out or never start.
 pub fn problems(m: Machine) -> Vec<Invalid> {
     let found: Vec<Invalid> = []
@@ -97,6 +184,7 @@ pub fn problems(m: Machine) -> Vec<Invalid> {
     if m.agent_memory_percent < 10 || m.agent_memory_percent > 95 {
         found.push(.BadMemoryPercent { name: m.name.clone(), percent: m.agent_memory_percent })
     }
+    check_home(mut found, m)
     found
 }
 
@@ -130,5 +218,13 @@ pub fn explain(problem: Invalid) -> str {
         .DuplicateFile { name, path } => "machine \"$name\": file \"$path\" is there twice, or also as a folder"
         .WatchdogTooShort { name, secs } => "machine \"$name\": watchdog_secs is $secs, use 10 or more, or 0 for off"
         .BadMemoryPercent { name, percent } => "machine \"$name\": agent_memory_percent is $percent, use 10 to 95"
+        .BadHomePath { name, path } => "machine \"$name\": home path \"$path\" must be relative with no empty, \".\" or \"..\" parts, leading or trailing \"/\", or control characters"
+        .HomeFileTwice { name, path } => "machine \"$name\": choose another home path. \"$path\" is repeated, used as a folder, or reserved for Git or agOS"
+        .SecretInHome { name, path } => "machine \"$name\": remove the private key from \"$path\". Everybody on the machine can read the store"
+        .BadGitSetting { name, key } => "machine \"$name\": use section.key or section.subsection.key for \"$key\", with no empty part or line break. Use only a-z, A-Z, 0-9 and \"-\" in the section and key. Start the key with a letter"
+        .BadGitFolder { name, folder } => "machine \"$name\": start git folder \"$folder\" with \"~/\" or \"/\" and remove any line breaks"
+        .NulInGit { name, path } => "machine \"$name\": remove the NUL byte from the Git text for \"$path\""
+        .NoSigningKey { name } => "machine \"$name\": git.signing needs a non-empty key, or set it to .Off"
+        .NoGitLfs { name } => "machine \"$name\": git.lfs is on, so add \"git-lfs\" to packages"
     }
 }

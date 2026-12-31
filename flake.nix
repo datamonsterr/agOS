@@ -30,14 +30,19 @@
           ++ extra;
         };
       # compose/ adds these. dev/vm has the same list, to know when it must build.
-      notInBase = {
-        packages = [ ];
-        services = [ ];
-        files = [ ];
-        open_ports = [ ];
-      };
+      notInBase =
+        m:
+        (removeAttrs m [
+          "services"
+          "files"
+          "home"
+        ])
+        // {
+          packages = [ ];
+          open_ports = [ ];
+        };
       fleet = lib.listToAttrs (
-        map (m: lib.nameValuePair m.name (m // notInBase)) (
+        map (m: lib.nameValuePair m.name (notInBase m)) (
           builtins.fromJSON (builtins.readFile ./generated/fleet.json)
         )
       );

@@ -55,7 +55,7 @@ test "a tool in the config is in the new system, and the rest is the base" {
         assert leaf_of(t, "kernel-params")? == .Link { to: "$BASE/kernel-params" }
         assert leaf_of(t, "specialisation")? == .EmptyDir
         // Nix waits for the disk for each file, so a config without services adds none.
-        for path in ["units", "agos/services", "agos/ports"] { assert !t.leaves.contains(path) }
+        for path in ["units", "agos/services", "agos/ports", "agos/home"] { assert !t.leaves.contains(path) }
     }
 }
 
@@ -153,9 +153,10 @@ test "a setting of the base system is refused, and not ignored" {
 
 test "every setting is either ours or one of the base" {
     // A new field in Machine must be handled here, or a change of it would be lost without a word.
-    let fields = std.json.encode(machine([])).split("\":").len() - 1
-    let ours = ["packages", "services", "files", "open_ports"]
-    assert base_settings(machine([])).len() + ours.len() == fields
+    let fields = std.json.Value.parse(std.json.encode(machine([])))?
+    let ours = ["packages", "services", "files", "open_ports", "home"]
+    assert base_settings(machine([])).len() + ours.len() == fields.len()
+    for name in ours { assert fields.get_view(name) is .Some(_) }
 }
 
 test "every line of the index is found, and nothing between them" {
@@ -171,6 +172,26 @@ priv fn text_of(t: Tree, path: str) -> str fails { NotFound, std.Malformed } {
     if leaf_of(t, path)? is .File { bytes, .. } { std.bytes.to_str(bytes)? } else { "not a file" }
 }
 
+test "H2 only the names of the home links matter to a switch" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.home.git.name = "Agent"
+        assert !tree(BASE, m, index(), [])?.leaves.contains("agos/home")
+        m.home.git.ignore = ["*.log"]
+        m.home.files = [
+            fleet.HomeFile { path: "notes/two", text: "old", run: false },
+            fleet.HomeFile { path: "notes/one", text: "", run: false },
+        ]
+        let links = ".config/git/ignore\nnotes/one\nnotes/two\n"
+        assert text_of(tree(BASE, m, index(), [])?, "agos/home")? == links
+        m.home.files[0].text = "new"
+        m.home.files.reverse()
+        m.packages = ["ripgrep"]
+        assert text_of(tree(BASE, m, index(), [])?, "agos/home")? == links
+    }
+}
+
 test "a service is a unit that starts at boot, with the programs of its packages" {
     provide { std.sys.MemFs } {
         store()?
@@ -178,6 +199,7 @@ test "a service is a unit that starts at boot, with the programs of its packages
         m.services = [fleet.Service { name: "app", run: "rg \"a b\" $$HOME 100%", packages: ["ripgrep"], open_ports: [80, 81] }]
         let t = tree(BASE, m, index(), [])?
         let unit = text_of(t, "units/app.service")?
+        assert unit.contains("After=agos-home.service\n")
         assert unit.contains("\nEnvironment=\"PATH=$RG/bin:/run/current-system/sw/bin\"\n")
         assert unit.contains("\nExecStart=/bin/sh -c \"rg \\\"a b\\\" $$$$HOME 100%%\"\n")
         assert unit.contains("\nUser=agent\n") && unit.contains("\nRestart=always\n") && unit.contains("\nSlice=agos.slice\n")

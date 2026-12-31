@@ -9,6 +9,8 @@ what=${1:?usage: agos-activate SYSTEM}
 # depends on somebody listening: programs write to a file, and a failed message is ignored.
 trap '' HUP PIPE
 log=/run/agos-activate.log
+home_errors=
+report_home() { [[ -z $home_errors ]] || echo "$home_errors" >&2 || true; }
 say() { echo "agos-activate: $*" 2>/dev/null || true; }
 # agos-apply has the lock already, in the same file number.
 [[ -n ${AGOS_LOCKED:-} ]] || { exec 9>/run/agos-activate.lock; flock 9; }
@@ -45,7 +47,7 @@ shopt -s nullglob
 # Goes on when a step fails: on the way back, the other steps are still right. It compares with bash alone
 # where it can: a change of the tools comes here too, and 45 processes made it 10% slower.
 switch() {
-  local new=$1 from unit systems base=same etc=same ports=same units=same jobs=() job failed=0
+  local new=$1 from unit systems base=same etc=same ports=same units=same home=${AGOS_REPAIR_HOME:-} jobs=() job failed=0
   local start=("$1"/units/*.wants/*) loaded=()
   local -A gone=() restart=()
   start=("${start[@]##*/}")
@@ -59,6 +61,10 @@ switch() {
     same_base "$from" "$new" || base=
     [[ $from/etc -ef $new/etc ]] || etc=
     [[ $from/agos/ports -ef $new/agos/ports ]] || cmp -s "$from/agos/ports" "$new/agos/ports" || ports=
+    # A cut may have left links of any of these systems. Compare names, never the files in the user's home.
+    if [[ -e $from/agos/home || -e $new/agos/home ]]; then
+      [[ ${#systems[@]} == 1 && -e $from/agos/home && -e $new/agos/home && $(<"$from/agos/home") == "$(<"$new/agos/home")" ]] || home=1
+    fi
   done
   echo "$new" >>"$live"
   # Only what systemd has: it refuses the whole list when it does not know one of them.
@@ -78,12 +84,22 @@ switch() {
   [[ -n $etc ]] || { "$new/agos/setup-etc" "$new/etc" & jobs+=($!); }
   [[ -n $units ]] || { systemctl daemon-reload & jobs+=($!); }
   [[ -n $ports ]] || { iptables-restore --noflush <"$new/agos/ports" && ip6tables-restore --noflush <"$new/agos/ports" & jobs+=($!); }
+  # Services can read their settings from the home folder as soon as they start.
+  home_errors=
+  if [[ -n $home ]]; then
+    home_errors=$(timeout 60 agos-home link /run/current-system 2>&1) || {
+      [[ -n $home_errors ]] || home_errors="agos-home: could not finish linking home files. Run agos apply again"
+      [[ $what == --undo ]] || failed=1
+    }
+    report_home
+  fi
   for job in "${jobs[@]}"; do wait "$job" || failed=1; done
   ((${#restart[@]} == 0)) || timeout 60 systemctl restart "${!restart[@]}" || failed=1
   # Does nothing for what runs already.
   ((${#start[@]} == 0)) || timeout 60 systemctl start "${start[@]}" || failed=1
   ((failed == 0)) || return
-  echo "$new" >"$live"
+  # An undo can succeed with a link in the way. The next switch still has work to do.
+  [[ -n $home_errors ]] || echo "$new" >"$live"
 }
 # Makes a system the default. The boot menu names the profile, so it changes only with the base. Then it
 # first gets the new system by its own path: at no moment does it start the kernel of one system with
@@ -104,6 +120,7 @@ keep() { # SYSTEM NIX-ENV-ARGUMENTS...
 
 if [[ $what == --undo ]]; then
   if { [[ $new == "$default" ]] || keep "$new" --switch-generation "$before"; } >>"$log" 2>&1 && switch "$new" >>"$log" 2>&1; then
+    report_home
     say "back on $new"
     exit 0
   fi
@@ -130,14 +147,17 @@ try() {
   keep "$new" --set "$new"
 }
 if try >>"$log" 2>&1; then
+  report_home
   say "now on $new"
   # agOS never changes a running kernel.
   [[ $(realpath /run/booted-system/kernel) == $(realpath "$new/kernel") ]] || say "restart needed for the new kernel"
 else
-  back="so this machine is back on $old"
-  switch "$old" >>"$log" 2>&1 || back="and going back to $old failed too. A restart starts $default"
-  if [[ $(realpath "$profile") != "$default" ]]; then keep "$default" --set "$default" >>"$log" 2>&1 || true; fi
+  restored=1
+  switch "$old" >>"$log" 2>&1 || restored=
+  [[ -z $home_errors ]] || restored=
+  if [[ $(realpath "$profile") != "$default" ]]; then keep "$default" --set "$default" >>"$log" 2>&1 || restored=; fi
   cat "$log" 2>/dev/null || true
-  say "$new failed, $back"
+  if [[ -n $restored ]]; then say "$new failed, so this machine is back on $old"
+  else say "$new failed and rollback was incomplete. Check the errors above and run agos apply again"; fi
   exit 1
 fi

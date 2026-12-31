@@ -116,7 +116,7 @@ up() { # VM KEY, or only VM to start the same disk again, from the default syste
 base_key() {
   {
     find flake.nix flake.lock blood-toolchain.json version.txt boxes core nix schema compose -type f ! -name '*_tests.blood' -print0 | sort -z | xargs -0 sha256sum
-    jq -c 'map(del(.packages, .services, .files, .open_ports))' generated/fleet.json
+    jq -c 'map(del(.packages, .services, .files, .open_ports, .home))' generated/fleet.json
   } | sha256sum
 }
 # Sends the config to the VM and makes it live there. Prints the results of the check. With another base system,

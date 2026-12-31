@@ -107,9 +107,9 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 
 | | Done when a profile in Blood | Homes | |
 |---|---|---|---|
-| H1 | sets Git: name, address, signing, aliases, ignored files, any other key, and other values for one folder | 1,096 | ⬜ |
-| H2 | puts any text file in the home folder, never destroys one that it did not write, and goes back like the system | 1,159 | ⬜ |
-| H3 | is shared by all machines, and one machine changes a part of it | 1,048 | ⬜ |
+| H1 | sets Git: name, address, signing, aliases, ignored files, any other key, and other values for one folder | 1,096 | ✅ |
+| H2 | puts any text file in the home folder, never destroys one that it did not write, and goes back like the system | 1,159 | ✅ |
+| H3 | is shared by all machines, and one machine changes a part of it | 1,048 | ✅ |
 | H4 | sets the shell: aliases, functions and start lines, the same in Bash, Zsh and Fish | 1,210 | ⬜ |
 | H5 | sets environment variables and the search path, also for the user's services and commands over SSH | 1,020 | ⬜ |
 | H6 | writes the settings of any tool as JSON, TOML, YAML, INI or lines of key and value from Blood values, and starts it in each shell | 1,081 | ⬜ |

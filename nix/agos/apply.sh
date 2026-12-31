@@ -7,14 +7,25 @@ if [[ ${1:-} == --base ]]; then
   base=$(realpath "$2")
   shift 2
 fi
+intact=
 if [[ ${1:-} == --evaluated ]]; then
   fleet=$(cat)
+  intact=${2:-}
 else
   fleet=$(agos-evaluate --with-source "${1:-.}")
 fi
 # Not earlier. The caller evaluates, because "blood check" has compiled most of it already, in their cache.
 # With the cache of root, the first time takes 2.8 s and not 0.2 s.
-[[ $EUID == 0 ]] || exec sudo -n "$0" ${base:+--base "$base"} --evaluated <<<"$fleet"
+if [[ $EUID != 0 ]]; then
+  # As the agent, with bash alone. Only trust this shortcut for the same system under the lock below.
+  if [[ -r /run/agos-live && -e /run/current-system/agos/home ]]; then
+    intact=$(</run/agos-live)
+    while IFS= read -r path; do
+      [[ -L $HOME/$path && $HOME/$path -ef /run/current-system/home/files/$path ]] || { intact=; break; }
+    done </run/current-system/agos/home
+  fi
+  exec sudo -n "$0" ${base:+--base "$base"} --evaluated "$intact" <<<"$fleet"
+fi
 work=$(mktemp -d -p /run agos-apply.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 
@@ -40,11 +51,27 @@ now=$(realpath /run/current-system)
 from=${base:-$(readlink "$now/base" || echo "$now")}
 [[ $from == "$got" ]] || get_packages
 new=$(compose "$work/system")
-# The last one: a switch that was cut off is not finished, see agos-activate.
-if [[ $new == "$now" && $new == "$(realpath /nix/var/nix/profiles/system)" && $(cat /run/agos-live 2>/dev/null || echo "$now") == "$new" ]]; then
+# The check reads the files of the new system before either system link changes.
+if [[ $new != "$now" ]]; then
+  nix-store --option fsync-store-paths true --import <"$work/system" >/dev/null
+fi
+live=$now
+[[ ! -e /run/agos-live ]] || live=$(</run/agos-live)
+repair=
+if [[ $live != "$now" || -e $now/agos/home || -e $new/agos/home ]]; then
+  if [[ $intact != "$now" || $live != "$now" || ! -e $new/agos/home || $(<"$now/agos/home") != "$(<"$new/agos/home")" ]]; then
+    agos-home check "$new" || {
+      status=$?
+      echo "agos apply: nothing changed on $(</proc/sys/kernel/hostname)" >&2
+      exit "$status"
+    }
+    repair=1
+  fi
+fi
+# A switch that was cut off is not finished, see agos-activate.
+if [[ $new == "$now" && $live == "$new" && $new == "$(realpath /nix/var/nix/profiles/system)" ]]; then
+  [[ -z $repair ]] || agos-home link /run/current-system
   echo "agos apply: this config is live already"
   exit 0
 fi
-# On the disk before anything names it, so that a power cut leaves no broken system.
-nix-store --option fsync-store-paths true --import <"$work/system" >/dev/null
-AGOS_LOCKED=1 agos-activate "$new"
+AGOS_LOCKED=1 AGOS_REPAIR_HOME=$repair agos-activate "$new"
