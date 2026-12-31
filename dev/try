@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# One step of a search for speed, so that an agent can go on all night. Change something, commit it,
+# and run this. It keeps the commit when it passes every check and makes edit to live faster, and takes
+# back any other. Each try is one line in .agos/tries.tsv, also a failed one: read it before the next.
+#
+#   dev/try [HOST]     HOST: run it there, through dev/remote
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ -z $(git status --porcelain) ]] || { echo "Commit your change first"; exit 2; }
+run=()
+[[ -z ${1:-} ]] || run=(dev/remote "$1")
+commit=$(git rev-parse --short HEAD) title=$(git log -1 --format=%s)
+mkdir -p .agos
+
+finish() { # RESULT REASON
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%F_%H:%M)" "$commit" "$1" "$2" "$title" | tee -a .agos/tries.tsv
+  [[ $1 == keep ]] && exit
+  git reset --quiet --hard HEAD~1
+  echo "Taken back. \"git show $commit\" still has it"
+  exit 1
+}
+
+"${run[@]}" dev/check >.agos/try.log 2>&1 || { grep -A 20 '^FAIL' .agos/try.log; finish drop "a check failed"; }
+dev/compare prepare HEAD~1
+for pairs in 8 24; do
+  if ! "${run[@]}" env PAIRS=$pairs dev/compare >.agos/try.log 2>&1; then tail -n 30 .agos/try.log; finish drop "slower or broken"; fi
+  read -r _ change _ _ _ wins _ all < <(grep '^change:' .agos/try.log) || finish drop "no number"
+  # A real gain wins nearly every pair. When it wins only most of them, look again for longer.
+  if ((wins * 10 >= all * 9)); then break; fi
+  ((wins * 10 >= all * 7 && pairs == 8)) || finish drop "$change %, faster in only $wins of $all"
+done
+"${run[@]}" dev/vm test >.agos/try.log 2>&1 || { grep -A 20 '^FAIL' .agos/try.log; finish drop "$change %, but a test in the VM failed"; }
+finish keep "$change %"

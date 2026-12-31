@@ -20,7 +20,7 @@ lines() {
     return
   fi
   local file new
-  for file in .agos/*; do
+  for file in .agos/check* .agos/vm-* .agos/ci; do
     [[ -f $file && $file != */vm-loop ]] || continue
     new=$(find . -newer "$file" -type f -not -path './.git/*' -not -path './.agos/*' -not -name '*.md' -print -quit)
     if [[ -n $new ]]; then echo "goals: $file is older than $new. Run it again" >&2; else grep -hE '^(ok|FAIL) ' "$file" || true; fi

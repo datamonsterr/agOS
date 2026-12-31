@@ -67,7 +67,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: results-config
-          path: .agos/
+          path: |
+            .agos/*
+            !.agos/base
           include-hidden-files: true
           retention-days: 7
 
@@ -86,7 +88,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: results-nix
-          path: .agos/
+          path: |
+            .agos/*
+            !.agos/base
           include-hidden-files: true
           retention-days: 7
 
@@ -107,14 +111,19 @@ jobs:
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       # The test starts with an edit of the Blood config.
       - run: setup/blood.sh ~/blood && echo "$HOME/blood" >>"$GITHUB_PATH"
+      - if: matrix.part == 'speed'
+        run: git fetch --quiet --depth 1 origin main && dev/compare prepare FETCH_HEAD
       - run: dev/vm test "$PART"
         env:
           PART: ${{ matrix.part }}
+          AGOS_TIME_PERCENT: 200
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: results-vm-${{ matrix.part }}
-          path: .agos/
+          path: |
+            .agos/*
+            !.agos/base
           include-hidden-files: true
           retention-days: 7
 

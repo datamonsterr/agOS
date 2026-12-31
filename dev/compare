@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Is this code slower than another version? Each has its own VM on the same computer, and they make
+# edits live in turns. The seconds of two separate runs cannot be compared: the computer changes.
+#
+#   dev/compare prepare REF   puts a Git version in .agos/base. dev/remote takes it along
+#   dev/compare               fails when this code is more than 10% slower than .agos/base
+#   dev/compare judge         only the decision, from lines "OLD NEW" in milliseconds
+# PAIRS=8 is how often each one has its turn.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+base=.agos/base
+
+judge() {
+  local old new ratios=() wins=0 middle
+  while read -r old new; do
+    ratios+=($((new * 1000 / old)))
+    wins=$((wins + (new < old)))
+  done
+  ((${#ratios[@]} > 0)) || { echo "nothing to compare"; return 2; }
+  # The middle one: one slow moment of the computer must not decide.
+  middle=$(printf '%s\n' "${ratios[@]}" | sort -n | sed -n "$(((${#ratios[@]} + 1) / 2))p")
+  echo "change: $((middle / 10 - 100)) %, faster in $wins of ${#ratios[@]}"
+  ((middle <= 1100))
+}
+
+case ${1:-run} in
+  judge) judge; exit ;;
+  prepare)
+    rm -rf "$base" && mkdir -p "$base"
+    git archive "${2:?usage: dev/compare prepare REF}" | tar -x -C "$base"
+    exit
+    ;;
+  run) ;;
+  *) sed -n '2,9p' "$0"; exit 2 ;;
+esac
+
+[[ -d $base ]] || { echo "Run this first: dev/compare prepare origin/main"; exit 2; }
+if ! grep -q '^#   dev/vm edit' "$base/dev/vm"; then echo "The other version has no dev/vm edit, so there is nothing to compare"; exit; fi
+stop() { (cd "$base" && dev/vm down); }
+trap stop EXIT
+(cd "$base" && dev/vm) >.agos/compare.log 2>&1 &
+dev/vm || exit 1
+wait $! || { echo "The other version:"; tail -n 30 .agos/compare.log; exit 1; }
+pairs=()
+for ((i = 0; i < ${PAIRS:-8}; i++)); do
+  # Who starts changes, because the second one may find something in the cache.
+  if ((i % 2)); then new=$(dev/vm edit) old=$(cd "$base" && dev/vm edit); else old=$(cd "$base" && dev/vm edit) new=$(dev/vm edit); fi
+  echo "before $old ms, now $new ms"
+  pairs+=("$old $new")
+done
+printf '%s\n' "${pairs[@]}" | judge

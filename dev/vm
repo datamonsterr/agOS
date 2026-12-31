@@ -7,6 +7,7 @@
 #                       VM. CI runs the parts at the same time
 #   dev/vm metric [N]   prints one number: milliseconds from edit to live, reached by 95% of N edits
 #                       (20). Prints none when an edit fails
+#   dev/vm edit     one such edit in the running VM. Prints its milliseconds, for dev/compare
 #   dev/vm ssh ...  a shell or a command in the VM
 #   dev/vm down     stop it and delete its disk
 set -euo pipefail
@@ -24,9 +25,11 @@ lap=${EPOCHREALTIME/./} total=$lap
 # Prints the time since the last call. With an ID and a limit in seconds, it is a test too.
 within() { # ID LIMIT NAME
   local ms=$(((${EPOCHREALTIME/./} - total) / 1000)) status=ok
-  # Fast and broken is not fast.
-  ((ms <= $2 * 1000 && ! failed)) || { status=FAIL; failed=1; }
-  printf '%-4s %-5s %s (%d ms, limit %d s)\n' "$status" "$1" "$3" "$ms" "$2"
+  # The limits are for the reference box. The computers of GitHub can be half as fast, so CI gives them
+  # twice the time, and dev/compare finds what got slower. Fast and broken is not fast.
+  local limit=$(($2 * ${AGOS_TIME_PERCENT:-100} / 100))
+  ((ms <= limit * 1000 && ! failed)) || { status=FAIL; failed=1; }
+  printf '%-4s %-5s %s (%d ms, limit %d s)\n' "$status" "$1" "$3" "$ms" "$limit"
 }
 timed() { local now=${EPOCHREALTIME/./}; printf -- '--    %s: %d.%d s\n' "$1" $(((now - lap) / 1000000)) $(((now - lap) / 100000 % 10)); lap=$now; }
 running() { [[ -e $state/pid ]] && kill -0 "$(<"$state/pid")" 2>/dev/null; }
@@ -36,17 +39,29 @@ in_vm() {
   ssh -i "$state/key" -p "$port" -o BatchMode=yes -o ConnectTimeout=2 -o ServerAliveInterval=2 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR agent@127.0.0.1 "$@"
 }
+# QEMU has helpers that share its files and its memory. All have one session, so none stays behind.
 down() {
+  local pid session
   if running; then
-    kill "$(<"$state/pid")"
+    pid=$(<"$state/pid")
+    session=$(ps -o sid= -p "$pid" | tr -d ' ')
+    kill "$pid"
     for ((i = 0; i < 50; i++)); do running || break; sleep 0.1; done
-    ! running || kill -9 "$(<"$state/pid")"
+    pkill -KILL --session "$session" || true
   fi
   rm -rf "$state"
 }
+# A computer without enough memory may pause the VM, and that looks like a VM that hangs.
+awake() {
+  [[ $(ps -o stat= -p "$(<"$state/pid")") != T* ]] ||
+    { echo "Something paused the VM from outside, maybe to save memory. Free some, or run dev/vm down"; return 1; }
+}
 
 up() {
-  local vm=$1 key=$2
+  local vm=$1 key=$2 free
+  free=$(awk '/^MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
+  ((free >= ${AGOS_FREE_MB:-3500})) ||
+    { echo "FAIL -     only $free MB of memory are free, and a VM needs 3500. Stop another one first"; exit 1; }
   rm -f "$state/disk.qcow2"
   install -m 600 "$key" "$state/key"
   # As root in a container, the file sharing of QEMU wants rights that a container should not have.
@@ -80,6 +95,7 @@ live() {
   [[ ${#parts[@]} == 3 ]] || exit 1
   timed "build"
   running || { up "${parts[0]}" "${parts[1]}"; fresh=1; }
+  awake || exit 1
   if [[ $(in_vm readlink /run/current-system) != "${parts[2]}" ]]; then
     changed=1
     # Go on after a failure: agos-check says more.
@@ -105,15 +121,16 @@ edit_to_live() {
   total=${EPOCHREALTIME/./}
   (cd "$edit" && sed -i "0,/open_ports: \\[.*\\]/s//open_ports: [$new]/" config/machines.blood && setup/generate.sh &&
     system=$(build dev-system) && in_vm sudo "$system/bin/switch-to-configuration" test && in_vm agos-check &&
-    in_vm "sudo iptables -S | grep -w $new") >"$state/out" 2>&1 ||
-    { tail -n 30 "$state/out" >&2; return 1; }
+    in_vm "sudo iptables -S | grep -w $new") >"$state/edit.log" 2>&1 ||
+    { tail -n 30 "$state/edit.log" >&2; return 1; }
 }
 
 case ${1:-loop} in
   down) down; exit ;;
   ssh) shift; in_vm "$@"; exit ;;
+  edit) edit_to_live && echo "$(((${EPOCHREALTIME/./} - total) / 1000))"; exit ;;
   loop | test | metric) ;;
-  *) sed -n '2,13p' "$0"; exit 2 ;;
+  *) sed -n '2,14p' "$0"; exit 2 ;;
 esac
 
 # Two runs that measure time wait for each other.

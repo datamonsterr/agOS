@@ -19,7 +19,7 @@ fi
 copy=$(cksum <<<"$HOSTNAME $PWD")
 copy=${copy%% *}
 mkdir -p .agos
-rsync -a --delete --mkpath --exclude .git --exclude result --exclude .agos ./ "$host:.cache/agos-dev/$copy/"
+rsync -a --delete --mkpath --exclude .git --exclude result --include /.agos/ --include '/.agos/base/***' --exclude '/.agos/*' ./ "$host:.cache/agos-dev/$copy/"
 status=0
 # shellcheck disable=SC2029 # the quoted command goes to the other side on purpose
 ssh "$host" "bash -s -- $copy $(printf '%q ' "$@")" <<'REMOTE' || status=$?
@@ -28,7 +28,9 @@ copy=$1
 shift
 if [[ -z $(docker ps -q --filter name='^agos-dev$') ]]; then
   docker rm -f agos-dev >/dev/null 2>&1 || true
-  docker run -d --init --name agos-dev --device /dev/kvm --memory 6g \
+  # Three quarters of the memory, and at most 8 GB: other people use this computer too.
+  memory=$(awk '/^MemTotal/ { m = int($2 / 1024 * 3 / 4); print m > 8192 ? 8192 : m }' /proc/meminfo)
+  docker run -d --init --name agos-dev --device /dev/kvm --memory "${memory}m" \
     -v agos-dev-nix:/nix -v "$HOME/.cache/agos-dev:/agos" \
     -e NIX_CONFIG='experimental-features = nix-command flakes' nixos/nix:2.36.1 \
     sh -c 'for f in passwd group; do cp -L /etc/$f /etc/$f.new && mv /etc/$f.new /etc/$f; done; touch /tmp/ready; exec sleep infinity' >/dev/null
@@ -47,5 +49,5 @@ docker exec -i -u 0:0 -w "/agos/$copy" -e USER=root -e HOME=/root agos-dev /root
   exec "$@"' bash "$@" </dev/null
 REMOTE
 # The results, for dev/goals here.
-rsync -a "$host:.cache/agos-dev/$copy/.agos/" .agos/ 2>/dev/null || true
+rsync -a --exclude /base "$host:.cache/agos-dev/$copy/.agos/" .agos/ 2>/dev/null || true
 exit "$status"

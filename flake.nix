@@ -91,12 +91,14 @@
             curl
             diffutils
             findutils
+            gawk
             gitMinimal
             gnugrep
             gnused
             jq
             nixfmt
             openssh
+            procps
             shellcheck
             util-linux
             zizmor

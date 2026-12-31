@@ -86,6 +86,8 @@ in
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
       PermitRootLogin = "no";
+      # agos-check tries logins that must fail. Without this, sshd blocks the machine itself after some.
+      PerSourcePenaltyExemptList = "127.0.0.1,::1";
     };
   };
   users.mutableUsers = false;
