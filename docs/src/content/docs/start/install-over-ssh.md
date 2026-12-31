@@ -54,6 +54,8 @@ installer/remote USER@HOST --erase SERIAL
 3. It erases the disk, installs agOS and puts the files back. From here on it needs no connection.
 4. agOS starts and shows that it can be reached and that `agos-check` passes. Then it deletes the installer from its disk.
 
+In a test on a virtual machine, the machine was away for 4 to 5 minutes, and the time that the copy of its files took. Before that, the downloads took 2 minutes. A slow line makes only the downloads and the copy longer.
+
 The user is now `agent`: use `ssh agent@HOST`. The old home folder stays as a link, so old paths still work. [Use an installed machine](/agOS/guides/installed-machine/) says what comes next.
 
 ## Give it your own config
@@ -82,7 +84,7 @@ Two things need a person at the machine: a power cut between the erase and the f
 
 ## The copy on your computer
 
-It is in `~/.local/state/agos/remote/HOST/`, and only you can read it. It has every sign-in of the old machine, so delete it when you miss nothing. `AGOS_REMOTE_STATE` names another folder. If a file was in the new home folder already, the new one stays, and `/var/lib/agos/not-put-back` on the machine has its name.
+It is in `~/.local/state/agos/remote/HOST/`, and only you can read it. It has every sign-in of the old machine, so delete it when you miss nothing. `AGOS_REMOTE_STATE` names another folder. If agOS has a file of its own at the same place, the new one stays, and `/var/lib/agos/not-put-back` on the machine has its name.
 
 Without Nix here, build the installer on another computer with `nix build .#remote-system`. Copy its folder, and name it in `AGOS_REMOTE_SYSTEM`.
 
