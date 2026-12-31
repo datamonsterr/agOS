@@ -41,7 +41,7 @@ CURL
 chmod +x "$HOME/.local/bin/curl"
 cat >"$HOME/.local/bin/sync" <<'SYNC'
 #!/usr/bin/env bash
-if [[ -e $HOME/.local/share/t3code-v0.1.18 ]]; then echo after; else echo before; fi >>"$HOME/synced"
+if [[ -e $HOME/.local/share/t3code-v0.1.18 ]]; then echo "after $2"; else echo before; fi >>"$HOME/synced"
 SYNC
 chmod +x "$HOME/.local/bin/sync"
 export PORT=$port
@@ -77,6 +77,9 @@ grep -qxF "rest $(($(stat -c %s "$work/good") / 2))" "$HOME/asked" || { echo "FA
 echo "ok   the download went on where it stopped"
 [[ $(head -n 1 "$HOME/synced") == before ]] || { echo "FAIL its files were not on the disk before their folder had its name"; exit 1; }
 echo "ok   its files are on the disk before their folder has its name"
+for _ in 1 2 3 4 5 6 7 8 9 10; do ! grep -qxF "after $HOME" "$HOME/synced" || break; sleep 0.1; done
+grep -qxF "after $HOME" "$HOME/synced" || { echo "FAIL what it wrote at its first start is not on the disk"; exit 1; }
+echo "ok   what it wrote at its first start is on the disk"
 pkill -P "$pid"
 want "a server that ends says how" "failed: t3 ended with code * after * s"
 wait "$pid" || true

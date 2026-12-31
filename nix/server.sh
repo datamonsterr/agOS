@@ -134,7 +134,11 @@ until answers >/dev/null 2>&1; do
   kill -0 "$server" 2>/dev/null || break
   sleep 1
 done
-if kill -0 "$server" 2>/dev/null; then state running; fi
+if kill -0 "$server" 2>/dev/null; then
+  state running
+  # Orca does not sync the keys that it makes at its first start. Empty after a power cut, they stop it for ever.
+  sync -f "$HOME" || true
+fi
 code=0
 wait "$server" || code=$?
 state "failed: ${program##*/} ended with code $code after $((SECONDS - started)) s"
