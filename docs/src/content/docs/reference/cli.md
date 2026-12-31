@@ -65,7 +65,7 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 | `agos box key KEYS` | Send a chord such as `alt+Tab` or a sequence such as `"ctrl+a BackSpace"` |
 | `agos box watch [BOX]` | Watch and control the current box or one named by `agos box list` |
 | `agos box mcp` | Serve box tools over MCP, including screenshots |
-| `agos box list` | List boxes |
+| `agos box list` | List boxes with the memory that each uses and may use |
 | `agos box clean` | Remove unused boxes |
 | `agos box rm` | Discard the selected box |
 
