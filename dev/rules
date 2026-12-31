@@ -20,6 +20,8 @@ else
 fi
 [[ $(cat core/UPSTREAM 2>/dev/null) == "$(jq -r .nodes.nixpkgs.locked.rev flake.lock)" ]] ||
   rule "core/ and flake.lock have different nixpkgs versions: run setup/update.sh nixpkgs"
+[[ $(jq -r .rev nix/index.json) == "$(cat core/UPSTREAM)" ]] ||
+  rule "nix/index.json lists the packages of another nixpkgs: run setup/update.sh nixpkgs"
 found=$(grep -srnE '^(<{7}|>{7}) ' core config schema compose nix dev setup .github)
 [[ -z $found ]] || rule "Conflict marks: $found"
 

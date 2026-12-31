@@ -12,7 +12,7 @@ priv fn name_of(line: view str) -> view str from { line } {
     line[0..at]
 }
 
-/// Looks in the middle again and again, because the index of all packages has 88,000 lines.
+/// Looks in the middle again and again, because the index of all packages has 77,000 lines.
 pub fn Index.find(index: Index, name: str) -> Option<Package> {
     let text: [u8] = index.text
     let low: u64 = 0
@@ -52,15 +52,29 @@ priv fn distance(a: [u8], b: [u8]) -> u64 {
     row[b.len()]
 }
 
-/// Up to three names like this one, the best first. A name that contains the other is close.
+/// How far a name is from the wanted one. One that only goes on is the closest, before a typing mistake.
+priv fn apart(wanted: str, other: str) -> u64 {
+    if other.starts_with(wanted) { return 0 }
+    if other.contains(wanted) { return 2 }
+    if wanted.contains(other) && other.len() * 2 > wanted.len() { return 2 }
+    distance(wanted, other)
+}
+
+/// Up to three names like this one, the best first. Among equals, the short ones: "python" is a part of
+/// 22,000 names, and somebody who writes it wants "python3".
 pub fn closest(index: Index, name: str) -> Vec<str> {
     let near: Vec<(u64, str)> = []
+    let limit = 1 + name.len() / 3
     for line in index.text.lines() {
         let other = name_of(line)
-        let apart = if other.contains(name) || name.contains(other) { 1 } else { distance(name, other) }
-        if apart <= 1 + name.len() / 3 { near.push((apart, other.to_owned())) }
+        let far = apart(name, other)
+        // A typing mistake is rarely in the first letter.
+        let first = if other.starts_with(name[0..std.num.min(1, name.len())]) { 0 } else { 1 }
+        if far <= limit { near.push((far * 2 + first, other.to_owned())) }
     }
-    near.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    near.sort_by { a, b =>
+        if a.0 != b.0 { a.0.cmp(b.0) } else if a.1.len() != b.1.len() { a.1.len().cmp(b.1.len()) } else { a.1.cmp(b.1) }
+    }
     near.truncate(3)
     [n.1.clone() for n in near]
 }

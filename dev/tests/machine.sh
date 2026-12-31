@@ -27,6 +27,12 @@ newest_release_is_kept() {
 
 many_checks_in_a_row() { in_vm 'for i in 1 2 3; do agos-check --all || exit; done'; }
 
+package_is_found() {
+  # A word with more results than one screen has, and one with none.
+  in_vm 'agos search rg >found 2>more; cat found more; ! agos search no-such-package 2>/dev/null &&
+    [[ $(head -n 1 found) =~ ^ripgrep\ +rg$ && $(wc -l <found) == 20 ]] && grep "and [0-9]* more" more && rm found more'
+}
+
 tests() {
   in_vm agos-check --all || failed=1
   timed "check"
@@ -34,6 +40,7 @@ tests() {
   base=$(in_vm readlink /run/current-system)
   know "${built[@]}"
   expect - "agos-check passes many times in a row" many_checks_in_a_row
+  expect - "agos search finds a package by its program" package_is_found
   # Parts of criteria that are not complete yet. dev/goals counts only an ID.
   expect - "a good system stays (S5.1)" good_system_stays
   expect S3.3 "undo of a new base system takes 5 s or less" undo_works

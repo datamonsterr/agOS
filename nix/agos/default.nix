@@ -9,6 +9,7 @@
   coreutils,
   curl,
   findutils,
+  gawk,
   gnugrep,
   gnused,
   jq,
@@ -60,6 +61,7 @@ rec {
       activate
       blood
       coreutils
+      findutils
       nix
       util-linux
     ];
@@ -69,6 +71,16 @@ rec {
     name = "agos-undo";
     runtimeInputs = [ activate ];
     text = builtins.readFile ./undo.sh;
+  };
+  search = writeShellApplication {
+    name = "agos-search";
+    runtimeInputs = [
+      coreutils
+      gawk
+      gnugrep
+      gnused
+    ];
+    text = builtins.readFile ./search.sh;
   };
   activate = writeShellApplication {
     name = "agos-activate";

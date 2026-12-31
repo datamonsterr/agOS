@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   update:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25 # the list of all packages takes 3 minutes for a new nixpkgs
     permissions:
       contents: write
       pull-requests: write

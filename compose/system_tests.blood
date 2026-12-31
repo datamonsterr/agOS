@@ -100,6 +100,19 @@ test "a package that does not exist is refused with the closest names" {
     ]
 }
 
+test "the closest names are the ones that a person means" {
+    let all = Index { text: "jython\t$FD\t\nnodejs\t$FD\tnode\npython3\t$FD\t\npython313Packages.six\t$FD\t\nr\t$FD\tR\n" }
+    assert closest(all, "python") == ["python3", "python313Packages.six", "jython"]
+    assert closest(all, "nodejs-24") == ["nodejs"]
+    assert closest(all, "zz") == []
+    assert closest(all, "") == ["r", "jython", "nodejs"]
+    assert closest(Index { text: "cmus\t$FD\t\ntmux\t$FD\t\n" }, "tmus") == ["tmux", "cmus"]
+}
+
+test "a config needs the paths of its packages, and no others" {
+    assert package_paths(machine(["ripgrep"]), index()) == [RG]
+}
+
 test "a setting of the base system is refused, and not ignored" {
     let m = machine([])
     m.open_ports = [80]

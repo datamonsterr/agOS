@@ -39,7 +39,8 @@ No Nix here? `dev/remote HOST dev/vm` does the same on another computer that has
 3. Run `dev/vm`.
 
 On the machine itself, `agos apply FOLDER` makes the config in a folder live and checks it, and `agos undo`
-goes back one step. A change of the tools takes 2 seconds and needs no Nix evaluation.
+goes back one step. A change of the tools takes 2 seconds and needs no Nix evaluation. `agos search WORD`
+finds a package, also by the name of its program.
 
 ## Releases
 

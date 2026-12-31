@@ -15,17 +15,24 @@ let
   };
   agos = pkgs.callPackage ./agos { };
   box = pkgs.callPackage ../boxes { };
-  # What a config can name. The format is in compose/index.blood.
-  index = pkgs.writeText "agos-packages" (
-    lib.concatMapStrings (
-      name:
-      let
-        p = package name;
-        outputs = map (o: p.${o}) p.meta.outputsToInstall;
-      in
-      "${name}\t${lib.concatStringsSep " " outputs}\t${baseNameOf (lib.getExe p)}\n"
-    ) (lib.sort lib.lessThan (lib.splitString "\n" (lib.trim (builtins.readFile ./packages))))
-  );
+  # What a config can name: every package that the official cache has, and the few in ./packages that it
+  # does not have. setup/index.sh makes the big list, and compose/index.blood has the format.
+  extra = lib.genAttrs (lib.splitString "\n" (lib.trim (builtins.readFile ./packages))) package;
+  index = pkgs.runCommand "agos-packages" {
+    __structuredAttrs = true;
+    # The names are no reason to have a package. "agos apply" downloads what a config asks for.
+    unsafeDiscardReferences.out = true;
+    src = pkgs.fetchurl { inherit (lib.importJSON ./index.json) url hash; };
+    extra = lib.concatStrings (
+      lib.mapAttrsToList (
+        name: p:
+        "${name}\t${
+          lib.concatMapStringsSep " " (o: p.${o}) p.meta.outputsToInstall
+        }\t${baseNameOf (lib.getExe p)}\n"
+      ) extra
+    );
+    nativeBuildInputs = [ pkgs.zstd ];
+  } "{ printf %s \"$extra\"; zstd -dc \"$src\"; } | LC_ALL=C sort -s -u -t $'\\t' -k 1,1 >\"$out\"";
   # The default entry of the boot menu names the profile and not one system, so a change of the config
   # never writes the menu. Only when the profile has this system: see "keep" in agos/activate.sh.
   startProfile = entry: ''
@@ -46,6 +53,7 @@ in
   system.systemBuilderCommands = ''
     mkdir $out/agos
     ln -s ${index} $out/agos/packages
+    ln -s ${pkgs.linkFarm "agos-extra" extra} $out/agos/extra
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
   '';
@@ -102,6 +110,7 @@ in
     agos.undo
     agos.check
     agos.activate
+    agos.search
     agos.update
     box
   ];
