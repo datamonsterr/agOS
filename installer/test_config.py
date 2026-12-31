@@ -29,19 +29,23 @@ class Config(unittest.TestCase):
         self.assertIn("boot: .Uefi", text)
         self.assertIn("packages: []", text)
         self.assertIn("services: []", text)
+        self.assertIn("ssh_keys: []", text)
         for path in ("schema/ready.blood", "config/package.blood", "workspace.blood"):
             self.assertTrue((self.out / path).is_file(), path)
 
     def test_invalid(self):
-        for field, value in (("name", 'a"$\nx'), ("timezone", 'UTC"$\nx'),
-                             ("ssh_keys", ["key\nsecond"]), ("bundle", ["missing"]),
-                             ("version", 2), ("bundle", ["ssh"])):
-            with self.subTest(field=field):
-                old = self.answers[field]
-                self.answers[field] = value
+        original, directory = self.answers, self.out
+        for field, value in (("name", 'a"b'), ("name", "$desk"), ("name", "a\nb"),
+                             ("timezone", 'UTC"'), ("timezone", "$zone"), ("timezone", "UTC\nx"),
+                             ("disk", "/dev/"), ("disk", "/dev/../root"), ("disk", "/dev/a\nb"),
+                             ("ssh_keys", ["key\nsecond"]), ("ssh_keys", [" "]), ("ssh_keys", [3]),
+                             ("bundle", ["missing"]), ("version", True), ("version", 2),
+                             ("bundle", ["ssh"])):
+            with self.subTest(field=field, value=value):
+                self.out = Path(tempfile.mkdtemp(dir=directory))
+                self.answers = original | {field: value}
                 self.assertNotEqual(self.generate().returncode, 0)
                 self.assertFalse((self.out / "config/machines.blood").exists())
-                self.answers[field] = old
 
     def test_quoted(self):
         self.assertEqual(config.quote('a"\n${x}\\'), r'"a\"\n$${x}\\"')
