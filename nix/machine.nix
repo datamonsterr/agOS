@@ -48,6 +48,9 @@ let
     system=$(realpath "$1") profile=/nix/var/nix/profiles/system
     if [ "$(realpath "$profile")" = "$system" ]; then
       sed -i "0,\|init=$system/init|s||init=$profile/init|" ${entry}
+      # NixOS did this before our change. Without it, a power cut brings back an entry that names one
+      # system, and the machine forgets every change of the config after that.
+      sync -f /boot
     fi
   '';
   # The test VM must accept SSH before the first apply.
