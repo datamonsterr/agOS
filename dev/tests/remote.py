@@ -331,9 +331,9 @@ def make_old(firmware, base):
     with vm(f"make-{firmware}", firmware, first, cd) as machine:
         wait_for("dat", 300)
         ssh("dat", "cloud-init status --wait >/dev/null; true", seconds=300)
-        if firmware == "bios":
-            ssh("dat", "sudo bash -s", TO_LVM, 900, check=False)
-            machine.process.wait(120)
+        # Both end with a clean power off, or the new host keys are not on the disk yet.
+        ssh("dat", "sudo bash -s", TO_LVM if firmware == "bios" else "systemctl poweroff", 900, check=False)
+        machine.process.wait(120)
     if firmware == "bios":
         first.unlink()
     with vm(f"fill-{firmware}", firmware, new) as machine:

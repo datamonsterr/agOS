@@ -76,6 +76,8 @@ Run the same command again, at any time. It asks the machine how far it is, and 
 | While it installs | It needs no connection. If the install fails twice, the installer stays and answers `ssh root@HOST` |
 | agOS cannot be reached | It restarts after 5 minutes. After two such starts the installer comes back and answers `ssh root@HOST` |
 
+If you do not want to go on after a failure, the old Linux still has the files of the installer. `sudo rm -r /.agos-remote /boot/agos-remote` deletes them. Its boot menu is as it was. Only when your computer was gone too, the menu can still have an entry of agOS. It never starts by itself, and `sudo rm /boot/grub/custom.cfg` deletes it.
+
 Two things need a person at the machine: a power cut between the erase and the first start of agOS, and a kernel that stops so early that its watchdog does not run yet.
 
 ## The copy on your computer
