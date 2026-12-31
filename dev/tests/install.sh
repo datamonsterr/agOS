@@ -60,6 +60,7 @@ GUEST
 
 boot_disk() {
   local start=$SECONDS efi=() as=()
+  lap=${EPOCHREALTIME/./}
   if [[ $1 == uefi ]]; then
     efi=(-drive "if=pflash,format=raw,readonly=on,file=$boot_test/firmware" -drive "if=pflash,format=raw,file=$state/vars")
     # The boot menu adds this to its entry, so the serial port shows why a start hangs.
@@ -255,6 +256,8 @@ GUEST
 disk_tests() (
   local vm=$1 key=$2 tools=$4 boot_test=$5 next_base=$6 release_key=$7 extra_qemu image work
   timed "download and build"
+  # From a test that somebody stopped. No other test runs now: dev/vm has a lock for that.
+  rm -rf "$PWD"/.agos/disk.*
   work=$(mktemp -d "$PWD/.agos/disk.XXXXXXXX")
   image=$work/target.raw
   trap 'halt; rm -rf "$work"' EXIT
@@ -286,8 +289,7 @@ disk_tests() (
   halt
   if ! boot_disk "$mode"; then echo "FAIL -     restart $mode"; exit 1; fi
   expect - "the $mode installation keeps an edit across a restart" in_vm 'sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos-check &&
-    test "$(cat /etc/agos/version)" = 9.9.9 && echo "--    $(systemd-analyze time | head -n 1)" &&
-    { journalctl -b -u sshd -u dhcpcd -o short-monotonic --no-pager | sed "s/^/--    /" || true; }'
+    test "$(cat /etc/agos/version)" = 9.9.9'
   if [[ ${AGOS_SERVERS:-} == 1 ]]; then expect - "keep an offline key and offer login after refusal" refused_key; fi
   halt
   exit "$failed"
