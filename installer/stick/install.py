@@ -51,17 +51,24 @@ def unmount():
 
 def look_once_more(shown):
     """A name such as /dev/sda can belong to another disk by now. So this is the disk that was shown, it is
-    inside this computer, and it is not the stick, or nothing is erased."""
-    now = next((d for d in disks.internal(disks.scan()) if d["path"] == shown["path"]), None)
+    inside this computer, and it is not the stick, or nothing is erased. Also returns the partitions of
+    other disks that must lose their label."""
+    found = disks.scan()
+    now = next((d for d in disks.internal(found) if d["path"] == shown["path"]), None)
     if not now or any(now[key] != shown[key] for key in ("serial", "model", "size")):
         raise Failed(f"{shown['path']} is not {shown['model']}, {shown['size']}, any more. Nothing was erased")
-    return os.path.realpath(now["path"])
+    others, left_over = disks.same_labels(now["device"], found)
+    if others:
+        raise Failed(f"{disks.also_has_agos(others[0])}. Nothing was erased")
+    return now["device"], left_over
 
 
 def prepare(shown, kind, step):
     step("Erase the disk")
-    device = look_once_more(shown)
+    device, left_over = look_once_more(shown)
     unmount()
+    for path in left_over:
+        run("wipefs", "--all", "--force", path)
     old = [p["path"] for p in json.loads(run("lsblk", "--json", "--output", "PATH", "--list", device))["blockdevices"]]
     # The partitions first: a new file system at the same place would find the old one.
     for path in reversed(old):
@@ -89,12 +96,12 @@ def prepare(shown, kind, step):
     return device
 
 
-def write_secrets(secrets):
+def write_secrets(secrets, bundle):
     """Only on the disk of the machine: not in the Nix store, and not in the configuration."""
     wifi = secrets.get("wifi")
     if wifi:
         net.write_wifi(f"{ROOT}/var/lib/iwd", wifi["ssid"], wifi.get("password", ""))
-    if secrets.get("tailscale_key"):
+    if secrets.get("tailscale_key") and "tailscale" in bundle:
         folder = f"{ROOT}/var/lib/tailscale"
         os.makedirs(folder, mode=0o700, exist_ok=True)
         fd = os.open(f"{folder}/authkey", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -117,12 +124,13 @@ def boot_from_disk_next(device):
 def install(answers, secrets, shown, step, progress, log):
     """All of it, on the disk that the page has shown. `step` gets the name of each step, `progress` a percentage and a text, `log` each line."""
     kind = firmware()
-    device = prepare(shown, kind, step)
-    with tempfile.TemporaryDirectory(prefix="agos-config-", dir="/run") as work:
-        step("Write the configuration")
+    with tempfile.TemporaryDirectory(prefix="agos-config-") as work:
+        # Before anything is erased.
+        step("Check the configuration")
         pathlib.Path(f"{work}/answers.json").write_text(json.dumps(answers))
         log(run(sys.executable, f"{TOOLS}/config.py", f"{work}/answers.json", kind, f"{work}/agos", "--schema", f"{TOOLS}/schema"))
-        write_secrets(secrets)
+        device = prepare(shown, kind, step)
+        write_secrets(secrets, answers["bundle"])
         with subprocess.Popen(
             ["agos-install-system", ROOT, f"{work}/agos/config"],
             stdin=subprocess.DEVNULL,

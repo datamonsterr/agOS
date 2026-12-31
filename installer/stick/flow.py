@@ -266,6 +266,9 @@ class Flow:
                 answers["name"] = self.name(disk)
             if answers["name"] in {m["name"] for m in self.machines} and answers["name"] != self.name(disk):
                 raise saved.Bad(f"{answers['name']} is the name of another machine of this stick")
+            other = next((d for d in self.disks if d["agos"] and d is not disk), None)
+            if other:
+                raise saved.Bad(disks.also_has_agos(other))
             if disk["too_small"]:
                 raise saved.Bad(f"this disk has {disk['size']}, and agOS needs 20 GB")
             if "tailscale_key" in given:

@@ -9,6 +9,8 @@ GB = 1000**3
 # The base system, the tools and room to work.
 SMALLEST = 20 * GB
 STICK_LABELS = {"AGOS-INSTALL", "AGOS-STICK"}
+# A machine finds its own partitions by these, so only one disk in it may have them.
+AGOS_LABELS = {"agos-root", "agos-boot", "AGOS-BOOT"}
 COLUMNS = "NAME,PATH,TYPE,SIZE,MODEL,VENDOR,SERIAL,TRAN,RM,RO,FSTYPE,LABEL,PARTLABEL,PARTTYPENAME,PTTYPE,MOUNTPOINTS"
 # Names of file systems, for the owner of the disk.
 SYSTEMS = {
@@ -54,14 +56,30 @@ def is_internal(disk):
     )
 
 
-def has_agos(disk):
-    """The installer gives the partition its name in the last step, so a half-finished one does not count."""
-    return any(d.get("label") == "agos-root" and d.get("partlabel") != "agos-new" for d in family(disk))
-
-
 def is_unfinished(disk):
-    """An install that was cut off. A person or the rules allowed to erase this disk, and nothing else came."""
+    """An install that was cut off. A person or the rules allowed to erase this disk, and nothing else came.
+    The installer gives the partition its last name in the last step."""
     return any(d.get("partlabel") == "agos-new" for d in family(disk))
+
+
+def agos_parts(disk):
+    return [d["path"] for d in family(disk) if d.get("label") in AGOS_LABELS]
+
+
+def has_agos(disk):
+    return bool(agos_parts(disk)) and not is_unfinished(disk)
+
+
+def same_labels(device, disks):
+    """With the labels of agOS on two disks, a machine can start from the wrong one. So this finds the other
+    disks that have them, and the partitions of installs that were cut off, which may lose them."""
+    others = [d for d in disks if d["path"] != device and d["type"] == "disk" and not is_stick(d) and agos_parts(d)]
+    left_over = [d for d in others if is_internal(d) and is_unfinished(d)]
+    return [describe(d) for d in others if d not in left_over], [p for d in left_over for p in agos_parts(d)]
+
+
+def also_has_agos(other):
+    return f"{other['model']}, {other['size']}, has agOS too, and this computer could start from the wrong disk. Take that disk out, or install on it"
 
 
 def content(disk):

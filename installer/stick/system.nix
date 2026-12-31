@@ -1,4 +1,4 @@
-# The system on the USB stick: it starts one full screen page, which installs a machine. See server.py.
+# The system on the USB stick: it starts one full screen page, which installs a machine. See __main__.py.
 {
   config,
   lib,
@@ -122,7 +122,6 @@ in
   system.build.stick = config.system.build.isoImage.overrideAttrs (old: {
     # The program that makes the image has no setting for this partition, but it takes what is here.
     isohybridMbrImage = "${old.isohybridMbrImage} -append_partition 3 0x0c ${settings}";
-    closureInfo = all;
     squashfsCommand = ''
       cp ${all}/registration nix-path-registration
       comm -23 <(sort ${all}/store-paths) <(sort ${heavy}/store-paths) >light

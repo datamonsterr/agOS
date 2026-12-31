@@ -23,7 +23,7 @@ KEY = "ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + b"k
 
 
 def disk(name, size=500 * GB, parts=(), **more):
-    children = [{"name": f"{name}{i}", "type": "part", **p} for i, p in enumerate(parts, 1)]
+    children = [{"name": f"{name}{i}", "path": f"/dev/{name}{i}", "type": "part", **p} for i, p in enumerate(parts, 1)]
     return {"name": name, "path": f"/dev/{name}", "type": "disk", "size": size, "rm": False, "ro": False, "children": children, **more}
 
 
@@ -287,7 +287,7 @@ class Install(unittest.TestCase):
         return install.look_once_more(self.shown)
 
     def test_looks_at_the_disk_once_more(self):
-        self.assertEqual(self.look(disk("sda", model="A", serial="S1")), "/dev/sda")
+        self.assertEqual(self.look(disk("sda", model="A", serial="S1")), ("/dev/sda", []))
         for now in (
             [],
             [disk("sda", model="A", serial="S2")],
@@ -297,6 +297,61 @@ class Install(unittest.TestCase):
         ):
             with self.assertRaises(install.Failed):
                 self.look(*now)
+
+    def erased(self, *others):
+        """What prepare() clears before it stops at the new partitions."""
+        done = []
+
+        def run(*command, text=None):
+            if command[0] == "sfdisk":
+                raise install.Failed("the end of this test")
+            done.append(command)
+            return json.dumps({"blockdevices": [{"path": "/dev/sda"}]})
+
+        self.addCleanup(setattr, install, "run", install.run)
+        self.addCleanup(setattr, install, "unmount", install.unmount)
+        install.run, install.unmount = run, lambda: None
+        disks.scan = lambda: [STICK, disk("sda", model="A", serial="S1"), *others]
+        with self.assertRaises(install.Failed) as error:
+            install.prepare(self.shown, "uefi", lambda name: None)
+        return [c[-1] for c in done if c[0] == "wipefs"], str(error.exception)
+
+    def test_two_disks_with_the_labels_of_agos(self):
+        """The system finds its partitions by label, so it could start from the other disk."""
+        finished = [{"label": "agos-boot", "partlabel": "agos-boot"}, {"label": "agos-root", "partlabel": "agos-root"}]
+        for other in (
+            disk("sdc", 1000 * GB, finished, model="Old", tran="sata"),
+            disk("sdc", 1000 * GB, finished[:1], model="Old"),
+            disk("sdc", 1000 * GB, [{"label": "AGOS-BOOT"}], model="Old"),
+            disk("sdc", 1000 * GB, finished, model="Old", tran="usb"),
+        ):
+            erased, says = self.erased(other)
+            self.assertEqual(erased, [])
+            self.assertIn("Old, 1.0 TB, has agOS too", says)
+        self.assertEqual(self.erased(WINDOWS | {"path": "/dev/sdd"})[0], ["/dev/sda"])
+        # This one was cut off, so it was given up already.
+        cut_off = disk("sdc", parts=[{}, finished[0], {"label": "agos-root", "partlabel": "agos-new"}])
+        self.assertEqual(self.erased(cut_off)[0], ["/dev/sdc2", "/dev/sdc3", "/dev/sda"])
+
+    def test_the_tailscale_key_only_for_tailscale(self):
+        self.addCleanup(setattr, install, "ROOT", install.ROOT)
+        for bundle, wanted in (["ssh"], False), (["ssh", "tailscale"], True):
+            install.ROOT = tempfile.mkdtemp()
+            install.write_secrets({"tailscale_key": "tskey-test"}, bundle)
+            key = pathlib.Path(install.ROOT, "var/lib/tailscale/authkey")
+            self.assertEqual(key.exists(), wanted)
+        self.assertEqual((key.read_text(), key.stat().st_mode & 0o777), ("tskey-test\n", 0o600))
+
+    def test_a_wrong_configuration_erases_nothing(self):
+        def run(*command, text=None):
+            raise install.Failed("Europe/Berlinn is not a time zone")
+
+        for name, value in (("run", run), ("prepare", lambda *_: self.fail("the disk was erased"))):
+            self.addCleanup(setattr, install, name, getattr(install, name))
+            setattr(install, name, value)
+        with self.assertRaises(install.Failed) as error:
+            install.install({"bundle": []}, {}, self.shown, lambda name: None, None, print)
+        self.assertIn("Berlinn", str(error.exception))
 
 
 class Flow(unittest.TestCase):
@@ -386,6 +441,17 @@ class Flow(unittest.TestCase):
         self.assertIsNone(self.machine.restarts[0][0])
         run.again()
         self.assertTrue(self.machine.restarts[0][1]())
+        run.begin({"disk": "/dev/sda"})
+        self.wait(run, "done")
+
+    def test_another_disk_with_agos(self):
+        run = self.flow(AGOS, NVME, answers={})
+        self.wait(run, "agos")
+        run.again()
+        with self.assertRaises(saved.Bad) as error:
+            run.begin({"disk": "/dev/nvme0n1"})
+        self.assertIn("has agOS too", str(error.exception))
+        self.assertEqual((run.screen, self.machine.installed), ("ask", []))
         run.begin({"disk": "/dev/sda"})
         self.wait(run, "done")
 
