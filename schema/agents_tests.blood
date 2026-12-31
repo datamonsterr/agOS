@@ -42,7 +42,9 @@ test "a machine without agent settings gets empty_agents and has no problems" {
 }
 
 test "agent names only allow lowercase letters, digits and hyphens" {
-    let bad = ["", "MySkill", "my_skill", "my skill", "a/b", "a.b", "café"]
+    let too_long = "a".repeat(65)
+    let max_ok = "a".repeat(64)
+    let bad = ["", "-lead", "trail-", too_long.clone(), "MySkill", "my_skill", "my skill", "a/b", "a.b", "café"]
     for item in bad {
         let m = sample_agent_machine()
         m.home.agents.skills = [Skill { name: item.clone(), from: "skills/x" }]
@@ -62,7 +64,7 @@ test "agent names only allow lowercase letters, digits and hyphens" {
     }
 
     let ok = sample_agent_machine()
-    ok.home.agents.skills = [valid_skill("a"), valid_skill("my-skill-1"), valid_skill("09")]
+    ok.home.agents.skills = [valid_skill("a"), valid_skill("my-skill-1"), valid_skill("09"), valid_skill(max_ok)]
     ok.home.agents.commands = [simple_prompt("run-tests-2")]
     ok.home.agents.subagents = [simple_prompt("reader-agent")]
     ok.home.agents.mcp = [url_mcp("web-mcp", [])]
@@ -170,11 +172,90 @@ test "program settings cannot override fields with their own property or base se
     assert agents_problems(ok) == []
 }
 
-test "before on a url header is only allowed for Authorization" {
+test "a skill must set exactly one of text and from" {
+    let m_neither = sample_agent_machine()
+    m_neither.home.agents.skills = [Skill { name: "empty" }]
+    assert agents_problems(m_neither) == [.BadSkillSource { name: "box", skill: "empty" }]
+
+    let m_both = sample_agent_machine()
+    m_both.home.agents.skills = [Skill { name: "both", text: "---\nname: both\ndescription: ok\n---\nbody\n", from: "skills/both" }]
+    assert agents_problems(m_both) == [.BadSkillSource { name: "box", skill: "both" }]
+
+    let ok = sample_agent_machine()
+    ok.home.agents.skills = [valid_skill("inline"), Skill { name: "disk", from: "skills/disk" }]
+    assert agents_problems(ok) == []
+}
+
+test "program settings must be JSON objects" {
+    for raw in ["[]", "\"x\"", "1", "true", "null"] {
+        let v = ajval(raw)?
+        let m1 = sample_agent_machine()
+        m1.home.agents.claude = v.clone()
+        assert agents_problems(m1) == [.AgentSettingsNotTable { name: "box", program: "claude" }]
+
+        let m2 = sample_agent_machine()
+        m2.home.agents.codex = v.clone()
+        assert agents_problems(m2) == [.AgentSettingsNotTable { name: "box", program: "codex" }]
+
+        let m3 = sample_agent_machine()
+        m3.home.agents.opencode = v.clone()
+        assert agents_problems(m3) == [.AgentSettingsNotTable { name: "box", program: "opencode" }]
+    }
+}
+
+test "duplicate variables or headers in one MCP server are refused" {
+    let m_env = sample_agent_machine()
+    m_env.home.agents.mcp = [
+        Mcp { name: "loc", kind: .Program { command: "echo", args: [] }, env: [EnvVar { name: "A", value: "1" }, EnvVar { name: "A", value: "2" }], keys: [] },
+    ]
+    assert agents_problems(m_env) == [.DuplicateMcpKey { name: "box", server: "loc", key: "A" }]
+
+    let m_mix = sample_agent_machine()
+    m_mix.home.agents.mcp = [
+        Mcp { name: "loc", kind: .Program { command: "echo", args: [] }, env: [EnvVar { name: "A", value: "1" }], keys: [Key { name: "A", from: "MY_A" }] },
+    ]
+    assert agents_problems(m_mix) == [.DuplicateMcpKey { name: "box", server: "loc", key: "A" }]
+
+    let m_key = sample_agent_machine()
+    m_key.home.agents.mcp = [prog_mcp("loc", [Key { name: "K", from: "A" }, Key { name: "K", from: "B" }])]
+    assert agents_problems(m_key) == [.DuplicateMcpKey { name: "box", server: "loc", key: "K" }]
+
+    let m_hdr = sample_agent_machine()
+    m_hdr.home.agents.mcp = [url_mcp("web", [Key { name: "X-Key", from: "A" }, Key { name: "x-key", from: "B" }])]
+    assert agents_problems(m_hdr) == [.DuplicateMcpKey { name: "box", server: "web", key: "x-key" }]
+}
+
+test "invalid MCP env or key from variable names are refused" {
+    for bad in ["", "1FOO", "FOO-BAR", "FOO BAR", "A.B"] {
+        let m1 = sample_agent_machine()
+        m1.home.agents.mcp = [
+            Mcp { name: "loc", kind: .Program { command: "echo", args: [] }, env: [EnvVar { name: bad.clone(), value: "1" }], keys: [] },
+        ]
+        assert agents_problems(m1) == [.BadMcpEnvName { name: "box", server: "loc", variable: bad.clone() }]
+
+        let m2 = sample_agent_machine()
+        m2.home.agents.mcp = [url_mcp("web", [Key { name: "X-Key", from: bad.clone() }])]
+        assert agents_problems(m2) == [.BadMcpEnvName { name: "box", server: "web", variable: bad.clone() }]
+    }
+
+    let ok = sample_agent_machine()
+    ok.home.agents.mcp = [
+        Mcp { name: "loc", kind: .Program { command: "echo", args: [] }, env: [EnvVar { name: "_OK_1", value: "x" }], keys: [Key { name: "MCP_KEY", from: "MY_KEY_2" }] },
+    ]
+    assert agents_problems(ok) == []
+}
+
+test "before on a url header is only allowed as Bearer for Authorization" {
     for header in ["X-Key", "X-Api-Key", "Proxy-Authorization"] {
         let m = sample_agent_machine()
         m.home.agents.mcp = [url_mcp("web", [Key { name: header.clone(), from: "MY_KEY", before: "Bearer " }])]
         assert agents_problems(m) == [.BadKeyBefore { name: "box", server: "web", header: header.clone() }]
+    }
+
+    for before in ["Token ", "Bearer", "bearer ", ""] {
+        let m = sample_agent_machine()
+        m.home.agents.mcp = [url_mcp("web", [Key { name: "Authorization", from: "MY_KEY", before: before.clone() }])]
+        assert agents_problems(m) == [.BadKeyBefore { name: "box", server: "web", header: "Authorization" }]
     }
 
     let ok = sample_agent_machine()
@@ -249,8 +330,12 @@ test "agent explanations name the machine and what to fix" {
     assert AgentsInvalid.BadAgentName { name: "box", kind: "skill", item: "Bad" }.explain().contains("\"box\"")
     assert AgentsInvalid.BadAgentName { name: "box", kind: "skill", item: "Bad" }.explain().contains("Bad")
     assert AgentsInvalid.DuplicateAgentName { name: "box", kind: "command", item: "dup" }.explain().contains("dup")
+    assert AgentsInvalid.BadSkillSource { name: "box", skill: "s" }.explain().contains("s")
     assert AgentsInvalid.BadSkillFrontmatter { name: "box", skill: "s" }.explain().contains("s")
+    assert AgentsInvalid.AgentSettingsNotTable { name: "box", program: "claude" }.explain().contains("claude")
     assert AgentsInvalid.AgentSettingConflict { name: "box", program: "codex", key: "sandbox_mode" }.explain().contains("sandbox_mode")
+    assert AgentsInvalid.DuplicateMcpKey { name: "box", server: "loc", key: "A" }.explain().contains("loc")
+    assert AgentsInvalid.BadMcpEnvName { name: "box", server: "loc", variable: "1A" }.explain().contains("1A")
     assert AgentsInvalid.BadKeyBefore { name: "box", server: "web", header: "X-Key" }.explain().contains("X-Key")
     assert AgentsInvalid.SecretInAgents { name: "box", path: "agents.instructions" }.explain().contains("agents.instructions")
 }

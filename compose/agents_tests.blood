@@ -312,9 +312,13 @@ test "H13 claude splits managed and H7 settings, codex appends settings and rule
     assert cx.contains("[tui]") && cx.contains("status_line = [\"model-name\", \"current-dir\"]")
     assert agent_leaf(leaves, "agents/codex/rules/profile.rules") == .Some(h.agents.codex_rules)
 
-    // OpenCode user settings go to merge/.config/opencode/opencode.json so projects can override model.
+    // OpenCode puts permissions in /etc/opencode/opencode.json and other settings in H7 merge file.
+    let .Some(oc_etc) = agent_leaf(leaves, "agents/opencode/opencode.json") else { assert false; return }
+    assert json_field(oc_etc, "permissions") is .Some(_)
+    assert json_field(oc_etc, "model") == .None
     let .Some(oc_user) = agent_leaf(leaves, "merge/.config/opencode/opencode.json") else { assert false; return }
     assert json_str_at(oc_user, ["model"]) == .Some("fake/prof-model")
+    assert json_field(oc_user, "permissions") == .None
 
     // Subagent carries per-program settings.
     let .Some(cl_sub) = agent_leaf(leaves, "agents/claude-code/.claude/agents/reader.md") else { assert false; return }

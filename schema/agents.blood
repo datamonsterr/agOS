@@ -67,9 +67,14 @@ pub enum AgentsInvalid {
     BadAgentName { name: str, kind: str, item: str }
     /// `kind` is "skill", "command", "subagent", or "mcp".
     DuplicateAgentName { name: str, kind: str, item: str }
+    BadSkillSource { name: str, skill: str }
     BadSkillFrontmatter { name: str, skill: str }
     /// `program` is "claude", "codex", or "opencode".
+    AgentSettingsNotTable { name: str, program: str }
+    /// `program` is "claude", "codex", or "opencode".
     AgentSettingConflict { name: str, program: str, key: str }
+    DuplicateMcpKey { name: str, server: str, key: str }
+    BadMcpEnvName { name: str, server: str, variable: str }
     BadKeyBefore { name: str, server: str, header: str }
     SecretInAgents { name: str, path: str }
 }
@@ -77,15 +82,23 @@ pub enum AgentsInvalid {
 pub fn AgentsInvalid.explain(p: AgentsInvalid) -> str {
     match p {
         .BadAgentName { name, kind, item } =>
-            "machine \"$name\": agent $kind \"$item\": use only a-z, 0-9 and -, and do not leave it empty"
+            "machine \"$name\": agent $kind \"$item\": use 1 to 64 of a-z, 0-9 and -, with no - at the start or end"
         .DuplicateAgentName { name, kind, item } =>
             "machine \"$name\": agent $kind \"$item\" is listed twice (skills and commands share names)"
+        .BadSkillSource { name, skill } =>
+            "machine \"$name\": agent skill \"$skill\": set exactly one of text or from"
         .BadSkillFrontmatter { name, skill } =>
             "machine \"$name\": agent skill \"$skill\": start SKILL.md with frontmatter naming \"$skill\" and a non-empty description"
+        .AgentSettingsNotTable { name, program } =>
+            "machine \"$name\": agent $program settings must be a table (JSON object)"
         .AgentSettingConflict { name, program, key } =>
             "machine \"$name\": agent $program setting \"$key\" conflicts with a profile field or a base setting; remove it or use the field of its own"
+        .DuplicateMcpKey { name, server, key } =>
+            "machine \"$name\": agent mcp \"$server\" defines variable or header \"$key\" twice"
+        .BadMcpEnvName { name, server, variable } =>
+            "machine \"$name\": agent mcp \"$server\" variable \"$variable\": start with A-Z, a-z, or _, and use only A-Z, a-z, 0-9, and _"
         .BadKeyBefore { name, server, header } =>
-            "machine \"$name\": agent mcp \"$server\" header \"$header\": before is only allowed for Authorization because Codex cannot write another prefix"
+            "machine \"$name\": agent mcp \"$server\" header \"$header\": use \"Bearer \" for Authorization and empty before for any other header"
         .SecretInAgents { name, path } =>
             "machine \"$name\": remove the private key or token from \"$path\". Everybody on the machine can read the store"
     }
