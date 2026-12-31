@@ -6,10 +6,12 @@ MIB = 1024**2
 GB = 1000**3
 # What Linux shows of the memory of a PC that was sold with 8 GB. The rest belongs to the firmware.
 MIN_MEMORY = 7000 * MIB
-# What the installer itself and one install need, beside the image and the files. See "Memory" in remote.sh.
+# What one install needs in memory, beside the image, the downloads and the files. Seen: less than 0.5 GB.
 RESERVE = 1536 * MIB
+# The running installer and the programs of a config with GOAT, in memory.
+RUNNING = 2300 * MIB
 # The image, before anybody has made it.
-IMAGE = 2600 * MIB
+IMAGE = 2000 * MIB
 KERNEL = 100 * MIB
 # What a config needs on the old disk beside the image, twice: as it comes, and as it travels. Seen: 2.7 GB without GOAT.
 DOWNLOADS = 4096 * MIB
@@ -38,7 +40,7 @@ def reasons(facts, image=IMAGE, kernel=KERNEL, room=None):
     """Every reason why this machine cannot be installed this way. `room` is the free space for its files here."""
     if not facts["root_disks"]:
         return [*facts["problems"], "no disk holds the root file system"]
-    free = facts["mem"] * MIB - image - RESERVE
+    free = facts["mem"] * MIB - image - RUNNING - RESERVE
     # Settings and sessions are text: they take less than half of their size, compressed.
     moving = total(facts, "first") * 2 // 5
     copy = total(facts, "first", "home", "again", "kept")
