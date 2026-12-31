@@ -1,5 +1,6 @@
 """What the plan decides, from what the probe found. Nothing here connects to a machine or writes on one."""
 
+import ipaddress
 import re
 
 MIB = 1024**2
@@ -23,6 +24,14 @@ def target(value):
     if not re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}@[A-Za-z0-9][A-Za-z0-9._:-]*", value):
         raise ValueError("use USER@HOST. HOST is an address, or a name of your ~/.ssh/config")
     return tuple(value.split("@"))
+
+
+def address(value):
+    """An IPv4 address, or nothing."""
+    try:
+        return str(ipaddress.IPv4Address(value))
+    except ValueError:
+        return ""
 
 
 def name_of(size):
@@ -105,6 +114,8 @@ def describe(facts):
         names = facts["containers"]
         lines.append(f"LOST       what {len(names)} container{'s' * (len(names) > 1)} wrote outside of a volume: {', '.join(names[:8])}{', ...' * (len(names) > 8)}. "
                      "It is in no copy. To keep it, use 'docker cp' or 'podman cp' first")  # fmt: skip
+    for folder, kind in facts["elsewhere"]:
+        lines.append(f"Not copied {folder}: it is another file system ({kind})")
     if facts["others"]:
         lines.append(f"Untouched  {', '.join(facts['others'])}. agOS does not mount them")
     if facts["restricted_keys"]:

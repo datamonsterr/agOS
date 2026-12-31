@@ -9,6 +9,8 @@ import subprocess
 
 ESP = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 GRUB_ONLY = "21686148-6449-6e6f-744e-656564454649"
+# These have no file system, and nothing of a person: a part of GRUB, and the frame around other partitions.
+EMPTY = (GRUB_ONLY, "0x5", "0xf", "0x85")
 
 
 def output(*command, seconds=60):
@@ -48,6 +50,29 @@ def family(disk):
         yield from family(child)
 
 
+def look_at_volumes(parts, problems):
+    """lsblk shows no volume that is not active, and an erase takes them all."""
+    members = {os.path.realpath(p["name"]): p["name"] for p in parts if p.get("fstype") == "LVM2_member"}
+    if not members:
+        return
+    try:
+        groups = {os.path.realpath(p["pv_name"]): p for p in json.loads(output("pvs", "--reportformat", "json", "-o", "pv_name,vg_name"))["report"][0]["pv"]}
+        volumes = json.loads(output("lvs", "-a", "--reportformat", "json", "-o", "vg_name,lv_name,lv_active"))["report"][0]["lv"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError):
+        problems.append("LVM does not list its volumes, so this cannot show what would be lost. Look at: lvs -a")
+        return
+    for path, name in members.items():
+        if path not in groups:
+            problems.append(f"{name} has volumes that this Linux does not open, such as those of a virtual machine, and this cannot show what would be lost")
+    ours = {groups[path]["vg_name"] for path in members if path in groups} - {""}
+    for path, group in groups.items():
+        if group["vg_name"] in ours and path not in members:
+            problems.append(f"the volumes of {group['vg_name']} are also on {group['pv_name']}, which is on another disk")
+    for one in volumes:
+        if one["vg_name"] in ours and one["lv_active"] != "active":
+            problems.append(f"the volume {one['vg_name']}/{one['lv_name']} is not active, so this cannot show what would be lost. Activate and mount it, or delete it")
+
+
 def look_at_disks(problems):
     """The disk of the root file system, and what else is on it."""
     columns = "NAME,MAJ:MIN,TYPE,SIZE,RM,RO,TRAN,FSTYPE,UUID,PARTTYPE,SERIAL,MODEL,LOG-SEC,LABEL"
@@ -64,8 +89,15 @@ def look_at_disks(problems):
     others = []
     also_agos = []
     filesystems = []
+    look_at_volumes(parts, problems)
     for part in parts:
         kind = part.get("fstype")
+        twin = next((p["name"] for d in disks for p in family(d) if part.get("uuid") and p.get("uuid") == part["uuid"] and p["name"] != part["name"]), None)
+        if twin:
+            problems.append(f"{part['name']} and {twin} have the same UUID, as after a copy of a disk, so the installer could read the wrong one. Take the other disk out")
+        if not kind and part is not disk and (part.get("parttype") or "").lower() not in EMPTY:
+            problems.append(f"{part['name']} ({part['size'] // 10**6} MB) has no file system that this knows, such as the disk of a virtual machine, so it "
+                            "would be lost without a copy. Move what is in it, and delete it")
         if part is disk or part is root or not kind or kind in ("LVM2_member", "swap"):
             continue
         if (part.get("parttype") or "").lower() in (ESP, GRUB_ONLY) and not at[part["name"]]:
@@ -197,6 +229,19 @@ def look_at_containers(root=""):
     return sorted(found)
 
 
+def look_at_home(home, devices, problems):
+    """The home folder is what matters most, so it must be on what is copied. Names what is mounted below it."""
+    elsewhere = []
+    for line in read("/proc/self/mountinfo").splitlines():
+        left, _, right = line.partition(" - ")
+        folder, number = left.split()[4], left.split()[2].split(":")
+        if folder.startswith(home + "/") and os.makedev(int(number[0]), int(number[1])) not in devices:
+            elsewhere.append((folder, right.split()[0]))
+    if os.lstat(home).st_dev not in devices:
+        problems.append(f"{home} is on a file system that the installer cannot copy, such as NFS or an encrypted home folder")
+    return elsewhere
+
+
 def facts(user, rules):
     problems = []
     home = pwd.getpwnam(user)
@@ -214,7 +259,7 @@ def facts(user, rules):
     zone = os.path.realpath("/etc/localtime").partition("/zoneinfo/")[2] or read("/etc/timezone")
     return dict(
         disks, **look_at_keys(home.pw_dir), **look_at_network(), **look_at_grub(problems), **look_at_tailscale(problems),
-        version=1, containers=look_at_containers(), user=user, uid=home.pw_uid, gid=home.pw_gid, home=home.pw_dir, home_is_folder=os.path.isdir(home.pw_dir) and not os.path.islink(home.pw_dir),
+        version=1, elsewhere=look_at_home(home.pw_dir, devices, problems), containers=look_at_containers(), user=user, uid=home.pw_uid, gid=home.pw_gid, home=home.pw_dir, home_is_folder=os.path.isdir(home.pw_dir) and not os.path.islink(home.pw_dir),
         name=os.uname().nodename.split(".")[0], arch=os.uname().machine,
         system=re.sub(r'.*^PRETTY_NAME="?([^"\n]*).*', r"\1", read("/etc/os-release"), flags=re.S | re.M),
         firmware="uefi" if os.path.isdir("/sys/firmware/efi") else "bios",
