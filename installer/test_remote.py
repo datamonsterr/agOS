@@ -79,6 +79,16 @@ class Plan(unittest.TestCase):
         self.assertTrue(probe.reset_once(RESET))
         self.assertFalse(probe.reset_once(RESET.replace("save_env next_entry", "")))
         self.assertFalse(probe.reset_once(RESET.replace("set next_entry=\n", "")))
+        # GRUB 2.14, in Ubuntu 26.04.
+        newer = RESET.replace("   save_env next_entry\n", '''   if [ "${env_block}" ] ; then
+     save_env -f "${env_block}" next_entry
+   else
+     save_env next_entry
+   fi
+''')
+        self.assertTrue(probe.reset_once(newer, "next_entry=\n"))
+        self.assertFalse(probe.reset_once(newer, "env_block=512+1\n"))
+        self.assertFalse(probe.reset_once(newer.replace("     save_env next_entry\n", "")))
 
     def test_address_is_data(self):
         self.assertEqual(plan.target("user@studio"), ("user", "studio"))

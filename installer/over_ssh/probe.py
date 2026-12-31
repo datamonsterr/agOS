@@ -26,10 +26,11 @@ def read(path):
         return ""
 
 
-def reset_once(cfg):
-    """GRUB must forget the one-shot entry before it starts it, or the machine never comes back from it."""
-    return bool(re.search(r'if \[ "\$\{next_entry\}" \]\s*;\s*then\s+set default="\$\{next_entry\}"\s+'
-                          r'set next_entry=\s+save_env next_entry\s', cfg))
+def reset_once(cfg, settings=""):
+    """GRUB must forget the one-shot entry before it starts it, or the machine never comes back from it. Since 2.14, it
+    can keep its settings in another place, outside of the file that we write."""
+    return not re.search("^env_block=.", settings, re.M) and bool(re.search(r'if \[ "\$\{next_entry\}" \]\s*;\s*then\s+set default="\$\{next_entry\}"\s+'
+                          r'set next_entry=\s+(if \[ "\$\{env_block\}" \]\s*;\s*then\s+save_env -f "\$\{env_block\}" next_entry\s+else\s+)?save_env next_entry\s', cfg))
 
 
 def mounts():
@@ -177,11 +178,12 @@ def look_at_grub(problems):
     needed = ("grub-reboot", "grub-editenv", "grub-script-check", "grub-mkrelpath", "systemd-run")
     custom = read("/boot/grub/custom.cfg")
     usable = all(map(shutil.which, needed)) and "custom.cfg" in cfg and (not custom or custom.startswith("# agOS\n"))
+    settings = output("grub-editenv", "/boot/grub/grubenv", "list") if usable else ""
     if usable:
-        waiting = re.search(r"^next_entry=(.+)$", output("grub-editenv", "/boot/grub/grubenv", "list"), re.M)
+        waiting = re.search(r"^next_entry=(.+)$", settings, re.M)
         if waiting and waiting[1] != "agos-remote":
             problems.append(f"GRUB has another one-shot entry already: {waiting[1]}")
-    return dict(grub=usable, resets=reset_once(cfg))
+    return dict(grub=usable, resets=reset_once(cfg, settings))
 
 
 def look_at_tailscale(problems):
