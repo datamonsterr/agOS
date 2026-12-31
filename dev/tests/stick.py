@@ -50,9 +50,12 @@ KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "+": "shift-equal", 
 
 
 def read(picture):
-    """What a person can read on it."""
-    out = subprocess.run(["tesseract", picture, "-", "--psm", "11"], capture_output=True, text=True, check=True, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
-    return " ".join(out.stdout.split())
+    """What a person can read on it. Each way to look for lines misses others, for example in a field."""
+    ways = [
+        subprocess.run(["tesseract", picture, "-", "--psm", way], capture_output=True, text=True, check=True, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+        for way in ("11", "6", "3")
+    ]
+    return [" ".join(way.stdout.split()) for way in ways]
 
 
 def plain(text):
@@ -139,7 +142,7 @@ class Vm:
             self.ask("stop")
             seen = read(self.look(what))
             self.ask("cont")
-            missing = [text for text in texts if plain(text) not in plain(seen)]
+            missing = [text for text in texts if not any(plain(text) in plain(way) for way in seen)]
             if not missing:
                 return
             assert self.process.poll() is None, "QEMU ended"
