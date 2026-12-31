@@ -53,6 +53,16 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 | `sudo agos-update` | Check the latest release and switch if eligible |
 | `agos box run -- COMMAND` | Run in the worktree’s box, creating it if needed |
 | `agos box shot [FILE]` | Write a PNG and print its path |
+| `agos box open URL` | Open a page in the box’s Chromium profile |
+| `agos box windows` | List x, y, width, height and title for each window |
+| `agos box move X Y` | Move the pointer without clicking |
+| `agos box click X Y [BUTTON] [COUNT]` | Click once with the left button by default. Use `left 2` for a double click, or choose `middle` or `right` |
+| `agos box drag X1 Y1 X2 Y2` | Drag between points with the left button held |
+| `agos box scroll X Y [DIRECTION] [AMOUNT]` | Scroll up, down, left or right at a point. Defaults to three steps down |
+| `agos box type TEXT` | Type into the focused window. A newline presses Return |
+| `agos box key KEYS` | Send a chord such as `alt+Tab` or a sequence such as `"ctrl+a BackSpace"` |
+| `agos box watch [BOX]` | Watch and control the current box or one named by `agos box list` |
+| `agos box mcp` | Serve box tools over MCP, including screenshots |
 | `agos box list` | List boxes |
 | `agos box clean` | Remove unused boxes |
 | `agos box rm` | Discard the selected box |

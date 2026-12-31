@@ -19,7 +19,10 @@ sidebar: { order: 3 }
 | `core/` | Forked NixOS core |
 | `nix/machine.nix` | Fleet fields to system settings |
 | `nix/agos/` | Activation, checks, command dispatch and updates |
-| `boxes/box.py` | Box lifetime, commands and screenshots |
+| `boxes/__main__.py` | Box command parsing and dispatch |
+| `boxes/box.py` | Box lifetime, screenshots and viewer |
+| `boxes/screen.py` | Mouse, keyboard, windows and Chromium |
+| `boxes/mcp.py` | MCP server for box tools |
 | `dev/` | VM loop, comparisons, goals and rules |
 | `setup/` | Toolchain, upstream updates and repository setup |
 | `docs/` | Starlight sources and search |
