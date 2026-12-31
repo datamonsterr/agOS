@@ -19,7 +19,9 @@ fi
 copy=$(cksum <<<"$HOSTNAME $PWD")
 copy=${copy%% *}
 mkdir -p .agos
-rsync -a --delete --mkpath --exclude .git --exclude result --include /.agos/ --include '/.agos/base/***' --exclude '/.agos/*' ./ "$host:.cache/agos-dev/$copy/"
+rsync -a --delete --mkpath --exclude .git --exclude result \
+  --exclude /docs/node_modules --exclude /docs/dist --exclude /docs/.astro \
+  --include /.agos/ --include '/.agos/base/***' --exclude '/.agos/*' ./ "$host:.cache/agos-dev/$copy/"
 status=0
 # shellcheck disable=SC2029 # the quoted command goes to the other side on purpose
 ssh "$host" "bash -s -- $copy $(printf '%q ' "$@")" <<'REMOTE' || status=$?

@@ -100,15 +100,21 @@
         (filters.kind && filters.kind !== 'specification')) return;
     const id = query.toUpperCase();
     const milestone = milestones.find(m => m.id === id);
+    const exactId = /^S\d+(\.\d+)?$/.test(id);
     const rows = criteria.filter(c => milestone ? milestone.ids.includes(c.id) :
-      /^S\d+(\.\d+)?$/.test(id) ? c.section === id || c.id === id :
+      exactId ? c.section === id || c.id === id :
       query.length >= 3 && (c.sectionTitle + ' ' + c.text).toUpperCase().includes(id));
     if (!rows.length) return;
     matches.append(element('h2', 'Specification criteria · ' + rows.length));
-    for (const c of rows) {
+    const shown = milestone || exactId ? rows : rows.slice(0, 6);
+    notice.textContent = rows.length === 1 ? '1 matching criterion' : rows.length + ' matching criteria';
+    for (const c of shown) {
       const item = link('', base + '/project/specification/#' + c.anchor);
       item.append(element('strong', (c.done ? '✅ ' : '⬜ ') + c.id + ' '), c.text);
       matches.append(item);
+    }
+    if (shown.length < rows.length) {
+      matches.append(link('Open the full specification →', base + '/project/specification/'));
     }
   }
 
@@ -126,8 +132,8 @@
     const article = element('article');
     const main = link(page.meta.title, page.url);
     main.append(snippet(page.excerpt));
-    article.append(main, element('strong', page.meta.section), element('span', page.meta.kind));
-    for (const tag of page.meta.tags.split(',')) {
+    article.append(main, element('strong', page.meta.section ?? ''), element('span', page.meta.kind ?? ''));
+    for (const tag of (page.meta.tags ?? '').split(',')) {
       if (tag) article.append(button('#' + tag, () => toggle('tag', tag)));
     }
     for (const hit of page.sub_results) {
@@ -187,8 +193,13 @@
       const pages: Page[] = await Promise.all(result.results.map((r: { data(): Promise<Page> }) => r.data()));
       if (current !== revision) return;
       const hadLinks = matches.querySelector('a');
-      notice.textContent = pages.length ? pages.length + ' matching pages' : 'No matching pages. Try another term or clear filters.';
-      matches.append(...pages.map(card));
+      if (pages.length) {
+        const pageCount = pages.length === 1 ? '1 matching page' : pages.length + ' matching pages';
+        notice.textContent = hadLinks ? notice.textContent + ' · ' + pageCount : pageCount;
+        matches.append(...pages.map(card));
+      } else if (!hadLinks) {
+        notice.textContent = 'No matching pages. Try another term or clear filters.';
+      }
       if (!hadLinks) select(0);
     } catch (error) {
       if (current !== revision) return;

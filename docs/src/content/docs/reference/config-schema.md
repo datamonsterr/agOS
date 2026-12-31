@@ -1,5 +1,6 @@
 ---
 title: Machine schema
+description: Find Blood machine fields, allowed values and validation limits.
 kind: reference
 tags: [blood, config, schema, validation]
 sidebar: { order: 2 }

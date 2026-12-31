@@ -1,5 +1,6 @@
 ---
 title: From Blood to a live system
+description: Trace a machine definition from Blood through Nix evaluation to activation and rollback.
 kind: explanation
 tags: [architecture, blood, nix, core, speed]
 sidebar: { order: 1 }

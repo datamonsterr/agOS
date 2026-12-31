@@ -1,5 +1,6 @@
 ---
 title: Boot a VM
+description: Boot agOS locally or over SSH, check the guest and shut it down.
 kind: tutorial
 tags: [vm, quickstart, nix, docker]
 sidebar: { order: 1 }

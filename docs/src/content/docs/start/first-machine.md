@@ -1,5 +1,6 @@
 ---
 title: Change the test machine
+description: Test Blood validation and change the memory limit in the VM.
 kind: tutorial
 tags: [blood, config, machines]
 sidebar: { order: 3 }

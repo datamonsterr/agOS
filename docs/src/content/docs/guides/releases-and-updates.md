@@ -1,5 +1,6 @@
 ---
 title: Inspect an update and rollback
+description: Check the update timer, apply a release and diagnose a failed switch.
 kind: how-to
 tags: [releases, updates, rollback, ci, nix]
 sidebar: { order: 2 }

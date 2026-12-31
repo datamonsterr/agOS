@@ -1,5 +1,6 @@
 ---
 title: Command reference
+description: Look up development scripts, machine checks and box commands.
 kind: reference
 tags: [cli, boxes, dev, setup]
 sidebar: { order: 1 }

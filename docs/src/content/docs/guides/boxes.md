@@ -1,5 +1,6 @@
 ---
 title: Run a graphical app in a box
+description: Start a graphical app in a worktree box, capture its screen and remove the box.
 kind: how-to
 tags: [boxes, podman, screen, worktrees, cli]
 sidebar: { order: 1 }

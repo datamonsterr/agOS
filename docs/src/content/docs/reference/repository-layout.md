@@ -1,5 +1,6 @@
 ---
 title: Repository layout
+description: Locate configuration, generated files, system code and CI workflows.
 kind: reference
 tags: [repo, ci, rules, workflows]
 sidebar: { order: 3 }

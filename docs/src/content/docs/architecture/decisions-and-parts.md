@@ -1,5 +1,6 @@
 ---
 title: Why fork the core?
+description: Learn why agOS forks the NixOS core and keeps packages from nixpkgs.
 kind: explanation
 tags: [architecture, decisions, parts, roadmap]
 sidebar: { order: 3 }

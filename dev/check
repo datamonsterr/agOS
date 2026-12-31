@@ -47,7 +47,13 @@ start() { # ID NAME COMMAND...
 }
 what=${1:-all}
 docs() {
-  (cd docs && npm run build) && [[ -s docs/dist/pagefind/pagefind.js && -s docs/dist/llms.txt ]]
+  local file
+  (cd docs && npm run build) || return
+  for file in index.html pagefind/pagefind.js pagefind/pagefind-entry.json llms.txt llms-full.txt; do
+    [[ -s docs/dist/$file ]] || { echo "Missing or empty docs/dist/$file"; return 1; }
+  done
+  local filters=(docs/dist/pagefind/filter/*.pf_filter)
+  ((${#filters[@]} >= 3)) || { echo "Expected at least three Pagefind filters"; return 1; }
 }
 if [[ $what == docs ]] || { [[ $what == all && -d docs/node_modules ]] && command -v npm >/dev/null; }; then
   start - docs docs

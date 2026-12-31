@@ -1,5 +1,6 @@
 ---
 title: An agent’s machine
+description: See how agent privileges, memory limits and worktree boxes interact.
 kind: explanation
 tags: [agents, t3os, memory, security, boxes]
 sidebar: { order: 2 }

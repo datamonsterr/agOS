@@ -1,5 +1,6 @@
 ---
 title: Add a page
+description: Add a Starlight page, choose search tags and check the published output.
 kind: how-to
 tags: [docs, contributing, search, architecture]
 sidebar: { order: 3 }
@@ -14,6 +15,7 @@ Create a Markdown file with a short, stable filename. For example:
 ```yaml
 ---
 title: Inspect a box
+description: List running boxes and capture a screenshot.
 kind: how-to
 tags: [boxes, screen]
 sidebar: { order: 4 }

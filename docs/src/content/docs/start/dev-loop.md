@@ -1,5 +1,6 @@
 ---
 title: Measure an edit
+description: Measure a live edit and compare VM test results with milestone criteria.
 kind: tutorial
 tags: [vm, dev, ci, speed, worktrees]
 sidebar: { order: 2 }
