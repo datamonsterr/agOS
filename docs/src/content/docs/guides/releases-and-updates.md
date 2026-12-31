@@ -18,4 +18,6 @@ To pause until restart, run `sudo systemctl stop agos-update.timer`. To request 
 
 Inspect `journalctl -u agos-update.service` and `/run/agos-activate.log`. Activation tests the candidate and runs its own `agos-check` before setting the boot profile. On failure it attempts to restore the previous system. Check `readlink -f /run/current-system` and run `agos-check` again.
 
+Each release has one file with the finished base system of each machine in `config/`. `agos-update` downloads it, and Nix installs only what has the signature of agOS or of the official cache. The machine builds nothing and evaluates no Nix. Then it applies its own config again, which is in `/run/current-system/agos/config`. A new release can refuse an old setting: the log names it, and the machine stays on its release until you change the config.
+
 The updater records an activation failure in `/var/lib/agos/failed-release` and waits for a different tag. A successful kernel update still needs a restart.

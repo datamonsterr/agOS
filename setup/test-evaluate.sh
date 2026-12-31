@@ -38,3 +38,14 @@ want "a long config" '.[0].packages == [range(600) | "ạ\(.)ạạạạạạ�
 # shellcheck disable=SC2016
 packages '["${i}-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" for i in 0..1400]'
 refuse "a config that is too long" "is the most"
+# "agos apply" also gets the files, byte for byte.
+cp "$work/before" "$machines"
+mkdir "$work/config/home"
+printf '// "quotes", ạ and \\n, and no new line at the end' >"$work/config/home/extra.blood"
+bash nix/agos/evaluate.sh --with-source "$work/config" >"$work/out"
+jq -e '.machines[0].name == "vm" and [.source[].path] == ["home/extra.blood", "machines.blood", "machines_tests.blood", "package.blood"]' "$work/out" >"$work/jq" ||
+  { echo "FAIL the files of the config"; head -c 1000 "$work/out"; exit 1; }
+for file in machines.blood home/extra.blood; do
+  jq -j --arg path "$file" '.source[] | select(.path == $path).text' "$work/out" | cmp - "$work/config/$file" || { echo "FAIL $file is not the same"; exit 1; }
+done
+echo "ok   the files of the config"

@@ -24,13 +24,6 @@ lockout_goes_back() {
   cat "$state/now"
   [[ $(head -n 1 "$state/now") == "$base" ]] && in_vm "sudo grep -q FAIL /run/agos-activate.log"
 }
-newest_release_is_kept() {
-  in_vm 'd=$(mktemp -d) && mkdir -p $d/repos/datamonsterr/agOS/releases &&
-    echo "{\"tag_name\": \"v$(cat /etc/agos/version)\"}" >$d/repos/datamonsterr/agOS/releases/latest &&
-    { python3 -m http.server 8099 --bind 127.0.0.1 --directory $d >/dev/null 2>&1 & } &&
-    sleep 1; AGOS_API=http://127.0.0.1:8099 agos-update; r=$?; kill %1; exit $r' | grep 'is the newest'
-}
-
 many_checks_in_a_row() { in_vm 'for i in 1 2 3; do agos-check --all || exit; done'; }
 
 package_is_found() {
@@ -52,7 +45,6 @@ tests() {
   expect - "a good system stays (S5.1)" good_system_stays
   expect S3.3 "undo of a new base system takes 5 s or less" undo_works
   expect - "a system that locks you out goes back, also when nobody listens (S5.1)" lockout_goes_back
-  expect - "the updater leaves the newest release alone (S9.2)" newest_release_is_kept
   timed "activate and undo"
   if edit_to_live; then within S1.2 15 "edit to live"; else echo "FAIL S1.2  edit to live"; failed=1; fi
 }

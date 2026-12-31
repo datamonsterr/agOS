@@ -79,8 +79,12 @@ pub fn package_paths(m: fleet.Machine, index: Index) -> Vec<str> {
     paths
 }
 
+/// A Blood file of the config.
+@derive(std.Json)
+pub struct Source { pub path: str, pub text: str }
+
 /// The heart: the new system from the base system, one machine of the config and the package index.
-pub fn tree(base: str, m: fleet.Machine, index: Index) -> Tree needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn tree(base: str, m: fleet.Machine, index: Index, source: Vec<Source>) -> Tree needs { std.sys.Fs } fails { std.sys.IoError } {
     let t = Tree.new()
     take_base(mut t, base, "", self_path("agos-${m.name}"))?
     // It also keeps the base in the store.
@@ -101,13 +105,15 @@ pub fn tree(base: str, m: fleet.Machine, index: Index) -> Tree needs { std.sys.F
             }
         }
     }
+    // An update applies it to the next base system.
+    for file in source { t.put("agos/config/${file.path}", .File { bytes: std.bytes.of_str(file.text), run: false }) }
     t.put("agos/tools", .File { bytes: std.bytes.of_str(programs), run: false })
     t
 }
 
 /// The same, ready for the store.
-pub fn system(base: str, m: fleet.Machine, index: Index) -> Ready needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn system(base: str, m: fleet.Machine, index: Index, source: Vec<Source>) -> Ready needs { std.sys.Fs } fails { std.sys.IoError } {
     let known = package_paths(m, index)
     known.push(base.clone())
-    ready(tree(base, m, index)?, "agos-${m.name}", known)
+    ready(tree(base, m, index, source)?, "agos-${m.name}", known)
 }

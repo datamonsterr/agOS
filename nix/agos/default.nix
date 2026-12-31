@@ -19,6 +19,7 @@
   podman,
   systemd,
   util-linux,
+  zstd,
   blood,
 }:
 let
@@ -78,6 +79,7 @@ rec {
       jq
       util-linux
     ];
+    runtimeEnv.SCHEMA = lib.sourceFilesBySuffices ../../schema [ ".blood" ];
     text = builtins.readFile ./evaluate.sh;
   };
   undo = writeShellApplication {
@@ -110,11 +112,11 @@ rec {
   update = writeShellApplication {
     name = "agos-update";
     runtimeInputs = [
-      apply
       coreutils
       curl
-      jq
+      gnutar
       nix
+      zstd
     ];
     text = builtins.readFile ./update.sh;
   };

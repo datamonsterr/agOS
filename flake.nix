@@ -81,6 +81,9 @@
         dev-system = dev.toplevel;
         # For the tests of agos-activate: a good change, and one that locks you out.
         dev-good = (devVm { environment.etc."agos/good".text = ""; }).toplevel;
+        # For the tests of agos-update: the next release, and the key that signs it.
+        dev-next = (devVm { system.nixos.label = lib.mkForce "9.9.9"; }).toplevel;
+        dev-release-key = dev.releaseKey;
         dev-lockout = (devVm { services.openssh.enable = lib.mkForce false; }).toplevel;
         # Everything that the scripts in dev/ need.
         tools = pkgs.buildEnv {
@@ -104,6 +107,7 @@
             shellcheck
             util-linux
             zizmor
+            zstd
           ];
         };
       };

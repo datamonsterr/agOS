@@ -39,7 +39,7 @@ priv fn leaf_of(t: Tree, path: str) -> Leaf fails { NotFound } { t.leaves.get(pa
 test "a tool in the config is in the new system, and the rest is the base" {
     provide { std.sys.MemFs } {
         store()?
-        let t = tree(BASE, machine(["ripgrep", "fd"]), index())?
+        let t = tree(BASE, machine(["ripgrep", "fd"]), index(), [])?
         assert leaf_of(t, "tools/bin/rg")? == .Link { to: "$RG/bin/rg" }
         assert leaf_of(t, "tools/bin/fd")? == .Link { to: "$FD/bin/fd" }
         assert leaf_of(t, "agos/tools")? == .File { bytes: b"rg\nfd\n", run: false }
@@ -56,17 +56,25 @@ test "a package can be one file, which is its program" {
         let file = "/nix/store/00000000000000000000000000000003-claude-1"
         std.sys.write_text(file, "program")?
         let more = Index { text: "claude-code\t$file\tclaude\n${index().text}" }
-        let t = tree(BASE, machine(["claude-code", "fd"]), more)?
+        let t = tree(BASE, machine(["claude-code", "fd"]), more, [])?
         assert leaf_of(t, "tools/bin/claude")? == .Link { to: file }
         assert leaf_of(t, "tools/bin/fd")? == .Link { to: "$FD/bin/fd" }
         assert leaf_of(t, "agos/tools")? == .File { bytes: b"claude\nfd\n", run: false }
     }
 }
 
+test "the system has the config that it was made from" {
+    provide { std.sys.MemFs } {
+        store()?
+        let t = tree(BASE, machine([]), index(), [Source { path: "home/git.blood", text: "namespace fleet" }])?
+        assert leaf_of(t, "agos/config/home/git.blood")? == .File { bytes: b"namespace fleet", run: false }
+    }
+}
+
 test "files that name the base name the new system, and init is a real file" {
     provide { std.sys.MemFs } {
         store()?
-        let t = tree(BASE, machine([]), index())?
+        let t = tree(BASE, machine([]), index(), [])?
         let own = self_path("agos-box")
         assert leaf_of(t, "activate")? is .File { bytes, .. } && std.bytes.to_str(bytes)? == "system=$own\n"
         assert leaf_of(t, "bin/switch")? is .File { bytes, .. } && std.bytes.to_str(bytes)? == "$own/bin/x"
@@ -77,7 +85,7 @@ test "files that name the base name the new system, and init is a real file" {
 test "a folder that two packages have is opened, and one that a single package has is a link" {
     provide { std.sys.MemFs } {
         store()?
-        let t = tree(BASE, machine(["ripgrep", "fd"]), index())?
+        let t = tree(BASE, machine(["ripgrep", "fd"]), index(), [])?
         assert leaf_of(t, "tools/share/man/man1/rg.1")? == .Link { to: "$RG/share/man/man1/rg.1" }
         assert leaf_of(t, "tools/share/man/man1/fd.1")? == .Link { to: "$FD/share/man/man1/fd.1" }
         assert leaf_of(t, "tools/share/zsh")? == .Link { to: "$RG/share/zsh" }
@@ -88,7 +96,7 @@ test "a folder that two packages have is opened, and one that a single package h
 test "the first package wins, and the insides of wrapped programs stay hidden" {
     provide { std.sys.MemFs } {
         store()?
-        let t = tree(BASE, machine(["fd", "ripgrep"]), index())?
+        let t = tree(BASE, machine(["fd", "ripgrep"]), index(), [])?
         assert leaf_of(t, "tools/bin/both")? == .Link { to: "$FD/bin/both" }
         assert !t.leaves.contains("tools/bin/.rg-wrapped")
     }
@@ -97,7 +105,7 @@ test "the first package wins, and the insides of wrapped programs stay hidden" {
 test "the new system keeps the base and its packages in the store, and no others" {
     provide { std.sys.MemFs } {
         store()?
-        let new = system(BASE, machine(["ripgrep"]), index())?
+        let new = system(BASE, machine(["ripgrep"]), index(), [])?
         let all = std.text.from_utf8_lossy(new.archive.view_of())
         assert all.contains(BASE) && all.contains(RG) && !all.contains(FD)
         assert references(new.archive.view_of(), [BASE, RG, FD]) == [RG, BASE]

@@ -64,7 +64,7 @@ script can check are in `dev/rules`, not in text.
 | S2.1 | The NixOS core is in this repository, with only the modules that agOS uses. Removing the rest changed no byte of the finished systems | ✅ |
 | S2.2 | No machine compiles a package. They come from the official cache, and Claude Code and Blood as ready-made downloads | ✅ |
 | S2.3 | A weekly update merges upstream into our fork and keeps our changes. A conflict stops it | ✅ |
-| S2.4 | CI builds one signed **base system** for each release: kernel, drivers, services. A machine gets it with one download, without an account, and never evaluates Nix | ⬜ |
+| S2.4 | CI builds one signed **base system** for each release: kernel, drivers, services. A machine downloads it without an account, checks who signed it, keeps its config, and never evaluates Nix | ✅ |
 | S2.5 | Tools, services, users, network and SSH are in Blood. The number of Nix modules in `core/` never goes up | ⬜ |
 | S2.6 | The base system takes 1.8 GB or less on the disk, with everything for boxes and Blood. A new part has to be worth its size | ✅ |
 
@@ -224,6 +224,7 @@ outside of it is root.
 | Two repositories | This public one has the system. A private one has your machines and encrypted keys, and names the agOS release that they run |
 | Keep the Nix store and its daemon | They give undo, cleanup and signed downloads. They are not the slow part |
 | systemd stays | Services, limits, queues and logs that agents already know |
+| The files of a config are in the system that it made | An update applies them to the next base system, and an agent that repairs a machine reads what it should be |
 | Each machine downloads Claude Code from its maker | Its license does not let us give it away. Nix on the machine takes only the file that CI has tested |
 | Podman stays stock | We only need our own box. We fork it when we have a patch that it needs |
 | Agents work on the machine, and only try things in a box | GOAT starts them there, in worktrees that must outlive a box |
