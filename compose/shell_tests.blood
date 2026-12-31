@@ -266,19 +266,29 @@ test "H4 fish aliases quote quotes, dollar, backslash, bang, percent, newline an
     assert unquote_fish_word(word, "/home/agent") == .Some(want)
 }
 
-test "H4 start lines go only to their own shell" {
+test "H4 start lines go only to their own shell and keep their order" {
     let sh = fleet.empty_shell()
     sh.start = [
-        fleet.StartLines { shell: .Bash, text: "echo BASH_ONLY" },
+        fleet.StartLines { shell: .Bash, text: "echo BASH_FIRST" },
         fleet.StartLines { shell: .Zsh, text: "echo ZSH_ONLY" },
+        fleet.StartLines { shell: .Bash, text: "echo BASH_SECOND" },
         fleet.StartLines { shell: .Fish, text: "echo FISH_ONLY" },
     ]
     let b = shell_rc(sh, .Bash)
     let z = shell_rc(sh, .Zsh)
     let f = shell_rc(sh, .Fish)
-    assert b.contains("BASH_ONLY") && !b.contains("ZSH_ONLY") && !b.contains("FISH_ONLY")
-    assert z.contains("ZSH_ONLY") && !z.contains("BASH_ONLY") && !z.contains("FISH_ONLY")
-    assert f.contains("FISH_ONLY") && !f.contains("BASH_ONLY") && !f.contains("ZSH_ONLY")
+    assert b.contains("BASH_FIRST") && b.contains("BASH_SECOND") && !b.contains("ZSH_ONLY") && !b.contains("FISH_ONLY")
+    let .Some(b1) = (try b.find("BASH_FIRST")).ok() else {
+        assert false
+        return
+    }
+    let .Some(b2) = (try b.find("BASH_SECOND")).ok() else {
+        assert false
+        return
+    }
+    assert b1 < b2
+    assert z.contains("ZSH_ONLY") && !z.contains("BASH_FIRST") && !z.contains("FISH_ONLY")
+    assert f.contains("FISH_ONLY") && !f.contains("BASH_FIRST") && !f.contains("ZSH_ONLY")
 }
 
 test "H5 empty shell env and environment.d write nothing" {
@@ -412,6 +422,32 @@ test "H5 environment.d keeps tricky values literal with double-dollar escaping" 
         return
     }
     assert p1 < p2 && p2 < p_old
+}
+
+test "H5 bare tilde stays literal in all shells and environment.d" {
+    let sh = fleet.empty_shell()
+    sh.env = [fleet.EnvVar { name: "BARE", value: "~" }]
+    for kind in [fleet.ShellKind.Bash, fleet.ShellKind.Zsh] {
+        let out = shell_env(sh, kind)
+        let .Some(rhs) = find_assignment(out, "BARE=") else {
+            assert false
+            continue
+        }
+        assert unquote_posix_word(rhs, "/home/agent") == .Some("~")
+    }
+    let fout = shell_env(sh, .Fish)
+    let .Some(frhs) = find_assignment(fout, "BARE ") else {
+        assert false
+        return
+    }
+    assert unquote_fish_word(frhs, "/home/agent") == .Some("~")
+
+    let eout = env_d(sh)
+    let .Some(erhs) = find_assignment(eout, "BARE=") else {
+        assert false
+        return
+    }
+    assert parse_env_d_value(erhs, "/home/agent") == .Some("~")
 }
 
 test "H9 empty projects writes no direnv whitelist" {

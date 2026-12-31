@@ -2,6 +2,12 @@
 # Shells, environment variables, direnv and starship in a real VM. dev/vm runs this.
 system() { in_vm readlink /run/current-system; }
 
+check_vm() { # MARKER SCRIPT
+  local marker=$1 out
+  out=$(in_vm "$2" </dev/null 2>&1) || { printf '%s\n' "$out"; return 1; }
+  grep -Fxq "$marker" <<<"$out" || { echo "missing marker $marker in output:"; printf '%s\n' "$out"; return 1; }
+}
+
 try=$state/try
 apply_shell() { # BODY [PACKAGES_CSV] [SERVICE]
   local body=$1 pkgs=${2:-} service=${3:-}
@@ -37,10 +43,11 @@ pub fn test_home() -> Home {
             Alias { name: "agos-hi", command: "printf AGOS_ALIAS_OK" },
         ]
         commands: [
-            Script { name: "agos-test-cmd", text: "#!/bin/sh\nprintf '\''CMD_OK:%s'\'' \"$1\"\n" },
+            Script { name: "agos-test-cmd", text: "#!/bin/sh\nprintf '\''CMD_OK:%s'\'' \"$$1\"\n" },
         ]
         start: [
-            StartLines { shell: .Bash, text: "export START_MARK=BASH_INTERACTIVE" },
+            StartLines { shell: .Bash, text: "export START_MARK=BASH_FIRST" },
+            StartLines { shell: .Bash, text: "export START_MARK=\"$${START_MARK}_SECOND\"" },
             StartLines { shell: .Zsh, text: "export START_MARK=ZSH_INTERACTIVE" },
             StartLines { shell: .Fish, text: "set -gx START_MARK FISH_INTERACTIVE" },
         ]
@@ -51,61 +58,86 @@ pub fn test_home() -> Home {
     h
 }' "$shell_pkgs" || return
 
-  # Interactive PTY checks for Bash, Zsh, and Fish, plus non-interactive login and SSH checks.
+  # Interactive shells with a real controlling terminal (pty.fork), plus login and -c checks.
   in_vm 'python3 - <<"PY"
-import os, pty, select, subprocess, time
+import errno, fcntl, os, pty, select, struct, subprocess, termios, time
 
-def run_pty(cmd, send):
-    master, slave = pty.openpty()
-    proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
-    os.close(slave)
-    time.sleep(0.3)
-    os.write(master, (send + "\n").encode("utf-8"))
-    out = b""
-    deadline = time.time() + 5
-    while time.time() < deadline:
-        r, _, _ = select.select([master], [], [], 0.2)
-        if r:
+def run_pty(argv, lines, timeout=8, wait_for=b"__DONE__"):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp(argv[0], argv)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
+    buf = b""
+    def drain(secs):
+        nonlocal buf
+        end = time.time() + secs
+        while time.time() < end:
+            r, _, _ = select.select([fd], [], [], 0.05)
+            if not r:
+                continue
             try:
-                chunk = os.read(master, 65536)
-            except OSError:
-                break
+                chunk = os.read(fd, 65536)
+            except OSError as e:
+                if e.errno == errno.EIO:
+                    break
+                raise
             if not chunk:
                 break
-            out += chunk
-            if b"__DONE__" in out:
-                break
-    os.close(master)
-    proc.terminate()
-    try:
-        proc.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-    return out.decode("utf-8", errors="replace")
+            buf += chunk
+            if wait_for and wait_for in buf:
+                return True
+        return False
+    drain(0.5)
+    for line in lines:
+        os.write(fd, (line + "\n").encode("utf-8"))
+        if wait_for and drain(0.35):
+            break
+    if wait_for and wait_for not in buf:
+        drain(timeout)
+    os.write(fd, b"exit\n")
+    end = time.time() + 2
+    status = None
+    while time.time() < end:
+        got, st = os.waitpid(pid, os.WNOHANG)
+        if got == pid:
+            status = st
+            break
+        select.select([fd], [], [], 0.05)
+    if status is None:
+        os.kill(pid, 9)
+        _, status = os.waitpid(pid, 0)
+    os.close(fd)
+    rc = os.waitstatus_to_exitcode(status)
+    return buf.decode("utf-8", errors="replace"), rc
 
 want_tricky = "q \" $VAR $(echo bad) \\ ! % \n café 雪"
 
-# 1. Interactive terminal (PTY) for Bash, Zsh, Fish
-for sh, mark, exit_cmd in [
-    ("bash", "BASH_INTERACTIVE", "exit"),
-    ("zsh", "ZSH_INTERACTIVE", "exit"),
-    ("fish", "FISH_INTERACTIVE", "exit"),
+# 1. Interactive terminal (real controlling PTY) for Bash, Zsh, Fish
+for sh, mark in [
+    ("bash", "BASH_FIRST_SECOND"),
+    ("zsh", "ZSH_INTERACTIVE"),
+    ("fish", "FISH_INTERACTIVE"),
 ]:
-    out = run_pty(
+    out, _ = run_pty(
         [sh, "-i"],
-        f"echo MARK=$START_MARK; agos-hi; echo; agos-test-cmd arg1; echo; echo __DONE__; {exit_cmd}",
+        ["echo MARK=$START_MARK; agos-hi; echo; agos-test-cmd arg1; echo; printf '\''__D%s__\\n'\'' ONE"],
     )
-    assert f"MARK={mark}" in out, f"{sh} missing start mark: {out!r}"
+    assert "cannot set terminal process group" not in out, f"{sh} lacked controlling tty: {out!r}"
+    assert "no job control" not in out, f"{sh} lacked job control: {out!r}"
+    assert f"MARK={mark}" in out, f"{sh} missing start mark {mark}: {out!r}"
     assert "AGOS_ALIAS_OK" in out, f"{sh} missing alias: {out!r}"
     assert "CMD_OK:arg1" in out, f"{sh} missing command: {out!r}"
 
-    # Tricky alias payload arrives byte for byte in interactive shell.
     if sh == "fish":
-        probe = "printf \"<%s>\\n\" (agos-tricky); echo __DONE__; exit"
+        probe = "python3 -c \"import json,sys; print('\''__TRICKY__'\''+json.dumps(sys.argv[1]))\" (agos-tricky); printf '\''__D%s__\\n'\'' ONE"
     else:
-        probe = "printf \"<%s>\\n\" \"$(agos-tricky)\"; echo __DONE__; exit"
-    out2 = run_pty([sh, "-i"], probe)
-    assert f"<{want_tricky}>" in out2, f"{sh} tricky alias mismatch: {out2!r}"
+        probe = "python3 -c \"import json,sys; print('\''__TRICKY__'\''+json.dumps(sys.argv[1]))\" \"$(agos-tricky)\"; printf '\''__D%s__\\n'\'' ONE"
+    out2, _ = run_pty([sh, "-i"], [probe])
+    lines2 = [ln.strip("\r") for ln in out2.splitlines() if "__TRICKY__" in ln and "\"q " in ln]
+    assert lines2, f"{sh} tricky alias did not print payload: {out2!r}"
+    import json
+    got_tricky = json.loads(lines2[-1].split("__TRICKY__", 1)[1])
+    assert got_tricky == want_tricky, f"{sh} tricky alias mismatch: {got_tricky!r} != {want_tricky!r}"
 
 # 2. Login shell (non-interactive) must run commands and must NOT run start lines or aliases.
 for sh in ("bash", "zsh", "fish"):
@@ -113,25 +145,34 @@ for sh in ("bash", "zsh", "fish"):
         cmd = "printf \"%s|%s\" (agos-test-cmd login) (set -q START_MARK; and echo $START_MARK; or echo UNSET)"
     else:
         cmd = "printf \"%s|%s\" \"$(agos-test-cmd login)\" \"${START_MARK-UNSET}\""
-    r = subprocess.run([sh, "-lc", cmd], capture_output=True, text=True, check=True)
-    assert r.stdout == "CMD_OK:login|UNSET", f"{sh} -lc got {r.stdout!r}"
+    r = subprocess.run([sh, "-lc", cmd], capture_output=True, text=True)
+    assert r.returncode == 0, f"{sh} -lc failed ({r.returncode}): {r.stderr!r}"
+    assert r.stdout == "CMD_OK:login|UNSET", f"{sh} -lc got {r.stdout!r} (stderr {r.stderr!r})"
 
 # 3. tools/bin contains the executable command script.
 cmd_path = subprocess.check_output(["bash", "-c", "command -v agos-test-cmd"], text=True).strip()
-assert "/tools/bin/agos-test-cmd" in cmd_path, cmd_path
-PY' || return
+assert "/tools/bin/agos-test-cmd" in cmd_path, f"unexpected command path: {cmd_path!r}"
+PY' </dev/null || return
 
   # SSH command execution sees commands and does NOT run start lines or aliases.
-  in_vm '
+  check_vm __SSH_OK__ '
     set -eu
-    [[ $(agos-test-cmd ssh) == "CMD_OK:ssh" ]]
-    [[ -z ${START_MARK:-} ]]
-    ! command -v agos-hi >/dev/null 2>&1 || true
+    got=$(agos-test-cmd ssh) || { echo "agos-test-cmd missing or failed over SSH"; exit 1; }
+    [[ $got == "CMD_OK:ssh" ]] || { echo "expected CMD_OK:ssh, got: $got"; exit 1; }
+    if [[ -n ${START_MARK:-} ]]; then echo "START_MARK leaked into SSH command: $START_MARK"; exit 1; fi
+    if command -v agos-hi >/dev/null 2>&1; then echo "alias agos-hi leaked into SSH command"; exit 1; fi
+    echo __SSH_OK__
   ' || return
 
   # A new box sees commands in tools/bin.
-  in_vm 'agos box run -- agos-test-cmd box | grep -Fx "CMD_OK:box"' || return
-  in_vm 'agos box rm' >/dev/null 2>&1 || true
+  check_vm __BOX_OK__ '
+    set -eu
+    agos box --name shell-cmd-test rm >/dev/null 2>&1 || true
+    out=$(agos box --name shell-cmd-test run -- agos-test-cmd box </dev/null)
+    [[ $out == "CMD_OK:box" ]] || { echo "box got: $out"; exit 1; }
+    agos box --name shell-cmd-test rm >/dev/null 2>&1 || true
+    echo __BOX_OK__
+  '
 }
 
 start_exit_does_not_lock_out_ssh() {
@@ -154,10 +195,48 @@ pub fn test_home() -> Home {
     h
 }' "$shell_pkgs" || return
 
-  # Non-interactive SSH commands and agos undo must still work.
-  in_vm true || return
-  in_vm 'bash -c true && zsh -c true && fish -c true' || return
-  in_vm 'agos undo' || return
+  # Non-interactive SSH commands must still work.
+  check_vm __SSH_OK__ 'true && echo __SSH_OK__' || { echo "SSH true failed"; return 1; }
+  check_vm __NONINT_OK__ 'bash -c true && zsh -c true && fish -c true && echo __NONINT_OK__' ||
+    { echo "non-interactive -c shell failed with exit 3 start line"; return 1; }
+
+  # Each interactive shell with a controlling terminal must actually run its start line and exit 3.
+  in_vm 'python3 - <<"PY"
+import errno, fcntl, os, pty, select, struct, termios, time
+
+for sh in ("bash", "zsh", "fish"):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp(sh, [sh, "-i"])
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
+    buf = b""
+    deadline = time.time() + 5
+    status = None
+    while time.time() < deadline:
+        r, _, _ = select.select([fd], [], [], 0.1)
+        if r:
+            try:
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                buf += chunk
+            except OSError as e:
+                if e.errno == errno.EIO:
+                    break
+                raise
+        got, st = os.waitpid(pid, os.WNOHANG)
+        if got == pid:
+            status = st
+            break
+    if status is None:
+        os.kill(pid, 9)
+        _, status = os.waitpid(pid, 0)
+    os.close(fd)
+    rc = os.waitstatus_to_exitcode(status)
+    assert rc == 3, f"{sh} -i exited {rc} instead of 3 (output: {buf.decode(errors='\''replace'\'')!r})"
+PY' </dev/null || return
+
+  check_vm __UNDO_OK__ 'agos undo && echo __UNDO_OK__' || { echo "agos undo over SSH failed"; return 1; }
 }
 
 broken_start_line_refused() {
@@ -166,20 +245,23 @@ broken_start_line_refused() {
 
   for spec in 'Bash:if then fi' 'Zsh:if then fi' 'Fish:if end extra'; do
     local sh=${spec%%:*} bad=${spec#*:}
-    ! apply_shell "namespace fleet
+    if apply_shell "namespace fleet
 
 pub fn test_home() -> Home {
     let h = empty_home()
     h.shell.start = [StartLines { shell: .$sh, text: \"$bad\" }]
     h
-}" "$shell_pkgs" >"$state/err" 2>&1 || { echo "broken $sh start line was accepted"; return 1; }
-    [[ $(system) == "$before" ]] || return
+}" "$shell_pkgs" >"$state/err" 2>&1; then
+      echo "broken $sh start line was accepted (syntax: $bad)"
+      return 1
+    fi
+    [[ $(system) == "$before" ]] || { echo "system changed after broken $sh start line"; cat "$state/err"; return 1; }
   done
-  in_vm true
+  check_vm __SSH_OK__ 'true && echo __SSH_OK__'
 }
 
 claude_bash_tool_sees_aliases() {
-  in_vm 'rm -f ~/.bashrc' || return
+  in_vm 'rm -f ~/.bashrc' </dev/null || return
   apply_shell 'namespace fleet
 
 pub fn test_home() -> Home {
@@ -196,23 +278,34 @@ pub fn test_home() -> Home {
 }' || return
 
   # agos-home link creates an empty ~/.bashrc when there was none.
-  in_vm '[[ -f ~/.bashrc && ! -s ~/.bashrc ]]' || return
-
-  # Run Claude Code's Bash tool against the fake local model server.
-  in_vm 'cat >/tmp/model.py' <dev/tests/model.py
-  in_vm '
+  check_vm __BASHRC_OK__ '
     set -eu
-    rm -f /tmp/cc-alias-out
+    if [[ ! -f ~/.bashrc ]]; then echo "~/.bashrc was not created"; ls -la ~; exit 1; fi
+    if [[ -s ~/.bashrc ]]; then echo "~/.bashrc is not empty:"; cat ~/.bashrc; exit 1; fi
+    echo __BASHRC_OK__
+  ' || return
+
+  # Run Claude Code Bash tool against the fake local model server.
+  in_vm 'cat >/tmp/model.py' <dev/tests/model.py
+  check_vm __CLAUDE_OK__ '
+    set -eu
+    rm -f /tmp/cc-alias-out /tmp/cc-alias-log
     coproc MODEL { exec python3 /tmp/model.py "cc-hi >/tmp/cc-alias-out"; }
     read -r port <&"${MODEL[0]}"
-    ANTHROPIC_BASE_URL=http://127.0.0.1:$port ANTHROPIC_API_KEY=none timeout 60 claude -p "Run it" || true
+    ANTHROPIC_BASE_URL=http://127.0.0.1:$port ANTHROPIC_API_KEY=none timeout 60 claude -p "Run it" </dev/null >/tmp/cc-alias-log 2>&1 || true
     kill "$MODEL_PID"; wait "$MODEL_PID" || true
-    grep -Fx "CLAUDE_ALIAS_OK" /tmp/cc-alias-out
-    rm -f /tmp/cc-alias-out /tmp/model.py
+    if [[ ! -f /tmp/cc-alias-out ]]; then
+      echo "Claude Bash tool did not create /tmp/cc-alias-out; claude output:"
+      cat /tmp/cc-alias-log
+      exit 1
+    fi
+    grep -Fx "CLAUDE_ALIAS_OK" /tmp/cc-alias-out || { echo "unexpected /tmp/cc-alias-out:"; cat /tmp/cc-alias-out; exit 1; }
+    rm -f /tmp/cc-alias-out /tmp/cc-alias-log /tmp/model.py
+    echo __CLAUDE_OK__
   ' || return
 
   # An existing ~/.bashrc is never overwritten, and its definitions still work and win.
-  in_vm 'printf "%s\n" "alias cc-hi=\"echo USER_BASHRC_WINS\"" "export USER_BASHRC_OK=1" >~/.bashrc' || return
+  in_vm 'printf "%s\n" "alias cc-hi=\"echo USER_BASHRC_WINS\"" "export USER_BASHRC_OK=1" >~/.bashrc' </dev/null || return
   apply_shell 'namespace fleet
 
 pub fn test_home() -> Home {
@@ -227,10 +320,12 @@ pub fn test_home() -> Home {
     }
     h
 }' || return
-  in_vm '
+  check_vm __USER_WINS_OK__ '
     set -eu
-    grep -Fq "USER_BASHRC_OK=1" ~/.bashrc
-    bash -ic "[[ \$USER_BASHRC_OK == 1 && \$(cc-hi) == USER_BASHRC_WINS ]]"
+    grep -Fq "USER_BASHRC_OK=1" ~/.bashrc || { echo "~/.bashrc was overwritten:"; cat ~/.bashrc; exit 1; }
+    got=$(bash -ic "printf \"%s|%s\" \"\${USER_BASHRC_OK:-MISSING}\" \"\$(cc-hi)\"" </dev/null 2>/dev/null)
+    [[ $got == "1|USER_BASHRC_WINS" ]] || { echo "expected 1|USER_BASHRC_WINS, got: $got"; exit 1; }
+    echo __USER_WINS_OK__
   '
 }
 
@@ -249,7 +344,14 @@ pub fn test_home() -> Home {
     }
     h
 }' || return
-  in_vm '[[ $(live-cmd) == CMD_V1 ]] && bash -ic "[[ \$(live-hi) == LIVE_V1 && \$LIVE_START == v1 ]]"' || return
+  check_vm __V1_OK__ '
+    set -eu
+    cmd=$(live-cmd) || { echo "live-cmd missing or failed in v1"; exit 1; }
+    [[ $cmd == CMD_V1 ]] || { echo "expected CMD_V1, got: $cmd"; exit 1; }
+    got=$(bash -ic "printf \"%s|%s\" \"\$(live-hi)\" \"\${LIVE_START:-UNSET}\"" </dev/null 2>/dev/null)
+    [[ $got == "LIVE_V1|v1" ]] || { echo "expected LIVE_V1|v1, got: $got"; exit 1; }
+    echo __V1_OK__
+  ' || return
 
   apply_shell 'namespace fleet
 
@@ -265,37 +367,59 @@ pub fn test_home() -> Home {
     }
     h
 }' || return
-  in_vm '[[ $(live-cmd) == CMD_V2 ]] && bash -ic "[[ \$(live-hi) == LIVE_V2 && \$LIVE_START == v2 ]]"' || return
+  check_vm __V2_OK__ '
+    set -eu
+    cmd=$(live-cmd) || { echo "live-cmd missing or failed in v2"; exit 1; }
+    [[ $cmd == CMD_V2 ]] || { echo "expected CMD_V2, got: $cmd"; exit 1; }
+    got=$(bash -ic "printf \"%s|%s\" \"\$(live-hi)\" \"\${LIVE_START:-UNSET}\"" </dev/null 2>/dev/null)
+    [[ $got == "LIVE_V2|v2" ]] || { echo "expected LIVE_V2|v2, got: $got"; exit 1; }
+    echo __V2_OK__
+  ' || return
 
-  in_vm 'agos undo && [[ $(live-cmd) == CMD_V1 ]] && bash -ic "[[ \$(live-hi) == LIVE_V1 && \$LIVE_START == v1 ]]"' || return
+  check_vm __UNDO_OK__ '
+    set -eu
+    agos undo
+    cmd=$(live-cmd) || { echo "live-cmd missing after undo"; exit 1; }
+    [[ $cmd == CMD_V1 ]] || { echo "expected CMD_V1 after undo, got: $cmd"; exit 1; }
+    got=$(bash -ic "printf \"%s|%s\" \"\$(live-hi)\" \"\${LIVE_START:-UNSET}\"" </dev/null 2>/dev/null)
+    [[ $got == "LIVE_V1|v1" ]] || { echo "expected LIVE_V1|v1 after undo, got: $got"; exit 1; }
+    echo __UNDO_OK__
+  ' || return
 
   apply_shell 'namespace fleet
 pub fn test_home() -> Home { empty_home() }' || return
-  in_vm '! command -v live-cmd >/dev/null 2>&1 && bash -ic "[[ -z \${LIVE_START:-} ]]"'
+  check_vm __CLEAR_OK__ '
+    set -eu
+    if command -v live-cmd >/dev/null 2>&1; then echo "live-cmd still present after clearing profile"; exit 1; fi
+    got=$(bash -ic "printf \"%s\" \"\${LIVE_START:-UNSET}\"" </dev/null 2>/dev/null)
+    [[ $got == UNSET ]] || { echo "LIVE_START still set after clearing profile: $got"; exit 1; }
+    echo __CLEAR_OK__
+  '
 }
 
 empty_profile_shell_speed() {
   apply_shell 'namespace fleet
 pub fn test_home() -> Home { empty_home() }' || return
   in_vm 'python3 - <<"PY"
-import statistics, subprocess, time
+import os, statistics, subprocess, time
 
 def measure(cmd, n=40):
     for _ in range(5):
-        subprocess.run(cmd, check=True)
+        subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL)
     samples = []
     for _ in range(n):
         t0 = time.perf_counter_ns()
-        subprocess.run(cmd, check=True)
+        subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL)
         samples.append((time.perf_counter_ns() - t0) / 1e6)
     return statistics.median(samples)
 
+bash_env = os.environ.get("BASH_ENV", "<unset>")
 base = measure(["env", "-u", "BASH_ENV", "bash", "-c", ":"])
 with_env = measure(["bash", "-c", ":"])
 delta = with_env - base
-print(f"bash -c without BASH_ENV: {base:.2f} ms, with BASH_ENV: {with_env:.2f} ms (delta {delta:+.2f} ms)")
+print(f"BASH_ENV={bash_env}; bash -c without: {base:.2f} ms, with: {with_env:.2f} ms (delta {delta:+.2f} ms)")
 assert delta <= 1.0, f"empty profile shell overhead {delta:.2f} ms exceeds 1.0 ms"
-PY'
+PY' </dev/null
 }
 
 env_and_path_roundtrip() {
@@ -314,6 +438,7 @@ pub fn test_home() -> Home {
         env: [
             EnvVar { name: "AGOS_TRICKY", value: tricky() },
             EnvVar { name: "AGOS_TILDE", value: "~/sub/dir with space" },
+            EnvVar { name: "AGOS_BARE_TILDE", value: "~" },
         ]
         path: ["~/agos-p1", "/opt/agos-p2/bin"]
         projects: []
@@ -321,83 +446,97 @@ pub fn test_home() -> Home {
     h
 }' "$shell_pkgs" || return
 
-  # Check Bash, Zsh, and Fish as login shells, SSH commands, and PTY interactive shells.
+  # Check Bash, Zsh, and Fish as login shells, -c shells, PTY interactive shells, SSH, systemd --user, and a new box.
   in_vm 'python3 - <<"PY"
-import json, os, pty, select, subprocess, time
+import errno, fcntl, json, os, pty, select, struct, subprocess, termios, time
 
 home = os.environ["HOME"]
 want_tricky = "q '\'' \" $VAR $(echo bad) \\ ! % \n café 雪"
 want_tilde = f"{home}/sub/dir with space"
+want_bare = "~"
 want_p1 = f"{home}/agos-p1"
 want_p2 = "/opt/agos-p2/bin"
 
-def check_values(label, got_tricky, got_tilde, got_path):
+def check_values(label, got_tricky, got_tilde, got_bare, got_path):
     assert got_tricky == want_tricky, f"{label} tricky mismatch: {got_tricky!r} != {want_tricky!r}"
     assert got_tilde == want_tilde, f"{label} tilde mismatch: {got_tilde!r} != {want_tilde!r}"
+    assert got_bare == want_bare, f"{label} bare tilde mismatch: {got_bare!r} != {want_bare!r}"
     parts = got_path.split(":")
     assert parts[:2] == [want_p1, want_p2], f"{label} path order wrong: {parts[:4]!r}"
 
-# 1. Login shells and non-interactive -c shells
-probe_py = "import json, os; print(json.dumps([os.environ[\"AGOS_TRICKY\"], os.environ[\"AGOS_TILDE\"], os.environ[\"PATH\"]]))"
+probe_py = "import json, os; print(json.dumps([os.environ[\"AGOS_TRICKY\"], os.environ[\"AGOS_TILDE\"], os.environ[\"AGOS_BARE_TILDE\"], os.environ[\"PATH\"]]))"
 for sh in ("bash", "zsh", "fish"):
     for flags in ("-lc", "-c"):
-        out = subprocess.check_output([sh, flags, f"python3 -c '\''{probe_py}'\''"], text=True)
-        t, tl, p = json.loads(out)
-        check_values(f"{sh} {flags}", t, tl, p)
+        r = subprocess.run([sh, flags, f"python3 -c '\''{probe_py}'\''"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        assert r.returncode == 0, f"{sh} {flags} failed ({r.returncode}): {r.stderr!r}"
+        t, tl, b, p = json.loads(r.stdout)
+        check_values(f"{sh} {flags}", t, tl, b, p)
 
-# 2. PTY interactive shells
 for sh in ("bash", "zsh", "fish"):
-    master, slave = pty.openpty()
-    proc = subprocess.Popen([sh, "-i"], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
-    os.close(slave)
-    time.sleep(0.3)
-    cmd = f"python3 -c \"import json,os; print('\''__ENV__'\''+json.dumps([os.environ['\''AGOS_TRICKY'\''],os.environ['\''AGOS_TILDE'\''],os.environ['\''PATH'\'']]))\"; exit\n"
-    os.write(master, cmd.encode("utf-8"))
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp(sh, [sh, "-i"])
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
+    time.sleep(0.4)
+    cmd = f"python3 -c \"import json,os; print('\''__ENV__'\''+json.dumps([os.environ['\''AGOS_TRICKY'\''],os.environ['\''AGOS_TILDE'\''],os.environ['\''AGOS_BARE_TILDE'\''],os.environ['\''PATH'\'']]))\"; exit\n"
+    os.write(fd, cmd.encode("utf-8"))
     raw = b""
     deadline = time.time() + 5
     while time.time() < deadline:
-        r, _, _ = select.select([master], [], [], 0.2)
+        r, _, _ = select.select([fd], [], [], 0.1)
         if r:
             try:
-                chunk = os.read(master, 65536)
-            except OSError:
-                break
+                chunk = os.read(fd, 65536)
+            except OSError as e:
+                if e.errno == errno.EIO:
+                    break
+                raise
             if not chunk:
                 break
             raw += chunk
-    os.close(master)
-    proc.wait(timeout=5)
+    os.close(fd)
+    _, status = os.waitpid(pid, 0)
     text = raw.decode("utf-8", errors="replace")
+    assert "cannot set terminal process group" not in text, f"{sh} lacked controlling tty: {text!r}"
     marker = [line for line in text.splitlines() if "__ENV__[" in line]
     assert marker, f"{sh} -i did not print env: {text!r}"
     payload = marker[-1].split("__ENV__", 1)[1]
-    t, tl, p = json.loads(payload)
-    check_values(f"{sh} -i", t, tl, p)
+    t, tl, b, p = json.loads(payload)
+    check_values(f"{sh} -i", t, tl, b, p)
 
-# 3. Direct SSH process environment (without spawning another shell)
-check_values("ssh", os.environ["AGOS_TRICKY"], os.environ["AGOS_TILDE"], os.environ["PATH"])
+# 3. Direct SSH process environment
+check_values("ssh", os.environ["AGOS_TRICKY"], os.environ["AGOS_TILDE"], os.environ["AGOS_BARE_TILDE"], os.environ["PATH"])
 
 # 4. Systemd user service sees the exact same values
 svc_out = subprocess.check_output(
     ["systemd-run", "--user", "--quiet", "--wait", "--collect", "--pipe", "python3", "-c", probe_py],
     text=True,
+    stdin=subprocess.DEVNULL,
 )
-t, tl, p = json.loads(svc_out)
-check_values("systemd --user", t, tl, p)
+t, tl, b, p = json.loads(svc_out)
+check_values("systemd --user", t, tl, b, p)
 
 # 5. A new box sees the exact same values
+subprocess.run(["agos", "box", "--name", "shell-env-rt", "rm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
 box_out = subprocess.check_output(
-    ["agos", "box", "run", "--", "python3", "-c", probe_py],
+    ["agos", "box", "--name", "shell-env-rt", "run", "--", "python3", "-c", probe_py],
     text=True,
+    stdin=subprocess.DEVNULL,
 )
-t, tl, p = json.loads(box_out)
-check_values("box", t, tl, p)
-PY' || return
+subprocess.run(["agos", "box", "--name", "shell-env-rt", "rm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+t, tl, b, p = json.loads(box_out)
+check_values("box", t, tl, b, p)
+PY' </dev/null || return
 
   # User's own ~/.bashrc override still wins in interactive Bash.
-  in_vm 'printf "%s\n" "export AGOS_TILDE=from-bashrc" >~/.bashrc &&
-    [[ $(bash -ic "printf %s \"\$AGOS_TILDE\"") == "from-bashrc" ]] &&
-    rm -f ~/.bashrc'
+  check_vm __USER_ENV_OK__ '
+    set -eu
+    printf "%s\n" "export AGOS_TILDE=from-bashrc" >~/.bashrc
+    got=$(bash -ic "printf %s \"\$AGOS_TILDE\"" </dev/null 2>/dev/null)
+    rm -f ~/.bashrc
+    [[ $got == "from-bashrc" ]] || { echo "expected from-bashrc, got: $got"; exit 1; }
+    echo __USER_ENV_OK__
+  '
 }
 
 env_reload_undo_and_running_box() {
@@ -416,9 +555,15 @@ pub fn test_home() -> Home {
     h
 }' || return
 
-  # Start a box that stays alive across the switch.
-  in_vm 'agos box rm >/dev/null 2>&1 || true; agos box run --detach -- sleep 300' || return
-  in_vm '[[ $(agos box run -- printenv AGOS_GEN) == v1 ]]' || return
+  # Use --name so agos box works outside a Git worktree.
+  check_vm __BOX_V1_OK__ '
+    set -eu
+    agos box --name shell-env-test rm >/dev/null 2>&1 || true
+    agos box --name shell-env-test run --detach -- sleep 300 </dev/null
+    got=$(agos box --name shell-env-test run -- printenv AGOS_GEN </dev/null || echo UNSET)
+    [[ $got == v1 ]] || { echo "running box expected v1, got: $got"; exit 1; }
+    echo __BOX_V1_OK__
+  ' || return
 
   apply_shell 'namespace fleet
 
@@ -435,23 +580,31 @@ pub fn test_home() -> Home {
     h
 }' || return
 
-  # Running box keeps v1; new user service sees v2 after daemon-reload; new box sees v2.
-  in_vm '
+  # Running box keeps v1; restarted user service sees v2; new box sees v2.
+  check_vm __RELOAD_OK__ '
     set -eu
-    [[ $(agos box run -- printenv AGOS_GEN) == v1 ]]
-    [[ $(systemd-run --user --quiet --wait --collect --pipe printenv AGOS_GEN) == v2 ]]
-    [[ $(systemd-run --user --quiet --wait --collect --pipe printenv PATH) == "$HOME/bin-v2:"* ]]
-    agos box rm >/dev/null
-    [[ $(agos box run -- printenv AGOS_GEN) == v2 ]]
-    agos box rm >/dev/null
+    got_old=$(agos box --name shell-env-test run -- printenv AGOS_GEN </dev/null || echo UNSET)
+    [[ $got_old == v1 ]] || { echo "running box should keep v1, got: $got_old"; exit 1; }
+    got_svc=$(systemd-run --user --quiet --wait --collect --pipe printenv AGOS_GEN </dev/null || echo UNSET)
+    [[ $got_svc == v2 ]] || { echo "user service expected v2, got: $got_svc"; exit 1; }
+    got_path=$(systemd-run --user --quiet --wait --collect --pipe printenv PATH </dev/null || echo UNSET)
+    [[ $got_path == "$HOME/bin-v2:"* ]] || { echo "user service PATH expected ~/bin-v2 prefix, got: $got_path"; exit 1; }
+    agos box --name shell-env-test rm >/dev/null
+    got_new=$(agos box --name shell-env-test run -- printenv AGOS_GEN </dev/null || echo UNSET)
+    [[ $got_new == v2 ]] || { echo "new box expected v2, got: $got_new"; exit 1; }
+    agos box --name shell-env-test rm >/dev/null
+    echo __RELOAD_OK__
   ' || return
 
   # Undo restores v1 in shells and restarted user services.
-  in_vm '
+  check_vm __UNDO_OK__ '
     set -eu
     agos undo
-    [[ $(printenv AGOS_GEN) == v1 ]]
-    [[ $(systemd-run --user --quiet --wait --collect --pipe printenv AGOS_GEN) == v1 ]]
+    got_sh=$(printenv AGOS_GEN || echo UNSET)
+    [[ $got_sh == v1 ]] || { echo "shell after undo expected v1, got: $got_sh"; exit 1; }
+    got_svc=$(systemd-run --user --quiet --wait --collect --pipe printenv AGOS_GEN </dev/null || echo UNSET)
+    [[ $got_svc == v1 ]] || { echo "user service after undo expected v1, got: $got_svc"; exit 1; }
+    echo __UNDO_OK__
   '
 }
 
@@ -466,34 +619,46 @@ pub fn test_home() -> Home {
     h
 }' "$direnv_pkgs" || return
 
-  in_vm '
+  check_vm __MODES_OK__ '
     set -eu
-    [[ -n ${BASH_ENV:-} && -r $BASH_ENV ]]
+    if [[ -z ${BASH_ENV:-} ]]; then echo "BASH_ENV is unset"; exit 1; fi
+    if [[ ! -r $BASH_ENV ]]; then echo "BASH_ENV is not readable: $BASH_ENV"; exit 1; fi
     rm -rf ~/dev/proj ~/noenv
     mkdir -p ~/dev/proj/sub ~/noenv
     printf "export FROM_ENVRC=loaded_ok\n" >~/dev/proj/.envrc
     printf "#!/usr/bin/env bash\nprintf %s \"\${FROM_ENVRC:-MISSING}\"\n" >~/dev/proj/check.sh
     chmod +x ~/dev/proj/check.sh
 
-    # bash -c, bash -lc, nested subfolder, and standalone script all load .envrc without recursion.
-    [[ $(cd ~/dev/proj && bash -c "printf %s \"\$FROM_ENVRC\"") == loaded_ok ]]
-    [[ $(cd ~/dev/proj && bash -lc "printf %s \"\$FROM_ENVRC\"") == loaded_ok ]]
-    [[ $(cd ~/dev/proj/sub && bash -c "printf %s \"\$FROM_ENVRC\"") == loaded_ok ]]
-    [[ $(cd ~/dev/proj && ./check.sh) == loaded_ok ]]
+    got=$(cd ~/dev/proj && bash -c "printf %s \"\${FROM_ENVRC:-MISSING}\"" </dev/null)
+    [[ $got == loaded_ok ]] || { echo "bash -c got: $got"; exit 1; }
+    got=$(cd ~/dev/proj && bash -lc "printf %s \"\${FROM_ENVRC:-MISSING}\"" </dev/null)
+    [[ $got == loaded_ok ]] || { echo "bash -lc got: $got"; exit 1; }
+    got=$(cd ~/dev/proj/sub && bash -c "printf %s \"\${FROM_ENVRC:-MISSING}\"" </dev/null)
+    [[ $got == loaded_ok ]] || { echo "subfolder bash -c got: $got"; exit 1; }
+    got=$(cd ~/dev/proj && ./check.sh </dev/null)
+    [[ $got == loaded_ok ]] || { echo "script got: $got"; exit 1; }
+    echo __MODES_OK__
   ' || return
 
-  # Claude Code's Bash tool sees .envrc via BASH_ENV.
+  # Claude Code Bash tool sees .envrc via BASH_ENV.
   in_vm 'cat >/tmp/model.py' <dev/tests/model.py
-  in_vm '
+  check_vm __CLAUDE_DIRENV_OK__ '
     set -eu
-    rm -f /tmp/cc-direnv-out
+    rm -f /tmp/cc-direnv-out /tmp/cc-direnv-log
     cd ~/dev/proj
-    coproc MODEL { exec python3 /tmp/model.py "printf %s \"\$FROM_ENVRC\" >/tmp/cc-direnv-out"; }
+    coproc MODEL { exec python3 /tmp/model.py "printf %s \"\${FROM_ENVRC:-MISSING}\" >/tmp/cc-direnv-out"; }
     read -r port <&"${MODEL[0]}"
-    ANTHROPIC_BASE_URL=http://127.0.0.1:$port ANTHROPIC_API_KEY=none timeout 60 claude -p "Run it" || true
+    ANTHROPIC_BASE_URL=http://127.0.0.1:$port ANTHROPIC_API_KEY=none timeout 60 claude -p "Run it" </dev/null >/tmp/cc-direnv-log 2>&1 || true
     kill "$MODEL_PID"; wait "$MODEL_PID" || true
-    [[ $(cat /tmp/cc-direnv-out) == loaded_ok ]]
-    rm -f /tmp/cc-direnv-out /tmp/model.py
+    if [[ ! -f /tmp/cc-direnv-out ]]; then
+      echo "Claude Bash tool did not create /tmp/cc-direnv-out; claude output:"
+      cat /tmp/cc-direnv-log
+      exit 1
+    fi
+    got=$(cat /tmp/cc-direnv-out)
+    [[ $got == loaded_ok ]] || { echo "Claude Bash tool got: $got"; cat /tmp/cc-direnv-log; exit 1; }
+    rm -f /tmp/cc-direnv-out /tmp/cc-direnv-log /tmp/model.py
+    echo __CLAUDE_DIRENV_OK__
   ' || return
 
   # Without an .envrc, BASH_ENV costs at most 1 ms for bash -c.
@@ -503,11 +668,11 @@ import os, statistics, subprocess, time
 cwd = os.path.expanduser("~/noenv")
 def measure(cmd, n=40):
     for _ in range(5):
-        subprocess.run(cmd, cwd=cwd, check=True)
+        subprocess.run(cmd, cwd=cwd, check=True, stdin=subprocess.DEVNULL)
     samples = []
     for _ in range(n):
         t0 = time.perf_counter_ns()
-        subprocess.run(cmd, cwd=cwd, check=True)
+        subprocess.run(cmd, cwd=cwd, check=True, stdin=subprocess.DEVNULL)
         samples.append((time.perf_counter_ns() - t0) / 1e6)
     return statistics.median(samples)
 
@@ -516,11 +681,11 @@ with_env = measure(["bash", "-c", ":"])
 delta = with_env - base
 print(f"bash -c without .envrc: base {base:.2f} ms, BASH_ENV {with_env:.2f} ms (delta {delta:+.2f} ms)")
 assert delta <= 1.0, f"BASH_ENV overhead {delta:.2f} ms exceeds 1.0 ms"
-PY'
+PY' </dev/null
 }
 
 direnv_trusted_neighbour_and_leave() {
-  in_vm '
+  check_vm __SETUP_OK__ '
     set -eu
     rm -rf ~/dev/app ~/dev-other/app ~/untrusted ~/outside-target
     mkdir -p ~/dev/app ~/dev-other/app ~/untrusted ~/outside-target
@@ -529,79 +694,123 @@ direnv_trusted_neighbour_and_leave() {
     printf "export UNTRUSTED=evil\n" >~/untrusted/.envrc
     printf "export ESCAPED=evil\n" >~/outside-target/.envrc
     ln -s ~/outside-target/.envrc ~/dev/app/linked-envrc
+    echo __SETUP_OK__
   ' || return
 
   # Non-interactive bash -c in neighbour and untrusted folders must not load and must stay quiet.
-  in_vm '
+  check_vm __QUIET_OK__ '
     set -eu
-    out=$(cd ~/dev-other/app && bash -c "printf %s \"\${NEIGHBOUR:-OFF}\"" 2>err)
-    [[ $out == OFF && ! -s err ]]
-    out=$(cd ~/untrusted && bash -c "printf %s \"\${UNTRUSTED:-OFF}\"" 2>err)
-    [[ $out == OFF && ! -s err ]]
+    out=$(cd ~/dev-other/app && bash -c "printf %s \"\${NEIGHBOUR:-OFF}\"" </dev/null 2>err)
+    [[ $out == OFF && ! -s err ]] || { echo "neighbour got out=$out err=$(cat err)"; exit 1; }
+    out=$(cd ~/untrusted && bash -c "printf %s \"\${UNTRUSTED:-OFF}\"" </dev/null 2>err)
+    [[ $out == OFF && ! -s err ]] || { echo "untrusted got out=$out err=$(cat err)"; exit 1; }
     rm -f err
+    echo __QUIET_OK__
   ' || return
 
   # Symlinked .envrc inside trusted tree pointing outside must not load.
-  in_vm '
+  check_vm __SYMLINK_OK__ '
     set -eu
     mv ~/dev/app/.envrc ~/dev/app/.envrc.real
     mv ~/dev/app/linked-envrc ~/dev/app/.envrc
-    out=$(cd ~/dev/app && bash -c "printf %s \"\${ESCAPED:-OFF}\"" 2>/dev/null)
-    [[ $out == OFF ]]
+    out=$(cd ~/dev/app && bash -c "printf %s \"\${ESCAPED:-OFF}\"" </dev/null 2>/dev/null)
     rm -f ~/dev/app/.envrc
     mv ~/dev/app/.envrc.real ~/dev/app/.envrc
+    [[ $out == OFF ]] || { echo "escaping symlink .envrc loaded: $out"; exit 1; }
+    echo __SYMLINK_OK__
   ' || return
 
-  # Interactive shell: entering loads, leaving unloads, outside warns what to do without asking.
+  # Interactive shell with controlling terminal: send each cd on its own line so PROMPT_COMMAND runs direnv.
   in_vm 'python3 - <<"PY"
-import os, pty, select, subprocess, time
+import errno, fcntl, os, pty, select, struct, termios, time
 
-master, slave = pty.openpty()
-proc = subprocess.Popen(["bash", "-i"], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
-os.close(slave)
-time.sleep(0.3)
-script = """
-cd ~/dev/app; sleep 0.3; echo "IN=${TRUSTED:-OFF}"
-cd ~; sleep 0.3; echo "LEFT=${TRUSTED:-OFF}"
-cd ~/dev-other/app; sleep 0.3; echo "NEIGH=${NEIGHBOUR:-OFF}"
-cd ~/untrusted; sleep 0.3; echo "OUT=${UNTRUSTED:-OFF}"
-echo __DONE__
-exit
-"""
-os.write(master, script.encode("utf-8"))
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", "-i"])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
 buf = b""
-deadline = time.time() + 10
-while time.time() < deadline:
-    r, _, _ = select.select([master], [], [], 0.2)
-    if r:
-        try:
-            chunk = os.read(master, 65536)
-        except OSError:
-            break
-        if not chunk:
-            break
-        buf += chunk
-        if b"__DONE__" in buf:
-            break
-os.close(master)
-proc.wait(timeout=5)
+def step(line, wait=0.8):
+    global buf
+    os.write(fd, (line + "\n").encode("utf-8"))
+    end = time.time() + wait
+    while time.time() < end:
+        r, _, _ = select.select([fd], [], [], 0.05)
+        if r:
+            try:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                buf += chunk
+            except OSError as e:
+                if e.errno == errno.EIO:
+                    break
+                raise
+
+step("", 0.5)
+step("cd ~/dev/app", 1.0)
+step("echo IN=${TRUSTED:-OFF}", 0.5)
+step("cd ~", 1.0)
+step("echo LEFT=${TRUSTED:-OFF}", 0.5)
+step("cd ~/dev-other/app", 1.0)
+step("echo NEIGH=${NEIGHBOUR:-OFF}", 0.5)
+step("cd ~/untrusted", 1.0)
+step("echo OUT=${UNTRUSTED:-OFF}", 0.5)
+step("exit", 1.0)
+os.close(fd)
+os.waitpid(pid, 0)
 text = buf.decode("utf-8", errors="replace")
-assert "IN=yes" in text, text
-assert "LEFT=OFF" in text, text
-assert "NEIGH=OFF" in text, text
-assert "OUT=OFF" in text, text
+assert "cannot set terminal process group" not in text, f"bash lacked controlling tty: {text!r}"
+assert "IN=yes" in text, f"trusted project did not load: {text!r}"
+assert "LEFT=OFF" in text, f"leaving project did not unload: {text!r}"
+assert "NEIGH=OFF" in text, f"neighbour project loaded: {text!r}"
+assert "OUT=OFF" in text, f"untrusted project loaded: {text!r}"
 assert "direnv" in text.lower(), f"expected guidance outside trusted folders: {text!r}"
-PY'
+PY' </dev/null
+}
+
+direnv_socket_without_shlvl() {
+  # Bash skips BASH_ENV when stdin is a socket and SHLVL is unset; /etc/bashrc.local must load it.
+  check_vm __SOCKET_OK__ '
+    set -eu
+    rm -rf ~/dev/socket-proj
+    mkdir -p ~/dev/socket-proj
+    printf "export FROM_SOCKET_ENVRC=socket_ok\n" >~/dev/socket-proj/.envrc
+    python3 - <<"PY"
+import os, socket, subprocess
+
+cwd = os.path.expanduser("~/dev/socket-proj")
+env = dict(os.environ)
+env.pop("SHLVL", None)
+s1, s2 = socket.socketpair()
+try:
+    s1.close()
+    r = subprocess.run(
+        ["bash", "-c", "python3 -c '\''import os,stat; print(\"SOCK=\"+str(stat.S_ISSOCK(os.fstat(0).st_mode)))'\''; printf '\''VAL=%s\\n'\'' \"${FROM_SOCKET_ENVRC:-MISSING}\"; printf '\''SHLVL=%s\\n'\'' \"${SHLVL:-UNSET}\""],
+        cwd=cwd,
+        env=env,
+        stdin=s2,
+        capture_output=True,
+        text=True,
+    )
+finally:
+    s2.close()
+assert r.returncode == 0, f"bash -c with socket stdin failed ({r.returncode}): {r.stderr!r}"
+assert "SOCK=True" in r.stdout, f"stdin was not a socket: {r.stdout!r}"
+assert "VAL=socket_ok" in r.stdout, f"trusted .envrc did not load with socket stdin and no SHLVL: {r.stdout!r} (stderr: {r.stderr!r})"
+PY
+    echo __SOCKET_OK__
+  '
 }
 
 direnv_use_flake() {
-  in_vm '
+  # No flake inputs, so this evaluates offline with zero downloads from GitHub.
+  check_vm __FLAKE_OK__ '
     set -eu
     rm -rf ~/dev/flake-proj
     mkdir -p ~/dev/flake-proj
     cat >~/dev/flake-proj/flake.nix <<'\''NIX'\''
 {
-  description = "direnv test";
+  description = "offline direnv test";
   outputs = { self }: {
     devShells.x86_64-linux.default = derivation {
       name = "agos-direnv-shell";
@@ -614,7 +823,12 @@ direnv_use_flake() {
 }
 NIX
     printf "use flake\n" >~/dev/flake-proj/.envrc
-    (cd ~/dev/flake-proj && timeout 120 bash -c "[[ \$FLAKE_OK == from-flake ]]")
+    out=$(cd ~/dev/flake-proj && timeout 120 bash -c "printf %s \"\${FLAKE_OK:-MISSING}\"" </dev/null 2>&1) || {
+      echo "use flake command failed: $out"
+      exit 1
+    }
+    [[ $out == from-flake ]] || { echo "use flake expected from-flake, got: $out"; exit 1; }
+    echo __FLAKE_OK__
   '
 }
 
@@ -634,40 +848,44 @@ pub fn test_home() -> Home {
         },
     ]
     h.shell.start = [
-        StartLines { shell: .Bash, text: "eval \"$(starship init bash)\"" },
-        StartLines { shell: .Zsh, text: "eval \"$(starship init zsh)\"" },
+        StartLines { shell: .Bash, text: "eval \"$$(starship init bash)\"" },
+        StartLines { shell: .Zsh, text: "eval \"$$(starship init zsh)\"" },
         StartLines { shell: .Fish, text: "starship init fish | source" },
     ]
     h
 }' '"zsh", "fish", "starship"' || return
 
   in_vm 'python3 - <<"PY"
-import os, pty, select, subprocess, time
+import errno, fcntl, os, pty, select, struct, termios, time
 
 for sh in ("bash", "zsh", "fish"):
-    master, slave = pty.openpty()
-    proc = subprocess.Popen([sh, "-i"], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
-    os.close(slave)
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp(sh, [sh, "-i"])
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
     out = b""
     deadline = time.time() + 5
     while time.time() < deadline:
-        r, _, _ = select.select([master], [], [], 0.2)
+        r, _, _ = select.select([fd], [], [], 0.1)
         if r:
             try:
-                chunk = os.read(master, 65536)
-            except OSError:
-                break
+                chunk = os.read(fd, 65536)
+            except OSError as e:
+                if e.errno == errno.EIO:
+                    break
+                raise
             if not chunk:
                 break
             out += chunk
             if b"AGOS_STARSHIP>" in out:
                 break
-    os.write(master, b"exit\n")
-    os.close(master)
-    proc.wait(timeout=5)
+    os.write(fd, b"exit\n")
+    os.close(fd)
+    os.waitpid(pid, 0)
     text = out.decode("utf-8", errors="replace")
+    assert "cannot set terminal process group" not in text, f"{sh} lacked controlling tty: {text!r}"
     assert "AGOS_STARSHIP>" in text, f"{sh} did not render starship prompt: {text!r}"
-PY'
+PY' </dev/null
 }
 
 tests() {
@@ -680,6 +898,7 @@ tests() {
   expect H5 "env and PATH arrive byte for byte in order in Bash, Zsh, Fish, SSH, user services and new boxes" env_and_path_roundtrip
   expect H5 "env reload updates restarted services and new boxes while running boxes keep old values" env_reload_undo_and_running_box
   expect H9 "BASH_ENV loads .envrc for bash -c, -lc, scripts and Claude Code with at most 1 ms overhead" direnv_bash_env_and_modes
+  expect H9 "bash -c with socket stdin and no SHLVL loads a trusted .envrc" direnv_socket_without_shlvl
   expect H9 "trusted project loads and unloads while neighbour, untrusted and escaping .envrc stay blocked" direnv_trusted_neighbour_and_leave
   expect H9 "use flake loads a project devShell with nix-direnv" direnv_use_flake
   expect H6 "starship with profile settings draws the prompt in Bash, Zsh and Fish" starship_prompt_all_shells

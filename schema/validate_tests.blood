@@ -769,7 +769,7 @@ test "H9 project folders refuse tilde, root, home folder, relative paths, and co
     m.packages = ["direnv", "nix-direnv"]
     let refused: Vec<str> = [
         "", "~", "~/", "/", "/home/agent", "/home/agent/",
-        "dev", "./dev", "../dev", "~other/dev",
+        "dev", "./dev", "../dev", "~/dev/../other", "/srv/../tmp", "~other/dev",
         "~/dev\n", "/srv/\rwork", "~/dev${with_byte(0)}",
     ]
     for folder in refused {
@@ -857,13 +857,13 @@ test "H4 H5 duplicate shell names are refused per list" {
     assert problems(m) == []
 }
 
-test "H5 shell path entries refuse empty, colons, line breaks, and NUL" {
+test "H5 shell path entries must start with slash or ~/ and refuse colons, line breaks, and NUL" {
     let m = sample()
-    for bad in ["", "/a:/b", "/a\nb", "/a\rb", with_byte(0)] {
+    for bad in ["", ".local/bin", "bin", "/a:/b", "/a\nb", "/a\rb", with_byte(0)] {
         m.home.shell.path = [bad.clone()]
         assert problems(m) == [.BadShellPath { name: "box", path: bad.clone() }]
     }
-    m.home.shell.path = ["~/bin", "/opt/my tool/bin", ".local/bin"]
+    m.home.shell.path = ["~/bin", "/opt/my tool/bin", "~/.local/bin"]
     assert problems(m) == []
 }
 
