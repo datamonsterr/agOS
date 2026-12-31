@@ -289,7 +289,39 @@ pub fn test_home() -> Home {
     agos apply agos/config | grep -F "this config is live already"'
 }
 
-settings_merge_cut_repair() {
+settings_npm() {
+  in_vm '
+    set -eu
+    mkdir -p ~/.config/agos-test/npm
+    cd ~/.config/agos-test/npm
+    echo "{}" >package.json
+    npm pkg set config.theme=dark
+  ' || return
+  apply_home 'namespace fleet
+
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.settings = [
+        Settings {
+            path: ".config/agos-test/npm/package.json"
+            format: .Json
+            keep: true
+            value: std.json.Value.parse("{\"config\":{\"theme\":\"light\"}}") ?? .Null
+        },
+    ]
+    h
+}' || return
+  in_vm '
+    set -euo pipefail
+    cd ~/.config/agos-test/npm
+    npm pkg get config | jq -e ".theme == \"light\""
+    npm pkg set config.size=large
+    agos undo
+    npm pkg get config | jq -e ". == {\"theme\":\"dark\",\"size\":\"large\"}"
+  '
+}
+
+settings_merge_on_boot() {
   local before
   in_vm 'printf "{\"theme\":\"dark\"}\n" >~/.config/agos-test/h7-cut.json' || return
   apply_home 'namespace fleet
@@ -494,7 +526,8 @@ tests() {
   expect H7 "merged JSON settings keep other keys, rights, exact numbers, and program edits" settings_merge_keeps_other_keys
   expect H7 "removing a merged key or undoing restores the old value and keeps program edits" settings_merge_undo_restores
   expect H7 "a broken file added by this change is refused, and one already in the profile is named" settings_merge_broken_file
-  expect H7 "a power cut during a merged settings update is repaired by the next start" settings_merge_cut_repair
+  expect H7 "npm sees the profile setting and its own edit survives undo" settings_npm
+  expect H7 "a restart reapplies the settings of the booted system" settings_merge_on_boot
   expect H15 "a folder preserves arbitrary bytes, run bits, empty folders, and internal links after GC" folder_contents_roundtrip
   expect H15 "a missing folder, a path outside the config, and a link leading out are refused" folder_refusals
   expect H15 "four machines sharing a 40 kB profile evaluate and apply" shared_large_profile_fits
