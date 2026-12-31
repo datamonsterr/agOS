@@ -152,7 +152,7 @@ it is root.
 | S8.6 | A restart of GOAT, an update, a cleanup, or `podman system reset` by another agent ends no box. When a box has no memory left, only its biggest program ends, and the agent hears why | ✅ |
 | S8.7 | CI publishes the box as an image, for computers that keep their own Linux. Stock Podman runs it without root, and `agos-check` passes in it, except for what needs a whole machine. It has no Claude Code, whose license does not allow that: the box gets it from its maker | ⬜ |
 | S8.8 | A project in the config names the tools, memory, ports, keys and start command of its box, and each new worktree gets them | ⬜ |
-| S8.9 | `agos box record` makes a video of what an agent did, from single pictures: each step has a subtitle, the pointer moves to its place, pressed keys show in a corner and fade away, and the view goes near a click, a marked area or a new message. Ten steps render in 10 s or less, into 2 MB or less, and no picture goes to the agent | ✅ |
+| S8.9 | `agos box record` makes a video of what an agent did, from single pictures: each step has a subtitle, the pointer moves to its place, keys and actions show in a corner and fade away, and the view goes near a click, a marked area or a new message. Ten steps render in 10 s or less, into 2 MB or less, and no picture goes to the agent | ✅ |
 
 ## S9. CI, releases and updates
 

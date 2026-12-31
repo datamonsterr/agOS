@@ -21,7 +21,7 @@ ten_steps() {
     agos box open "file://$PWD/record.html?key=hunter1"; sleep 1
     agos box click $button --say "Tiếng Việt"; title clicked
     agos box key Tab --say "To the next field"
-    agos box type hunter2; title typed
+    agos box type hunter2-hunter2-hunter2; title typed
     agos box drag ${box[@]} $((box[0] + 400)) $((box[1] + 60)) --say "It follows the mouse"; title dragged
     if agos box click -- -5 1; then exit 1; fi
     agos box scroll 700 600; title scrolled
@@ -33,7 +33,9 @@ ten_steps() {
     says "record stop /demo.mp4" "Permission denied"
 }
 hides_what_was_typed() {
-  as_agent "cat ~/$folder/steps; grep -c '\"say\"' ~/$folder/steps | grep -x 10; ! grep hunter ~/$folder/steps"
+  # The video is made from this file, so with nothing about the text here, it shows the same for each text.
+  as_agent "grep '\"type\"' ~/$folder/steps | jq -c 'del(.before, .after)' | grep -Fx '{\"do\":\"type\",\"say\":\"Type a text\"}'
+    cat ~/$folder/steps; grep -c '\"say\"' ~/$folder/steps | grep -x 10; ! grep hunter ~/$folder/steps"
 }
 # Four plain characters can be a password too. The other keys stay, also in a step with a subtitle of its own.
 hides_plain_keys() {
@@ -78,6 +80,6 @@ tests() {
   expect S8.9 "a drag leaves a trace" shows drag
   expect S8.9 "a marked area is near, with a frame" shows look
   expect S8.9 "a new message is near, and no step names it" shows message
-  expect S8.9 "pressed keys show in the corner before their effect, and fade away" shows keys
+  expect S8.9 "keys and actions show in the corner before their effect, and fade away" shows badge
   timed "record"
 }

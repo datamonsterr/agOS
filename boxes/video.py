@@ -19,12 +19,12 @@ ALL = (0.0, 0.0, 1.0)  # a view: its left, its top, and how much bigger it shows
 BLUE, ORANGE = (0.16, 0.55, 1.0), (1.0, 0.55, 0.1)
 
 # One frame of the plan. "mix" is how much of the picture "new" is visible over "old". "marks" are the
-# things around the pointer: a name, a place, and how far the motion is, from 0 to 1. "keys" are the pressed
-# keys and how strong they are, from 0 to 1.
-Frame = collections.namedtuple("Frame", "old new mix view pointer marks step ticks keys", defaults=[()])
+# things around the pointer: a name, a place, and how far the motion is, from 0 to 1. "badge" is what
+# was pressed, "keys" or "words", its text, and how strong it is, from 0 to 1.
+Frame = collections.namedtuple("Frame", "old new mix view pointer marks step ticks badge", defaults=[()])
 
-# Ticks of the pressed keys: they come, stay before their effect shows, stay with it, and fade away.
-COME, BEFORE, WITH, FADE = 3, 5, 25, 10
+# Ticks of a badge: it comes, is there before the effect, stays with it, and fades away. A word is read faster.
+COME, BEFORE, STAY, FADE = 3, 5, {"keys": 25, "words": 15}, 10
 NAMES = {"return": "Enter ⏎", "enter": "Enter ⏎", "kp_enter": "Enter ⏎", "tab": "Tab ⇥", "backspace": "Backspace", "escape": "Esc", "delete": "Del", "insert": "Ins",
          "control": "Ctrl", "prior": "Page Up", "next": "Page Down", "left": "←", "right": "→", "up": "↑", "down": "↓",
          "plus": "+", "minus": "-", "equal": "=", "slash": "/", "backslash": "\\", "period": ".", "comma": ",", "question": "?"}
@@ -110,6 +110,7 @@ class Plan:
         self.picture, self.view, self.pointer, self.step = first, ALL, (WIDTH / 2, HEIGHT / 2), 0
         self.frame = ()  # an area that gets a line around it
         self.shown = collections.deque([first], 6)
+        self.pressed = None  # the frame at which the step presses something
 
     def add(self, ticks=1, new=None, mix=0.0, marks=()):
         if self.frame:
@@ -183,7 +184,7 @@ class Plan:
 
     def act(self, step):
         do = step["do"]
-        self.frame = ()
+        self.frame, self.pressed = (), None
         if do == "say":
             self.move(view=ALL)
         elif do == "look":
@@ -192,28 +193,37 @@ class Plan:
             self.frame = area
         elif do in ("click", "move"):
             self.go(step["x"], step["y"])
-            if do == "click":
-                button, count = step.get("button", "left"), step.get("count", 1)
-                name = f"Double {button} click" if count == 2 else f"{button.capitalize()} click"
-                name = {"Left click": "", "Double left click": "Double click"}.get(name, name)
-                for _ in range(min(count, 3)):
-                    self.effect(f"click {name}".strip(), 0.4 if count == 1 else 0.28)
+            if do == "move":
+                return self.press()
+            self.pressed, count = len(self.frames), step.get("count", 1)
+            for _ in range(min(count, 3)):
+                self.effect("click" if step.get("button", "left") == "left" else "click other", 0.4 if count == 1 else 0.28)
         elif do == "scroll":
             self.move(view=ALL, pointer=(float(step["x"]), float(step["y"])))
+            self.pressed = len(self.frames)
             self.effect(f"scroll {step.get('direction', 'down')}")
         elif do == "drag":
             x1, y1, x2, y2 = (float(step[name]) for name in ("x1", "y1", "x2", "y2"))
             both = (min(x1, x2) - 60, min(y1, y2) - 60, max(x1, x2) + 60, max(y1, y2) + 60)
             self.move(view=None if self.view[2] >= 1.4 and visible(both, self.view) else view_of(both, 1.6), pointer=(x1, y1))
+            self.pressed = len(self.frames)
             self.move(pointer=(x2, y2), marks=lambda _: (("drag", (x1, y1), 1.0),))
             self.effect("click", 0.28)
-        elif do == "key":
-            self.hold((COME + BEFORE) / FPS)
+        else:
+            self.press()
+
+    def press(self):
+        self.pressed = len(self.frames)
+        self.hold((COME + BEFORE) / FPS)
+
+    def ticks(self, first=0):
+        return sum(frame.ticks for frame in self.frames[first:])
 
 
-def with_keys(frames, keys):
-    """Shows the pressed keys over these frames. Only where they come and fade, a long frame becomes short ones."""
-    tick, shown, fade = 0, [], COME + BEFORE + WITH
+def with_badge(frames, badge, before):
+    """Shows what was pressed over these frames: "before" ticks until its effect, and then some more. Only where
+    it comes and fades, a long frame becomes short ones."""
+    tick, shown, fade = 0, [], before + STAY[badge[0]]
     for frame in frames:
         left = frame.ticks
         while left > 0:
@@ -225,9 +235,23 @@ def with_keys(frames, keys):
                 ticks, strength = 1, 1 - (tick - fade + 1) / (FADE + 1)
             else:
                 ticks, strength = left, 0
-            shown.append(frame._replace(ticks=ticks, keys=(keys, strength) if strength else ()))
+            shown.append(frame._replace(ticks=ticks, badge=(*badge, strength) if strength else ()))
             tick, left = tick + ticks, left - ticks
     return shown
+
+
+def badge_of(step):
+    """What was pressed: its keys, or the name of the action. A typed text is never known here."""
+    do = step["do"]
+    if do == "key":
+        return "keys", step["keys"]
+    if do == "click":
+        button, count = step.get("button", "left"), step.get("count", 1)
+        words = [{2: "double", 3: "triple"}.get(count, ""), "" if button == "left" else button, "click"]
+        return "words", " ".join(filter(None, words)).capitalize()
+    if do == "scroll":
+        return "words", f"Scroll {NAMES[step.get('direction', 'down')]}"
+    return "words", {"type": "Typing…", "drag": "Drag", "move": "Hover", "open": "Open page"}[do]
 
 
 def plan(steps):
@@ -240,10 +264,11 @@ def plan(steps):
             continue
         number += 1
         film.step = number
-        start = sum(frame.ticks for frame in film.frames)
+        start = film.ticks()
         film.hold(0.3 if number else 0.8)  # first the subtitle, and then the motion
-        first = len(film.frames)
         film.act(step)
+        pressed, badge = film.pressed, film.pressed is not None and badge_of(step)
+        before = film.ticks(pressed) if badge else 0
         results = list(step.get("after", ()))
         for later in steps[i + 1:]:
             results.append(later["before"])
@@ -254,11 +279,12 @@ def plan(steps):
                 film.hold(0.9)
         # A person reads about 17 letters in a second.
         read = min(max(1.6, 0.8 + len(step["say"]) / 17), 7)
-        if step.get("keys"):  # they are gone before the next step
-            read = max(read, 0.5 + (COME + BEFORE + WITH + FADE) / FPS)
-        film.hold(max(read - (sum(frame.ticks for frame in film.frames) - start) / FPS, 0.4))
-        if step.get("keys"):
-            film.frames[first:] = with_keys(film.frames[first:], step["keys"])
+        rest = max(read - (film.ticks() - start) / FPS, 0.4)
+        if badge:  # it is gone before the next step
+            rest = max(rest, (before + STAY[badge[0]] + FADE + 3 - film.ticks(pressed)) / FPS)
+        film.hold(rest)
+        if badge:
+            film.frames[pressed:] = with_badge(film.frames[pressed:], badge, before)
     film.frame = ()
     film.move(view=ALL)
     film.hold(1)
@@ -392,20 +418,13 @@ def draw_mark(canvas, name, place, t, pointer, on_canvas):
             canvas.stroke()
             canvas.restore()
     elif name.startswith("click"):
-        label = name[6:]
-        colour = ORANGE if label and label != "Double click" else BLUE
+        colour = BLUE if name == "click" else ORANGE
         canvas.set_source_rgba(*colour, 0.35 * (1 - t))
         canvas.arc(x, y, 12 + 40 * t, 0, 2 * math.pi)
         canvas.fill_preserve()
         canvas.set_source_rgba(*colour, 1 - t * t)
         canvas.set_line_width(5)
         canvas.stroke()
-        if label:
-            canvas.set_source_rgb(*colour)
-            left, top = min(x + 40, WIDTH - 220), min(y + 34, HEIGHT - 50)
-            canvas.box(left, top, 24 + 12.5 * len(label), 36, 18)
-            canvas.fill()
-            canvas.text(label, left + 13, top + 18, 19, (1, 1, 1), 300, bold=True)
 
 
 def cap(key):
@@ -414,11 +433,25 @@ def cap(key):
     return NAMES.get(key.lower()) or (key.upper() if len(key) == 1 else key[0].upper() + key[1:].replace("_", " "))
 
 
-def draw_keys(canvas, keys, strength):
-    """The pressed keys in the top right corner, at the same place in each view. The page shows through."""
+def draw_plate(canvas, x, y, width, height, radius):
+    canvas.box(x, y, width, height, radius)
+    canvas.set_source_rgba(0.07, 0.08, 0.1, 0.85)
+    canvas.fill_preserve()
+    canvas.set_source_rgba(1, 1, 1, 0.35)  # so that it has an edge on a dark page too
+    canvas.set_line_width(1.5)
+    canvas.stroke()
+
+
+def draw_badge(canvas, kind, text, strength):
+    """What was pressed, in the top right corner, at the same place in each view. The page shows through."""
     x, y, height = WIDTH - 24, 24, 52
     canvas.push_group()
-    for press in reversed(keys.split()):
+    if kind == "words":  # plain and round, so that nobody takes it for a key
+        width = canvas.text(text, 0, 0, 25, None, 400) + 48
+        draw_plate(canvas, x - width, y, width, height, height / 2)
+        canvas.text(text, x - width + 24, y + height / 2, 25, (1, 1, 1), 400)
+        text = ""
+    for press in reversed(text.split()):
         caps = [cap(key) for key in press.split("+") if key]
         widths = [max(canvas.text(each, 0, 0, 25, None, 400, bold=True) + 32, height) for each in caps]
         full = x < WIDTH - 24 and x - sum(widths) - 6 * len(widths) < WIDTH / 3
@@ -426,12 +459,7 @@ def draw_keys(canvas, keys, strength):
             caps, widths = ["…"], [height]
         for each, width in zip(reversed(caps), reversed(widths)):
             x -= width
-            canvas.box(x, y, width, height, 10)
-            canvas.set_source_rgba(0.07, 0.08, 0.1, 0.85)
-            canvas.fill_preserve()
-            canvas.set_source_rgba(1, 1, 1, 0.35)
-            canvas.set_line_width(1.5)
-            canvas.stroke()
+            draw_plate(canvas, x, y, width, height, 10)
             canvas.text(each, x + (width - canvas.text(each, 0, 0, 25, None, 400, bold=True)) / 2, y + height / 2, 25, (1, 1, 1), 400, bold=True)
             x -= 6
         if full:
@@ -468,8 +496,8 @@ def draw(canvas, frame, bands):
         draw_mark(canvas, name, place, t, pointer, on_canvas)
     pressed = any(name.startswith("click") and t < 0.5 or name == "drag" for name, _, t in frame.marks)
     draw_pointer(canvas, *pointer, (1.5 if pressed else 1.75) * zoom ** 0.4)
-    if frame.keys:
-        draw_keys(canvas, *frame.keys)
+    if frame.badge:
+        draw_badge(canvas, *frame.badge)
     canvas.restore()
     bands(frame.step).paint_on(canvas, 0, HEIGHT)
 

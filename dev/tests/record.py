@@ -8,7 +8,7 @@ import sys
 
 WIDTH, SCREEN, HEIGHT = 1440, 900, 1000
 KEPT = "/tmp/video.json"
-COLOURS = {"button": 0x12AB34, "box": 0x3412AB, "message": 0xC81EC8, "frame": 0xFF8C1A, "trace": 0x69ADFF}
+COLOURS = {"button": 0x12AB34, "box": 0x3412AB, "message": 0xC81EC8, "frame": 0xFF8C1A, "trace": 0x69ADFF, "field": 0xAB1234}
 GRID = 4  # looks at every 4th pixel of every 4th row
 
 
@@ -125,31 +125,49 @@ def main(check):
         left, top, right, bottom, _ = best["message"]
         assert right - left >= 300 * 1.5 and bottom - top >= 60 * 1.5 and right < WIDTH - 8 and bottom < SCREEN - 8
         assert best["frame"] and best["frame"][0] < left and best["frame"][3] > bottom and not end[10]["message"]
-    elif check == "keys":
-        others = [frame["light"] for frame in frames if frame["step"] not in (3, 7)]
-        print("without a key, the corner is never darker than", min(others))
-        assert min(others) > 190
-        for step in (3, 7):  # near, and all of the screen
+    elif check == "badge":
+        def seen(step):
+            """The seconds of each frame of a step, how dark the corner is, and the frame."""
             shown = [(time, frame) for time, frame in zip(video["times"], frames) if frame["step"] == step]
-            page, start = shown[0][1]["light"], shown[0][0]
+            page = shown[-1][1]["light"]
+            assert page > 190, f"in step {step}, the badge stays"
             # The plate is nearly black: 20. What is left of the page says how much of it shows through.
-            seen = [(round(time - start, 2), round((page - frame["light"]) / (page - 20), 2), frame) for time, frame in shown]
-            print("step", step, "seconds and opacity:", [each[:2] for each in seen])
-            most = max(part for _, part, _ in seen)
-            full = [each for each in seen if each[1] > most - 0.06]
+            return [(round(time - shown[0][0], 2), round((page - frame["light"]) / (page - 20), 2), frame) for time, frame in shown]
+
+        for step in (8, 10):
+            assert max(part for _, part, _ in seen(step)) <= 0.1, f"step {step} presses nothing"
+        there = {}
+        for step in (2, 3, 4, 5, 6, 7):  # a click, a key, a text, a drag, a scroll, and keys on the whole screen
+            all_of_it = seen(step)
+            print("step", step, "seconds and opacity:", [each[:2] for each in all_of_it])
+            most = max(part for _, part, _ in all_of_it)
+            full = [each for each in all_of_it if each[1] > most - 0.06]
+            begin = min(time for time, part, _ in all_of_it if part > 0.2)
             print("most", most, "edges", full[0][2]["right"], full[0][2]["top"])
             assert 0.45 <= most <= 0.8, "the page must show through"
             assert abs(full[0][2]["right"] - 1415) <= 4 and abs(full[0][2]["top"] - 24) <= 4, "not at its place"
-            assert full[0][0] - min(time for time, part, _ in seen if part > 0.04) <= 0.12, "it comes too slowly"
-            fading = [each for each in seen if full[-1][0] < each[0] and each[1] > 0.04]
+            assert begin >= 0.2 and full[0][0] - begin <= 0.12, "it comes too early or too slowly"
+            fading = [each for each in all_of_it if full[-1][0] < each[0] and each[1] > 0.04]
             parts = [part for _, part, _ in fading]
             assert len(parts) >= 5 and parts == sorted(parts, reverse=True), "it does not fade"
-            assert 0.9 <= fading[0][0] - full[0][0] <= 1.6 and 0.25 <= seen[-1][0] - full[-1][0], "it goes too early or too late"
-            assert seen[-1][1] <= 0.02, "it stays after its step"
-        # The page was scrolled, so the button comes back with the effect of the key.
-        effect = next((time for time, _, frame in seen if frame["button"]), 0)
-        print("the keys are there at", full[0][0], "and their effect at", effect)
-        assert effect - full[0][0] >= 0.25, "the keys must show before their effect"
+            assert 0.75 <= fading[0][0] - full[0][0] <= (2.4 if step == 5 else 1.6), "it goes too early or too late"
+            there[step] = begin, full[0][0], full[-1][0], all_of_it
+
+        def effect(step, done):
+            return next((time for time, _, frame in there[step][3] if done(frame)), 0)
+
+        # The page was scrolled, so the button comes back with the effect of the keys. The dots cover a part of the field.
+        most = max(frame["field"][4] for _, _, frame in there[4][3])
+        effects = {7: effect(7, lambda frame: frame["button"]), 4: effect(4, lambda frame: frame["field"][4] < most - 90)}
+        print("full at", {step: there[step][1] for step in effects}, "and the effect at", effects)
+        for step, time in effects.items():
+            assert time - there[step][1] >= 0.2, "it must show before its effect"
+        # A click shows when the pointer and the view are there, and a drag as long as it moves.
+        near = effect(2, lambda frame: wide(frame["button"]) >= wide(end[2]["button"]) - 8)
+        moves = [time for time, _, frame in there[5][3] if wide(frame["trace"]) > 60]
+        print("the view arrives at", near, "the click shows at", there[2][0], "the drag moves", moves[0], "to", moves[-1])
+        assert near <= there[2][0] <= near + 0.2, "a click shows when the pointer is there"
+        assert there[5][0] <= moves[0] and moves[-1] <= there[5][2], "the drag must show all the time"
     else:
         raise SystemExit(f"no check {check}")
 
