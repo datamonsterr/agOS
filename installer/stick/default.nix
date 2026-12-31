@@ -57,7 +57,6 @@ let
     specialArgs = {
       inherit packages installer;
       bases = [ agos-install-system ];
-      forbidden = map (d: builtins.unsafeDiscardStringContext "${d}") (lib.attrValues downloads);
     };
     modules = [
       { nixpkgs.pkgs = pkgs; }
