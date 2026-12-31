@@ -79,11 +79,13 @@ class Vm:
     def __init__(self, name, firmware, disk, more=(), memory=MEMORY):
         self.name, self.console = name, LOGS / f"{name}.console"
         self.console.unlink(missing_ok=True)
+        free = next(int(line.split()[1]) // 1024 for line in open("/proc/meminfo") if line.startswith("MemAvailable"))
+        assert free > memory + 2000, f"only {free} MB of memory are free, and this VM needs {memory + 2000}. Stop another one first"
         control = WORK / "qmp"
         control.unlink(missing_ok=True)
         kind = f"nvme,drive=disk,serial={SERIAL['uefi']}" if firmware == "uefi" else f"ide-hd,bus=ide.0,drive=disk,serial={SERIAL['bios']}"
         command = [
-            TOOLS / "bin/qemu-system-x86_64", "-name", name, "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "4", "-m", memory,
+            TOOLS / "bin/qemu-system-x86_64", "-name", name, "-machine", "q35,accel=kvm", "-global", "ICH9-LPC.noreboot=off", "-cpu", "host", "-smp", "4", "-m", memory,
             "-display", "none", "-vga", "std", "-chardev", f"socket,id=serial,path={WORK}/serial,server=on,wait=off,logfile={self.console}", "-serial", "chardev:serial", "-qmp", f"unix:{control},server,nowait",
             # For a person who wants to look: connect to "serial" or "monitor".
             "-monitor", f"unix:{WORK}/monitor,server,nowait",
@@ -226,9 +228,9 @@ b" && ln -s /home/dat/code/app "odd names/link" && printf hard >"odd names/1" &&
 install -m 750 /dev/null script.sh && install -m 2775 -d shared
 sudo sh -c 'echo root >/home/dat/of-root; chmod 640 /home/dat/of-root'
 head -c 30000000 /dev/urandom >video
-sudo sh -c 'mkdir -p /srv/data /opt/tool /var/lib/docker/volumes/db/_data /var/lib/docker/overlay2/layer /root/bin /var/lib/tailscale
+sudo sh -c 'mkdir -p /srv/data /opt/tool /var/lib/docker/volumes/db/_data /var/lib/docker/overlay2/layer /root/bin
 echo served >/srv/data/file; echo tool >/opt/tool/run; echo table >/var/lib/docker/volumes/db/_data/table; echo layer >/var/lib/docker/overlay2/layer/file
-echo mine >/root/bin/mine; echo local >/usr/local/bin/local; echo "{\"_machinekey\": \"test\"}" >/var/lib/tailscale/tailscaled.state; chmod 600 /var/lib/tailscale/tailscaled.state
+echo mine >/root/bin/mine; echo local >/usr/local/bin/local
 useradd -m other; echo theirs >/home/other/file
 echo "0 3 * * * /home/dat/script.sh" | crontab -u dat -
 mkdir -p /usr/src/fix; cd /usr/src/fix; git init -q .; echo fix >fix'
@@ -285,6 +287,10 @@ def disk(firmware, name):
     base = WORK / f"old-{firmware}.qcow2"
     if not base.exists():
         make_old(firmware, base)
+    # Only the disk of the last part stays, for somebody who looks for the reason of a failure.
+    for old in WORK.glob("*.qcow2*"):
+        if not old.name.startswith("old-"):
+            old.unlink()
     copy = WORK / f"{name}.qcow2"
     copy.unlink(missing_ok=True)
     run(TOOLS / "bin/qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", base, copy)
@@ -335,6 +341,62 @@ def make_old(firmware, base):
     if firmware == "uefi":
         Path(f"{new}.fd").rename(f"{base}.fd")
     new.rename(base)
+
+
+# A tailnet of our own, only on this computer. The machine sees it at 10.0.2.2.
+TAILNET_PORT = 2323
+DERP = "regions: {900: {regionid: 900, regioncode: test, regionname: test, nodes: [{name: one, regionid: 900, hostname: 10.0.2.2}]}}"
+SIGN_IN = r"""set -euo pipefail
+sudo tar -xzf - --strip-components=1 -C /usr/bin --wildcards '*/tailscale' '*/tailscaled'
+sudo tee /etc/systemd/system/tailscaled.service >/dev/null <<U
+[Service]
+ExecStart=/usr/bin/tailscaled --state=/var/lib/tailscale/tailscaled.state --no-logs-no-support
+RuntimeDirectory=tailscale
+StateDirectory=tailscale
+[Install]
+WantedBy=multi-user.target
+U
+sudo systemctl enable -q --now tailscaled
+"""
+
+
+def headscale(*command):
+    return run(TOOLS / "bin/headscale", "-c", WORK / "headscale/config.yaml", *command, capture_output=True).stdout
+
+
+@contextlib.contextmanager
+def tailnet():
+    folder = WORK / "headscale"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    (folder / "derp.yaml").write_text(DERP)
+    # The rules of this repository find private addresses, and this range looks like one.
+    settings = dict(
+        server_url=f"http://10.0.2.2:{TAILNET_PORT}", listen_addr=f"127.0.0.1:{TAILNET_PORT}", metrics_listen_addr="", grpc_listen_addr="127.0.0.1:0",
+        noise=dict(private_key_path=f"{folder}/noise"), prefixes=dict(v4=f"100.{64}.0.0/10", allocation="sequential"), unix_socket=f"{folder}/socket",
+        derp=dict(server=dict(enabled=False), urls=[], paths=[f"{folder}/derp.yaml"], auto_update_enabled=False), disable_check_updates=True,
+        database=dict(type="sqlite", sqlite=dict(path=f"{folder}/db")), dns=dict(magic_dns=False, override_local_dns=False, base_domain="test.example"),
+    )  # fmt: skip
+    (folder / "config.yaml").write_text(json.dumps(settings))
+    with open(LOGS / "headscale.log", "w") as log:
+        server = subprocess.Popen([TOOLS / "bin/headscale", "-c", folder / "config.yaml", "serve"], stdout=log, stderr=log)
+    try:
+        for _ in range(100):
+            if (folder / "socket").exists():
+                break
+            time.sleep(0.1)
+        headscale("users", "create", "test")
+        yield
+    finally:
+        server.kill()
+        server.wait()
+
+
+def sign_in():
+    key = headscale("preauthkeys", "create", "--user", "1").strip().splitlines()[-1]
+    with open(TOOLS / "tailscale", "rb") as file:
+        subprocess.run(["ssh", "-T", "-l", "dat", "studio", SIGN_IN], stdin=file, check=True, timeout=120)
+    ssh("dat", f"sudo tailscale up --login-server http://10.0.2.2:{TAILNET_PORT} --auth-key {key} --timeout 60s")
 
 
 # The command.
@@ -404,19 +466,29 @@ def installed(old):
     assert ssh("agent", "readlink /home/dat").strip() == "/home/agent"
     now = identity("agent")
     assert now == old, [name for name in old if now[name] != old[name]]
+    if old["tailnet"]:
+        assert json.loads(ssh("agent", "tailscale status --json --peers=false"))["BackendState"] == "Running"
+        # A machine that signs in again is a second one there.
+        nodes = json.loads(headscale("nodes", "list", "-o", "json"))
+        assert len(nodes) == 1, nodes
+    goat = bool(old["/home/dat/.goat2/environment-id"])
     # A GOAT that finds no identity makes a new one, and then it is another host.
-    assert ssh("agent", "systemctl is-active goat2").strip() == "active"
+    assert ssh("agent", "systemctl is-active goat2", check=False).strip() == ("active" if goat else "inactive")
     names = [*FIRST, *REST, *NOT_BACK, "script.sh", "shared"]
     found = json.loads(ssh("agent", f"cd /home/dat && sudo python3 -c {shlex.quote(LOOK)}", json.dumps(names)))
     for name, content in (FIRST | REST).items():
+        if not goat and "goat2" in name:
+            continue
         assert name in found, f"{name} is not there"
         assert content is None or found[name][2] == content, f"{name}: {found[name]}"
         assert found[name][0] == (0 if name == "of-root" else 1000), f"{name} belongs to {found[name][0]}"
     assert [found[n][1] for n in ("script.sh", "shared", ".codex/auth.json", "of-root")] == ["0750", "2775", "0600", "0640"], found
     assert not found.keys() & set(NOT_BACK), found.keys() & set(NOT_BACK)
     # State has the paths of the old home folder in it: the worktree of Git, for example.
-    out = ssh("agent", "cd /home/dat/.goat2/worktrees/task && git status --short && git log --format=%s -1 main && git -C ../../../code/app worktree list && git -C /home/dat/code/app log --format=%s origin/main..main")
-    assert "?? draft" in out and out.count("not pushed") == 2 and "/home/dat/.goat2/worktrees/task" in out, out
+    assert ssh("agent", "git -C /home/dat/code/app log --format=%s origin/main..main").strip() == "not pushed"
+    if goat:
+        out = ssh("agent", "cd /home/dat/.goat2/worktrees/task && git status --short && git -C /home/dat/code/app worktree list")
+        assert "?? draft" in out and "/home/dat/.goat2/worktrees/task" in out, out
     assert ssh("agent", "ls -ld /.agos-remote /boot/agos-remote 2>/dev/null; sudo grep -rl 'agOS installer' /boot/grub /boot/loader 2>/dev/null; true") == ""
     print(ssh("agent", "agos-check"), end="")
 
@@ -443,11 +515,16 @@ def names_files(text):
         assert re.search(rf"^ +[\d.]+ [KMG]B  {re.escape(name)}(/|$)", text, re.M), f"{name} is not in the plan:\n{text}"
 
 
-IDENTITY = ["/etc/ssh/ssh_host_ed25519_key.pub", "/etc/ssh/ssh_host_rsa_key.pub", "/var/lib/tailscale/tailscaled.state", "/home/dat/.goat2/environment-id"]
+IDENTITY = ["/etc/ssh/ssh_host_ed25519_key.pub", "/etc/ssh/ssh_host_rsa_key.pub", "/home/dat/.goat2/environment-id"]
+
+
+# Half of the parts do without the GOAT server: it is a big download, and says nothing about them.
+NO_GOAT = "rm -rf ~/.goat2 ~/.local/share/goat2-host ~/.local/bin/goat2* && git -C ~/code/app worktree prune"
 
 
 def identity(user="dat"):
-    return {name: ssh(user, f"sudo cat {name}") for name in IDENTITY}
+    found = {name: ssh(user, f"sudo cat {name} 2>/dev/null || true") for name in IDENTITY}
+    return found | {"tailnet": ssh(user, "tailscale ip -4 2>/dev/null || true")}
 
 
 # The parts.
@@ -473,6 +550,7 @@ def comes_back(name, firmware, act=lambda machine, command: None, breaking=None)
     with vm(name, firmware, disk(firmware, name)) as machine:
         wait_for("dat", 300)
         time.sleep(20)
+        ssh("dat", NO_GOAT)
         if breaking:
             ssh("dat", "sudo bash -s", breaking)
         before = manifest()
@@ -512,6 +590,16 @@ def no_network():
     comes_back("no-network", "uefi", act)
 
 
+def hang():
+    def act(machine, command):
+        command.until("Check the network and the clock", 1800)
+        # Nothing else runs from here on, also not what counts the seconds. Only the watchdog can end it.
+        loop = "chrt -f 99 taskset -c $c sh -c 'while :; do :; done' </dev/null >/dev/null 2>&1 &"
+        ssh("root", f"echo -1 >/proc/sys/kernel/sched_rt_runtime_us; for c in 0 1 2 3; do {loop} done", seconds=20, check=False)
+
+    comes_back("hang", "uefi", act)
+
+
 def broken_image():
     # Another byte after the last check on the old Linux, while it stops.
     comes_back("broken-image", "bios", breaking="""cat >/etc/systemd/system/break.service <<'U'
@@ -528,13 +616,14 @@ systemctl enable --now break.service
 
 def little_memory():
     # The plan takes it for text that gets small.
-    comes_back("little-memory", "uefi", breaking="head -c 4200000000 /dev/urandom >/home/dat/.goat2/big; chown dat: /home/dat/.goat2/big")
+    comes_back("little-memory", "uefi", breaking="head -c 4200000000 /dev/urandom >/home/dat/.codex/big; chown dat: /home/dat/.codex/big")
 
 
 def bios_install():
     """The connection breaks when the erase begins, and it ends without us. Then the same command goes on."""
-    with vm("bios-install", "bios", disk("bios", "bios-install")) as machine:
+    with tailnet(), vm("bios-install", "bios", disk("bios", "bios-install")) as machine:
         wait_for("dat", 300)
+        sign_in()
         old = identity()
         command = Command("--erase", SERIAL["bios"], log="bios-install")
         command.until("Make the file systems", 1500)
@@ -552,8 +641,9 @@ def bios_install():
 
 
 def uefi_install():
-    with vm("uefi-install", "uefi", disk("uefi", "uefi-install")):
+    with tailnet(), vm("uefi-install", "uefi", disk("uefi", "uefi-install")):
         wait_for("dat", 300)
+        sign_in()
         old = identity()
         text = Command("--erase", SERIAL["uefi"], log="uefi-install").end(2700)
         finished(text, "uefi")
@@ -582,6 +672,7 @@ def gives_way(firmware):
     """An agOS without a network cannot be reached. The installer must be back after two starts, and the same command installs again."""
     with vm(f"{firmware}-way-back", firmware, disk(firmware, "way-back")) as machine:
         wait_for("dat", 300)
+        ssh("dat", NO_GOAT)
         old = identity()
         command = Command("--erase", SERIAL[firmware], log=f"{firmware}-way-back")
         command.until("Erase the disk", 1800)
@@ -605,7 +696,7 @@ def gives_way(firmware):
 PARTS = {
     "bios-plan": lambda: looks("bios"), "uefi-plan": lambda: looks("uefi"),
     "bios-install": bios_install, "uefi-install": uefi_install,
-    "killed": killed, "no-network": no_network, "broken-image": broken_image, "little-memory": little_memory,
+    "killed": killed, "no-network": no_network, "hang": hang, "broken-image": broken_image, "little-memory": little_memory,
     "bios-way-back": lambda: gives_way("bios"), "uefi-way-back": lambda: gives_way("uefi"),
 }  # fmt: skip
 

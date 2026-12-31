@@ -17,6 +17,7 @@ One command looks at a machine that runs another Linux, shows a plan, and change
 - A Linux that starts with GRUB, with its files on ext4 or XFS. LVM is fine, but `/boot` must be ext4 and outside it. Secure Boot and disk encryption must be off.
 - A network cable and an address from DHCP.
 - A user that logs in with an SSH key and has `sudo` without a password.
+- About 6 GB of free space on `/`.
 
 The plan checks all of this and names what is missing. Everything on the disk is copied to your computer first, so it needs the space.
 
@@ -48,8 +49,8 @@ installer/remote USER@HOST --erase SERIAL
 
 `SERIAL` is in the last line of the plan. The command then does all of this:
 
-1. It sends the installer to the old Linux and starts it once, in memory.
-2. The installer downloads every program and copies the files to your computer. Both sides compare the checksums.
+1. It sends the installer to the old Linux and downloads every program there. It also checks the config. The machine still does its work.
+2. It starts the installer once, in memory, and copies the files of the disk to your computer. Both sides compare the checksums.
 3. It erases the disk, installs agOS and puts the files back. From here on it needs no connection.
 4. agOS starts and shows that it can be reached and that `agos-check` passes. Then it deletes the installer from its disk.
 

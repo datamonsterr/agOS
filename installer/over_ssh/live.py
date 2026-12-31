@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 
 import files
 import plan
@@ -411,7 +412,13 @@ def begin(serial):
     run("systemd-run", "--unit=agos-install", "--collect", "--property=OOMScoreAdjust=-900", f"--property=StandardOutput=append:{WORK}/log",
         f"--property=StandardError=append:{WORK}/log", f"--setenv=PATH={os.environ['PATH']}",
         # Everything is here, so it asks no server.
-        "--setenv=NIX_CONFIG=substituters =", sys.executable, "-B", __file__, "erase", serial)  # fmt: skip
+        "--setenv=NIX_CONFIG=substituters =", f"--property=ExecStopPost={sys.executable} -B {__file__} ended", sys.executable, "-B", __file__, "erase", serial)  # fmt: skip
+
+
+def ended():
+    """Also when something has killed the install, somebody must hear of it."""
+    if state()["phase"] == "erasing":
+        state(phase="failed", error="the install has ended without a reason. Maybe memory was full")
 
 
 def erase(serial):
@@ -435,7 +442,8 @@ def erase(serial):
         try:
             install.install(None, {}, shown, step, lambda percent, text: note(f"{percent}% {text}"), note, config=f"{WORK}/config/config", more=more)
             break
-        except (install.Failed, Failed, OSError) as error:
+        except Exception as error:  # noqa: BLE001 - whatever it was, a second try costs nothing now
+            traceback.print_exc()
             note(f"FAILED: {error}")
             if not left:
                 state(phase="failed", error=str(error))
@@ -560,7 +568,7 @@ def watch():
 
 
 def main():
-    commands = dict(early=early, adopt=adopt, watch=watch, get=get, pack=pack, put=put, accept=accept, install=begin, erase=erase)
+    commands = dict(early=early, adopt=adopt, watch=watch, get=get, pack=pack, put=put, accept=accept, install=begin, erase=erase, ended=ended)
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
     try:
