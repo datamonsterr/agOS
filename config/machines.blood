@@ -1,0 +1,27 @@
+namespace fleet
+
+/// The tools every agent machine has. T3OS showed that agents skip steps when a tool is missing.
+pub fn agent_tools() -> Vec<str> {
+    [
+        "claude-code", "codex", "git", "gh", "ripgrep", "fd", "jq", "curl", "file", "unzip", "tmux",
+        "gcc", "gnumake", "python3", "nodejs", "bun", "uv",
+    ]
+}
+
+/// Add a machine here. `main` checks all of them before it prints anything.
+pub fn machines() -> Vec<Machine> {
+    [
+        Machine {
+            name: "vm"
+            role: .Test
+            boot: .Bios { disk: "/dev/vda" }
+            state_version: "26.11"
+            ssh_keys: []
+            open_ports: []
+            packages: agent_tools()
+            watchdog_secs: 0
+            auto_update: false
+            agent_memory_percent: 80
+        },
+    ]
+}

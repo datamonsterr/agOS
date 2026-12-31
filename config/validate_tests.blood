@@ -1,0 +1,95 @@
+namespace fleet
+
+priv fn sample() -> Machine {
+    Machine {
+        name: "box"
+        role: .Agent
+        boot: .Uefi
+        state_version: "26.11"
+        ssh_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOnlyForThisTestOnlyForThisTestOnlyForThisTes test"]
+        open_ports: [8080]
+        packages: []
+        watchdog_secs: 30
+        auto_update: true
+        agent_memory_percent: 80
+    }
+}
+
+test "the fleet in this repo is valid" { assert fleet_problems(machines()) == [] }
+
+test "a normal machine is valid" { assert problems(sample()) == [] }
+
+test "an agent machine without an SSH key is refused" {
+    let m = sample()
+    m.ssh_keys = []
+    assert problems(m) == [.NoSshKey { name: "box" }]
+}
+
+test "something that is not an SSH key is refused" {
+    let m = sample()
+    m.ssh_keys = ["my key"]
+    assert problems(m) == [.BadSshKey { name: "box", key: "my key" }]
+}
+
+test "every problem is reported, not only the first" {
+    let m = sample()
+    m.open_ports = [22]
+    m.agent_memory_percent = 100
+    assert problems(m) == [.BadPort { name: "box", port: 22 }, .BadMemoryPercent { name: "box", percent: 100 }]
+}
+
+test "a test machine may have no SSH key" {
+    let m = sample()
+    m.role = .Test
+    m.ssh_keys = []
+    assert problems(m) == []
+}
+
+test "port 22 is refused because SSH is always open" {
+    let m = sample()
+    m.open_ports = [22]
+    assert problems(m) == [.BadPort { name: "box", port: 22 }]
+}
+
+test "the port limits are 1 and 65535" {
+    let m = sample()
+    m.open_ports = [1, 65535]
+    assert problems(m) == []
+    m.open_ports = [65536]
+    assert problems(m) == [.BadPort { name: "box", port: 65536 }]
+}
+
+test "a port listed twice is refused" {
+    let m = sample()
+    m.open_ports = [80, 443, 80]
+    assert problems(m) == [.DuplicatePort { name: "box", port: 80 }]
+}
+
+test "a watchdog under 10 seconds is refused, and 0 turns it off" {
+    let m = sample()
+    m.watchdog_secs = 9
+    assert problems(m) == [.WatchdogTooShort { name: "box", secs: 9 }]
+    m.watchdog_secs = 0
+    assert problems(m) == []
+}
+
+test "agents cannot take all the memory" {
+    let m = sample()
+    m.agent_memory_percent = 100
+    assert problems(m) == [.BadMemoryPercent { name: "box", percent: 100 }]
+}
+
+test "a name that is not a host name is refused" {
+    let m = sample()
+    m.name = "My Box"
+    assert problems(m) == [.BadName { name: "My Box" }]
+}
+
+test "two machines cannot share a name" {
+    assert fleet_problems([sample(), sample()]) == [.DuplicateName { name: "box" }]
+}
+
+test "an explanation names the machine and the value to fix" {
+    let text = explain(.BadPort { name: "box", port: 22 })
+    assert text.contains("\"box\"") && text.contains("port 22")
+}

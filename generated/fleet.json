@@ -1,0 +1,36 @@
+[
+  {
+    "name": "vm",
+    "role": "Test",
+    "boot": {
+      "Bios": {
+        "disk": "/dev/vda"
+      }
+    },
+    "state_version": "26.11",
+    "ssh_keys": [],
+    "open_ports": [],
+    "packages": [
+      "claude-code",
+      "codex",
+      "git",
+      "gh",
+      "ripgrep",
+      "fd",
+      "jq",
+      "curl",
+      "file",
+      "unzip",
+      "tmux",
+      "gcc",
+      "gnumake",
+      "python3",
+      "nodejs",
+      "bun",
+      "uv"
+    ],
+    "watchdog_secs": 0,
+    "auto_update": false,
+    "agent_memory_percent": 80
+  }
+]

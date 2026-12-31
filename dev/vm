@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# The fast loop. Keeps one VM running and changes it in place. Needs Linux, KVM and Nix;
+# with only Docker, run it through dev/remote.
+#
+#   dev/vm          start the VM if needed, switch it to your code, check it
+#   dev/vm test [PART]  the tests in dev/tests/PART.sh, in a new VM. Without PART: all, each in a new
+#                       VM. CI runs the parts at the same time
+#   dev/vm metric [N]   prints one number: milliseconds from edit to live, reached by 95% of N edits
+#                       (20). Prints none when an edit fails
+#   dev/vm ssh ...  a shell or a command in the VM
+#   dev/vm down     stop it and delete its disk
+set -euo pipefail
+export LC_ALL=C # EPOCHREALTIME has a dot
+cd "$(dirname "$0")/.."
+# Each copy of the repository has its own VM, so agents in two worktrees do not meet.
+copy=$(cksum <<<"$PWD")
+copy=${copy%% *}
+state=${AGOS_STATE:-/tmp/agos-vm-$EUID-$copy}
+port=$((20000 + copy % 20000))
+mkdir -p "$state" .agos
+
+failed=0
+lap=${EPOCHREALTIME/./} total=$lap
+# Prints the time since the last call. With an ID and a limit in seconds, it is a test too.
+within() { # ID LIMIT NAME
+  local ms=$(((${EPOCHREALTIME/./} - total) / 1000)) status=ok
+  # Fast and broken is not fast.
+  ((ms <= $2 * 1000 && ! failed)) || { status=FAIL; failed=1; }
+  printf '%-4s %-5s %s (%d ms, limit %d s)\n' "$status" "$1" "$3" "$ms" "$2"
+}
+timed() { local now=${EPOCHREALTIME/./}; printf -- '--    %s: %d.%d s\n' "$1" $(((now - lap) / 1000000)) $(((now - lap) / 100000 % 10)); lap=$now; }
+running() { [[ -e $state/pid ]] && kill -0 "$(<"$state/pid")" 2>/dev/null; }
+# path: and not the Git tree, so that new files count without "git add".
+build() { nix build --quiet --no-link --print-out-paths --log-format raw "${@/#/path:$PWD#}"; }
+in_vm() {
+  ssh -i "$state/key" -p "$port" -o BatchMode=yes -o ConnectTimeout=2 -o ServerAliveInterval=2 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR agent@127.0.0.1 "$@"
+}
+down() {
+  if running; then
+    kill "$(<"$state/pid")"
+    for ((i = 0; i < 50; i++)); do running || break; sleep 0.1; done
+    ! running || kill -9 "$(<"$state/pid")"
+  fi
+  rm -rf "$state"
+}
+
+up() {
+  local vm=$1 key=$2
+  rm -f "$state/disk.qcow2"
+  install -m 600 "$key" "$state/key"
+  # As root in a container, the file sharing of QEMU wants rights that a container should not have.
+  local as=()
+  if [[ $EUID == 0 ]]; then
+    chown -R 1000 "$state"
+    as=(setpriv --reuid=1000 --regid="$(stat -c %g /dev/kvm)" --clear-groups env HOME="$state")
+  fi
+  # The redirects are around all of it. A process that keeps our output open would hang "dev/vm | tee",
+  # and one that keeps file 8 open would hold the lock for as long as the VM runs.
+  (cd "$state" && NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid" \
+    QEMU_NET_OPTS="hostfwd=tcp:127.0.0.1:$port-:22" exec setsid "${as[@]}" "$vm"/bin/run-*-vm) \
+    </dev/null >"$state/console.log" 2>&1 8>&- &
+  local starting=$SECONDS
+  while ((SECONDS - starting < 90)); do
+    in_vm true 2>/dev/null && { timed "boot"; return; }
+    running || ((SECONDS - starting < 20)) || break
+    sleep 0.2
+  done
+  echo "FAIL S1.1  the VM did not start. The end of its console:"
+  tail -n 40 "$state/console.log"
+  down
+  exit 1
+}
+
+# Builds all parts in one go, because each "nix build" reads the whole config again.
+fresh='' changed=''
+live() {
+  local parts
+  mapfile -t parts < <(build dev-vm dev-key dev-system)
+  [[ ${#parts[@]} == 3 ]] || exit 1
+  timed "build"
+  running || { up "${parts[0]}" "${parts[1]}"; fresh=1; }
+  if [[ $(in_vm readlink /run/current-system) != "${parts[2]}" ]]; then
+    changed=1
+    # Go on after a failure: agos-check says more.
+    in_vm sudo "${parts[2]}/bin/switch-to-configuration" test || { echo "FAIL -     switch to the new system"; failed=1; }
+    timed "switch"
+  fi
+}
+
+expect() { # ID NAME COMMAND...
+  local name
+  name=$(printf '%-5s %s' "$1" "$2")
+  shift 2
+  if "$@" >"$state/out" 2>&1; then echo "ok   $name"; else echo "FAIL $name"; sed 's/^/      /' "$state/out" | tail -n 30; failed=1; fi
+}
+# Opens another port in a copy of the config, and makes that live in the VM. A new port each time:
+# Nix would have the system of an old one ready.
+edit=$state/edit
+edit_to_live() {
+  local system new=$((RANDOM % 9000 + 50000))
+  rm -rf "$edit"
+  mkdir "$edit"
+  cp -r flake.nix flake.lock blood-toolchain.json version.txt config core generated nix setup "$edit"
+  total=${EPOCHREALTIME/./}
+  (cd "$edit" && sed -i "0,/open_ports: \\[.*\\]/s//open_ports: [$new]/" config/machines.blood && setup/generate.sh &&
+    system=$(build dev-system) && in_vm sudo "$system/bin/switch-to-configuration" test && in_vm agos-check &&
+    in_vm "sudo iptables -S | grep -w $new") >"$state/out" 2>&1 ||
+    { tail -n 30 "$state/out" >&2; return 1; }
+}
+
+case ${1:-loop} in
+  down) down; exit ;;
+  ssh) shift; in_vm "$@"; exit ;;
+  loop | test | metric) ;;
+  *) sed -n '2,13p' "$0"; exit 2 ;;
+esac
+
+# Two runs that measure time wait for each other.
+if [[ ${1:-} == metric || ${1:-} == test && -n ${2:-} ]]; then
+  exec 8>/tmp/agos-timing.lock
+  flock 8
+fi
+
+if [[ ${1:-} == metric ]]; then
+  live >&2
+  times=() edits=${2:-20}
+  for ((i = 0; i < edits; i++)); do
+    edit_to_live || { echo "dev/vm: an edit failed, so there is no number" >&2; exit 1; }
+    times+=($(((${EPOCHREALTIME/./} - total) / 1000)))
+  done
+  printf '%s\n' "${times[@]}" | sort -n | sed -n "$(((edits * 95 + 99) / 100))p"
+  exit
+fi
+
+if [[ ${1:-} == test && -z ${2:-} ]]; then
+  for part in dev/tests/*.sh; do "$0" test "$(basename "$part" .sh)" || failed=1; done
+  exit "$failed"
+fi
+
+# dev/goals reads the results. They count only for the code of this moment, so they get its time.
+results=.agos/vm-${2:-loop}
+touch "$state/start"
+exec > >(tee "$results") 2>&1
+writer=$!
+finish() { local r=$?; exec >&- 2>&-; wait "$writer"; touch -r "$state/start" "$results"; exit "$r"; }
+trap finish EXIT
+
+if [[ ${1:-} == test ]]; then
+  # The file has a function "tests", and a list "builds" of flake outputs. Their paths are in "built".
+  builds=() built=()
+  # shellcheck source=dev/tests/machine.sh
+  . "dev/tests/$2.sh"
+  down
+  mkdir -p "$state" && touch "$state/start"
+  mapfile -t built < <(build dev-vm dev-key dev-system "${builds[@]}")
+  ((${#built[@]} == 3 + ${#builds[@]})) || { echo "FAIL -     build"; exit 1; }
+  built=("${built[@]:3}")
+  timed "download and build"
+  total=${EPOCHREALTIME/./}
+  live
+  tests
+else
+  live
+  in_vm agos-check || failed=1
+  timed "check"
+  if [[ -n $fresh ]]; then within S1.1 45 "boot and check a new VM"; elif [[ -n $changed ]]; then within S1.2 15 "edit to live"; fi
+fi
+exit "$failed"

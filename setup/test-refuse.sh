@@ -1,0 +1,35 @@
+#!/bin/sh
+# S1.3: a bad config fails, says what to fix, and leaves generated/fleet.json alone. And one run of
+# dev/check shows every failure. Works on a copy.
+set -eu
+repo=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+refuse() {
+  rm -rf "$work/r" && mkdir "$work/r"
+  cp -r "$repo/config" "$repo/generated" "$repo/setup" "$work/r"
+  sed -i "$2" "$work/r/config/machines.blood"
+  if cmp -s "$repo/config/machines.blood" "$work/r/config/machines.blood"; then
+    echo "FAIL $1: the test changed nothing" >&2; exit 1
+  fi
+  if "$work/r/setup/generate.sh" >"$work/out" 2>&1; then
+    echo "FAIL $1: the config was accepted" >&2; exit 1
+  fi
+  cmp "$repo/generated/fleet.json" "$work/r/generated/fleet.json"
+  [ "$(grep -cE "$3" "$work/out")" = "${4:-1}" ] || { echo "FAIL $1: another error:" >&2; cat "$work/out" >&2; exit 1; }
+  echo "ok   $1"
+}
+refuse "wrong type" 's/watchdog_secs: 0/watchdog_secs: "0"/' type_mismatch
+refuse "agent machine without an SSH key" 's/role: .Test/role: .Agent/' 'machine "vm": add a key'
+refuse "both problems of one machine" 's/open_ports: \[\]/open_ports: [22]/; s/agent_memory_percent: 80/agent_memory_percent: 99/' 'port 22 .*|agent_memory_percent is 99' 2
+refuse "port 22" 's/open_ports: \[\]/open_ports: [22]/' 'machine "vm": port 22'
+
+# Two broken things in one run
+mkdir "$work/two" && cp -r "$repo/config" "$repo/generated" "$repo/setup" "$repo/dev" "$repo/blood-toolchain.json" "$work/two"
+echo '[]' >"$work/two/generated/fleet.json"
+echo 'exit $unquoted' >>"$work/two/setup/blood.sh"
+AGOS_NO_NESTING=1 "$work/two/dev/check" config >"$work/out" 2>&1 && { echo "FAIL two failures: the check passed" >&2; exit 1; }
+for name in generated-json shellcheck; do
+  grep -qE "^FAIL .*$name" "$work/out" || { echo "FAIL two failures: $name is not reported" >&2; cat "$work/out" >&2; exit 1; }
+done
+echo "ok   one run shows both failures"

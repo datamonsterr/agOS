@@ -1,0 +1,2 @@
+# Functions are called by name, and quoted commands run elsewhere.
+disable=SC2016,SC2317,SC2329

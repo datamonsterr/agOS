@@ -1,0 +1,23 @@
+# Installs the newest release of agOS, if this machine does not have it. A timer runs this.
+repo=datamonsterr/agOS
+current=v$(cat /etc/agos/version)
+latest=$(curl -fsSL --retry 3 --max-time 30 "${AGOS_API:-https://api.github.com}/repos/$repo/releases/latest" | jq -er .tag_name)
+[[ $latest =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "agos-update: strange release name" >&2; exit 1; }
+if [[ $latest == "$current" ]]; then
+  echo "agos-update: $current is the newest"
+  exit 0
+fi
+# A release that failed here is not tried again. The next one is.
+failed=/var/lib/agos/failed-release
+if [[ -e $failed && $(<"$failed") == "$latest" ]]; then
+  echo "agos-update: $latest failed on this machine before, waiting for the next release" >&2
+  exit 0
+fi
+echo "agos-update: $current -> $latest"
+system=$(nix build --no-link --print-out-paths \
+  "github:$repo/$latest#nixosConfigurations.$(</proc/sys/kernel/hostname).config.system.build.toplevel")
+agos-activate "$system" || {
+  mkdir -p "${failed%/*}"
+  echo "$latest" >"$failed"
+  exit 1
+}

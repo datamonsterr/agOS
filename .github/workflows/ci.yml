@@ -1,0 +1,162 @@
+# Runs once for each version of a pull request, and not again on main: main gets the same files.
+# Each job calls a script of dev/, which prints every failure. The last job is the only one that a
+# pull request must pass. It says what failed, whether SPEC.md is true, and how long it took.
+name: CI
+on:
+  pull_request:
+  workflow_dispatch: # release.yml and update.yml start it for their pull requests
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash # with pipefail
+
+jobs:
+  rules:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.files.outputs.code }}
+      parts: ${{ steps.files.outputs.parts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: files
+        name: Does this change more than docs?
+        run: |
+          code=false
+          if git diff --name-only origin/main...HEAD | grep -qvE '^(README|AGENTS|CHANGELOG)\.md$|^\.(agents|claude)/|^version\.txt$|^\.release-please-manifest\.json$'; then code=true; fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+          parts=$(basename -as .sh dev/tests/*.sh | jq -Rnc '[inputs]')
+          echo "parts=$parts" | tee -a "$GITHUB_OUTPUT"
+      - run: dev/rules
+        env:
+          BASE: origin/main
+      # The title becomes a line of the changelog. Read now, so that a new title and a re-run is enough.
+      - if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: |
+          title=$(gh pr view "$PR" --json title --jq .title)
+          grep -E '^(feat|fix|perf|docs|ci|chore|refactor|test|build|revert)(\([a-z0-9-]+\))?!?: .+' <<<"$title" ||
+            { echo "The title must be like 'feat: what the owner of a machine gets', and it is: $title"; exit 1; }
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+
+  config:
+    needs: rules
+    if: ${{ !cancelled() && needs.rules.outputs.code != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Not cached: the download takes 3 s, and saving a cache took 4 s.
+      - run: setup/blood.sh ~/blood && echo "$HOME/blood" >>"$GITHUB_PATH"
+      - run: dev/check config
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-config
+          path: .agos/
+          include-hidden-files: true
+          retention-days: 7
+
+  nix:
+    needs: rules
+    if: ${{ !cancelled() && needs.rules.outputs.code != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: nix shell --inputs-from . nixpkgs#nixfmt nixpkgs#actionlint nixpkgs#shellcheck nixpkgs#zizmor -c dev/check nix
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-nix
+          path: .agos/
+          include-hidden-files: true
+          retention-days: 7
+
+  # One job for each file in dev/tests/.
+  vm:
+    needs: rules
+    if: ${{ !cancelled() && needs.rules.outputs.code != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.rules.outputs.parts) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      # The test starts with an edit of the Blood config.
+      - run: setup/blood.sh ~/blood && echo "$HOME/blood" >>"$GITHUB_PATH"
+      - run: dev/vm test "$PART"
+        env:
+          PART: ${{ matrix.part }}
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-vm-${{ matrix.part }}
+          path: .agos/
+          include-hidden-files: true
+          retention-days: 7
+
+  ci:
+    needs: [rules, config, nix, vm]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: ${{ needs.rules.outputs.code != 'false' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: results-*
+          path: .agos
+          merge-multiple: true
+      - name: Every failure, and is SPEC.md true?
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p .agos
+          failed=0
+          started=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)
+          seconds=$(($(date +%s) - $(date -d "$started" +%s)))
+          if ((seconds <= 240)); then echo "ok   S9.1  a pull request takes $seconds s"; else echo "FAIL S9.1  a pull request takes $seconds s, limit 240"; fi >.agos/ci
+          grep -hE '^FAIL' .agos/* && failed=1
+          jq -e '.rules.result == "success" and all(.[]; .result == "success" or .result == "skipped")' <<<"$NEEDS" >/dev/null ||
+            { jq -r 'to_entries[] | select(.value.result != "success") | "job \(.key): \(.value.result)"' <<<"$NEEDS"; failed=1; }
+          [[ $CODE == false ]] || dev/goals || failed=1
+          exit "$failed"
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          CODE: ${{ needs.rules.outputs.code }}
+          GH_TOKEN: ${{ github.token }}
+      # GitHub does not show a run that a workflow started in its pull request. A status does show.
+      - if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+        run: gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f context=ci -f state="$STATE" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+        env:
+          STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+          GH_TOKEN: ${{ github.token }}

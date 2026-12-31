@@ -1,0 +1,99 @@
+# Checks this machine and prints every result, also after a failure. Needs root.
+# Each line: ok or FAIL, the ID in SPEC.md (or -), the name, the time.
+#   agos-check         a few seconds, safe at any time. The updater relies on it
+#   agos-check --all   also starts a container and lets a program run out of memory
+[[ $EUID == 0 ]] || exec sudo -n "$0" "$@"
+export LC_ALL=C
+# Not in /tmp: agents fill that disk, and a check that cannot write must not pass.
+out=$(mktemp -d -p /run)
+trap 'rm -rf "$out"' EXIT
+
+as_agent() { timeout 30 runuser -l agent -c "$1"; }
+
+ssh_refuses_passwords() {
+  local reply
+  reply=$(ssh -o BatchMode=yes -o PubkeyAuthentication=no -o ConnectTimeout=5 -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null agent@localhost true 2>&1) && return 1
+  echo "$reply"
+  grep -q 'Permission denied (publickey)' <<<"$reply"
+}
+sudo_without_password() { [[ $(as_agent 'sudo -n id -u') == 0 ]]; }
+tools_start() {
+  # All at once, as the agent finds them. Each has its own way to say its version.
+  # shellcheck disable=SC2016
+  as_agent 'cd /tmp; for tool in '"$TOOLS"' blood; do
+    (for ask in --version -V -v --help; do timeout 15 "$tool" $ask </dev/null >/dev/null 2>&1 && exit; done; echo "does not start: $tool") &
+  done; wait' >"$out/broken"
+  cat "$out/broken"
+  [[ ! -s $out/broken ]]
+}
+foreign_program_starts() { as_agent "$FOREIGN"; }
+stays_awake() {
+  local way
+  for way in CanSuspend CanHibernate CanHybridSleep CanSuspendThenHibernate; do
+    busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager "$way" | tee /dev/stderr | grep -qE '"(na|no)"'
+  done
+}
+file_watchers() { [[ $(</proc/sys/fs/inotify/max_user_watches) -ge 524288 ]]; }
+tmp_on_disk() { findmnt -no FSTYPE -T /tmp | grep -vx tmpfs; }
+no_failed_service() {
+  # agos-activate names the services that failed before it: they say nothing about the new system.
+  local failed
+  failed=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1 | grep -vxF "${AGOS_KNOWN_FAILED:-none}" || true)
+  echo "$failed"
+  [[ -z $failed ]]
+}
+container_without_root() {
+  as_agent "tar -C $SHELL_ROOT -c bin | podman import - agos-probe && podman run --rm agos-probe /bin/sh -c 'echo container-ok'; podman rmi agos-probe" |
+    grep -x container-ok
+}
+runaway_program_dies() {
+  # This program asks for more memory than there is, where the programs of agents run.
+  local asked=0
+  systemctl reset-failed agos-runaway 2>/dev/null || true
+  systemd-run --quiet --unit=agos-runaway --slice=user.slice -- tail /dev/zero
+  while [[ $(systemctl is-active agos-runaway) == active ]]; do
+    timeout 5 "$0" --ssh || { echo "SSH did not answer in 5 s"; return 1; }
+    asked=$((asked + 1))
+    ((asked < 200))
+    sleep 0.2
+  done
+  echo "SSH answered $asked times. The program ended with: $(systemctl show -p Result --value agos-runaway)"
+  [[ $(systemctl show -p Result --value agos-runaway) == oom-kill && $asked -gt 0 ]]
+  systemctl reset-failed agos-runaway
+}
+
+if [[ ${1:-} == --ssh ]]; then ssh_refuses_passwords; exit; fi
+
+run() {
+  local id=$1 name=$2 start=${EPOCHREALTIME/./} status=ok
+  # Not in a condition: that would turn off "set -e" inside the check.
+  (set -e; "$name") >"$out/$name.log" 2>&1 &
+  wait $! || status=FAIL
+  printf '%-4s %-5s %s (%d ms)\n' "$status" "$id" "$name" $(((${EPOCHREALTIME/./} - start) / 1000)) >"$out/$name.result"
+}
+started=8
+[[ ${1:-} != --all ]] || started=10
+run S4.1 ssh_refuses_passwords &
+run S4.1 sudo_without_password &
+run S4.2 tools_start &
+run S4.2 foreign_program_starts &
+run S4.3 stays_awake &
+run S4.3 file_watchers &
+run S4.3 tmp_on_disk &
+run - no_failed_service &
+[[ ${1:-} != --all ]] || run S4.5 container_without_root &
+wait
+# Alone, because it takes the memory of the others.
+[[ ${1:-} != --all ]] || run S4.4 runaway_program_dies
+
+failed=0
+[[ $(cat "$out"/*.result | wc -l) == "$started" ]] || { echo "FAIL -     some checks gave no result"; failed=1; }
+for result in "$out"/*.result; do
+  cat "$result"
+  if grep -q '^FAIL' "$result"; then
+    failed=1
+    sed 's/^/      /' "${result%.result}.log" | tail -n 20
+  fi
+done
+exit "$failed"

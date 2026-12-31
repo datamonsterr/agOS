@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Every check that needs no VM, at the same time. Prints all failures, not only the first.
+#   dev/check            all
+#   dev/check config     only the Blood config. Needs blood, jq and shellcheck
+#   dev/check nix        only Nix
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit
+out=$(mktemp -d)
+clean() { chmod -R u+w "$out"; rm -rf "$out"; }
+trap clean EXIT
+
+# The fork must build the same system as the NixOS it came from, also with parts that a real machine needs.
+# When we change what the core does, this test gets the list of the changes that we want.
+same_as_upstream() {
+  local both
+  both=$(nix eval --json "path:$PWD#coreTest") && echo "$both" && jq -e '.ours == .upstream and (.ours | length) > 0' <<<"$both"
+}
+# Asks an empty store what it would compile. Our own files are fine, and packages are not. It gets the
+# recipes first: without them it plans only the last step.
+packages_are_ready() {
+  local empty=$out/store drv plan
+  drv=$(nix eval --raw "path:$PWD#dev-system.drvPath") || return
+  nix copy --quiet --derivation --no-check-sigs --to "$empty" "$drv" || return
+  plan=$(nix build --dry-run --store "$empty" "$drv^out" 2>&1) || { echo "$plan"; return 1; }
+  # A package that only links others together says that it is built locally.
+  sed -n '/will be built/,/will be fetched/p' <<<"$plan" | grep -oE '/nix/store/[^ ]+\.drv' | xargs nix derivation show |
+    jq -r '(.derivations // .)[] | (.structuredAttrs // .env) | select(.pname and (.preferLocalBuild | tostring | IN("1", "true") | not)).pname' |
+    sort -u >"$out/compiled"
+  # Both are downloads from their makers. When they are not in the plan, this test looked at nothing.
+  [[ $(grep -cxE 'claude-code|blood' "$out/compiled") == 2 ]] || { echo "The plan is not complete: $plan" | head -n 40; return 1; }
+  if grep -vxE 'claude-code|blood' "$out/compiled"; then echo "These packages are not in the official cache"; return 1; fi
+}
+eval_machine() { nix eval --raw "path:$PWD#nixosConfigurations.$1.config.system.build.toplevel.drvPath"; }
+
+mkdir -p .agos
+touch "$out/start"
+names=()
+start() { # ID NAME COMMAND...
+  local name=$1:$2
+  shift 2
+  names+=("$name")
+  { "$@" >"$out/$name" 2>&1; echo $? >"$out/$name.status"; } &
+}
+what=${1:-all}
+if [[ $what != nix ]]; then
+  # One after the other: they share a cache, and a second one would wait for its lock.
+  start - blood-check-test-lint bash -c 'cd config; r=0; for c in check test lint; do blood $c || r=1; done; exit $r'
+  start S2.3 merge-core setup/test-merge-core.sh
+  start - generated-json setup/generate.sh --check
+  # It runs this script on a broken copy.
+  [[ -n ${AGOS_NO_NESTING:-} ]] || start S1.3 every-failure-at-once setup/test-refuse.sh
+  mapfile -t scripts < <(grep -slE '^#!.*(sh|bash)$' dev/* setup/*; ls dev/tests/*.sh)
+  # In CI, a job of its own runs the rules, also for a change of the docs.
+  [[ $what == config ]] || start - rules dev/rules
+  start - shellcheck shellcheck "${scripts[@]}"
+fi
+if [[ $what != config ]]; then
+  start - nixfmt bash -c 'nixfmt --check flake.nix $(find nix -name "*.nix")'
+  start - actionlint actionlint .github/workflows/*.yml
+  start - zizmor zizmor --offline --quiet .github
+  start S2.1 core-same-as-upstream same_as_upstream
+  start S2.2 packages-are-ready packages_are_ready
+  start - site nix build --no-link "path:$PWD#site"
+  for name in $(jq -r '.[] | select(.role != "Test").name' generated/fleet.json); do start - "machine-$name" eval_machine "$name"; done
+fi
+wait
+
+# dev/goals reads the results. They count only for the code of this moment, so they get its time.
+results=.agos/check${1:+-$1}
+exec > >(tee "$results") 2>&1
+writer=$!
+finish() { local r=$?; exec >&- 2>&-; wait "$writer"; touch -r "$out/start" "$results"; clean; exit "$r"; }
+trap finish EXIT
+failed=0
+for name in "${names[@]}"; do
+  if [[ $(<"$out/$name.status") == 0 ]]; then printf 'ok   %-5s %s\n' "${name%%:*}" "${name#*:}"; else
+    printf 'FAIL %-5s %s\n' "${name%%:*}" "${name#*:}"
+    sed 's/^/      /' "$out/$name" | tail -n 60
+    failed=1
+  fi
+done
+exit "$failed"
