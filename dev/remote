@@ -19,7 +19,7 @@ fi
 copy=$(cksum <<<"$HOSTNAME $PWD")
 copy=${copy%% *}
 mkdir -p .agos
-rsync -a --delete --mkpath --exclude .git --exclude result --exclude .agos ./ "$host:.cache/agos-dev/$copy/"
+rsync -a --delete --mkpath --exclude .git --exclude result --include /.agos/ --include '/.agos/base/***' --exclude '/.agos/*' ./ "$host:.cache/agos-dev/$copy/"
 status=0
 # shellcheck disable=SC2029 # the quoted command goes to the other side on purpose
 ssh "$host" "bash -s -- $copy $(printf '%q ' "$@")" <<'REMOTE' || status=$?
@@ -47,5 +47,5 @@ docker exec -i -u 0:0 -w "/agos/$copy" -e USER=root -e HOME=/root agos-dev /root
   exec "$@"' bash "$@" </dev/null
 REMOTE
 # The results, for dev/goals here.
-rsync -a "$host:.cache/agos-dev/$copy/.agos/" .agos/ 2>/dev/null || true
+rsync -a --exclude /base "$host:.cache/agos-dev/$copy/.agos/" .agos/ 2>/dev/null || true
 exit "$status"

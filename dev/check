@@ -30,6 +30,9 @@ packages_are_ready() {
   [[ $(grep -cxE 'claude-code|blood' "$out/compiled") == 2 ]] || { echo "The plan is not complete: $plan" | head -n 40; return 1; }
   if grep -vxE 'claude-code|blood' "$out/compiled"; then echo "These packages are not in the official cache"; return 1; fi
 }
+slower_fails() {
+  printf '100 109\n100 90\n100 300\n' | dev/compare judge && ! printf '100 111\n100 90\n100 300\n' | dev/compare judge
+}
 eval_machine() { nix eval --raw "path:$PWD#nixosConfigurations.$1.config.system.build.toplevel.drvPath"; }
 
 mkdir -p .agos
@@ -47,6 +50,8 @@ if [[ $what != nix ]]; then
   start - blood-check-test-lint bash -c 'cd config; r=0; for c in check test lint; do blood $c || r=1; done; exit $r'
   start S2.3 merge-core setup/test-merge-core.sh
   start - generated-json setup/generate.sh --check
+  start S1.6 keep-only-faster-commits setup/test-try.sh
+  start - speed-judge slower_fails
   # It runs this script on a broken copy.
   [[ -n ${AGOS_NO_NESTING:-} ]] || start S1.3 every-failure-at-once setup/test-refuse.sh
   mapfile -t scripts < <(grep -slE '^#!.*(sh|bash)$' dev/* setup/*; ls dev/tests/*.sh)

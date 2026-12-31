@@ -23,6 +23,7 @@ dev/check             # all static checks
 dev/vm                # switch the running VM to your code and check it
 dev/vm test           # everything, in a new VM. Before a pull request
 dev/merge             # this branch into main, when ci is green. Never merge in another way
+dev/try               # keep the last commit only if it is faster. For a search through many ideas
 dev/goals             # does SPEC.md tell the truth? Reads the results of dev/check and dev/vm test
 ```
 
@@ -44,7 +45,7 @@ Skills: `blood`, `nixos`, and `agent-machine` for what agents need from a machin
 
 ## Rules that no script can check
 
-- For speed work, run `dev/vm metric` before and after. Keep the change only if it is 10% better.
+- For speed work, commit each try and run `dev/try HOST`. It keeps what is faster and takes back the rest.
 - Titles with `feat:`, `fix:` and `perf:` go into the changelog. Write them for the owner of a machine.
 - Before you add a part from another project, look at "Parts" in SPEC.md: it may be there with a reason.
 

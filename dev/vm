@@ -7,6 +7,7 @@
 #                       VM. CI runs the parts at the same time
 #   dev/vm metric [N]   prints one number: milliseconds from edit to live, reached by 95% of N edits
 #                       (20). Prints none when an edit fails
+#   dev/vm edit     one such edit in the running VM. Prints its milliseconds, for dev/compare
 #   dev/vm ssh ...  a shell or a command in the VM
 #   dev/vm down     stop it and delete its disk
 set -euo pipefail
@@ -112,8 +113,9 @@ edit_to_live() {
 case ${1:-loop} in
   down) down; exit ;;
   ssh) shift; in_vm "$@"; exit ;;
+  edit) edit_to_live && echo "$(((${EPOCHREALTIME/./} - total) / 1000))"; exit ;;
   loop | test | metric) ;;
-  *) sed -n '2,13p' "$0"; exit 2 ;;
+  *) sed -n '2,14p' "$0"; exit 2 ;;
 esac
 
 # Two runs that measure time wait for each other.
