@@ -504,6 +504,33 @@ runpy.run_path(os.environ["HOME_LINKS"])
         self.assertEqual(result.stderr, "")
         self.assertEqual(pre.read_text(encoding="utf-8"), "{broken")
 
+    def test_h7_a_blocked_existing_file_does_not_stop_the_others(self):
+        target = self.home / "dir/prefs"
+        profile = self.merge_system({"dir/prefs": '{"k":1}'})
+        self.apply(profile)
+        for i, mode in enumerate(("read-only", "unreadable", "folder", "temporary")):
+            with self.subTest(mode=mode):
+                target.write_text('{"k":2}')
+                tmp = target.with_name("prefs.agos-new")
+                if mode == "temporary":
+                    tmp.write_text("mine")
+                elif mode == "folder":
+                    target.parent.chmod(0o500)
+                else:
+                    target.chmod(0o400 if mode == "read-only" else 0)
+                try:
+                    updated = self.merge_system({"dir/prefs": '{"k":1}', "other": '{"n":%d}' % i})
+                    self.assertIn("dir/prefs", self.apply(updated, "check"))
+                    self.assertIn("dir/prefs", self.apply(updated))
+                    self.assertEqual((self.home / "other").read_text(), '{"n":%d}' % i)
+                finally:
+                    target.parent.chmod(0o700)
+                    target.chmod(0o600)
+                self.assertEqual(target.read_text(), '{"k":2}')
+                if mode == "temporary":
+                    self.assertEqual(tmp.read_text(), "mine")
+                    tmp.unlink()
+
     def test_h7_check_finds_unwritable_folders_before_switch(self):
         profile = self.merge_system({"dir/file": '{"theme":"new"}'})
         folder = self.home / "dir"

@@ -428,7 +428,7 @@ def settings_changes(proc, todo, active, saved, writing):
             if change:
                 can_write(path, path + ".agos-new", path in writing)
                 changes[path] = change
-        except ValueError as e:
+        except (ValueError, PermissionError, FileExistsError) as e:
             message = f"~/{path}: {e}. Fix the file and run agos apply again"
             if path in saved:
                 notice(message)
