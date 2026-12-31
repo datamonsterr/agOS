@@ -242,6 +242,8 @@ in
       StartLimitBurst = 5;
       OnFailure = "agos-no-installer.service";
     };
+    # A service has none, and Nix and the check of the configuration keep files there.
+    environment.HOME = "/root";
     serviceConfig = {
       # The page starts when this can answer it.
       Type = "notify";

@@ -33,6 +33,13 @@ BUNDLE = [{"title": "Access", "items": [{"id": "ssh", "packages": []}, {"id": "c
 KEY = "ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + b"k" * 32).decode()
 
 
+def folder(test):
+    """An empty one, which goes when the test ends."""
+    made = tempfile.mkdtemp()
+    test.addCleanup(shutil.rmtree, made, ignore_errors=True)
+    return made
+
+
 def disk(name, size=500 * GB, parts=(), **more):
     children = [{"name": f"{name}{i}", "path": f"/dev/{name}{i}", "type": "part", "size": GB, "partuuid": f"{name}-{i}", **p} for i, p in enumerate(parts, 1)]
     return {"name": name, "path": f"/dev/{name}", "type": "disk", "size": size, "rm": False, "ro": False, "children": children, **more}
@@ -166,7 +173,7 @@ def same(folder):
 
 class Saved(unittest.TestCase):
     def setUp(self):
-        self.root = tempfile.mkdtemp()
+        self.root = folder(self)
         self.folder = f"{self.root}/agos"
         self.stick = saved.Stick(lambda writable: same(self.root))
         self.answers = {"version": 1, "name": "agos-1", "timezone": "UTC", "ssh_keys": [KEY], "bundle": ["ssh"]}
@@ -327,6 +334,49 @@ class Sizes(unittest.TestCase):
         self.assertEqual(sizes.read_narinfo("StorePath: x\nFileSize: 12\nReferences: a b\n"), (12, ["a", "b"]))
 
 
+    def test_a_network_that_loses_answers(self):
+        root = pathlib.Path(folder(self))
+        (root / "agos").mkdir()
+        names = [f"{n:032}-part{n}" for n in range(30)]
+        (root / "agos/packages").write_text(f"big\t/nix/store/{names[0]}\tbig\n")
+        asked = []
+
+        class Cache(page.http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                number = int(self.path[1:33])
+                asked.append(number)
+                # Each third part gets no answer at first.
+                if number % 3 == 0 and asked.count(number) == 1:
+                    self.close_connection = True
+                    return
+                more = " ".join(names[1:]) if number == 0 else ""
+                text = f"FileSize: 10\nReferences: {more}\n".encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(text)))
+                self.end_headers()
+                self.wfile.write(text)
+
+        server = page.http.server.ThreadingHTTPServer(("127.0.0.1", 0), Cache)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(setattr, sizes, "CACHE", sizes.CACHE)
+        sizes.CACHE = f"http://127.0.0.1:{server.server_port}"
+        counted = sizes.Sizes([{"title": "a", "items": [{"id": "big", "packages": ["big"]}]}], str(root))
+        end = time.monotonic() + 4
+        while not counted.ready:
+            self.assertLess(time.monotonic(), end, "it waits, or starts from zero")
+            time.sleep(0.01)
+        self.assertEqual((sorted(counted.needs["big"]), sum(counted.sizes.values())), (names, 300))
+        self.assertEqual(len(asked), 40)
+
+
 class Computer:
     """A machine for the tests of the flow. It remembers what was erased."""
 
@@ -475,7 +525,7 @@ class Install(unittest.TestCase):
     def test_the_tailscale_key_only_for_tailscale(self):
         self.addCleanup(setattr, install, "ROOT", install.ROOT)
         for bundle, wanted in (["ssh"], False), (["ssh", "tailscale"], True):
-            install.ROOT = tempfile.mkdtemp()
+            install.ROOT = folder(self)
             install.write_secrets({"tailscale_key": "tskey-test"}, bundle)
             key = pathlib.Path(install.ROOT, "var/lib/tailscale/authkey")
             self.assertEqual(key.exists(), wanted)
@@ -501,7 +551,7 @@ class Install(unittest.TestCase):
 
 class Flow(unittest.TestCase):
     def setUp(self):
-        self.root = tempfile.mkdtemp()
+        self.root = folder(self)
         # The seconds of a countdown pass faster.
         real = disks.plan
         self.addCleanup(setattr, disks, "plan", real)
