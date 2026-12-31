@@ -9,7 +9,7 @@ seconds() { read -r up _ </proc/uptime && echo "${up%.*}"; }
 while :; do
   decided=$(readlink decided) || decided=
   if [ -z "$decided" ] && [ "$(($(seconds) - $(cat alive)))" -ge 150 ] && ln -sT return decided 2>/dev/null; then
-    decided=return
+    decided='return'
   fi
   case $decided in
     erase) exit 0 ;;
