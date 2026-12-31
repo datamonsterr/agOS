@@ -60,4 +60,5 @@ is "only the template" 1 "nobody else read the plan" text s3.4-two "**Goldfish:*
 is "none, without a reason" 1 "nobody else read the plan" text s3.4-two "Goldfish: none"
 is "more taken than found" 1 "nobody else read the plan" text s3.4-two "Goldfish: 1 finding, 6 taken"
 is "another branch" 0 "" text docs/a "It works"
+is "it reads a long text to the end" 0 "" text docs/a "$(printf 'word %.0s' {1..20000})"
 exit "$failed"

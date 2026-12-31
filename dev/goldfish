@@ -33,7 +33,7 @@ check_plan() {
   done < <(section Goal | grep -oE '^\| S[0-9]+\.[0-9]+ ' | tr -d '| ')
   while IFS=: read -r file line; do
     found=1
-    [[ -f $file ]] && ((line >= 1 && line <= $(wc -l <"$file"))) || wrong "there is no $file:$line"
+    if [[ ! -f $file ]] || ((line < 1 || line > $(wc -l <"$file"))); then wrong "there is no $file:$line"; fi
   done < <(section Today | grep -oE '[A-Za-z0-9_./-]+:[0-9]+' | sort -u)
   ((found)) || wrong "\"## Today\" names no file:line, so nobody can check it"
   return "$bad"
@@ -76,7 +76,7 @@ case ${1:-} in
       task worker terra "Read $(be implementation_readiness) and be that reviewer. Target Standard: $(by implementation-readiness)." | jq -s .
       exit
     fi
-    # Two personas for each: one alone finds less, and four agents for each plan cost twice as much.
+    # Two personas for each, because four agents for each plan cost twice as much.
     {
       task newcomer helium "You review one document twice. First read $(be comprehension) and be that reviewer: judge the document alone, before you open any other file of the repository. Then read $(be zoom_out) and be that one, with the code. Target Standard: $(by zoom-out)."
       task critic terra "You review one document twice. First read $(be codebase_details) and be that reviewer: check only what the document says is there today, against the code in $PWD. Then read $(be design_critic) and be that one. Target Standard: $(by feature-spec)."
@@ -86,9 +86,10 @@ case ${1:-} in
     [[ $(tree) == "$(cat .agos/goldfish-tree)" ]] || { echo "Files changed since the goldfish started. They may only read: look at git status"; exit 1; }
     ;;
   line)
-    # A criterion and a goal need a result. The text of the template is a comment, and no result.
-    [[ ${2:?usage: dev/goldfish line BRANCH} =~ ^(s[0-9]+\.[0-9]+-|goal/) ]] || exit 0
+    # The text of the template is a comment, and no result. Read all of it first, or the sender fails.
     text=$(tr -d '\r' | sed -E 's/<!--.*-->//g; s/\*\*//g')
+    # Only a criterion and a goal need a result.
+    [[ ${2:?usage: dev/goldfish line BRANCH} =~ ^(s[0-9]+\.[0-9]+-|goal/) ]] || exit 0
     if [[ $text =~ (^|$'\n')Goldfish:\ ([0-9]+)\ findings?,\ ([0-9]+)\ taken ]] && ((BASH_REMATCH[3] <= BASH_REMATCH[2])); then exit; fi
     if grep -qE '^Goldfish: none, .{15,}' <<<"$text"; then exit; fi
     echo "This builds a criterion or a goal, and nobody else read the plan. Use the skill egm, and write into the pull request"

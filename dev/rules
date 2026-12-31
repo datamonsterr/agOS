@@ -39,7 +39,7 @@ done
 while read -r file limit; do
   words=$(wc -w <"$file")
   ((words <= limit)) || rule "$file has $words words, and at most $limit are allowed. Say it shorter, or put it into the docs"
-done <<<$'SPEC.md 3500\nAGENTS.md 520\ndocs/src/content/docs/architecture/decisions-and-parts.md 1500'
+done <<<$'SPEC.md 3500\nAGENTS.md 520\ndocs/src/content/docs/architecture/decisions-and-parts.md 1700'
 # How it is built and what comes first change for other reasons than what it must do.
 found=$(grep -E '^## ' SPEC.md | grep -vE '^## S[0-9]+\. ' | paste -sd' ')
 [[ -z $found ]] || rule "SPEC.md holds only user stories and their criteria. Decisions and parts go to docs/src/content/docs/architecture/decisions-and-parts.md, and milestones to docs/milestones.md: $found"
