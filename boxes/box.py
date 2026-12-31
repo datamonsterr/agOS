@@ -242,8 +242,8 @@ class Box:
             print("The screen is open. Ctrl+C ends this, and the box goes on.", flush=True)
             while self.alive():
                 time.sleep(5)
-        elif os.environ.get("DISPLAY"):
-            subprocess.run(["@tools@/vncviewer", f"{self.dir}/vnc"])
+        elif os.environ.get("DISPLAY") and shutil.which("vncviewer"):
+            subprocess.run(["vncviewer", f"{self.dir}/vnc"])
         else:
             print(f"""On your computer, run this, and leave it open:
   ssh -tL 5901:{self.dir}/vnc {os.environ.get("USER", "agent")}@{os.uname().nodename} agos-box watch --stay {self.name}

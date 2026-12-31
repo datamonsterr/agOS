@@ -9,7 +9,6 @@
   bash,
   bashInteractive,
   cacert,
-  chromium,
   coreutils,
   dejavu_fonts,
   libx11,
@@ -19,6 +18,7 @@
   openbox,
   podman,
   python3,
+  removeReferencesTo,
   scrot,
   socat,
   systemd,
@@ -30,20 +30,38 @@
   xwininfo,
 }:
 let
-  # Its own sandbox stays on: it works in a box. No questions at the first start, and the whole screen.
+  # The config of the machine has the browser, because it is bigger than all of the rest. Its own sandbox
+  # stays on: it works in a box. No questions at the first start, and the whole screen.
   browser = writeShellScriptBin "chromium" ''
-    exec ${lib.getExe chromium} --no-first-run --no-default-browser-check --password-store=basic \
+    [[ -e ${config}/bin/chromium ]] ||
+      { echo 'There is no browser. Add "chromium" to the packages of this machine, and run agos apply' >&2; exit 127; }
+    exec ${config}/bin/chromium --no-first-run --no-default-browser-check --password-store=basic \
       --ozone-platform=x11 --start-maximized "$@"
+  '';
+  # Only this program of TigerVNC. The viewer in the same package brings 900 MB with it.
+  screen = runCommand "agos-box-xvnc" { nativeBuildInputs = [ removeReferencesTo ]; } ''
+    mkdir -p $out/bin
+    cp ${tigervnc}/bin/Xvnc $out/bin
+    chmod u+w $out/bin/Xvnc
+    remove-references-to -t ${tigervnc} $out/bin/Xvnc
+  '';
+  # The same for the window manager: 55 MB that only its developers need.
+  windows = runCommand openbox.name { } ''
+    cp -r ${openbox} $out
+    chmod -R u+w $out
+    rm -r $out/{nix-support,libexec,lib/pkgconfig}
+    # Both names are equally long, so this works in a program too.
+    grep -rlZ ${openbox} $out | xargs -0 sed -i "s|${openbox}|$out|g"
   '';
   # Only what the machine does not have. The rest comes from its own system, so versions are the same.
   tools = buildEnv {
     name = "agos-box-tools";
     paths = [
       browser
-      openbox
       scrot
+      screen
       socat
-      tigervnc
+      windows
       xdotool
       xmodmap
       xprop

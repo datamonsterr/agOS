@@ -1,6 +1,7 @@
 # Turns one machine from generated/fleet.json into NixOS settings.
 # Choices about a machine belong in config/*.blood, not here.
 {
+  config,
   lib,
   pkgs,
   machine,
@@ -14,7 +15,7 @@ let
     MemorySwapMax = "1G";
   };
   agos = pkgs.callPackage ./agos { };
-  box = pkgs.callPackage ../boxes { };
+  box = pkgs.callPackage ../boxes { podman = config.virtualisation.podman.package; };
   # What a config can name: every package that the official cache has, and the few in ./packages that it
   # does not have. setup/index.sh makes the big list, and compose/index.blood has the format.
   extra = lib.genAttrs (lib.splitString "\n" (lib.trim (builtins.readFile ./packages))) package;
