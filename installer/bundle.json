@@ -1,0 +1,39 @@
+[
+  {"title": "Reach it", "items": [
+    {"id": "ssh", "title": "SSH", "why": "Log in with your public key.", "default": true, "packages": [], "service": null},
+    {"id": "tailscale", "title": "Tailscale", "why": "Reach this machine from your private network.", "default": true, "packages": ["tailscale"], "service": "tailscale"},
+    {"id": "cloudflared", "title": "Cloudflare Tunnel", "why": "Publish a local service through Cloudflare.", "default": false, "packages": ["cloudflared"], "service": null},
+    {"id": "mosh", "title": "Mosh", "why": "Keep a remote shell through network changes.", "default": false, "packages": ["mosh"], "service": null}
+  ]},
+  {"title": "Control it", "items": [
+    {"id": "goat2", "title": "GOAT 2", "why": "Run agents from GOAT on another device.", "default": true, "packages": [], "service": "goat2"},
+    {"id": "t3code", "title": "T3 Code", "why": "Use the web interface to run agents.", "default": true, "packages": [], "service": "t3code"},
+    {"id": "orca", "title": "Orca", "why": "Work on several branches from the Orca app.", "default": true, "packages": [], "service": "orca"}
+  ]},
+  {"title": "Agents", "items": [
+    {"id": "claude-code", "title": "Claude Code", "why": "Run Anthropic’s coding agent.", "default": true, "packages": ["claude-code"], "service": null},
+    {"id": "codex", "title": "Codex", "why": "Run OpenAI’s coding agent.", "default": true, "packages": ["codex"], "service": null},
+    {"id": "opencode", "title": "OpenCode", "why": "Switch model providers in one terminal agent.", "default": true, "packages": ["opencode"], "service": null},
+    {"id": "gemini-cli", "title": "Gemini CLI", "why": "Work with Google Gemini.", "default": false, "packages": ["gemini-cli"], "service": null},
+    {"id": "pi", "title": "Pi", "why": "Extend a small agent with your own tools.", "default": false, "packages": ["pi-coding-agent"], "service": null},
+    {"id": "qwen-code", "title": "Qwen Code", "why": "Use Qwen in the terminal.", "default": false, "packages": ["qwen-code"], "service": null},
+    {"id": "goose", "title": "Goose", "why": "Automate projects with Goose extensions.", "default": false, "packages": ["goose-cli"], "service": null},
+    {"id": "aider", "title": "Aider", "why": "Pair with a model on Git commits.", "default": false, "packages": ["aider-chat"], "service": null}
+  ]},
+  {"title": "Tools", "items": [
+    {"id": "git", "title": "Git and Git LFS", "why": "Manage source code and large assets.", "default": true, "packages": ["git", "git-lfs"], "service": null},
+    {"id": "gh", "title": "GitHub CLI", "why": "Review pull requests and check CI.", "default": true, "packages": ["gh"], "service": null},
+    {"id": "nodejs", "title": "Node.js and pnpm", "why": "Build and test JavaScript projects.", "default": true, "packages": ["nodejs", "pnpm"], "service": null},
+    {"id": "bun", "title": "Bun", "why": "Run Bun projects and scripts.", "default": true, "packages": ["bun"], "service": null},
+    {"id": "python", "title": "Python and uv", "why": "Run Python projects in isolated environments.", "default": true, "packages": ["python3", "uv"], "service": null},
+    {"id": "c", "title": "C and C++", "why": "Build native code and language extensions.", "default": true, "packages": ["gcc", "gnumake", "pkg-config"], "service": null},
+    {"id": "chromium", "title": "Chromium", "why": "Test sites in a browser.", "default": true, "packages": ["chromium"], "service": null},
+    {"id": "containers", "title": "Docker Compose", "why": "Start groups of containers with Podman.", "default": true, "packages": ["docker-compose"], "service": null},
+    {"id": "shell", "title": "Search and shell tools", "why": "Find code, transfer files and diagnose problems.", "default": true, "packages": ["ripgrep", "fd", "jq", "yq-go", "ast-grep", "shellcheck", "tree", "tmux", "curl", "wget", "rsync", "lsof", "strace", "patch", "sqlite", "openssl", "btop", "file", "unzip", "gitleaks"], "service": null},
+    {"id": "media", "title": "Files and pictures", "why": "Read PDFs and convert images, audio and video.", "default": true, "packages": ["ffmpeg-headless", "imagemagick", "poppler-utils"], "service": null},
+    {"id": "rust", "title": "Rust", "why": "Build Rust crates with Cargo.", "default": false, "packages": ["rustc", "cargo"], "service": null},
+    {"id": "go", "title": "Go", "why": "Build and test Go modules.", "default": false, "packages": ["go"], "service": null},
+    {"id": "deno", "title": "Deno", "why": "Run TypeScript with Deno.", "default": false, "packages": ["deno"], "service": null},
+    {"id": "restic", "title": "Restic", "why": "Make encrypted backups.", "default": false, "packages": ["restic"], "service": null}
+  ]}
+]

@@ -8,6 +8,8 @@
       }
     },
     "state_version": "26.11",
+    "timezone": "UTC",
+    "ssh": true,
     "ssh_keys": [],
     "open_ports": [],
     "packages": [
