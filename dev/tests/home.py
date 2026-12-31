@@ -403,6 +403,81 @@ runpy.run_path(os.environ["HOME_LINKS"])
                     for t, limit in zip(times, (300, 50, 300)):
                         self.assertLessEqual(t, limit * scale)
 
+    def merge_system(self, merges):
+        root = Path(tempfile.mkdtemp(dir=self.root))
+        for path, text in merges.items():
+            dest = root / "home/merge" / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(text, encoding="utf-8")
+        return root
+
+    def test_h7_merge_keeps_other_keys_and_modes(self):
+        import json, stat
+        target = self.home / ".config/h7.json"
+        target.parent.mkdir(parents=True)
+        target.write_text('{"other":1.0,"big":12345678901234567890,"exp":1e3,"theme":"dark"}\n', encoding="utf-8")
+        target.chmod(0o640)
+        new_target = self.home / ".config/h7-new.json"
+        system = self.merge_system({
+            ".config/h7.json": '{"theme":"light","added":true}',
+            ".config/h7-new.json": '{"hello":"world"}',
+        })
+        self.apply(system)
+        raw = target.read_text(encoding="utf-8")
+        for tok in ("1.0", "12345678901234567890", "1e3"):
+            self.assertIn(tok, raw)
+        self.assertEqual(json.loads(raw)["theme"], "light")
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+        self.assertEqual(json.loads(new_target.read_text(encoding="utf-8")), {"hello": "world"})
+        self.assertEqual(stat.S_IMODE(new_target.stat().st_mode), 0o600)
+        for entry in self.state.parent.iterdir():
+            if entry.is_file() and entry.name != "home":
+                self.assertEqual(stat.S_IMODE(entry.stat().st_mode), 0o600, entry.name)
+
+    def test_h7_cut_between_steps_is_repaired(self):
+        import json
+        first = self.merge_system({".config/a.json": '{"k":"v1"}', ".config/b.json": '{"k":"v1"}'})
+        second = self.merge_system({".config/a.json": '{"k":"v2"}', ".config/b.json": '{"k":"v2"}'})
+        a, b = self.home / ".config/a.json", self.home / ".config/b.json"
+        for stop_at in range(1, 8):
+            with self.subTest(stop_at=stop_at):
+                self.apply(first)
+                subprocess.run([sys.executable, "-IS", "-c", """
+import os, runpy, sys
+target = int(sys.argv[3])
+seen = 0
+def intervene(op, args):
+    global seen
+    if op in ("os.rename", "os.replace", "os.write"):
+        seen += 1
+        if seen == target:
+            os._exit(77)
+sys.addaudithook(intervene)
+sys.argv = [os.environ["HOME_LINKS"], "link", sys.argv[2]]
+runpy.run_path(os.environ["HOME_LINKS"])
+""", "link", str(second), str(stop_at)], input="", text=True, cwd=self.home,
+                               env=dict(os.environ, HOME=str(self.home)),
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                self.apply(second)
+                self.assertEqual(json.loads(a.read_text(encoding="utf-8")), {"k": "v2"})
+                self.assertEqual(json.loads(b.read_text(encoding="utf-8")), {"k": "v2"})
+
+    def test_h7_broken_new_vs_existing(self):
+        broken_new = self.home / ".config/broken-new.json"
+        broken_new.parent.mkdir(parents=True)
+        broken_new.write_text("{broken", encoding="utf-8")
+        err = self.apply(self.merge_system({".config/broken-new.json": '{"a":1}'}), "check", False)
+        self.assertIn("broken-new.json", err)
+
+        pre = self.home / ".config/pre.json"
+        pre.write_text('{"k":1}\n', encoding="utf-8")
+        pre_sys = self.merge_system({".config/pre.json": '{"ours":1}'})
+        self.apply(pre_sys)
+        pre.write_text("{broken", encoding="utf-8")
+        err = self.apply(pre_sys, "link", True)
+        self.assertIn("pre.json", err)
+        self.assertEqual(pre.read_text(encoding="utf-8"), "{broken")
+
 
 measure = sys.argv[1:2] == ["--time"]
 command = sys.argv[2 if measure else 1:] or ["agos-home"]

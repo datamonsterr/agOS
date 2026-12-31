@@ -5,3 +5,30 @@ test "a part never ends in the middle of a letter" {
     let text = "aạạ"
     assert [cut(text, i) for i in 0..9] == [0, 1, 1, 1, 4, 4, 4, 7, 7]
 }
+
+test "H15 four machines with the same 40 kB profile fit in the answer" {
+    let big = ""
+    for _ in 0..400 {
+        big.push("0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789")
+    }
+    let shared = empty_home()
+    shared.files = [HomeFile { path: ".config/big", text: big, run: false }]
+    let all: Vec<Machine> = []
+    for i in 0..4 {
+        all.push(Machine {
+            name: "box$i"
+            role: .Test
+            boot: .Uefi
+            state_version: "26.11"
+            ssh_keys: []
+            open_ports: []
+            packages: []
+            watchdog_secs: 0
+            auto_update: false
+            agent_memory_percent: 80
+            home: shared.clone()
+        })
+    }
+    let text = answer_text(all)
+    assert !text.contains("is the most") && text.len() <= PART * PARTS
+}

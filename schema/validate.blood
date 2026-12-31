@@ -244,5 +244,9 @@ pub fn explain(problem: Invalid) -> str {
         .NoSigningKey { name } => "machine \"$name\": git.signing needs a non-empty key, or set it to .Off"
         .NoGitLfs { name } => "machine \"$name\": git.lfs is on, so add \"git-lfs\" to packages"
         .Area { text } => text.clone()
+        .KeepNotJson { name, path, format } => "machine \"$name\": \"$path\" sets keep: true, which only works with .Json, not $format"
+        .SettingsNotTable { name, path } => "machine \"$name\": settings in \"$path\" must be a table (JSON object) at the top level"
+        .DuplicateSettingKey { name, path, key } => "machine \"$name\": settings in \"$path\" has the key \"$key\" twice in the same table"
+        .BadSettingValue { name, path, key } => "machine \"$name\": settings in \"$path\" has a value for \"$key\" that this format cannot write"
     }
 }
