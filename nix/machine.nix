@@ -1,6 +1,7 @@
 # Turns one machine from generated/fleet.json into NixOS settings.
 # Choices about a machine belong in config/*.blood, not here.
 {
+  config,
   lib,
   pkgs,
   machine,
@@ -14,7 +15,7 @@ let
     MemorySwapMax = "1G";
   };
   agos = pkgs.callPackage ./agos { };
-  box = pkgs.callPackage ../boxes { };
+  box = pkgs.callPackage ../boxes { podman = config.virtualisation.podman.package; };
   # What a config can name: every package that the official cache has, and the few in ./packages that it
   # does not have. setup/index.sh makes the big list, and compose/index.blood has the format.
   extra = lib.genAttrs (lib.splitString "\n" (lib.trim (builtins.readFile ./packages))) package;
@@ -88,6 +89,14 @@ in
     };
   };
 
+  # How agents hear about boxes. The settings of the user stay, and win.
+  environment.etc."claude-code/CLAUDE.md".source = ../boxes/for-agents.md;
+  environment.etc."codex/config.toml".text = ''
+    [mcp_servers.box]
+    command = "agos-box"
+    args = ["mcp"]
+    default_tools_approval_mode = "approve"
+  '';
   # Throws away the boxes that nobody needs, and after a power cut what is left of them.
   systemd.user.services.agos-box-clean = {
     description = "Throw away old boxes";
