@@ -6,13 +6,16 @@ const USAGE: str = """
       eval round GOAL KEY [TIMES]  measures, and prints a JSON line for each round
     Outside:
       eval plan GOAL               the metrics of a goal: KEY TIMES TURNS
-      eval finish GOALS EVAL HOST TIME <rounds    lines for docs/goals/results.jsonl
+      eval finish GOALS EVAL HOST TIME GOAL <rounds    lines for docs/goals/results.jsonl. Fails when a metric,
+                                   a round or a sample is missing
       eval show GOALS <results     one line for each metric
       eval parts <rounds           the parts of the work, and how long the middle one of each took
       eval status GOALS RESULTS TIME              the same for the newest results. Fails when a goal is not met,
                                    or when the results are not all of one commit
-      eval compare GOALS OLD NEW [keep-met]       fails when a metric is more than 10% worse in the second file
-                                   of rounds. "keep-met": also when it met its target, and now does not
+      eval met GOALS RESULTS GOAL KEY             says "yes" when the newest result meets the target, or "no"
+      eval compare GOALS OLD NEW MODE GOAL KEY:TURNS...   fails when a metric is more than 10% worse in the second
+                                   file of rounds, or when something is missing in one of them. MODE "keep-met": also
+                                   when it met its target, and now does not. Any other word: only the first two
     """
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
@@ -34,6 +37,18 @@ priv fn act(a: Vec<str>) -> u8
     needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { Broken, Wrong, std.Malformed, std.Overflow, std.sys.IoError }
 {
+    if a.len() > 6 && a[0] == "compare" {
+        let goals = read_goals(std.sys.Fs.read_text(a[1])?)?
+        let old = read_lines<Raw>(std.sys.Fs.read_text(a[2])?, "the old rounds")?
+        let new = read_lines<Raw>(std.sys.Fs.read_text(a[3])?, "the new rounds")?
+        let turns: Vec<(str, u64)> = []
+        for i in 6..a.len() {
+            let words = a[i].split(":")
+            if words.len() != 2 { fail Broken { text: "not KEY:TURNS: ${a[i]}" } }
+            turns.push((words[0].clone(), number_of(words[1])?))
+        }
+        return compare(goal_of(goals, a[5])?, old, new, wanted(a[5], turns)?, a[4] == "keep-met")?
+    }
     match if a.len() > 0 { "${a[0]} ${a.len() - 1}" } else { "" } {
         "plan 1" => for p in plan(a[1])? { print("${p.key} ${p.times} ${p.turns}")? }
         "prepare 1" => prepare(a[1])?
@@ -43,18 +58,30 @@ priv fn act(a: Vec<str>) -> u8
         "agent 2" => agent(a[1], number_of(a[2])?)?
         "hand 1" => for r in by_hand(number_of(a[1])?)? { print(std.json.encode(r))? }
         "serve 1" => { let _ = serve(a[1])? }
-        "finish 4" => {
-            let goals = read_goals(std.sys.Fs.read_text(a[1])?)?
+        "finish 5" => {
+            let g = goal_of(read_goals(std.sys.Fs.read_text(a[1])?)?, a[5])?
             let from = Source { eval: a[2].clone(), host: a[3].clone(), time: a[4].clone() }
-            for r in merge(read_lines<Raw>(input()?, "the rounds")?) {
-                if !r.part { print(std.json.encode(finish(r, find_metric(goals, r.goal, r.metric)?, from)?))? }
+            let rounds = read_lines<Raw>(input()?, "the rounds")?
+            complete(rounds, g, wanted(g.id, [(p.key.clone(), p.times) for p in plan(g.id)?])?)?
+            let whole = merge(rounds)
+            // All or nothing: half a goal has no line.
+            let lines: Vec<str> = []
+            for m in g.metrics {
+                let .Some(i) = whole.find_index({ r => r.metric == m.key && !r.part }) else { fail Wrong { text: "no eval measures ${g.id} ${m.key}" } }
+                lines.push(std.json.encode(finish(whole[i], m, from)?))
             }
+            for line in lines { print(line)? }
+        }
+        "met 4" => {
+            let goals = read_goals(std.sys.Fs.read_text(a[1])?)?
+            let now = standing(read_results(std.sys.Fs.read_text(a[2])?)?, a[3], find_metric(goals, a[3], a[4])?)
+            print(if now.status == .Met { "yes" } else { "no" })?
         }
         "show 1" => {
             let goals = read_goals(std.sys.Fs.read_text(a[1])?)?
             for r in read_lines<Result>(input()?, "the results")? {
                 let m = find_metric(goals, r.goal, r.metric)?
-                print(row(r.goal, m, "${number(r.value)} ${m.unit}", Status.of(r.value, m.target).word()))?
+                print(row(r.goal, m, shown(r.value, m.unit, m.target), Status.of(r.value, m.target).word()))?
             }
         }
         "parts 0" => for r in merge(read_lines<Raw>(input()?, "the rounds")?) {
@@ -68,12 +95,6 @@ priv fn act(a: Vec<str>) -> u8
             let goals = read_goals(std.sys.Fs.read_text(a[1])?)?
             let all = read_results(std.sys.Fs.read_text(a[2])?)?
             return status(goals, all, std.time.parse_rfc3339(a[3])?)?
-        }
-        "compare 3" | "compare 4" => {
-            let goals = read_goals(std.sys.Fs.read_text(a[1])?)?
-            let old = read_lines<Raw>(std.sys.Fs.read_text(a[2])?, "the old rounds")?
-            let new = read_lines<Raw>(std.sys.Fs.read_text(a[3])?, "the new rounds")?
-            return compare(goals, old, new, a.len() == 5)?
         }
         _ => {
             std.sys.Stdio.eprintln(USAGE)
@@ -105,7 +126,7 @@ priv fn status(goals: Vec<Goal>, all: Vec<Result>, now: std.time.Timestamp) -> u
         let mine: Vec<Result> = []
         for m in g.metrics {
             let s = standing(all, g.id, m)
-            let value = if s.last is .Some(r) { "${number(r.value)} ${m.unit}" } else { "-" }
+            let value = if s.last is .Some(r) { shown(r.value, m.unit, m.target) } else { "-" }
             let lost = if s.lost { ", lost" } else { "" }
             let old = if s.last is .Some(r) && is_old(r.time, now)? { ", old" } else { "" }
             print(row(g.id, m, value, "${s.status.word()}$lost$old"))?
@@ -131,20 +152,27 @@ priv fn status(goals: Vec<Goal>, all: Vec<Result>, now: std.time.Timestamp) -> u
     1
 }
 
-priv fn compare(goals: Vec<Goal>, old: Vec<Raw>, new: Vec<Raw>, keep_met: bool) -> u8
+priv fn goal_of(goals: Vec<Goal>, id: str) -> Goal fails { Wrong } {
+    for g in goals { if g.id == id { return g.clone() } }
+    fail Wrong { text: "goals.json has no $id" }
+}
+
+priv fn compare(g: Goal, old: Vec<Raw>, new: Vec<Raw>, want: Vec<Want>, keep_met: bool) -> u8
     needs { std.sys.Stdio } fails { std.sys.IoError, Wrong }
 {
+    complete(old, g, want) catch { Wrong { text } => fail Wrong { text: "the old version: $text" } }
+    complete(new, g, want) catch { Wrong { text } => fail Wrong { text: "the new version: $text" } }
     let failed: u8 = 0
-    for r in merge(new) {
-        if r.part { continue }
-        let m = find_metric(goals, r.goal, r.metric)?
-        let pairs = pairs_of(old, new, r.goal, r.metric, m.target == 0.0)?
-        let v = judge(pairs, m.target == 0.0)
-        let before = number(rounded(percentile([p.old for p in pairs], 50), m.unit))
-        let now = number(rounded(percentile([p.new for p in pairs], 50), m.unit))
-        let lost = keep_met && was_met(old, r, m)
+    for w in want {
+        let m = find_metric([g.clone()], g.id, w.metric)?
+        let v = judge(pairs_of(old, new, g.id, m)?, m.target == 0.0)
+        // Over all rounds together, as a result counts. dev/try keeps nothing without a gain here.
+        let before = value_of(old, g.id, m)?
+        let now = value_of(new, g.id, m)?
+        let lost = keep_met && before <= m.target && now > m.target
         let sign = if v.worse || lost { "FAIL" } else { "ok  " }
-        print("$sign ${r.goal} ${r.metric} change: ${v.percent} %, faster in ${v.wins} of ${v.all} ($before ${m.unit}, now $now)")?
+        let gain = if now < before { "better" } else { "not better" }
+        print("$sign ${g.id} ${m.key} change: ${v.percent} %, faster in ${v.wins} of ${v.all} (${m.of} of all ${shown(before, m.unit, m.target)}, now ${shown(now, m.unit, m.target)}, $gain)")?
         if lost { print("       it met its target of ${number(m.target)} ${m.unit}, and now it does not")? }
         if v.worse || lost { failed = 1 }
     }

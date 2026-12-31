@@ -43,7 +43,8 @@ try() { # NAME WANTED CHECK COMPARE8 COMPARE24 VM
     failed=1
   fi
 }
-yes="change: -12.3 %, faster in 8 of 8" maybe="change: -4 %, faster in 6 of 8" no="change: 3 %, faster in 3 of 8"
+all="(p95 of all: 4000 ms, now 3500 ms, better)"
+yes="change: -12.3 %, faster in 8 of 8 $all" maybe="change: -4 %, faster in 6 of 8 $all" no="change: 3 %, faster in 3 of 8 $all"
 try "faster" keep ok "$yes" none ok
 try "slower" drop ok "$no" none ok
 try "faster, but a check fails" drop "FAIL lint" "$yes" none ok
@@ -77,8 +78,8 @@ try_goal() { # NAME WANTED EVAL8 EVAL24 OTHERS VM
   echo "$3" >eval8; echo "$4" >eval24; echo "$5" >others
   try "$1" "$2" ok "$no" "$no" "$6"
 }
-ten="ok   G5 ten change: 0 %, faster in 1 of 3 (4000 ms, now 4000)"
-one() { printf 'ok   G5 one %s (700 ms, now 600)\n%s\n' "$1" "${2:-$ten}"; }
+ten="ok   G5 ten change: 0 %, faster in 1 of 3 (p95 of all: 4000 ms, now 4000 ms, not better)"
+one() { printf 'ok   G5 one %s\n%s\n' "$1" "${2:-$ten}"; }
 fine="ok   G6 rm change: 1 %, faster in 2 of 5"
 try_goal "G5 faster" keep "$(one "$yes")" none "$fine" ok
 try_goal "G5 slower" drop "FAIL G5 one $no" none "$fine" ok
@@ -87,9 +88,16 @@ try_goal "G5 faster, but its other metric is worse" drop "$(one "$yes" "FAIL ${t
 try_goal "only the second metric is faster" drop "$(one "$no" "ok   G5 ten $yes")" none "$fine" ok
 try_goal "G5 faster, but G6 is worse" drop "$(one "$yes")" none "FAIL G6 rm change: 40 %, faster in 0 of 5" ok
 try_goal "G5 faster, but the VM fails" drop "$(one "$yes")" none "$fine" "FAIL S8.1"
-try_goal "a small gain of G5 that is real" keep "$(one "$maybe")" "$(one "change: -4 %, faster in 23 of 24")" "$fine" ok
+try_goal "a small gain of G5 that is real" keep "$(one "$maybe")" "$(one "change: -4 %, faster in 23 of 24 $all")" "$fine" ok
 try_goal "a small gain of G5 that was luck" drop "$(one "$maybe")" "$(one "change: -1 %, faster in 13 of 24")" "$fine" ok
 try_goal "G5 faster, but G6 misses a target that it met" drop "$(one "$yes")" none "FAIL G6 rm change: 2 %, faster in 2 of 5" ok
+
+worse=${yes/better/not better}
+try_goal "G5 faster in each turn, but not over all samples" drop "$(one "$worse")" none "$fine" ok
+try_goal "a small gain of G5, but not over all samples" drop "$(one "$maybe")" "$(one "change: -4 %, faster in 23 of 24 ${all/better/not better}")" "$fine" ok
+# Two looks, because another metric was worse in the first. Only the second one says how G5 one is.
+try_goal "G5 faster only in the first of two looks" drop "$(one "$yes" "--   ${ten#ok   }")"$'\n'"--   G5 one ${no/-/}"$'\n'"$ten" none "$fine" ok
+try_goal "G5 faster in the second of two looks" keep "$(one "$no" "--   ${ten#ok   }")"$'\n'"$(one "$yes")" none "$fine" ok
 
 # A metric that is named must have the gain itself.
 arguments=(--goal G5.ten)

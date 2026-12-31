@@ -16,6 +16,8 @@ rg -n needle7 src | wc -l"#
 /// How often an agent runs all of them.
 const TIMES: u64 = 2
 
+pub fn commands_of_an_agent() -> u64 { TIMES * COMMANDS.lines().len() }
+
 /// The memory of the program that an agent is: 150 MiB. Half of each page is random, so a compressed swap
 /// saves about half, as with real programs.
 const WORDS: u64 = 150 * 1024 * 1024 / 8
@@ -145,5 +147,5 @@ pub fn ten_agents() -> Vec<Raw> needs { std.sys.Env, std.sys.Process, std.sys.St
 /// The mean time of a command for the slowest agent, from the times of whole lists. Not a ratio to the others,
 /// because that gets better when the others get slower.
 pub fn slowest(lists: Vec<f64>) -> f64 requires lists.len() > 0 {
-    value(lists, "max") / (TIMES * COMMANDS.lines().len()).to_f64()
+    value(lists, "max") / commands_of_an_agent().to_f64()
 }

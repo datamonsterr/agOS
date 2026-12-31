@@ -228,17 +228,15 @@ jobs:
           setup/ci-time.sh "$GITHUB_RUN_ID" >.agos/ci || failed=1
           cat .agos/ci
           grep -rhE '^FAIL' .agos --exclude-dir=log && failed=1
-          for job in $JOBS; do
-            [[ $job == *=success || $job == *=skipped && $job != rules=* ]] || { echo "job $job"; failed=1; }
-          done
-          if [[ $CODE != false ]]; then dev/goals || failed=1; elif [[ $JOBS != *nix=skipped* || $JOBS != *vm=skipped* ]]; then
-            echo "FAIL S9.1  a change of the docs started a build of the system"
-            failed=1
-          fi
+          # A job that must run and was skipped is a failure too.
+          # shellcheck disable=SC2086
+          dev/changed jobs "$CODE" "$DOCS" $JOBS || failed=1
+          if [[ $CODE != false ]]; then dev/goals || failed=1; fi
           exit "$failed"
         env:
           JOBS: rules=${{ needs.rules.result }} docs=${{ needs.docs.result }} config=${{ needs.config.result }} nix=${{ needs.nix.result }} vm=${{ needs.vm.result }} eval=${{ needs.eval.result }}
           CODE: ${{ needs.rules.outputs.code }}
+          DOCS: ${{ needs.rules.outputs.docs }}
           GH_TOKEN: ${{ github.token }}
       # GitHub does not show a run that a workflow started in its pull request. A status does show.
       - if: ${{ always() && github.event_name == 'workflow_dispatch' }}

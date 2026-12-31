@@ -1,15 +1,34 @@
 #!/usr/bin/env bash
 # Brings the pull request of this branch into main: rebases it, waits for a green "ci", and makes one commit
 # of it, with the title of the pull request. When "ci" is red, dev/why prints every failure.
-# A fix-eval/ branch also needs a comment of the skill eval-review for the evals and targets of this moment.
+# A fix-eval/ branch also needs a comment of the skill eval-review for the evals and targets of this moment. It is
+# read before CI, and again right before the merge.
 #   dev/merge reviewed FINGERPRINT   only that question, for the comments that it reads
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Anybody can comment in a public repository, so only those who may write here count. The last verdict wins.
+# Anybody can comment in a public repository, so only those who may write here count. Only the first line of a comment
+# is a verdict: further down, somebody quotes one. The last verdict wins. It names the commit that was reviewed, and
+# that must have the same evals and targets as now. After a rebase that leaves them alone, it has.
 reviewed() { # FINGERPRINT
-  jq -r '.comments[] | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")).body' | tr -d '\r' |
-    { grep -E "^eval-review: (pass|fail) $1 commit=[0-9a-f]{7,40} *\$" || true; } | tail -n 1 | grep -q '^eval-review: pass '
+  local verdict commit
+  verdict=$(jq -r '.comments[] | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")).body | split("\n")[0]' | tr -d '\r' |
+    { grep -E "^eval-review: (pass $1 commit=[0-9a-f]{7,40} *\$|fail $1( |\$))" || true; } | tail -n 1)
+  [[ $verdict == 'eval-review: pass '* ]] || return 1
+  commit=${verdict##*commit=} commit=${commit%% *}
+  if ! git cat-file -e "$commit^{commit}" 2>/dev/null; then
+    { commit=$(api "commits/$commit" .sha) && git fetch --quiet origin "$commit"; } || { echo "The commit of the review does not exist: $verdict"; return 1; }
+  fi
+  [[ $(dev/eval hash "$commit" 2>/dev/null) == "$1" ]] || { echo "The commit of the review has other evals or targets: $verdict"; return 1; }
+}
+api() { gh api "repos/{owner}/{repo}/$1" --jq "$2" 2>/dev/null; }
+# May this branch change what it changes?
+allowed() {
+  local print
+  BASE=origin/main dev/rules protected "$branch" || return
+  [[ $branch == fix-eval/* ]] || return 0
+  { print=$(dev/eval hash HEAD) && gh pr view "$branch" --json comments | reviewed "$print"; } ||
+    { echo "This changes the evals, and nobody has passed it. Use the skill eval-review. It ends with a comment, and its first line is: eval-review: pass $print commit=$(git rev-parse --short HEAD)"; return 1; }
 }
 if [[ ${1:-} == reviewed ]]; then
   reviewed "$2"
@@ -21,7 +40,6 @@ mail=$(git config user.email)
 branch=$(git branch --show-current)
 [[ $branch != main && -z $(git status --porcelain) ]] || { echo "Run this on a branch, with everything committed"; exit 1; }
 gh pr view "$branch" --json number >/dev/null 2>&1 || { echo "Open a draft pull request first: gh pr create --draft. Without one, there is no ci"; exit 1; }
-api() { gh api "repos/{owner}/{repo}/$1" --jq "$2" 2>/dev/null; }
 
 for _ in 1 2 3; do
   git fetch --quiet origin main
@@ -30,11 +48,7 @@ for _ in 1 2 3; do
     echo "Fix the marks, and in SPEC.md keep each ✅ of both sides. Then: git add FILES, git rebase --continue, dev/merge"
     exit 1
   }
-  if [[ $branch == fix-eval/* ]]; then
-    print=$(dev/eval hash HEAD)
-    gh pr view "$branch" --json comments | reviewed "$print" ||
-      { echo "This changes the evals, and nobody has passed it. Use the skill eval-review. It ends with a comment: eval-review: pass $print commit=$(git rev-parse --short HEAD)"; exit 1; }
-  fi
+  allowed || exit 1
   sha=$(git rev-parse HEAD)
   [[ $(git ls-remote origin "refs/heads/$branch" | cut -f1) == "$sha" ]] || git push --quiet --force-with-lease origin "HEAD:$branch"
   state='' start=$SECONDS
@@ -49,6 +63,8 @@ for _ in 1 2 3; do
     exit 1
   fi
   gh pr ready "$branch" >/dev/null 2>&1 || true
+  # CI took minutes, and a review can have refused it meanwhile.
+  allowed || exit 1
   # GitHub refuses when main has moved since. Then again from the start.
   if gh pr merge "$branch" --squash --match-head-commit "$sha" --author-email "$mail"; then
     dev/vm down || true

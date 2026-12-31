@@ -1,0 +1,64 @@
+namespace eval
+
+/// Lines of results.jsonl that a reader must take or refuse. Two programs read that file: read_results here, and
+/// docs/scripts/goals.mjs for the site. The tests of both use this list, so they cannot come apart.
+/// "good NAME: LINE" or "bad NAME: LINE".
+const CASES: str = r#"
+good a time: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+good a note: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"github","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718],"note":"why"}
+good a field of the future: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"other","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718],"more":1}
+good a median between two samples: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G7","metric":"cpu","unit":"%","of":"median","value":0.115,"samples":[0.11,0.12]}
+good nothing is left: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G6","metric":"left","unit":"count","of":"max","value":0,"samples":[0,0]}
+good a leap day: {"time":"2028-02-29T23:59:59Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"max","value":2,"samples":[1,2]}
+good a long commit: {"time":"2027-01-01T12:00:00Z","commit":"0123456789abcdef0123456789abcdef01234567","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"max","value":2,"samples":[1,2]}
+bad a note that is null: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718],"note":null}
+bad an empty note: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718],"note":""}
+bad a note that is a number: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718],"note":1}
+bad a leap second: {"time":"2027-12-31T23:59:60Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+bad hour 24: {"time":"2027-12-31T24:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+bad a day that is not there: {"time":"2027-02-29T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+bad parts of a second: {"time":"2027-01-01T12:00:00.500Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+bad another time zone: {"time":"2027-01-01T12:00+01:00","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+bad a time with 20 characters and spaces: {"time":"2027-01-01T 2:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+bad a value under 0 by a hair: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G6","metric":"left","unit":"count","of":"max","value":-1e-10,"samples":[0]}
+bad a sample under 0: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G6","metric":"left","unit":"count","of":"max","value":0,"samples":[0,-1]}
+bad 0 ms: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":0,"samples":[0,0]}
+bad one of the samples is 0 ms: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[0,718]}
+bad 0 MiB: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G7","metric":"memory","unit":"MiB","of":"median","value":0,"samples":[0]}
+bad 0 %: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G7","metric":"cpu","unit":"%","of":"median","value":0,"samples":[0]}
+bad 0 x: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G1","metric":"ratio","unit":"x","of":"max","value":0,"samples":[0]}
+bad no samples: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G6","metric":"left","unit":"count","of":"max","value":0,"samples":[]}
+bad samples are missing: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G6","metric":"left","unit":"count","of":"max","value":0}
+bad a sample that is text: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"max","value":718,"samples":[691,"718"]}
+bad a sample that is no number: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"max","value":718,"samples":[718,null]}
+bad a number without an end: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"max","value":1e999,"samples":[1e999]}
+bad a value that does not follow: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":691,"samples":[691,718]}
+bad an unknown unit: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"s","of":"p95","value":718,"samples":[691,718]}
+bad an unknown of: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"best","value":691,"samples":[691,718]}
+bad no of: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","value":718,"samples":[691,718]}
+bad a host with a name: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"my-laptop","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+bad no goal: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+bad an empty metric: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+bad a branch as commit: {"time":"2027-01-01T12:00:00Z","commit":"main","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+bad a commit that is a number: {"time":"2027-01-01T12:00:00Z","commit":1234567,"eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+bad a commit in capitals: {"time":"2027-01-01T12:00:00Z","commit":"0123ABC","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+bad a short eval: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+bad a list: [1]
+bad null: null
+bad half a line: {"time":"2027-01-01T12:00:00Z"
+bad text after it: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]} x
+"#
+
+test "both readers take and refuse the same lines" {
+    let wrong: Vec<str> = []
+    let count: u64 = 0
+    for case in CASES.lines() {
+        if case.is_empty() { continue }
+        let parts = std.text.split_once(case, ": ")?
+        count += 1
+        let taken = (try read_results(parts.after)) is .Ok(_)
+        if taken != parts.before.starts_with("good ") { wrong.push(parts.before.clone()) }
+    }
+    if wrong != [] { fail Wrong { text: "read the other way: ${std.text.join(wrong, ", ")}" } }
+    assert count > 40
+}

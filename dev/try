@@ -44,8 +44,8 @@ finish() { # RESULT REASON
 compare() { # TURNS
   if [[ -n $goal ]]; then "${run[@]}" env TURNS="$1" METRIC="$metric" KEEP_MET=1 dev/eval compare "$goal"; else "${run[@]}" env PAIRS="$1" dev/compare; fi
 }
-# "change: -12 %, faster in 8 of 8"
-answer() { if [[ -n $goal ]]; then sed -n "s/^ok   $goal $metric change:/change:/p" .agos/try.log; else grep '^change:' .agos/try.log; fi; }
+# "change: -12 %, faster in 8 of 8 (p95 of all 4000 ms, now 3500 ms, better)". After a second look, only that one counts.
+answer() { if [[ -n $goal ]]; then grep -E "^(ok  |FAIL|--  ) $goal $metric change:" .agos/try.log | tail -n 1 | sed -n "s/^ok   $goal $metric change:/change:/p"; else grep '^change:' .agos/try.log; fi; }
 
 # Every step writes its own log, and the proof has them all.
 step() { # COMMAND...
@@ -61,9 +61,13 @@ step "${run[@]}" dev/check || { failures; finish drop "a check failed"; }
 dev/compare prepare HEAD~1
 for pairs in 8 24; do
   if ! step compare "$pairs"; then tail -n 30 .agos/try.log; finish drop "slower or broken"; fi
-  read -r _ change _ _ _ wins _ all _ < <(answer) || finish drop "no number"
+  read -r _ change _ _ _ wins _ all whole < <(answer) || finish drop "no number"
   # A real gain wins nearly every pair. When it wins only most of them, look again for longer.
-  if ((wins * 10 >= all * 9)); then break; fi
+  if ((wins * 10 >= all * 9)); then
+    # Each turn can win a little, and one slow box in all of them still makes the result of the goal worse.
+    [[ -z $goal || $whole == *", better)" ]] || finish drop "$change %, but not over all samples: $whole"
+    break
+  fi
   ((wins * 10 >= all * 7 && pairs == 8)) || finish drop "$change %, faster in only $wins of $all"
 done
 step "${run[@]}" dev/vm test || { failures; finish drop "$change %, but a test in the VM failed"; }

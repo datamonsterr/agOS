@@ -2,12 +2,32 @@
 # What must CI test for a pull request? Prints code=true when something of the system changed, and
 # docs=true when the site did. A change of the docs starts no build of the system.
 #   dev/changed [REF]    compared with this version (origin/main)
+#   dev/changed jobs CODE DOCS JOB=RESULT...    has CI done what these answers ask for, and nothing more?
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+if [[ ${1:-} == jobs ]]; then
+  code=$2 docs=$3 failed=0
+  shift 3
+  for job in "$@"; do
+    case ${job%%=*} in
+      rules) wanted=success ;;
+      docs) wanted=skipped; [[ $docs != true ]] || wanted=success ;;
+      *) wanted=success; [[ $code != false ]] || wanted=skipped ;;
+    esac
+    [[ $job != *=success || $wanted != skipped ]] || echo "FAIL S9.1  a change of the docs started ${job%%=*}"
+    [[ $job == *="$wanted" ]] || { echo "job $job, and it must be $wanted"; failed=1; }
+  done
+  exit "$failed"
+fi
 # Without, a module that moves to docs/ would look like a new page and nothing else.
-files=$(git -c core.quotePath=false diff --name-only --no-renames "${1:-origin/main}...HEAD")
+# With -z, Git does not quote a name such as "é".
+files=$(mktemp)
+trap 'rm "$files"' EXIT
+git diff -z --name-only --no-renames "${1:-origin/main}...HEAD" >"$files"
 code=false docs=false
-if grep -qvE '^(README|AGENTS|CHANGELOG)\.md$|^docs/|^\.(agents|claude)/|^version\.txt$|^\.release-please-manifest\.json$|^$' <<<"$files"; then code=true; fi
-if grep -qE '^(SPEC|CHANGELOG)\.md$|^version\.txt$|^docs/|^\.github/workflows/docs\.yml$' <<<"$files"; then docs=true; fi
+# Not -q: it would end before it has read all.
+if grep -zvE '^(README|AGENTS|CHANGELOG)\.md$|^docs/|^\.(agents|claude)/|^version\.txt$|^\.release-please-manifest\.json$' <"$files" >/dev/null; then code=true; fi
+# The tests of the site also read the list of lines that both readers of the results share.
+if grep -zE '^(SPEC|CHANGELOG)\.md$|^version\.txt$|^docs/|^\.github/workflows/docs\.yml$|^eval/results_cases_tests\.blood$' <"$files" >/dev/null; then docs=true; fi
 echo "code=$code"
 echo "docs=$docs"

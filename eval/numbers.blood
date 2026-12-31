@@ -27,10 +27,23 @@ pub fn value(samples: Vec<f64>, of: str) -> f64 requires samples.len() > 0 {
     }
 }
 
-/// Whole numbers, except for units where 1 is a lot.
-pub fn rounded(x: f64, unit: str) -> f64 {
-    let scale: f64 = if unit == "x" || unit == "%" { 100.0 } else { 1.0 }
+/// Whole numbers, except for units where 1 is a lot. Only for people: a target is compared with the exact value.
+pub fn rounded(x: f64, unit: str) -> f64 { with_digits(x, digits_of(unit)) }
+
+priv fn digits_of(unit: str) -> u64 { if unit == "x" || unit == "%" { 2 } else { 0 } }
+
+priv fn with_digits(x: f64, digits: u64) -> f64 {
+    let scale: f64 = 1.0
+    for _ in 0..digits { scale *= 10.0 }
     (x * scale + 0.5).to_u64().to_f64() / scale
+}
+
+/// The same with a unit, and with as many more digits as it takes to see that a value is not its target.
+pub fn shown(x: f64, unit: str, target: f64) -> str {
+    let digits = digits_of(unit)
+    while x != target && with_digits(x, digits) == target && digits < 9 { digits += 1 }
+    let near = with_digits(x, digits)
+    "${number(if x != target && near == target { x } else { near })} $unit"
 }
 
 /// From the best to the worst: a goal has the worst status of its metrics. "Mixed" is only for a goal: all of
@@ -63,8 +76,8 @@ pub struct Pair { pub old: f64, pub new: f64 }
 @derive(Copy, Eq, Show)
 pub struct Verdict { pub percent: i64, pub wins: u64, pub all: u64, pub worse: bool }
 
-/// The same decision as "dev/compare judge": the middle of the ratios may be 10% more, and one slow moment
-/// of the computer decides nothing. A count of things that must not happen may not grow at all.
+/// The same decision as "dev/compare judge": the middle of the ratios may be 10% more, and one slow turn
+/// decides nothing. Each number of a pair is what goals.json wants of one round, such as its p95. A count of things that must not happen may not grow at all.
 pub fn judge(pairs: Vec<Pair>, none_allowed: bool) -> Verdict requires pairs.len() > 0 {
     let wins: u64 = 0
     for p in pairs { if p.new < p.old { wins += 1 } }

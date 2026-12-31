@@ -12,6 +12,8 @@ export const words = { missed: 'Missed', unknown: 'Not measured', mixed: 'Measur
 
 const isText = value => typeof value === 'string' && value !== '';
 const isNumber = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+/** Only a count of things can be 0. A time, a size or a share of 0 means that nothing was measured. */
+const isSample = unit => value => isNumber(value) && (value > 0 || unit === 'count');
 /** One form only, because times are sorted as text. And JavaScript takes 2027-02-31 for a day in March. */
 const isTime = time => isText(time) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(time) &&
   !Number.isNaN(Date.parse(time)) && new Date(time).toISOString() === time.replace('Z', '.000Z');
@@ -72,7 +74,7 @@ export function parseResults(text) {
     if (!isText(result.eval) || !/^[0-9a-f]{12}$/.test(result.eval)) refuse('eval must be the 12 first characters of the hash of eval');
     if (!isNumber(value)) refuse('the value must be a number of 0 or more');
     if (note !== undefined && !isText(note)) refuse('the note must be a sentence');
-    if (!Array.isArray(samples) || !samples.length || !samples.every(isNumber)) refuse('samples must be a list of numbers');
+    if (!Array.isArray(samples) || !samples.length || !samples.every(isSample(unit))) refuse('samples must be a list of numbers, and only a count can be 0');
     const expected = fromSamples(samples, of);
     if (Math.abs(value - expected) > 1e-9 * Math.max(1, expected)) {
       refuse(`the value is ${value}, and the ${of} of its samples is ${expected}`);

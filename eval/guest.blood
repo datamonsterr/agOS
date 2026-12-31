@@ -16,18 +16,44 @@ pub fn plan(goal: str) -> Vec<Plan> fails { Broken } {
         "G2" => [often("see", 5, 3), often("shot", 5, 3)]
         "G3" => [often("one", 10, 4), often("three", 5, 3)]
         "G4" => [often("edit", 20, 8)]
-        "G5" => [often("one", 20, 6), often("ten", 3, 6)]
+        "G5" => [often("one", 20, 10), often("ten", 3, 6)]
         // Today a timer looks for old worktrees every 5 minutes, so the third takes between 0 and 300 s. In
         // turns, that would compare two moments of the timer and not two versions.
-        "G6" => [often("rm", 10, 3), often("ten", 3, 3), often("worktree", 5, 0)]
+        "G6" => [often("rm", 10, 3), often("ten", 3, 5), often("worktree", 5, 0)]
         "G7" => [often("memory", 5, 3)]
         "G8" => [often("ready", 5, 4)]
         _ => fail Broken { text: "there is no eval for $goal" }
     }
 }
 
+/// What one round of a key prints: each metric, and its number of samples. 0: as many as there was time for.
+pub fn gives(goal: str, key: str) -> Vec<Want> fails { Broken } {
+    let of: Vec<(str, u64)> = match "$goal $key" {
+        "G1 command" => [("command", 10 * commands_of_an_agent()), ("slowest", 1), ("kills", 1), ("ssh", 0)]
+        "G2 see" | "G2 shot" => [(key.clone(), 5)]
+        "G5 ten" => [("ten", 10)]
+        "G6 rm" | "G6 worktree" => [(key.clone(), 1), ("left", 1)]
+        "G6 ten" => [("ten", 10), ("left", 1)]
+        "G7 memory" => [("memory", 1), ("cpu", 1)]
+        "G3 one" | "G3 three" | "G4 edit" | "G5 one" | "G8 ready" => [(key.clone(), 1)]
+        _ => fail Broken { text: "there is no eval for $goal $key" }
+    }
+    [Want { metric: m.clone(), rounds: 1, samples: n } for (m, n) in of]
+}
+
+/// All that some keys give in their turns. "left" comes with three of them.
+pub fn wanted(goal: str, turns: Vec<(str, u64)>) -> Vec<Want> fails { Broken } {
+    let out: Vec<Want> = []
+    for (key, n) in turns {
+        for w in gives(goal, key)? {
+            if out.find_index({ o => o.metric == w.metric }) is .Some(i) { out[i].rounds += n } else { out.push(Want { rounds: n, ..w.clone() }) }
+        }
+    }
+    out
+}
+
 /// What the goal needs before its first round. Doing it again changes nothing.
-pub fn prepare(goal: str) needs { std.sys.Env, std.sys.Process } fails { Broken } {
+pub fn prepare(goal: str) needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Broken } {
     right_size(goal)?
     if goal == "G4" { return }
     if goal == "G7" {
@@ -36,7 +62,10 @@ pub fn prepare(goal: str) needs { std.sys.Env, std.sys.Process } fails { Broken 
     }
     let _ = sh(PROJECT, home()?)?
     // The first box after a start takes longer. G8 counts that one.
+    remember()?
     let _ = timed("agos box run -- true", app()?)?
+    let _ = timed("agos box rm", app()?)?
+    remember_shared()?
     match goal {
         "G1" => for k in 0..10 { let _ = work(k, k + 1)? }
         "G2" => show(serve(app()?)?)?
@@ -44,7 +73,7 @@ pub fn prepare(goal: str) needs { std.sys.Env, std.sys.Process } fails { Broken 
         _ => {}
     }
     let _ = timed("agos box rm", app()?)?
-    remember()?
+    no_box()?
 }
 
 /// The pages of the goals name this memory. A bigger or smaller VM gives other numbers, also after a new start.

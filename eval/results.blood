@@ -47,7 +47,14 @@ pub struct Result {
 pub struct Wrong { pub text: str }
 
 pub fn read_goals(text: str) -> Vec<Goal> fails { Wrong } {
-    std.json.decode<Vec<Goal>>(text) catch { std.json.Bad { .. } => fail Wrong { text: "goals.json is wrong" } }
+    let goals = std.json.decode<Vec<Goal>>(text) catch { std.json.Bad { .. } => fail Wrong { text: "goals.json is wrong" } }
+    for g in goals {
+        for m in g.metrics {
+            // An unknown "of" would count as p95.
+            if !UNITS.contains(m.unit) || !OFS.contains(m.of) || m.samples == 0 || !(m.target >= 0.0) { fail Wrong { text: "goals.json: ${g.id} ${m.key} is wrong" } }
+        }
+    }
+    goals
 }
 
 /// One JSON object on each line.
@@ -72,6 +79,11 @@ const UNITS: Vec<str> = ["ms", "x", "count", "MiB", "%"]
 /// another one today. The site has the same rules, in docs/scripts/goals.mjs.
 pub fn read_results(text: str) -> Vec<Result> fails { Wrong } {
     let all = read_lines<Result>(text, "results.jsonl")?
+    for line in text.lines() {
+        // For the type above, null is the same as no note. The site refuses it.
+        if line.trim().is_empty() { continue }
+        if has_null(line, "note") { fail Wrong { text: "results.jsonl: the note is null: $line" } }
+    }
     let seen: Set<str> = Set.new()
     for r in all {
         let name = "${r.time} ${r.host} ${r.goal} ${r.metric}"
@@ -84,6 +96,7 @@ pub fn read_results(text: str) -> Vec<Result> fails { Wrong } {
 priv fn fault_of(r: Result) -> Option<str> {
     // Always whole seconds in UTC, so that the text has the order of the time.
     if r.time.len() != 20 || r.time.byte(10) != 'T' || !r.time.ends_with("Z") { return .Some("the time must be like 2027-01-01T02:00:00Z") }
+    if r.time.ends_with(":60Z") { return .Some("a leap second has no place in a chart") }
     let _ = std.time.parse_rfc3339(r.time) catch { std.Malformed { .. } => return .Some("there is no such time") }
     if !HOSTS.contains(r.host) { return .Some("the host must be one of ${std.text.join(HOSTS, ", ")}. This repository is public") }
     if r.goal.is_empty() || r.metric.is_empty() { return .Some("it needs a goal and a metric") }
@@ -93,6 +106,8 @@ priv fn fault_of(r: Result) -> Option<str> {
     if !is_hash(r.eval, 12, 12) { return .Some("${r.eval} is not the hash of an eval") }
     if r.note is .Some(note) && note.is_empty() { return .Some("the note is empty") }
     if r.samples.len() == 0 || r.samples.any({ s => !(s >= 0.0) }) { return .Some("it needs samples of 0 or more") }
+    if r.samples.any({ s => !is_possible(s, r.unit) }) { return .Some("nothing takes 0 ${r.unit}") }
+    if !(r.value >= 0.0) { return .Some("the value must be 0 or more") }
     let expected = value(r.samples, r.of)
     // Up to the last digit of a median.
     let most = 0.000000001 * std.num.max(1.0, expected)
@@ -100,6 +115,17 @@ priv fn fault_of(r: Result) -> Option<str> {
         return .Some("the value is ${number(r.value)}, and the ${r.of} of its samples is ${number(expected)}")
     }
     .None
+}
+
+/// Only a count of things can be 0. A time, a size or a share of 0 means that nothing was measured.
+priv fn is_possible(sample: f64, unit: str) -> bool { std.f64.is_finite(sample) && (sample > 0.0 || sample == 0.0 && unit == "count") }
+
+priv fn has_null(line: str, field: str) -> bool {
+    let c = std.json.Cursor.new(std.bytes.of_str(line))
+    match (try c.get_field(field)) {
+        .Ok(.Some(x)) => match (try x.kind()) { .Ok(k) => k == std.json.Kind.Null, _ => false }
+        _ => false
+    }
 }
 
 priv fn is_hash(text: str, least: u64, most: u64) -> bool {
@@ -124,9 +150,10 @@ pub struct Source { pub time: str, pub eval: str, pub host: str }
 /// Samples as a line for results.jsonl. The commit comes later: dev/remote takes no Git history along.
 pub fn finish(raw: Raw, m: Metric, from: Source) -> Result fails { Wrong } {
     let count = raw.samples.len()
-    if m.target > 0.0 && raw.samples.any({ s => s <= 0.0 }) { fail Wrong { text: "${raw.goal} ${raw.metric} has a sample that is not above 0" } }
+    if raw.samples.any({ s => !is_possible(s, m.unit) }) { fail Wrong { text: "${raw.goal} ${raw.metric} has a sample that cannot be" } }
     if count == 0 || count < m.samples { fail Wrong { text: "${raw.goal} ${raw.metric} has $count samples, and needs ${m.samples}" } }
-    let samples = [rounded(s, m.unit) for s in raw.samples]
+    // Not rounded: 0.104 % is not 0.1 %, and misses that target.
+    let samples = raw.samples.clone()
     Result {
         time: from.time.clone(), commit: "", eval: from.eval.clone(), host: from.host.clone()
         goal: raw.goal.clone(), metric: raw.metric.clone(), unit: m.unit.clone(), of: m.of.clone()
@@ -164,14 +191,12 @@ pub fn one_commit(all: Vec<Result>) -> Option<str> {
     .Some(all[0].commit.clone())
 }
 
-/// Did the old version meet the target, and the new one does not?
-pub fn was_met(old: Vec<Raw>, new: Raw, m: Metric) -> bool {
-    for r in merge(old) {
-        if r.goal == new.goal && r.metric == new.metric && !r.part {
-            return value(r.samples, m.of) <= m.target && value(new.samples, m.of) > m.target
-        }
-    }
-    false
+/// The value of a metric over all of its rounds.
+pub fn value_of(all: Vec<Raw>, goal: str, m: Metric) -> f64 fails { Wrong } {
+    let samples: Vec<f64> = []
+    for r in rounds_of(all, goal, m.key) { for s in r.samples { samples.push(s) } }
+    if samples.len() == 0 { fail Wrong { text: "$goal ${m.key} has no samples" } }
+    value(samples, m.of)
 }
 
 pub fn number(x: f64) -> str {
@@ -201,24 +226,48 @@ pub fn merge(rounds: Vec<Raw>) -> Vec<Raw> {
     for r in rounds {
         if out.find_index({ o => o.goal == r.goal && o.metric == r.metric && o.part == r.part }) is .Some(i) {
             for s in r.samples { out[i].samples.push(s) }
+            if out[i].note == .None { out[i].note = r.note.clone() }
         } else { out.push(r.clone()) }
     }
     out
 }
 
-/// The first round of the old version with the first one of the new, and so on. The middle sample stands for a round.
-/// A round without a number is an error, and so is a 0, unless it counts what must not happen.
-pub fn pairs_of(old: Vec<Raw>, new: Vec<Raw>, goal: str, metric: str, zero_is_good: bool) -> Vec<Pair> fails { Wrong } {
-    let a = middles(old, goal, metric, zero_is_good)?
-    let b = middles(new, goal, metric, zero_is_good)?
-    if a.len() != b.len() || a.len() == 0 { fail Wrong { text: "$goal $metric has ${a.len()} old rounds and ${b.len()} new ones" } }
-    [Pair { old: a[i], new: b[i] } for i in 0..a.len()]
+/// What must be there of one metric: how many rounds, and how many samples in each. 0 samples: at least one.
+@derive(Eq, Show)
+pub struct Want { pub metric: str, pub rounds: u64, pub samples: u64 }
+
+/// A metric, a round or a sample that is missing is an error. Who only looks at what is there finds nothing worse.
+pub fn complete(all: Vec<Raw>, g: Goal, want: Vec<Want>) fails { Wrong } {
+    if want.len() == 0 { fail Wrong { text: "${g.id}: nobody said what to expect" } }
+    for r in all {
+        if !r.part && (r.goal != g.id || !want.any({ w => w.metric == r.metric })) { fail Wrong { text: "nobody asked for ${r.goal} ${r.metric}" } }
+    }
+    for w in want {
+        let m = find_metric([g.clone()], g.id, w.metric)?
+        let mine = rounds_of(all, g.id, w.metric)
+        if mine.len() != w.rounds { fail Wrong { text: "${g.id} ${w.metric} has ${mine.len()} rounds, and needs ${w.rounds}" } }
+        for i in 0..mine.len() {
+            let count = mine[i].samples.len()
+            // An agent that was killed has fewer commands. Then "kills" says so.
+            let kills = rounds_of(all, g.id, "kills")
+            let killed = w.metric == "command" && i < kills.len() && kills[i].samples.any({ k => k > 0.0 })
+            if count == 0 || (w.samples > 0 && count != w.samples && !(killed && count < w.samples)) {
+                fail Wrong { text: "${g.id} ${w.metric}, round ${i + 1} has $count samples, and needs ${std.num.max(w.samples, 1)}" }
+            }
+            if mine[i].samples.any({ s => !is_possible(s, m.unit) }) { fail Wrong { text: "${g.id} ${w.metric}, round ${i + 1} has a sample that cannot be" } }
+        }
+    }
 }
 
-priv fn middles(all: Vec<Raw>, goal: str, metric: str, zero_is_good: bool) -> Vec<f64> fails { Wrong } {
-    let mine = [r.clone() for r in all if r.goal == goal && r.metric == metric]
-    if mine.any({ r => r.samples.len() == 0 || r.samples.any({ s => s < 0.0 || (s == 0.0 && !zero_is_good) }) }) {
-        fail Wrong { text: "$goal $metric has a round without a number, or with a 0" }
-    }
-    [percentile(r.samples, 50) for r in mine]
+priv fn rounds_of(all: Vec<Raw>, goal: str, metric: str) -> Vec<Raw> {
+    [r.clone() for r in all if r.goal == goal && r.metric == metric && !r.part]
+}
+
+/// The first round of the old version with the first one of the new, and so on. A round counts as goals.json says:
+/// with the middle one of ten boxes, nine fast ones would hide one that got twice as slow.
+pub fn pairs_of(old: Vec<Raw>, new: Vec<Raw>, goal: str, m: Metric) -> Vec<Pair> fails { Wrong } {
+    let a = rounds_of(old, goal, m.key)
+    let b = rounds_of(new, goal, m.key)
+    if a.len() != b.len() || a.len() == 0 { fail Wrong { text: "$goal ${m.key} has ${a.len()} old rounds and ${b.len()} new ones" } }
+    [Pair { old: value(a[i].samples, m.of), new: value(b[i].samples, m.of) } for i in 0..a.len()]
 }

@@ -62,14 +62,16 @@ pub fn usable_box(cwd: str, goal: str, name: str) -> (f64, Vec<Raw>) needs { std
 }
 
 /// G5: until a command has run in a box that did not exist.
-pub fn one_box() -> Vec<Raw> needs { std.sys.Env, std.sys.Process } fails { Broken } {
+pub fn one_box() -> Vec<Raw> needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { Broken } {
+    no_box()?
     let (ms, out) = usable_box(app()?, "G5", "one")?
     let _ = timed("agos box rm", app()?)?
     out.push(raw("G5", "one", [ms]))
     out
 }
 
-pub fn ten_boxes() -> Vec<Raw> needs { std.sys.Env, std.sys.Process } fails { Broken } {
+pub fn ten_boxes() -> Vec<Raw> needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { Broken } {
+    no_box()?
     let asked: Vec<Asked> = []
     for k in 0..10 { asked.push(ask(worktree(k)?)?) }
     let all = [a.command() for a in asked]
@@ -86,25 +88,62 @@ pub fn ten_boxes() -> Vec<Raw> needs { std.sys.Env, std.sys.Process } fails { Br
 
 /// Everything that a box could leave behind, also in other mount namespaces. As in dev/tests/trace.bash, and
 /// also containers, network namespaces and the folder of the user in /run. Not the project and its worktrees,
-/// which are 30,000 files, and not what the timers of the system write on their own.
+/// which are 30,000 files, and not what the timers of the system write on their own. "kind=things": all but files.
 const TRACE: str = r#"sudo bash -c '
+  for tool in ps lsns ss find awk; do command -v $tool >/dev/null || { echo "no $tool" >&2; exit 1; }; done
   ps -eo uid=,comm= | awk "\$1 >= 1000 {print \"process\", \$2}"
-  cat /proc/[0-9]*/mounts 2>/dev/null | grep agos-box | sed "s/^/mount /"
+  cat /proc/[0-9]*/mounts 2>/dev/null | grep agos-box | cut -d" " -f1-3 | sed "s/^/mount /"
   ls -d /home/*/.local/share/agos-box/storage/overlay-containers/*/ 2>/dev/null | sed "s/^/container /"
   lsns -nr -t net -o UID,NS | awk "\$1 >= 1000 {print \"network\", \$2}"
   ls /run/user/1000/netns /run/user/1000/agos-box/podman/netns 2>/dev/null | grep netns- | sed "s/^/network /"
   ss -Hlntu | awk "{print \"port\", \$1, \$5}"
-  find / /run /run/user/1000 /tmp -xdev \( -path /nix -o -path /home/agent/eval -o -path /var/log -o -path /run/log -o -path /run/systemd -o -path /run/user/1000/systemd -o -path /run/udev -o -path /var/lib/systemd -o -path "/var/lib/logrotate.status*" -o -path /proc \) -prune -o -print | sed "s/^/file /"
-' | grep -vE '^process (eval|awk|bash|cat|find|grep|ls|lsns|ps|sed|sort|ss|sshd-.*|sudo|\(sd-pam\))$|^file (/run/sudo|/var/\.updated|(/var)?/tmp/(systemd-private-|\.[A-Z0-9a-z]+-unix$))' | sort"#
+  [[ $1 == things ]] || find / /run /run/user/1000 /tmp -xdev \( -path /nix -o -path /home/agent/eval -o -path /var/log -o -path /run/log -o -path /run/systemd -o -path /run/user/1000/systemd -o -path /run/udev -o -path /var/lib/systemd -o -path "/var/lib/logrotate.status*" -o -path /proc \) -prune -o -print | sed "s/^/file /"
+  exit 0
+' bash "$kind" | grep -vE '^process (eval|awk|bash|cat|find|grep|ls|lsns|ps|sed|sort|ss|sshd-.*|sudo|\(sd-pam\))$|^file (/run/sudo|/var/\.updated|(/var)?/tmp/(systemd-private-|\.[A-Z0-9a-z]+-unix$))' | sort"#
 
-/// Remembers what is there without a box.
+/// Remembers what is there before the first box after a start. For the next goal in the same VM, only the files
+/// are new: something else that a box of the last goal left would get lost here.
 pub fn remember() needs { std.sys.Env, std.sys.Process } fails { Broken } {
-    let _ = sh("set -o pipefail; $TRACE >~/eval/before; (($(wc -l <~/eval/before) > 100))", home()?)?
+    let _ = sh("set -o pipefail; kind=all; $TRACE >~/eval/now && (($(wc -l <~/eval/now) > 100))", home()?)?
+    let _ = sh(r#"set -e; boot=$(cat /proc/sys/kernel/random/boot_id)
+        if [[ -s before && $(cat boot 2>/dev/null) == "$boot" ]]; then { grep -v "^file " before; grep "^file " now; } | sort >new; mv new before; else mv now before; fi
+        echo "$boot" >boot"#, "${home()?}/eval")?
+}
+
+/// What the first box of a user starts and all later ones share: the pause process of Podman with its place for
+/// networks, and the D-Bus of the user. One of each: a second one is left of a box.
+const SHARED: str = r#"^(process podman|process dbus-broker|process dbus-broker-lau|mount tmpfs /run/user/1000/agos-box/podman/netns tmpfs)$"#
+
+/// Of the lines that it reads, those that are not such a thing, or are there twice.
+const UNKNOWN: str = r#"awk -v shared="$1" '$0 !~ shared || seen[$0]++'"#
+
+/// After the first box: only that, and files, such as the copy of its root folder. The log has all of it.
+pub fn remember_shared() needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Broken } {
+    gone_except(SHARED)?
+    let shared = left()?
+    std.sys.Stdio.eprintln("The first box left this for all others:\n$shared")
+    // Once more for exactly what will be forgiven from now on.
+    let other = sh_with("set -e; comm -13 before now >shared; grep -v '^file ' shared | $UNKNOWN; sort -o before before shared", [SHARED.clone()], "${home()?}/eval")?
+    if !other.is_empty() { fail Broken { text: "no box may leave this:\n$other" } }
+}
+
+/// No process, mount, container, network or port that was not there before the first box. "agos box rm" says so
+/// too, but here it is a question to Linux. What needs longer than 10 s is an error.
+pub fn no_box() needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { Broken } { gone_except(r#"^$"#)? }
+
+priv fn gone_except(shared: str) needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { Broken } {
+    let start = std.perf.now_ns()
+    loop {
+        let things = sh_with("set -o pipefail; kind=things; $TRACE >~/eval/now && [[ -s ~/eval/now ]] && comm -13 ~/eval/before ~/eval/now | $UNKNOWN", [shared.clone()], home()?)?
+        if things.is_empty() { return }
+        if since(start) > 10_000.0 { fail Broken { text: "a box is still there, 10 s after it was deleted:\n$things" } }
+        pause(100)
+    }
 }
 
 /// What is there now and was not there before. Each process, mount, container, network, port and file counts.
 pub fn left() -> str needs { std.sys.Env, std.sys.Process } fails { Broken } {
-    sh("set -o pipefail; $TRACE >~/eval/now; (($(wc -l <~/eval/now) > 100)) && comm -13 ~/eval/before ~/eval/now", home()?)?
+    sh("set -o pipefail; kind=all; $TRACE >~/eval/now && (($(wc -l <~/eval/now) > 100)) && comm -13 ~/eval/before ~/eval/now", home()?)?
 }
 
 pub fn nothing_left() needs { std.sys.Env, std.sys.Process } fails { Broken } {

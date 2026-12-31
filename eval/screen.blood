@@ -118,11 +118,16 @@ pub fn act_and_see(key: str) -> Vec<f64> needs { std.sys.Clock, std.sys.Env, std
     for _ in 0..5 {
         pause(300)
         if key == "see" { out.push(click_and_see(mut t, mut b, site)?) } else {
+            // Something new to see, so that the picture before this one cannot pass. Only the picture is timed.
+            b.clicks += 1
+            t.click(b.x, b.y)?
+            let colour = picked(site, b.clicks)?
+            pause(300)
             let start = std.perf.now_ns()
             let answer = t.use("screenshot", "{}")?
             out.push(since(start))
             let p = picture_in(answer)?
-            if p.colour(b.x, b.y)? != b.colour { fail Broken { text: "the picture does not show the page" } }
+            if hex(p.colour(b.x, b.y)?) != colour { fail Broken { text: "the picture does not show the last click" } }
         }
     }
     t.end()

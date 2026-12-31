@@ -56,7 +56,7 @@ a smaller load, a step that is no longer counted. When nothing gets looser, writ
 diff and rate R3 (2 when no number can change), R6 (three ways in which this diff could change a number after all) and R7. Write "text only" for
 the other lines. A changed key, unit, `of`, `samples`, target or date is never text only.
 
-Write the verdict as a comment on the pull request. The first line is what `dev/merge` reads:
+Write the verdict as a comment on the pull request. `dev/merge` reads only its first line, and SHA must be the commit that you reviewed:
 
 ```text
 eval-review: pass FINGERPRINT commit=SHA

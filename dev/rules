@@ -2,7 +2,8 @@
 # The rules of this repository, as code. Prints every broken one. Needs only Git, jq and grep.
 #   BASE=REF dev/rules    compares with another version than origin/main
 #   dev/rules results FILE        only the rule for results.jsonl: FILE has every line that it reads
-#   dev/rules evals BRANCH        only the rule for the evals, for the changed files that it reads
+#   dev/rules evals BRANCH        only the rule for the evals, for the changed files that it reads, with a NUL after each
+#   dev/rules protected BRANCH    the same for what HEAD changes. dev/merge asks this once more
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit
 base=${BASE:-origin/main}
@@ -12,15 +13,31 @@ rule() { echo "$1"; broken=1; }
 # Who changes the ruler can make every number look good. So that is a change of its own, and dev/merge wants
 # a review of it.
 evals_alone() { # BRANCH
-  local files found
-  files=$(cat)
-  if [[ $1 == fix-eval/* ]]; then
-    found=$(grep -vE '^(eval/|dev/eval$|nix/eval\.nix$|docs/goals/)' <<<"$files" | paste -sd' ')
-    [[ -z $found ]] || rule "A fix-eval/ branch changes only eval/, dev/eval, nix/eval.nix and docs/goals/, and not: $found"
+  local file found='' alone=
+  [[ $1 != fix-eval/* ]] || alone=1
+  while IFS= read -r -d '' file; do
+    case $file in
+      eval | eval/* | dev/eval | nix/eval.nix | docs/goals/goals.json) [[ -n $alone ]] || found+=" $file" ;;
+      docs/goals/*) ;;
+      *) [[ -z $alone ]] || found+=" $file" ;;
+    esac
+  done
+  if [[ -n $alone ]]; then
+    [[ -z $found ]] || rule "A fix-eval/ branch changes only eval/, dev/eval, nix/eval.nix and docs/goals/, and not:$found"
   else
-    found=$(grep -E '^(eval/|dev/eval$|nix/eval\.nix$|docs/goals/goals\.json$)' <<<"$files" | paste -sd' ')
-    [[ -z $found ]] || rule "Only a fix-eval/ branch changes the evals and their targets, see the skill eval-review: $found"
+    [[ -z $found ]] || rule "Only a fix-eval/ branch changes the evals and their targets, see the skill eval-review:$found"
   fi
+}
+# A question to Git that has no answer is not a branch that changes nothing.
+protected() { # BRANCH
+  local files
+  git rev-parse --verify --quiet "$base^{commit}" >/dev/null || { rule "There is no $base to compare with: git fetch origin main"; return; }
+  # The pull request that brings the first evals has nothing to protect.
+  git cat-file -e "$base:eval" 2>/dev/null || return 0
+  files=$(mktemp)
+  # A moved file counts at both places. With -z, Git does not quote a name such as "é".
+  if git diff -z --no-renames --name-only "$base...HEAD" >"$files"; then evals_alone "$1" <"$files"; else rule "Git does not say what this branch changes"; fi
+  rm "$files"
 }
 # The charts are true only when no result goes away. The order of the lines means nothing.
 results_grow() { # FILE, and the old one as input
@@ -30,6 +47,7 @@ results_grow() { # FILE, and the old one as input
 }
 if [[ ${1:-} == results ]]; then results_grow "$2"; exit "$broken"; fi
 if [[ ${1:-} == evals ]]; then evals_alone "${2:-}"; exit "$broken"; fi
+if [[ ${1:-} == protected ]]; then protected "${2:-}"; exit "$broken"; fi
 # Our own files: not the fork, and not the skill that comes with Blood.
 ours() {
   find . \( -path './docs/node_modules' -o -path './docs/dist' -o -path './docs/.astro' -o \
@@ -135,10 +153,10 @@ while read -r word; do [[ -z $word ]] || private "A private word" "(?i)(?<![a-z0
 git log --no-merges --format='%ae%n%ce' "$base..HEAD" 2>/dev/null | grep -qvE '@users\.noreply\.github\.com$|^noreply@github\.com$' &&
   rule "A commit has a private e-mail address. Use the GitHub noreply address, before you push: git commit --amend --reset-author"
 results_grow docs/goals/results.jsonl < <(git show "$base:docs/goals/results.jsonl" 2>/dev/null)
-# The pull request that brings the first evals has nothing to protect. A moved file counts at both places.
-if git cat-file -e "$base:eval" 2>/dev/null; then
-  evals_alone "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-$(git branch --show-current)}}" < <(git diff --no-renames --name-only "$base...HEAD")
-fi
+protected "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-$(git branch --show-current)}}"
+# The program of dev/eval comes from there, and flake.nix is not protected.
+[[ $(grep -E '\beval = ' flake.nix | xargs) == 'eval = pkgs.callPackage ./nix/eval.nix { };' ]] ||
+  rule "flake.nix must take the evals from nix/eval.nix, as they are: eval = pkgs.callPackage ./nix/eval.nix { };"
 
 # Workflows. zizmor checks the rest.
 found=$(grep -nE 'echo .*\$\(.*GITHUB_(OUTPUT|ENV)' .github/workflows/*.yml)

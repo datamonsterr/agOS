@@ -42,10 +42,16 @@ pub fn used_memory(meminfo: str) -> f64 fails { Broken } {
     sum.to_f64() / 1024.0
 }
 
+/// Waits for the last job of systemd. When systemd does not answer, that is not "no jobs".
+const NO_JOBS: str = r#"while :; do jobs=$(systemctl list-jobs --no-legend) || exit 1; [[ -n $jobs ]] || exit 0; sleep 0.5; done"#
+
 /// G7: call it in a VM that has just started, with nobody logged in. One start gives one value.
 pub fn idle() -> Vec<Raw> needs { std.sys.Clock, std.sys.Process } fails { Broken } {
     right_size("G7")?
-    let _ = sh("until [[ -z $(systemctl list-jobs --no-legend) ]]; do sleep 0.5; done", "/")?
+    // Fast or small and broken is no number. The check takes time and memory too, so it comes before the pause.
+    let _ = sh(NO_JOBS, "/")?
+    let _ = sh("agos-check", "/")?
+    let _ = sh(NO_JOBS, "/")?
     pause(30_000)
     let memory = used_memory(sh("cat /proc/meminfo", "/")?)?
     let before = sh("head -n 1 /proc/stat", "/")?
@@ -53,17 +59,19 @@ pub fn idle() -> Vec<Raw> needs { std.sys.Clock, std.sys.Process } fails { Broke
     pause(120_000)
     let cpu = busy_percent(before, sh("head -n 1 /proc/stat", "/")?)?
     // Somebody who logs in takes memory and time.
-    let _ = sh("! pgrep -f '[s]shd-session: agent'", "/") catch { _ => fail Broken { text: "somebody logged in while the VM had to be idle" } }
+    let _ = sh("pgrep -f '[s]shd-session: agent'; [[ $? == 1 ]]", "/") catch { _ => fail Broken { text: "somebody logged in while the VM had to be idle" } }
     [raw("G7", "memory", [memory]), raw("G7", "cpu", [cpu])]
 }
 
 /// G8: call it with the first login after a start. Linux counts its time from the start of the kernel.
-pub fn boot_to_work() -> Vec<Raw> needs { std.sys.Env, std.sys.Process } fails { Broken } {
+pub fn boot_to_work() -> Vec<Raw> needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { Broken } {
     let login = since(0)
     let (ms, box) = usable_box(app()?, "G8", "first box")?
     // The rest of this function is work of the eval, and does not count.
     right_size("G8")?
     let _ = timed("agos box rm", app()?)?
+    no_box()?
+    let _ = sh("agos-check", "/")?
     let said = sh("systemctl show -p InitRDTimestampMonotonic -p UserspaceTimestampMonotonic --value", "/")?.split_whitespace()
     if said.len() != 2 { fail Broken { text: "systemd does not say when it started" } }
     let initrd = number_of(said[0])?.to_f64() / 1000.0

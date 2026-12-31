@@ -28,8 +28,8 @@
       { "key": "left", "label": "Things that are left", "unit": "count", "target": 0, "samples": 10, "of": "max" }] },
   { "id": "G7", "title": "Idle", "page": "G7-idle", "due": "2027-02-21", "spec": [],
     "metrics": [
-      { "key": "memory", "label": "Memory without file cache, median", "unit": "MiB", "target": 100, "samples": 3, "of": "median" },
-      { "key": "cpu", "label": "Busy time of all processors, median", "unit": "%", "target": 0.1, "samples": 3, "of": "median" }] },
+      { "key": "memory", "label": "Memory without file cache, median", "unit": "MiB", "target": 100, "samples": 5, "of": "median" },
+      { "key": "cpu", "label": "Busy time of all processors, median", "unit": "%", "target": 0.1, "samples": 5, "of": "median" }] },
   { "id": "G8", "title": "Boot to work", "page": "G8-boot", "due": "2027-02-21", "spec": [],
     "metrics": [
       { "key": "ready", "label": "Kernel start until a login has a usable box, worst", "unit": "ms", "target": 6000, "samples": 5, "of": "max" }] }
