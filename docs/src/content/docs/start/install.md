@@ -30,6 +30,8 @@ The stick then has a small drive with the name AGOS-STICK, which every system ca
 
 Turn Secure Boot off in the firmware settings. Then start the computer from the stick, with its boot menu key: often F12, F11, F9 or Esc. If the screen stays black, start again and choose **safe graphics**.
 
+The installer first looks at the disks, and reads places on each one that looks empty. With a slow disk this takes a minute, and the page says so.
+
 ## Answer the questions
 
 Use the arrow keys, Space and Enter, or a mouse. There are five pages.
@@ -87,6 +89,6 @@ The installer asks `cloudflare.com` for the country of your address, to suggest 
 
 ## When it fails
 
-The page shows the reason and the log. **Try again** starts over on the same disk. Ctrl+Alt+F2 opens a shell for root, and Ctrl+Alt+F1 goes back.
+The page shows the reason and the log. **Try again** starts over on the same disk. When the installer itself stops, the page says that too, and goes on by itself when it is back. Ctrl+Alt+F2 opens a shell for root, and Ctrl+Alt+F1 goes back.
 
 `dev/stick test` installs four virtual machines from the real image, with UEFI and BIOS. It takes too long for a pull request, so somebody runs it by hand after a change of the installer. It has not been tried on many real computers.
