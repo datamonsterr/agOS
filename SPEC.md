@@ -215,6 +215,7 @@ outside of it is root.
 | Move from Nix to Blood step by step | The system boots and passes its tests after every step |
 | The tools of a config have a folder of their own, before the one of the base | Adding them to the folder of the base copies its 2,500 links. That took 0.29 s, and this takes 0.04 s |
 | The boot menu names the default system, and not one version of it | So a change or an undo writes one link and never the boot loader |
+| A config runs in the virtual machine that Blood has for tests | To build it as a program, each machine would need 2 GB of C compiler. This way it also cannot read a file, the clock or the network, so the same config always means the same machine |
 | CI lists the 77,000 packages that the official cache has, once for each nixpkgs version | A config names any of them, and the machine downloads it. To make this list, Nix needs 2 minutes and 12 GB of memory. A machine finds a name in it in 0.01 s |
 | Services in Blood only, no NixOS modules from outside | Every change stays live in seconds. The cost: we write the few lines for a service that nixpkgs has a module for |
 | Agents merge when `ci` is green | A person who approves each change is the slowest part. Any change can be taken back |

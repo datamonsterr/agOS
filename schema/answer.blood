@@ -1,0 +1,33 @@
+namespace fleet
+
+// How nix/agos/evaluate.sh gets the machines out of a config.
+
+/// Blood cuts a longer message.
+const PART: u64 = 16000
+const PARTS: u64 = 8
+
+/// The end of a part, not in the middle of a letter.
+priv fn cut(text: str, at: u64) -> u64 {
+    if at >= text.len() { return text.len() }
+    let end = at
+    while text.byte(end) & 0xc0 == 0x80 { end -= 1 }
+    end
+}
+
+priv fn answer_text(all: Vec<Machine>) -> str {
+    let wrong = fleet_problems(all)
+    if wrong.len() > 0 { return std.text.join([explain(p) for p in wrong], "\n") }
+    let text = std.json.encode(all)
+    if text.len() > PART * PARTS { return "the config has ${text.len()} bytes as JSON, and ${PART * PARTS} is the most" }
+    text
+}
+
+/// The machines as JSON, or a line for each problem. Fails with one part of it. The first part starts
+/// with the number of all parts, because each test takes 0.1 s, and most configs have one part.
+pub fn answer(all: Vec<Machine>, part: u64) needs { std.test.Asserts } {
+    let text = answer_text(all)
+    let from = cut(text, part * PART)
+    let to = cut(text, (part + 1) * PART)
+    let count = if part == 0 { "${(text.len() + PART - 1) / PART}" } else { "" }
+    std.test.fail_msg("$count${text[from..to]}")
+}

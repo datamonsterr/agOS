@@ -88,7 +88,7 @@
           name = "agos-tools";
           paths = with pkgs; [
             actionlint
-            blood
+            blood.withClang
             clang
             coreutils
             curl

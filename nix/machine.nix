@@ -57,6 +57,10 @@ in
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
   '';
+  # Not on a machine: what evaluates or installs NixOS, and the manual of Nix.
+  system.disableInstallerTools = true;
+  documentation.doc.enable = false;
+  documentation.info.enable = false;
   # The tools of the config. After what a user installed, and before the base system.
   environment.profiles = lib.mkOrder 1400 [ "/run/current-system/tools" ];
 
@@ -107,6 +111,7 @@ in
     pkgs.blood
     agos.main
     agos.apply
+    agos.evaluate
     agos.undo
     agos.check
     agos.activate

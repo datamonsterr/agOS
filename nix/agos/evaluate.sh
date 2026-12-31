@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Prints the machines of a config as JSON. When something is wrong, prints all of it and fails.
+#   agos evaluate [FOLDER]
+# Blood's virtual machine for tests runs the config, so it can read no file, clock or network. It has one
+# way to give us text: a test that fails with a message. "blood run" would need clang, which is 2 GB on
+# each machine, and takes longer.
+set -euo pipefail
+folder=$(realpath "${1:-.}")
+[[ -e $folder/package.blood ]] || { echo "agos evaluate: there is no config in $folder" >&2; exit 2; }
+
+# A copy, because nobody wants those tests in their config. Always the same place for the same folder, or
+# Blood would compile everything again.
+work=${XDG_CACHE_HOME:-$HOME/.cache}/agos/evaluate/$(sha256sum <<<"$folder" | cut -c1-16)
+mkdir -p "$work"
+exec 8>"$work.lock"
+flock 8
+# Not a new folder each time: Blood knows folders by more than their path, and then compiles everything
+# again or misses a change.
+sync() { # FROM TO
+  mkdir -p "$2"
+  (cd "$2" && find . -name '*.blood' -print0) | (cd "$1" && while read -r -d '' file; do [[ -e $file ]] || rm "$2/$file"; done)
+  (cd "$1" && find . -name '*.blood' -print0 | tar --null --files-from=- -c) | tar -C "$2" -xm
+}
+sync "$folder" "$work/config"
+sync "$folder/../schema" "$work/schema"
+cd "$work"
+echo 'Workspace { members: ["config", "schema"] }' >workspace.blood
+{ echo "namespace fleet"; printf 'test "answer%d" { answer(machines(), %d) }\n' {0..7}{,}; } >config/answer_tests.blood
+
+parts() { # NAMES OF TESTS...
+  { blood --json test "$@" --engine vm 2>/dev/null || true; } | jq -rj '
+    [.choices[] | select(.observation.detail // "" | startswith("assertion_failed: "))] | sort_by(.name)[] |
+    .observation.detail | ltrimstr("assertion_failed: ")' 2>/dev/null || true
+}
+answer=$(parts -k answer0)
+count=${answer::1}
+answer=${answer:1}
+if ((count > 1)); then
+  mapfile -t more < <(seq -f 'fleet.answer%g' $((count - 1)))
+  answer+=$(parts "${more[@]}")
+fi
+if [[ $answer == "["* ]]; then
+  echo "$answer"
+elif [[ -n $answer ]]; then
+  echo "$answer" >&2
+  exit 1
+else
+  # The config does not compile. This says why.
+  blood check >&2 || exit 1
+  echo "agos evaluate: Blood gave no answer" >&2
+  exit 1
+fi
