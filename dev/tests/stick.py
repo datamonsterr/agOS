@@ -146,6 +146,7 @@ class Vm:
             if not missing:
                 return
             assert self.process.poll() is None, "QEMU ended"
+            assert "screen failed" not in self.log().splitlines(), "\n".join(self.log().splitlines()[-15:])
             assert time.monotonic() < end, f"{missing} is not on the screen after {seconds} s. There is only: {seen}"
 
     def slow_disk(self, bytes_a_second):
