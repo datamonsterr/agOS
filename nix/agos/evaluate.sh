@@ -50,14 +50,24 @@ fi
 # The last line has the machines, and each line before it is a problem.
 machines=${answer##*$'\n'}
 problems=${answer%"$machines"}
-if [[ $machines != "["* ]]; then problems=$answer machines=; fi
+if [[ $machines == "{"* ]]; then
+  # Expand only after the size limit. Keep the original spelling of numbers in a home.
+  machines=$(jq -r '
+    .homes as $homes | .machines |
+    map(.home as $i | (del(.home) | tojson | rtrimstr("}")) + ",\"home\":" + $homes[$i] + "}") |
+    "[" + join(",") + "]"
+  ' <<<"$machines")
+else
+  problems=$answer machines=
+fi
 if [[ -n $machines && -n $with_source ]]; then
   # From our copy: somebody can edit the config at this moment.
   cd config
-  find . -name '*.blood' ! -name answer_tests.blood -printf '%P\0' | sort -z |
+  source=$(find . -name '*.blood' ! -name answer_tests.blood -printf '%P\0' | sort -z |
     while read -r -d '' file; do jq --raw-input --slurp --arg path "$file" '{$path, text: .}' "$file"; done |
-    jq --slurp --compact-output --argjson machines "$machines" --arg problems "$problems" \
-      '{$machines, source: .} + if $problems == "" then {} else {problems: ($problems | rtrimstr("\n") | split("\n"))} end'
+    jq --slurp --compact-output --arg problems "$problems" \
+      '{source: .} + if $problems == "" then {} else {problems: ($problems | rtrimstr("\n") | split("\n"))} end')
+  printf '{"machines":%s,%s\n' "$machines" "${source#\{}"
 elif [[ -n $problems ]]; then
   echo "${problems%$'\n'}" >&2
   exit 1

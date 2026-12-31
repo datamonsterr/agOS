@@ -66,28 +66,17 @@ pub fn home_leaves(h: fleet.Home) -> Vec<(str, str, bool)> {
         leaves.push(("files/.config/git/ignore", "${std.text.join(h.git.ignore, "\n")}\n", false))
     }
     for file in h.files { leaves.push(("files/${file.path}", file.text.clone(), file.run)) }
+    for s in h.settings {
+        // The config has passed the same checks as the renderers.
+        let .Ok(text) = try render(s) else {
+            assert false
+            continue
+        }
+        let folder = if s.keep { "merge" } else { "files" }
+        leaves.push(("$folder/${s.path}", text, false))
+    }
     leaves
 }
 
 @derive(Eq, Show)
 pub struct RenderError { pub key: str }
-
-@derive(Eq, Show)
-pub struct Merged { pub text: str, pub owned: str }
-
-priv fn render_json(value: std.json.Value) -> str fails { RenderError } { let _ = value; "" }
-priv fn render_yaml(value: std.json.Value) -> str fails { RenderError } { let _ = value; "" }
-priv fn render_toml(value: std.json.Value) -> str fails { RenderError } { let _ = value; "" }
-priv fn render_ini(value: std.json.Value) -> str fails { RenderError } { let _ = value; "" }
-priv fn render_lines(value: std.json.Value, between: str) -> str fails { RenderError } {
-    let _ = value
-    let _ = between
-    ""
-}
-
-priv fn merge_json(current: str, ours: str, owned: str) -> Merged fails { RenderError } {
-    let _ = current
-    let _ = ours
-    let _ = owned
-    Merged { text: "", owned: "" }
-}

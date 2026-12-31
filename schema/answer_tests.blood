@@ -31,4 +31,13 @@ test "H15 four machines with the same 40 kB profile fit in the answer" {
     }
     let text = answer_text(all)
     assert !text.contains("is the most") && text.len() <= PART * PARTS
+    let reply = std.json.decode<Answer>(text)?
+    assert reply.homes == [std.json.encode(shared)]
+    assert [m.get_str("home")? for m in reply.machines] == [std.json.Value.from_u64(0) for _ in 0..4]
+
+    all[1].home = empty_home()
+    all[3].home = empty_home()
+    let two = std.json.decode<Answer>(answer_text(all))?
+    assert two.homes == [std.json.encode(shared), std.json.encode(empty_home())]
+    assert [m.get_str("home")? for m in two.machines] == [std.json.Value.from_u64(i % 2) for i in 0..4]
 }

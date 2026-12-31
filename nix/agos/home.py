@@ -18,6 +18,7 @@ if len(sys.argv) != 3 or sys.argv[1] not in ("link", "check"):
 
 directory = ".local/state/agos"
 state = directory + "/home"
+settings = directory + "/settings"
 live = "/run/current-system/home/files/"
 header = "# agos-home\n"
 check = sys.argv[1] == "check"
@@ -83,7 +84,7 @@ def load():
     except (PermissionError, UnicodeError):
         pass
     warn(f"Move ~/{bad or state} aside so agOS can keep its list of home links, then run agos apply again")
-    sys.exit((3 if check else 1) if wanted else 0)
+    sys.exit((3 if check else 1) if wanted or os.path.isdir(merge_root) else 0)
 
 
 def existing_parent(path):
@@ -260,10 +261,258 @@ def plan(path):
             warn(f"Move ~/{path} aside or remove it from the home profile, then run agos apply again")
 
 
+def plain(path):
+    bad = obstruction(path)
+    if bad:
+        raise ValueError(f"~/{bad} is not a folder")
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"~/{path} is not a plain file")
+    return info
+
+
+def stamp(info):
+    if info:
+        return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def can_write(path, tmp, interrupted=False):
+    folder = os.path.dirname(path) or "."
+    while kind(folder) != "folder":
+        folder = os.path.dirname(folder) or "."
+    if not os.access(folder, os.R_OK | os.W_OK | os.X_OK):
+        raise PermissionError(errno.EACCES, "folder is not writable for agent", folder)
+    if kind(path) and not os.access(path, os.W_OK):
+        raise PermissionError(errno.EACCES, "file is not writable for agent", path)
+    if kind(tmp) and not (interrupted and plain(tmp)):
+        raise FileExistsError(errno.EEXIST, "is in the way", tmp)
+
+
+def stage(path, tmp, text, mode):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fchmod(f.fileno(), mode)
+        os.fsync(f.fileno())
+
+
+def settle_settings(paths):
+    folders = set()
+    for path in paths:
+        folder = os.path.dirname(path)
+        while folder and kind(folder) != "folder":
+            folder = os.path.dirname(folder)
+        folders.add(folder or ".")
+    for folder in folders:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def record(saved, writing):
+    import json
+    tmp = settings + ".new"
+    created = [p for p in parents(settings) if not kind(p)]
+    if saved or writing:
+        stage(settings, tmp, json.dumps({"agos-settings": saved, "writing": writing}), 0o600)
+        os.replace(tmp, settings)
+    else:
+        os.unlink(settings)
+    settle_settings([settings, *created])
+
+
+def remember(saved, path, entry):
+    if entry is None:
+        saved.pop(path, None)
+    else:
+        saved[path] = entry
+
+
+def previous():
+    import json
+    saved, writing = {}, {}
+    if plain(settings):
+        with open(settings, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict) or not all(isinstance(data.get(k), dict) for k in ("agos-settings", "writing")):
+            raise ValueError("expected the agOS settings list")
+        saved, writing = data["agos-settings"], data["writing"]
+        for path in saved.keys() | writing.keys():
+            if any(part in ("", ".", "..") for part in path.split("/")):
+                raise ValueError("invalid path in settings list")
+        for entry in saved.values():
+            created, owned = entry
+            if not isinstance(created, bool) or not isinstance(owned, str):
+                raise ValueError("invalid entry in settings list")
+    # A cut may leave any subset of the files replaced. A rename changes the inode.
+    for path, (was, entry) in writing.items():
+        tmp = path + ".agos-new"
+        if plain(tmp):
+            if not check:
+                os.unlink(tmp)
+        elif stamp(plain(path)) != was:
+            remember(saved, path, entry)
+    if writing and not check:
+        settle_settings(writing)
+    tmp = settings + ".new"
+    info = plain(tmp)
+    if info:
+        with open(tmp, "rb") as f:
+            prefix = b'{"agos-settings":'
+            if stat.S_IMODE(info.st_mode) != 0o600 or not prefix.startswith(f.read(len(prefix))):
+                raise ValueError(f"~/{tmp} is in the way")
+        if not check:
+            os.unlink(tmp)
+    return saved, writing
+
+
+def merge(proc, path, active, saved):
+    import json
+    info = plain(path)
+    if info:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding="utf-8", newline="") as f:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("expected a plain file")
+            current = f.read()
+    else:
+        current = "{}"
+    ours = "{}"
+    if active:
+        with open(merge_root + "/" + path, encoding="utf-8") as f:
+            ours = f.read()
+    created, owned = saved.get(path, (False, ""))
+    request = dict(current=current, ours=ours, owned=owned)
+    proc.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
+    proc.stdin.flush()
+    reply = proc.stdout.readline()
+    if not reply:
+        raise OSError("compose merge stopped")
+    result = json.loads(reply)
+    if result is None:
+        raise ValueError("expected a JSON object with unique keys")
+    entry = [created or not info, result["owned"]] if active else None
+    text = result["text"]
+    if not active and (not info or (created and text == "{}")):
+        text = None
+    if text == (current if info else None) and entry == saved.get(path):
+        return None
+    return info, text, entry
+
+
+def publish(path, info, text):
+    tmp = path + ".agos-new"
+    if text is not None:
+        stage(path, tmp, text, stat.S_IMODE(info.st_mode) if info else 0o600)
+    # The program may have saved its own copy while compose was running.
+    try:
+        unchanged = stamp(plain(path)) == stamp(info)
+    except ValueError:
+        unchanged = False
+    if not unchanged:
+        if text is not None:
+            os.unlink(tmp)
+        return False
+    if text is not None:
+        os.replace(tmp, path)
+    elif info:
+        os.unlink(path)
+    return True
+
+
+def settings_changes(proc, todo, active, saved, writing):
+    global failed
+    changes = {}
+    for path in sorted(todo):
+        try:
+            change = merge(proc, path, path in active, saved)
+            if change:
+                can_write(path, path + ".agos-new", path in writing)
+                changes[path] = change
+        except ValueError as e:
+            message = f"~/{path}: {e}. Fix the file and run agos apply again"
+            if path in saved:
+                print(f"agos-home: {message}", file=sys.stderr)
+            else:
+                warn(message)
+        except OSError as e:
+            warn(f"~/{path}: {e}. Correct the error and run agos apply again")
+            failed = True
+    return changes
+
+
+def merge_settings(path):
+    if not os.path.isdir(merge_root) and not kind(settings) and not kind(settings + ".new"):
+        return
+    import subprocess
+    active = {os.path.relpath(os.path.join(folder, name), merge_root)
+              for folder, _, names in os.walk(merge_root) for name in names}
+    try:
+        saved, writing = previous()
+    except (ValueError, TypeError) as e:
+        message = f"Check ~/{path} and run agos apply again. {e}"
+        if active:
+            warn(message)
+        else:
+            print(f"agos-home: {message}", file=sys.stderr)
+        return
+    todo = active | saved.keys()
+    if todo or writing:
+        can_write(path, path + ".new", True)
+    if not todo:
+        if writing and not check:
+            record(saved, {})
+        return
+    with subprocess.Popen(["/run/current-system/agos/compose", "merge"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True, encoding="utf-8") as proc:
+        for _ in range(5):
+            changes = settings_changes(proc, todo, active, saved, writing)
+            if check:
+                break
+            if not changes:
+                if writing:
+                    record(saved, {})
+                break
+            # Save both lists before the first rename, shorten only after the last is durable.
+            writing = {p: [stamp(info), entry] for p, (info, _, entry) in changes.items()}
+            record(saved, writing)
+            todo = set()
+            touched = set()
+            for path, (info, text, entry) in changes.items():
+                if text is not None:
+                    touched.update(p for p in parents(path) if not kind(p))
+                if publish(path, info, text):
+                    if info or text is not None:
+                        touched.add(path)
+                    remember(saved, path, entry)
+                else:
+                    todo.add(path)
+            settle_settings(touched)
+            record(saved, {})
+            writing = {}
+            if not todo:
+                break
+        else:
+            for path in todo:
+                warn(f"~/{path} keeps changing. Close the program and run agos apply again")
+    if proc.returncode:
+        raise OSError("compose merge failed")
+
+
 try:
     home = os.open(os.environ["HOME"], os.O_DIRECTORY)
     fcntl.flock(home, fcntl.LOCK_EX)
     wanted = names()
+    system = os.getcwd()
+    merge_root = system + "/home/merge"
     os.fchdir(home)
     old = load()
     for name in wanted | {p.removesuffix("/") for p in old}:
@@ -274,6 +523,7 @@ try:
         each(old, interrupted)
     desired = wanted.copy()
     each(sorted(wanted), plan)
+    each([settings], merge_settings)
     journal = old | desired
     removed = sorted(old - desired, reverse=True)
     if check:

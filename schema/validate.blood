@@ -97,7 +97,7 @@ priv fn git_word(word: str) -> bool {
 
 // Check before quoting. An error about a key or folder must not print a pasted secret either.
 priv fn git_text(mut found: Vec<Invalid>, name: str, path: str, text: str) -> bool {
-    if text.contains("PRIVATE KEY-----") {
+    if secret(text) {
         found.push(.SecretInHome { name: name.clone(), path: path.clone() })
     } else if text.contains("\u{0}") {
         found.push(.NulInGit { name: name.clone(), path: path.clone() })
@@ -120,25 +120,53 @@ priv fn check_git(mut found: Vec<Invalid>, name: str, path: str, identity: Vec<s
     }
 }
 
+priv fn home_path(mut found: Vec<Invalid>, mut paths: Set<str>, name: str, path: str) -> bool {
+    if secret(path) {
+        found.push(.SecretInHome { name: name.clone(), path: "home path" })
+        return false
+    }
+    if !is_home_path(path) {
+        found.push(.BadHomePath { name: name.clone(), path: path.clone() })
+    } else if !paths.insert(path.clone()) {
+        found.push(.HomeFileTwice { name: name.clone(), path: path.clone() })
+    }
+    true
+}
+
 priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
     let paths: Set<str> = Set.new()
     // The agent must still be able to write global Git settings and the list of links.
     for path in [".gitconfig", ".config/git/config", ".local/state/agos/home"] { let _ = paths.insert(path.clone()) }
+    // These share their parents with a path above or with the file being replaced.
+    let reserved: Set<str> = Set.new()
+    for path in [".local/state/agos/settings", ".local/state/agos/settings.new"] { let _ = reserved.insert(path.clone()) }
     if !m.home.git.ignore.is_empty() { let _ = paths.insert(".config/git/ignore") }
     for file in m.home.files {
-        if !is_home_path(file.path) {
-            found.push(.BadHomePath { name: m.name.clone(), path: file.path.clone() })
-        } else if !paths.insert(file.path.clone()) {
-            found.push(.HomeFileTwice { name: m.name.clone(), path: file.path.clone() })
-        }
-        if file.text.contains("PRIVATE KEY-----") {
+        if home_path(mut found, mut paths, m.name, file.path) && secret(file.text) {
             found.push(.SecretInHome { name: m.name.clone(), path: file.path.clone() })
+        }
+    }
+    for folder in m.home.folders {
+        if home_path(mut found, mut paths, m.name, folder.path) && secret(folder.from) {
+            found.push(.SecretInHome { name: m.name.clone(), path: folder.path.clone() })
+        }
+    }
+    for s in m.home.settings {
+        if !home_path(mut found, mut paths, m.name, s.path) { continue }
+        if s.keep { let _ = reserved.insert("${s.path}.agos-new") }
+        if (s.format is .Lines { between } && secret(between)) || secret_value(s.value) {
+            found.push(.SecretInHome { name: m.name.clone(), path: s.path.clone() })
+        } else if s.keep && s.format != .Json {
+            found.push(.KeepNotJson { name: m.name.clone(), path: s.path.clone(), format: s.format.clone() })
+        } else {
+            check_settings(mut found, m.name, s.path, s.format, s.value)
         }
     }
     // Look after collecting all paths, so the order of a file and its parent does not matter.
     for path in paths.items_view() {
+        if reserved.contains(path) { found.push(.HomeFileTwice { name: m.name.clone(), path: path.clone() }) }
         for i in 0..path.len() {
-            if path.byte(i) == '/' && paths.contains_str(path[0..i]) {
+            if path.byte(i) == '/' && (paths.contains_str(path[0..i]) || reserved.contains_str(path[0..i])) {
                 found.push(.HomeFileTwice { name: m.name.clone(), path: path.clone() })
                 break
             }
@@ -237,7 +265,7 @@ pub fn explain(problem: Invalid) -> str {
         .BadMemoryPercent { name, percent } => "machine \"$name\": agent_memory_percent is $percent, use 10 to 95"
         .BadHomePath { name, path } => "machine \"$name\": home path \"$path\" must be relative with no empty, \".\" or \"..\" parts, leading or trailing \"/\", or control characters"
         .HomeFileTwice { name, path } => "machine \"$name\": choose another home path. \"$path\" is repeated, used as a folder, or reserved for Git or agOS"
-        .SecretInHome { name, path } => "machine \"$name\": remove the private key from \"$path\". Everybody on the machine can read the store"
+        .SecretInHome { name, path } => "machine \"$name\": remove the private key or token from \"$path\". Everybody on the machine can read the store"
         .BadGitSetting { name, key } => "machine \"$name\": use section.key or section.subsection.key for \"$key\", with no empty part or line break. Use only a-z, A-Z, 0-9 and \"-\" in the section and key. Start the key with a letter"
         .BadGitFolder { name, folder } => "machine \"$name\": start git folder \"$folder\" with \"~/\" or \"/\" and remove any line breaks"
         .NulInGit { name, path } => "machine \"$name\": remove the NUL byte from the Git text for \"$path\""
@@ -247,6 +275,6 @@ pub fn explain(problem: Invalid) -> str {
         .KeepNotJson { name, path, format } => "machine \"$name\": \"$path\" sets keep: true, which only works with .Json, not $format"
         .SettingsNotTable { name, path } => "machine \"$name\": settings in \"$path\" must be a table (JSON object) at the top level"
         .DuplicateSettingKey { name, path, key } => "machine \"$name\": settings in \"$path\" has the key \"$key\" twice in the same table"
-        .BadSettingValue { name, path, key } => "machine \"$name\": settings in \"$path\" has a value for \"$key\" that this format cannot write"
+        .BadSettingValue { name, path, key } => "machine \"$name\": change the key or value at \"$key\" in \"$path\". This format cannot write it"
     }
 }

@@ -1,0 +1,139 @@
+namespace fleet
+
+priv fn token(text: str, prefix: str) -> bool {
+    let aws = prefix == "AKIA"
+    let size: u64 = if aws { 16 } else { 20 }
+    let start: u64 = 0
+    while start + prefix.len() + size <= text.len() {
+        let at = text.find_from(prefix, start) catch { NotFound => return false }
+        start = at + prefix.len()
+        if start + size > text.len() { return false }
+        // "task-list" contains "sk-", but it is part of a word.
+        if at > 0 && std.text.is_alphanumeric(std.text.decode_char(text, text.floor_char_boundary(at - 1)).c) { continue }
+        let end = start
+        while end < start + size {
+            let b = text.byte(end)
+            if aws {
+                if !std.text.is_ascii_upper(b) && !std.text.is_ascii_digit(b) { break }
+            } else if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' { break }
+            end += 1
+        }
+        if end == start + size { return true }
+    }
+    false
+}
+
+priv fn secret(text: str) -> bool {
+    if text.contains("PRIVATE KEY-----") { return true }
+    if text.len() < 20 { return false }
+    for prefix in ["sk-", "ghp_", "github_pat_", "xoxb-", "xoxp-", "AKIA"] {
+        if token(text, prefix) { return true }
+    }
+    false
+}
+
+priv fn secret_value(v: std.json.Value) -> bool {
+    match v {
+        .Str { value } => return secret(value)
+        .Object { keys, values } => {
+            for i in 0..v.len() { if secret(keys.get(i)) || secret_value(values.get(i)) { return true } }
+        }
+        .List { items } => {
+            for i in 0..items.len() { if secret_value(items.get(i)) { return true } }
+        }
+        _ => {}
+    }
+    false
+}
+
+priv fn one_line(text: str) -> bool { !text.contains("\n") && !text.contains("\r") && !text.contains("\u{0}") }
+
+priv fn literal(text: str) -> bool { one_line(text) && text == text.trim_view() }
+
+priv fn scalar(v: std.json.Value) -> bool {
+    match v {
+        .Bool { .. } => true
+        .Number { value } => {
+            // A config can build a Number by hand. Do not convert through a float.
+            let parsed = std.json.decode<std.json.Number>(value.text) catch { std.json.Bad { .. } => return false }
+            parsed == value
+        }
+        .Str { value } => literal(value)
+        _ => false
+    }
+}
+
+priv fn writable(format: Format, key: str, v: std.json.Value, top: bool) -> bool {
+    match format {
+        .Json | .Yaml | .Toml => {
+            if v.is_number() { return scalar(v) }
+            !v.is_null() || format != .Toml
+        }
+        .Ini => {
+            if key.is_empty() || !literal(key) { return false }
+            if top { return !key.contains("]") && v.is_object() }
+            !key.contains("=") && !key.contains(":") && !key.starts_with("#") &&
+                !key.starts_with(";") && !key.starts_with("[") && scalar(v)
+        }
+        .Lines { between } => {
+            if key.is_empty() || !literal(key) || between.is_empty() || !one_line(between) || key.contains(between) { return false }
+            if v is .List { items } {
+                for i in 0..items.len() { if !scalar(items.get(i)) { return false } }
+                return true
+            }
+            scalar(v)
+        }
+    }
+}
+
+priv fn fields(mut found: Vec<Invalid>, name: str, path: str, format: Format, parent: str, table: std.json.Value) {
+    let .Object { keys, values } = table else { return }
+    if keys.len() != values.len() {
+        found.push(.BadSettingValue { name: name.clone(), path: path.clone(), key: parent.clone() })
+        return
+    }
+    let seen: Set<str> = Set.new()
+    for i in 0..keys.len() {
+        let k = keys.get(i)
+        let v = values.get(i)
+        let key = if parent.is_empty() { k.clone() } else { "$parent.$k" }
+        if !seen.insert(k.clone()) {
+            found.push(.DuplicateSettingKey { name: name.clone(), path: path.clone(), key: key.clone() })
+        }
+        if !writable(format, k, v, parent.is_empty()) {
+            found.push(.BadSettingValue { name: name.clone(), path: path.clone(), key: key.clone() })
+        } else {
+            nested(mut found, name, path, format, key, v)
+        }
+    }
+}
+
+priv fn nested(mut found: Vec<Invalid>, name: str, path: str, format: Format, key: str, v: std.json.Value) {
+    match v {
+        .Object { .. } => fields(mut found, name, path, format, key, v)
+        .List { items } => {
+            if format is .Lines { .. } { return }
+            for i in 0..items.len() {
+                let item = items.get(i)
+                if writable(format, key, item, false) {
+                    nested(mut found, name, path, format, key, item)
+                } else {
+                    found.push(.BadSettingValue { name: name.clone(), path: path.clone(), key: key.clone() })
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The config and the renderers must agree on what a format can write.
+pub fn check_settings(mut found: Vec<Invalid>, name: str, path: str, format: Format, value: std.json.Value) {
+    if !value.is_object() {
+        found.push(.SettingsNotTable { name: name.clone(), path: path.clone() })
+    } else {
+        if format is .Lines { between } && value.len() == 0 && (between.is_empty() || !one_line(between)) {
+            found.push(.BadSettingValue { name: name.clone(), path: path.clone(), key: "" })
+        }
+        fields(mut found, name, path, format, "", value)
+    }
+}

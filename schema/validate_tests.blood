@@ -670,3 +670,48 @@ test "H6 several settings and folder problems are reported together" {
     assert found.contains(.BadSettingValue { name: "box", path: ".config/val.ini", key: "s.l" })
     assert found.contains(.BadHomePath { name: "box", path: "../escape" })
 }
+
+test "H6 INI and Lines refuse keys and values that their readers lose" {
+    let m = sample()
+    for key in ["", " x", "x ", "x=y", "x:y", "#x", ";x", "[x"] {
+        m.home.settings = [settings_of("a", .Ini, false, jval("{\"s\":{\"$key\":1}}")?)]
+        assert problems(m) == [.BadSettingValue { name: "box", path: "a", key: "s.$key" }]
+    }
+    for key in ["", " x", "x ", "x=>y"] {
+        m.home.settings = [settings_of("a", .Lines { between: "=>" }, false, jval("{\"$key\":1}")?)]
+        assert problems(m) == [.BadSettingValue { name: "box", path: "a", key: key.clone() }]
+    }
+    for value in [" x", "x ", "x\\ry"] {
+        m.home.settings = [settings_of("a", .Ini, false, jval("{\"s\":{\"k\":\"$value\"}}")?)]
+        assert problems(m) == [.BadSettingValue { name: "box", path: "a", key: "s.k" }]
+        m.home.settings = [settings_of("a", .Lines { between: " " }, false, jval("{\"k\":\"$value\"}")?)]
+        assert problems(m) == [.BadSettingValue { name: "box", path: "a", key: "k" }]
+    }
+}
+
+test "H7 home paths cannot take over the settings state file" {
+    let m = sample()
+    for path in [".local/state/agos/settings", ".local/state/agos/settings/b", ".local/state/agos/settings.new"] {
+        m.home.folders = [folder_of(path, "dir")]
+        assert problems(m) == [.HomeFileTwice { name: "box", path: path.clone() }]
+    }
+    m.home.settings = [settings_of("a", .Json, true, jval("{}")?)]
+    for path in ["a.agos-new", "a.agos-new/b"] {
+        m.home.folders = [folder_of(path, "dir")]
+        assert problems(m) == [.HomeFileTwice { name: "box", path: path.clone() }]
+    }
+}
+
+test "H6 tokens are refused in all home text without printing them" {
+    let m = sample()
+    let token = "sk-1234567890abcdefghij"
+    m.home.files = [file("rc", "use $token")]
+    m.home.git.name = token.clone()
+    m.home.settings = [settings_of("a", .Json, false, jval("{\"list\":[{\"$token\":true}]}")?)]
+    m.home.folders = [folder_of("skill", token)]
+    let found = problems(m)
+    assert found.len() == 4
+    for error in found {
+        assert error is .SecretInHome { .. } && !explain(error).contains(token)
+    }
+}

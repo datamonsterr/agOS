@@ -474,9 +474,105 @@ runpy.run_path(os.environ["HOME_LINKS"])
         pre_sys = self.merge_system({".config/pre.json": '{"ours":1}'})
         self.apply(pre_sys)
         pre.write_text("{broken", encoding="utf-8")
+        self.assertIn("pre.json", self.apply(pre_sys, "check"))
         err = self.apply(pre_sys, "link", True)
         self.assertIn("pre.json", err)
         self.assertEqual(pre.read_text(encoding="utf-8"), "{broken")
+
+    def test_h7_check_finds_unwritable_folders_before_switch(self):
+        profile = self.merge_system({"dir/file": '{"theme":"new"}'})
+        folder = self.home / "dir"
+        folder.mkdir()
+        self.state.parent.mkdir(parents=True)
+        for blocked in (folder, self.state.parent):
+            blocked.chmod(0o500)
+            try:
+                self.assertIn(blocked.name, self.apply(profile, "check", False))
+                self.assertFalse((folder / "file").exists())
+                self.assertFalse((self.state.parent / "settings").exists())
+            finally:
+                blocked.chmod(0o700)
+
+        self.apply(profile)
+        self.state.parent.chmod(0o500)
+        try:
+            self.assertIn("agos", self.apply(self.empty, "check", False))
+            self.assertTrue((folder / "file").is_file())
+        finally:
+            self.state.parent.chmod(0o700)
+
+    def test_h7_foreign_temporary_files_and_settings_list_stay(self):
+        profile = self.merge_system({"file": '{"theme":1}'})
+        self.state.parent.mkdir(parents=True)
+        for conflict in (self.home / "file.agos-new", self.state.parent / "settings.new", self.state.parent / "settings"):
+            with self.subTest(conflict=conflict):
+                conflict.write_text("mine")
+                self.assertIn(conflict.name, self.apply(profile, "check", False))
+                self.assertEqual(conflict.read_text(), "mine")
+                self.assertFalse((self.home / "file").exists())
+                conflict.unlink()
+
+    def test_h7_undo_restores_values_and_removes_only_our_files(self):
+        import json
+        (self.home / "old").write_text('{"k":"mine","other":null}')
+        (self.home / "pre").write_text('{}')
+        for v in ("a", "b"):
+            profile = self.merge_system({p: json.dumps({"k": v}) for p in ("old", "pre", "new", "edit")})
+            self.apply(profile)
+        (self.home / "edit").write_text('{"k":"mine"}')
+        self.assertEqual((self.state.parent / "settings").stat().st_mode & 0o777, 0o600)
+        self.apply(self.empty)
+        self.assertEqual(json.loads((self.home / "old").read_text()), {"k": "mine", "other": None})
+        self.assertEqual(json.loads((self.home / "pre").read_text()), {})
+        self.assertFalse((self.home / "new").exists())
+        self.assertEqual(json.loads((self.home / "edit").read_text()), {"k": "mine"})
+
+    def test_h7_check_rejects_links_and_non_files(self):
+        plain = self.home / "keep"
+        plain.write_text("{}")
+        (self.home / "sym").symlink_to(plain)
+        (self.home / "folder").mkdir()
+        os.mkfifo(self.home / "pipe")
+        paths = ("sym", "folder", "pipe")
+        error = self.apply(self.merge_system({path: '{"k":1}' for path in paths}), "check", False)
+        for path in paths:
+            self.assertIn(path, error)
+        self.assertEqual(plain.read_text(), "{}")
+
+    def test_h7_undo_after_a_program_removes_its_folder(self):
+        profile = self.merge_system({"gone/file": '{"key":1}'})
+        self.apply(profile)
+        (self.home / "gone/file").unlink()
+        (self.home / "gone").rmdir()
+        self.apply(self.empty, "check")
+        self.apply(self.empty)
+        self.assertFalse((self.home / "gone").exists())
+
+    def test_h7_a_save_during_merge_reuses_the_same_compose(self):
+        import json
+        profile = self.merge_system({"one": '{"key":1}', "two": '{"key":2}'})
+        (self.home / "one").write_text('{"other":0}')
+        result = subprocess.run([sys.executable, "-IS", "-c", """
+import os, runpy, sys
+changed = False
+def intervene(op, args):
+    global changed
+    if op == "subprocess.Popen":
+        print("started")
+    if not changed and op == "os.rename" and args[1] == ".local/state/agos/settings":
+        changed = True
+        with open("edit", "w") as f:
+            f.write('{"other":3}')
+        os.replace("edit", "one")
+sys.addaudithook(intervene)
+runpy.run_path(os.environ["HOME_LINKS"])
+""", "link", str(profile)], input="", text=True, cwd=self.home, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["started"])
+        self.assertEqual(json.loads((self.home / "one").read_text()), {"key": 1, "other": 3})
+        self.assertEqual(json.loads((self.home / "two").read_text()), {"key": 2})
+        self.apply(self.empty)
+        self.assertEqual(json.loads((self.home / "one").read_text()), {"other": 3})
 
 
 measure = sys.argv[1:2] == ["--time"]

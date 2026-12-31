@@ -1,5 +1,7 @@
 namespace compose
 
+/// compose merge
+///     one JSON request and reply per line, so even a retry uses the same process
 /// compose BASE MACHINE <config.json
 ///     prints the store paths of the packages in the config. They must be there for the next step
 /// compose BASE MACHINE OUT <config.json
@@ -7,6 +9,10 @@ namespace compose
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     try {
         let args = std.os.args()
+        if args == ["merge"] {
+            merges()?
+            return 0
+        }
         if args.len() != 2 && args.len() != 3 { fail Wrong { text: "usage: compose BASE MACHINE [OUT] <config.json" } }
         let base = args[0].clone()
         let config = std.json.decode<Config>(std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?)?
@@ -18,9 +24,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             std.sys.Stdio.eprintln(explain(.NoMachine { name: args[1].clone(), others: [m.name.clone() for m in all] }))
             return 1
         }
+        let invalid = fleet.problems(all[at])
+        if config.problems.len() == 0 {
+            for problem in invalid { std.sys.Stdio.eprintln(fleet.explain(problem)) }
+        }
         let wrong = problems(base, all[at], built_for, index)?
         for problem in wrong { std.sys.Stdio.eprintln(explain(problem)) }
-        if wrong.len() + config.problems.len() > 0 { return 1 }
+        if wrong.len() + config.problems.len() + invalid.len() > 0 { return 1 }
         if args.len() == 2 {
             for path in package_paths(all[at], index) { std.sys.Stdio.write_out("$path\n")? }
             return 0
@@ -34,6 +44,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.IoError { path, kind } => say("$path: ${kind.message()}")
         std.json.Bad { .. } => say("the config has settings that this version of agOS does not know")
         std.Malformed { .. } => say("the config is not text")
+        std.io.TooLong { .. } => say("the settings are too large")
     }
 }
 

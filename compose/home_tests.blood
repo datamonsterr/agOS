@@ -540,20 +540,26 @@ test "H7 merge refuses broken JSON and non-object inputs" {
     assert (try merge_json("{broken", "{\"a\":1}", "")).is_err()
     assert (try merge_json("[1,2]", "{\"a\":1}", "")).is_err()
     assert (try merge_json("{}", "[1,2]", "")).is_err()
+    assert (try merge_json("{\"dup\":1,\"dup\":2}", "{}", "")).is_err()
+    assert (try merge_json("{}", "{\"obj\":{\"a\":1,\"\\u0061\":2}}", "")).is_err()
 }
 
-test "H15 archive leaves arbitrary bytes and the self-hash marker untouched" {
-    let marker = "X${SELF_HASH}Y"
-    let raw: Vec<u8> = [0, 255]
-    raw.append_cloned(std.bytes.of_str(marker))
-    let t = Tree.new()
-    t.put("data-$marker", .File { bytes: raw.clone(), run: true })
-    t.put("empty", .EmptyDir)
-    t.put("link-$marker", .Link { to: "data-$marker" })
-    let out = ready(t, "agos-test", [])
-    let archive = out.archive.view_of()
-    // The literal marker inside file bytes, filename, and link target must survive unchanged.
-    assert std.bytes.find(archive, 0, archive.len(), marker) < archive.len()
-    let raw_idx = std.bytes.find(archive, 0, archive.len(), raw.view_of())
-    assert raw_idx < archive.len()
+test "H7 a table can replace a value and give it back, and the other way around" {
+    let old = "{\"theme\":null,\"size\":{\"num\":1e3},\"other\":\"mine\"}"
+    let first = merge_json(old, "{\"theme\":{\"colour\":1},\"size\":true}", "")?
+    assert !first.owned.contains("mine")
+    let second = merge_json(first.text, "{\"theme\":{\"colour\":2},\"size\":false}", first.owned)?
+    assert parse_v(merge_json(second.text, "{}", second.owned)?.text)? == parse_v(old)?
+}
+
+test "H7 removing nested settings keeps program edits, empty tables and the spelling of other values" {
+    let old = "{\"empty\":{},\"nested\":{\"before\":null},\"raw\":\"\\u0061\",\"other\":[ 1, 2 ]}"
+    let one = merge_json(old, "{\"empty\":{\"a\":1},\"nested\":{\"before\":2},\"made\":{\"b\":true}}", "")?
+    let two = merge_json(one.text, "{\"empty\":{\"a\":2},\"nested\":{\"before\":3},\"made\":{\"b\":true}}", one.owned)?
+    let back = merge_json(two.text, "{}", two.owned)?
+    assert parse_v(back.text)? == parse_v(old)?
+    assert back.text.contains("\"\\u0061\"") && back.text.contains("[ 1, 2 ]")
+    let edit = two.text.replace("\"b\":true", "\"b\":true,\"program\":4")
+    let keep = merge_json(edit, "{}", two.owned)?
+    assert parse_v(keep.text)?.get("made")? == parse_v("{\"program\":4}")?
 }

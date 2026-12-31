@@ -14,9 +14,30 @@ priv fn cut(text: str, at: u64) -> u64 {
     end
 }
 
+// Keep each home as JSON text. Reading it as numbers in jq changes their spelling.
+@derive(std.Json)
+priv struct Answer {
+    machines: Vec<Map<str, std.json.Value>>
+    homes: Vec<str>
+}
+
 priv fn answer_text(all: Vec<Machine>) -> str {
     let lines = [explain(p) for p in fleet_problems(all)]
-    let text = std.json.encode(all)
+    let result = Answer { machines: [], homes: [] }
+    for m in all {
+        let home = std.json.encode(m.home)
+        let index = result.homes.index_of(home) catch { NotFound => {
+            result.homes.push(home)
+            result.homes.len() - 1
+        } }
+        let fields = std.json.encode(Machine { home: empty_home(), ..m.clone() })
+        let machine = std.json.decode<Map<str, std.json.Value>>(fields) catch {
+            std.json.Bad { .. } => return "cannot read machine \"${m.name}\""
+        }
+        machine.insert("home", std.json.Value.from_u64(index))
+        result.machines.push(machine)
+    }
+    let text = std.json.encode(result)
     let size = text.len()
     lines.push(text)
     let answer = std.text.join(lines, "\n")
