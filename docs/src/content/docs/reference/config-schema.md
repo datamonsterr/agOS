@@ -22,6 +22,15 @@ sidebar: { order: 2 }
 | `watchdog_secs` | 0 disables the watchdog. Otherwise at least 10 |
 | `auto_update` | Boolean controlling the update timer |
 | `agent_memory_percent` | Integer from 10 through 95 inclusive |
+| `home` | A `Home` from `schema/home.blood` for the user `agent`. Use `empty_home()` for no settings or call a shared profile function and change individual fields |
+
+## Home profiles
+
+`home.files` takes `HomeFile { path, text, run }` entries. Give each file a distinct path below the home folder. Set `run` to make it executable. A path cannot contain empty, `.` or `..` parts or control characters. Files cannot be parents of other files. Everybody can read the store, so keep secrets out of the profile.
+
+`home.git` sets `name`, `email`, `signing` (`.Off`, `.Ssh { key }` or `.Gpg { key }`), `ignore` patterns and `lfs`. Signing needs a key path or ID. For LFS, add `git-lfs` to `packages`. A nonempty ignore list owns `.config/git/ignore`.
+
+Give `settings` a list of `GitSetting { key, value }` entries. Repeated keys keep their order and settings come last. Use `folders` for `GitFolder { folder, name, email, settings }` entries below `~/` or `/`. Empty names and addresses are omitted. An agent can override profile defaults with `git config --global`.
 
 ## Service
 

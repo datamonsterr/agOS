@@ -185,20 +185,19 @@ test "duplicate home files and git.ignore conflicts are refused" {
     assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/tool" }]
 
     m.home.files = [file(".config/tool", "a"), file(".config/tool/rc", "b")]
-    let nested = problems(m)
-    assert nested.len() == 1 && nested[0] is .HomeFileTwice { .. }
+    assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/tool/rc" }]
+    m.home.files.reverse()
+    assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/tool/rc" }]
 
     m.home.git.ignore = ["*.log"]
     m.home.files = [file(".config/git/ignore", "")]
     assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/git/ignore" }]
 
     m.home.files = [file(".config/git", "")]
-    let parent = problems(m)
-    assert parent.len() == 1 && parent[0] is .HomeFileTwice { .. }
+    assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/git/ignore" }]
 
     m.home.files = [file(".config/git/ignore/sub", "")]
-    let child = problems(m)
-    assert child.len() == 1 && child[0] is .HomeFileTwice { .. }
+    assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/git/ignore/sub" }]
 }
 
 test "non-conflicting home files and git.ignore without ignore list are allowed" {
@@ -233,7 +232,7 @@ test "a bad git setting key is refused" {
 
 test "git setting key edges: sections, variables, middle part, line breaks, and folders" {
     let refused: Vec<str> = [
-        "", "rebase", ".rebase", "pull.", ".", "pull_x.rebase", "pull.re_base",
+        "", "rebase", ".rebase", "pull.", ".", "foo..bar", "pull_x.rebase", "pull.re_base",
         "pull .rebase", "pull.re base", "url.git@github.com:.instead\nOf",
         "url.a\nb.insteadOf", "url.a\rb.insteadOf",
     ]

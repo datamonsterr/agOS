@@ -40,11 +40,14 @@ now=$(realpath /run/current-system)
 from=${base:-$(readlink "$now/base" || echo "$now")}
 [[ $from == "$got" ]] || get_packages
 new=$(compose "$work/system")
+# The check reads the files of the new system before either system link changes.
+if [[ $new != "$now" ]]; then
+  nix-store --option fsync-store-paths true --import <"$work/system" >/dev/null
+fi
+[[ ! -e $new/agos/home ]] || agos-home check "$new"
 # The last one: a switch that was cut off is not finished, see agos-activate.
 if [[ $new == "$now" && $new == "$(realpath /nix/var/nix/profiles/system)" && $(cat /run/agos-live 2>/dev/null || echo "$now") == "$new" ]]; then
   echo "agos apply: this config is live already"
   exit 0
 fi
-# On the disk before anything names it, so that a power cut leaves no broken system.
-nix-store --option fsync-store-paths true --import <"$work/system" >/dev/null
 AGOS_LOCKED=1 agos-activate "$new"

@@ -105,8 +105,8 @@ priv fn leaf(mut out: std.bytes.Bytes, l: Leaf) {
     }
 }
 
-/// The tree in the archive format of Nix.
-pub fn nar(tree: Tree) -> std.bytes.Bytes {
+/// Only files from the base name the new system. A home file can contain the very same text.
+priv fn nar_with_offsets(tree: Tree, mut offsets: Vec<u64>) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     words(mut out, ["nix-archive-1", "(", "type", "directory"])
     let paths = tree.leaves.keys()
@@ -124,10 +124,26 @@ pub fn nar(tree: Tree) -> std.bytes.Bytes {
             open.push(parts[i].clone())
         }
         words(mut out, ["entry", "(", "name", parts[parts.len() - 1].clone(), "node"])
-        if tree.leaves.get_view(path) is .Some(l) { leaf(mut out, l) }
+        if tree.leaves.get_view(path) is .Some(l) {
+            let at = out.len()
+            leaf(mut out, l)
+            if l is .File { .. } && !path.starts_with("home/") {
+                loop {
+                    at = std.bytes.find(out.view_of(), at, out.len(), SELF_HASH)
+                    if at == out.len() { break }
+                    offsets.push(at)
+                    at += SELF_HASH.len()
+                }
+            }
+        }
         word(mut out, ")")
     }
     for _ in 0..open.len() { words(mut out, [")", ")"]) }
     word(mut out, ")")
     out
+}
+
+priv fn nar(tree: Tree) -> std.bytes.Bytes {
+    let offsets: Vec<u64> = []
+    nar_with_offsets(tree, mut offsets)
 }

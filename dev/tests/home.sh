@@ -164,7 +164,14 @@ pub fn test_home() -> Home {
 existing_file_blocks_apply() {
   local before
   before=$(system)
-  in_vm 'mkdir -p ~/.config/agos-test && printf "hand-written\n" >~/.config/agos-test/mine.txt' || return
+  in_vm '
+    set -eu
+    mkdir -p ~/.config/agos-test
+    cd ~/.config/agos-test
+    printf "hand-written\n" >mine.txt
+    printf "keep\n" >parent
+    ln -s /run/current-system/home/files/.config/agos-test/note.txt other
+  ' || return
   ! apply_home 'namespace fleet
 
 pub fn test_home() -> Home {
@@ -172,16 +179,28 @@ pub fn test_home() -> Home {
         git: empty_home().git
         files: [
             HomeFile { path: ".config/agos-test/mine.txt", text: "from-config\n", run: false },
+            HomeFile { path: ".config/agos-test/parent/child", text: "", run: false },
+            HomeFile { path: ".config/agos-test/other", text: "", run: false },
         ]
     }
 }' >"$state/err" 2>&1 || return
   cat "$state/err"
   grep -q '\.config/agos-test/mine\.txt' "$state/err" || return
+  grep -q '\.config/agos-test/parent' "$state/err" || return
+  grep -q '\.config/agos-test/other' "$state/err" || return
   [[ $(system) == "$before" ]] || return
-  in_vm '[[ -f ~/.config/agos-test/mine.txt && ! -L ~/.config/agos-test/mine.txt && $(cat ~/.config/agos-test/mine.txt) == "hand-written" ]]'
+  in_vm '
+    set -eu
+    cd ~/.config/agos-test
+    [[ -f mine.txt && ! -L mine.txt && $(cat mine.txt) == "hand-written" ]]
+    [[ ! -L parent && $(cat parent) == keep ]]
+    [[ $(readlink other) == /run/current-system/home/files/.config/agos-test/note.txt ]]
+  '
 }
 
 changed_text_is_live() {
+  local before
+  before=$(in_vm 'stat -c "%i %z" ~/.config/agos-test/note.txt ~/.local/state/agos/home') || return
   apply_home 'namespace fleet
 
 pub fn test_home() -> Home {
@@ -193,7 +212,33 @@ pub fn test_home() -> Home {
         ]
     }
 }' || return
+  [[ $(in_vm 'stat -c "%i %z" ~/.config/agos-test/note.txt ~/.local/state/agos/home') == "$before" ]] || return
   in_vm '[[ $(cat ~/.config/agos-test/note.txt) == "v2" ]]'
+}
+
+failed_switch_restores_links() {
+  local before
+  before=$(system)
+  # Nothing blocks the name at check time. Only the attempt to write the link fails.
+  in_vm 'mkdir -m 500 ~/.config/agos-test/locked' || return
+  ! apply_home 'namespace fleet
+
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.files = [
+        HomeFile { path: ".config/agos-test/added", text: "", run: false },
+        HomeFile { path: ".config/agos-test/locked/child", text: "", run: false },
+    ]
+    h
+}' >"$state/err" 2>&1 || return
+  cat "$state/err"
+  grep -q 'locked/child' "$state/err" && grep -q 'back on' "$state/err" || return
+  [[ $(system) == "$before" ]] && in_vm '
+    set -eu
+    cd ~/.config/agos-test
+    [[ ! -e added && ! -L added && ! -L locked/child ]]
+    [[ -L note.txt && $(cat note.txt) == v2 && -x ~/.local/bin/agos-test-run ]]
+  '
 }
 
 removed_file_is_gone() {
@@ -243,6 +288,8 @@ links_survive_restart() {
   local before boot
   before=$(system)
   boot=$(in_vm cat /proc/sys/kernel/random/boot_id)
+  # A power cut can lose the link even when the new system is already on disk.
+  in_vm 'cd ~/.config/agos-test && test -L clean.txt && unlink clean.txt && sync .' || return
   halt
   up "$(<"$state/vm")" && [[ $(system) == "$before" ]] &&
     [[ $(in_vm cat /proc/sys/kernel/random/boot_id) != "$boot" ]] &&
@@ -304,6 +351,7 @@ tests() {
   expect H2 "home files are there with their text and run bit" files_and_run_bit
   expect H2 "a file written before is not touched and apply is refused with its path" existing_file_blocks_apply
   expect H2 "a changed home file text is live" changed_text_is_live
+  expect H2 "a failed switch restores removed links and takes back new ones" failed_switch_restores_links
   expect H2 "a removed home file is gone" removed_file_is_gone
   expect H2 "agos undo brings back the old home state" undo_restores_old_state
   expect H2 "agos undo goes on when a path is in the way" undo_continues_when_blocked

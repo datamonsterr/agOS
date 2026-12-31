@@ -43,15 +43,12 @@ pub fn references(bytes: [u8], known: Vec<str>) -> Vec<str> {
 
 /// Gives the tree its store path: the hash of all that is in it. So the same config has the same path.
 pub fn ready(tree: Tree, name: str, known: Vec<str>) -> Ready {
-    let data = nar(tree)
+    let offsets: Vec<u64> = []
+    let data = nar_with_offsets(tree, mut offsets)
     let path = "/nix/store/${nix_hash(data.view_of())}-$name"
     let hash = hash_of(path)
-    let at: u64 = 0
-    loop {
-        at = std.bytes.find(data.view_of(), at, data.len(), SELF_HASH)
-        if at == data.len() { break }
+    for at in offsets {
         for i in 0..32 { data.set(at + i, hash.byte(i)) }
-        at += 32
     }
     let refs = references(data.view_of(), known)
     // The format of "nix-store --export": one path, then its references, no builder and no signature.

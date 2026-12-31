@@ -262,7 +262,7 @@ test "H1 folders write includeIf gitdir entries and separate folder configs" {
             settings: [setting("core.autocrlf", "input")]
         },
         fleet.GitFolder {
-            folder: "/srv/oss"
+            folder: "/srv/oss/"
             name: ""
             email: "oss@example.com"
             settings: []
@@ -297,15 +297,7 @@ test "H1 folders write includeIf gitdir entries and separate folder configs" {
 }
 
 test "H1 empty home has no files, no folders and no git settings" {
-    let leaves = home_leaves(fleet.empty_home())
-    for (path, text, run) in leaves {
-        assert !path.starts_with("files/")
-        assert !path.starts_with("git/folder-")
-        assert !run
-        if path == "git/config" {
-            assert parse_git_config(text) == .Some([])
-        }
-    }
+    assert home_leaves(fleet.empty_home()) == []
 }
 
 test "H2 files are placed below files/ with their exact text and run bit" {

@@ -27,6 +27,16 @@ priv fn only_has(text: str, more: str) -> bool {
     true
 }
 
+priv fn is_home_path(path: str) -> bool {
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    for c: u32 in path.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return false }
+    }
+    true
+}
+
 priv fn is_etc_path(path: str) -> bool {
     if !path.starts_with("/etc/") || !only_has(path, "/._-+@:") { return false }
     let parts = path.split("/")
@@ -74,6 +84,62 @@ priv fn service_problems(m: Machine, mut found: Vec<Invalid>) {
     }
 }
 
+priv fn git_word(word: str) -> bool {
+    for i in 0..word.len() {
+        if !std.text.is_ascii_alnum(word.byte(i)) && word.byte(i) != '-' { return false }
+    }
+    !word.is_empty()
+}
+
+priv fn check_settings(mut found: Vec<Invalid>, name: str, settings: Vec<GitSetting>) {
+    for s in settings {
+        // The part between the first and last dots can itself be a URL.
+        let parts = s.key.split(".")
+        if parts.len() < 2 || !git_word(parts[0]) || !git_word(parts[parts.len() - 1]) ||
+            (parts.len() == 3 && parts[1].is_empty()) || s.key.contains("\n") || s.key.contains("\r") {
+            found.push(.BadGitSetting { name: name.clone(), key: s.key.clone() })
+        }
+    }
+}
+
+priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
+    let paths: Set<str> = Set.new()
+    if !m.home.git.ignore.is_empty() { let _ = paths.insert(".config/git/ignore") }
+    for file in m.home.files {
+        if !is_home_path(file.path) {
+            found.push(.BadHomePath { name: m.name.clone(), path: file.path.clone() })
+        } else if !paths.insert(file.path.clone()) {
+            found.push(.HomeFileTwice { name: m.name.clone(), path: file.path.clone() })
+        }
+        if file.text.contains("PRIVATE KEY-----") {
+            found.push(.SecretInHome { name: m.name.clone(), path: file.path.clone() })
+        }
+    }
+    // Look after collecting all paths, so the order of a file and its parent does not matter.
+    for path in paths.items_view() {
+        for i in 0..path.len() {
+            if path.byte(i) == '/' && paths.contains_str(path[0..i]) {
+                found.push(.HomeFileTwice { name: m.name.clone(), path: path.clone() })
+                break
+            }
+        }
+    }
+    check_settings(mut found, m.name, m.home.git.settings)
+    for f in m.home.git.folders {
+        if !f.folder.starts_with("~/") && !f.folder.starts_with("/") {
+            found.push(.BadGitFolder { name: m.name.clone(), folder: f.folder.clone() })
+        }
+        check_settings(mut found, m.name, f.settings)
+    }
+    match m.home.git.signing {
+        .Off => {}
+        .Ssh { key } | .Gpg { key } => {
+            if key.is_empty() { found.push(.NoSigningKey { name: m.name.clone() }) }
+        }
+    }
+    if m.home.git.lfs && !m.packages.contains("git-lfs") { found.push(.NoGitLfs { name: m.name.clone() }) }
+}
+
 /// Everything about one machine that would lock you out or never start.
 pub fn problems(m: Machine) -> Vec<Invalid> {
     let found: Vec<Invalid> = []
@@ -97,6 +163,7 @@ pub fn problems(m: Machine) -> Vec<Invalid> {
     if m.agent_memory_percent < 10 || m.agent_memory_percent > 95 {
         found.push(.BadMemoryPercent { name: m.name.clone(), percent: m.agent_memory_percent })
     }
+    check_home(mut found, m)
     found
 }
 
@@ -133,7 +200,7 @@ pub fn explain(problem: Invalid) -> str {
         .BadHomePath { name, path } => "machine \"$name\": home path \"$path\" must be relative with no empty, \".\" or \"..\" parts, leading or trailing \"/\", or control characters"
         .HomeFileTwice { name, path } => "machine \"$name\": home file \"$path\" is listed twice or conflicts with a folder or git.ignore"
         .SecretInHome { name, path } => "machine \"$name\": home file \"$path\" contains a private key; remove it because everybody on the machine can read the store"
-        .BadGitSetting { name, key } => "machine \"$name\": git setting key \"$key\" must have a \".\" with only a-z, A-Z, 0-9 and \"-\" before the first and after the last \".\", and no line break"
+        .BadGitSetting { name, key } => "machine \"$name\": use section.key or section.subsection.key for \"$key\", with no empty section, subsection, key or line break. Use only a-z, A-Z, 0-9 and \"-\" in the section and key"
         .BadGitFolder { name, folder } => "machine \"$name\": git folder \"$folder\" must start with \"~/\" or \"/\""
         .NoSigningKey { name } => "machine \"$name\": git.signing needs a non-empty key, or set it to .Off"
         .NoGitLfs { name } => "machine \"$name\": git.lfs is on, so add \"git-lfs\" to packages"

@@ -65,6 +65,7 @@ rec {
     runtimeInputs = [
       activate
       evaluate
+      home
       coreutils
       findutils
       nix
@@ -84,6 +85,15 @@ rec {
     ];
     runtimeEnv.SCHEMA = lib.sourceFilesBySuffices ../../schema [ ".blood" ];
     text = builtins.readFile ./evaluate.sh;
+  };
+  home = writeShellApplication {
+    name = "agos-home";
+    runtimeInputs = [
+      coreutils
+      findutils
+      util-linux
+    ];
+    text = builtins.readFile ./home.sh;
   };
   undo = writeShellApplication {
     name = "agos-undo";
@@ -107,6 +117,7 @@ rec {
       diffutils
       findutils
       gnugrep
+      home
       iptables
       nix
       systemd
