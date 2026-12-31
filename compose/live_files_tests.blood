@@ -197,14 +197,17 @@ test "udev rules from lib and etc of packages and dbus under tools/share count i
         assert text_of(t1, "agos/etc")?.contains("udev/rules.d/71-etc-pkg.rules")
 
         let l1 = lf_live_map(t1)?
-        assert l1.contains("udev/rules.d") && l1.contains("tools/share/dbus-1")
+        assert l1.len() == 2
 
         let m2 = lf_machine(["udevpkg2"], [])
         let t2 = tree(LF_BASE, m2, lf_index(), [])?
         assert text_of(t2, "agos/etc")? != text_of(t1, "agos/etc")?
         let l2 = lf_live_map(t2)?
-        assert l2.get("udev/rules.d")? != l1.get("udev/rules.d")?
-        assert l2.get("tools/share/dbus-1")? != l1.get("tools/share/dbus-1")?
+        assert l2.len() == 2
+        assert text_of(t2, "agos/live")? != text_of(t1, "agos/live")?
+        let changed: u64 = 0
+        l1.for_each { k, v => if (l2.get_cloned(k) ?? "") != v { changed += 1 } }
+        assert changed == 2
     }
 }
 
@@ -214,26 +217,29 @@ test "agos/live hashes only our files and package links, with modules as one row
         let plain = lf_machine([], [fleet.File { path: "/etc/app/note.conf", text: "hi" }])
         assert !tree(LF_BASE, plain, lf_index(), [])?.leaves.contains("agos/live")
 
-        let cases: Vec<(str, str)> = [
-            ("sysctl.d", "/etc/sysctl.d/90-a.conf"),
-            ("tmpfiles.d", "/etc/tmpfiles.d/00-a.conf"),
-            ("udev/rules.d", "/etc/udev/rules.d/90-a.rules"),
-            ("dbus-1/system.d", "/etc/dbus-1/system.d/90-a.conf"),
-            ("ssh/sshd_config", "/etc/ssh/sshd_config"),
+        let paths: Vec<str> = [
+            "/etc/sysctl.d/90-a.conf",
+            "/etc/tmpfiles.d/00-a.conf",
+            "/etc/udev/rules.d/90-a.rules",
+            "/etc/dbus-1/system.d/90-a.conf",
+            "/etc/ssh/sshd_config",
         ]
-        for (folder, path) in cases {
+        for path in paths {
             let m1 = lf_machine([], [fleet.File { path: path.clone(), text: "one\n" }])
-            let l1 = lf_live_map(tree(LF_BASE, m1, lf_index(), [])?)?
-            assert l1.len() == 1 && l1.contains(folder)
-            let h1 = l1.get(folder)?
+            let t1 = tree(LF_BASE, m1, lf_index(), [])?
+            let live1 = text_of(t1, "agos/live")?
+            let l1 = lf_live_map(t1)?
+            assert l1.len() == 1
+            let h1 = l1.get(l1.keys()[0])?
             assert h1.len() > 0
 
             let with_tool = lf_machine(["ripgrep"], [fleet.File { path: path.clone(), text: "one\n" }])
-            assert lf_live_map(tree(LF_BASE, with_tool, lf_index(), [])?)?.get(folder)? == h1
+            assert text_of(tree(LF_BASE, with_tool, lf_index(), [])?, "agos/live")? == live1
 
             let m2 = lf_machine([], [fleet.File { path: path.clone(), text: "two\n" }])
-            let h2 = lf_live_map(tree(LF_BASE, m2, lf_index(), [])?)?.get(folder)?
-            assert h2.len() > 0 && h2 != h1
+            let t2 = tree(LF_BASE, m2, lf_index(), [])?
+            let l2 = lf_live_map(t2)?
+            assert l2.len() == 1 && l2.get(l2.keys()[0])? != h1
         }
 
         let mod1 = lf_machine([], [

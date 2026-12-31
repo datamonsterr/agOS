@@ -49,7 +49,7 @@ count_switch_execs() { # SYSTEM
     log=/run/files-exec.log
     rm -f \"\$log\"
     trap \"rm -f \$log\" EXIT
-    strace -f -e trace=execve -o \"\$log\" agos-activate \"$1\" >/dev/null
+    strace -f -s 256 -e trace=execve -o \"\$log\" agos-activate \"$1\" >/dev/null
     awk '\''
       /execve\\(/ && /\"\\/run\\/current-system\\.new\"/ && /\"\\/run\\/current-system\"/ { mv = 1; next }
       mv && /execve\\(/ && /agos-check/ { check = 1; exit }
@@ -61,7 +61,7 @@ count_switch_execs() { # SYSTEM
 system() { in_vm readlink /run/current-system; }
 
 blood_str() { # VALUE -> escaped Blood string literal
-  python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$1"
+  jq -Rn --arg s "$1" '$s'
 }
 
 u4_mode_owner_text_and_defaults() {
@@ -86,6 +86,7 @@ u4_mode_owner_text_and_defaults() {
   in_vm '[[ $(cat /etc/agos-file-test/secret.conf) == "top" && $(stat -c "%a" /etc/agos-file-test/secret.conf) == "640" ]]' || return
   # Unknown owner or group and sidecar suffixes are refused before anything changes.
   before=$(system) || return
+  [[ -n $before ]] || return
   ! config_files 'Part { files: [File { path: "/etc/agos-file-test/bad.conf", text: "x", mode: "0600", owner: "no_such_user" }] }' >/dev/null 2>&1 || return
   ! config_files 'Part { files: [File { path: "/etc/agos-file-test/bad.conf", text: "x", mode: "0600", group: "no_such_group" }] }' >/dev/null 2>&1 || return
   ! config_files 'Part { files: [File { path: "/etc/agos-file-test/bad.conf.mode", text: "0600" }] }' >/dev/null 2>&1 || return
@@ -104,18 +105,17 @@ u4_replace_sshd_and_logrotate() {
   config_files "Part { files: [File { path: \"/etc/ssh/sshd_config\", text: $good_sshd }] }" || return
   in_vm 'ss -Hlt "sport = :2222" | grep -q .' || return
   before=$(system) || return
+  [[ -n $before ]] || return
   # Lock-outs are refused before the switch, not rolled back after it.
   ! config_files "Part { files: [File { path: \"/etc/ssh/sshd_config\", text: $allow_sshd }] }" >"$state/refused" 2>&1 || return
   ! grep -q 'so this machine is back on' "$state/refused" && [[ $(system) == "$before" ]] || return
   ! config_files "Part { files: [File { path: \"/etc/ssh/sshd_config\", text: $noport_sshd }] }" >"$state/refused" 2>&1 || return
   ! grep -q 'so this machine is back on' "$state/refused" && [[ $(system) == "$before" ]] || return
   # Replacing a base copy (logrotate.conf) without a mode makes it a symlink so text changes go live.
-  if in_vm 'test -e /etc/logrotate.conf'; then
-    config_files 'Part { files: [File { path: "/etc/logrotate.conf", text: "ours-1\n" }] }' || return
-    in_vm '[[ -L /etc/logrotate.conf && $(cat /etc/logrotate.conf) == "ours-1" ]]' || return
-    config_files 'Part { files: [File { path: "/etc/logrotate.conf", text: "ours-2\n" }] }' || return
-    in_vm '[[ $(cat /etc/logrotate.conf) == "ours-2" ]]' || return
-  fi
+  config_files 'Part { files: [File { path: "/etc/logrotate.conf", text: "ours-1\n" }] }' || return
+  in_vm '[[ -L /etc/logrotate.conf && $(cat /etc/logrotate.conf) == "ours-1" ]]' || return
+  config_files 'Part { files: [File { path: "/etc/logrotate.conf", text: "ours-2\n" }] }' || return
+  in_vm '[[ $(cat /etc/logrotate.conf) == "ours-2" ]]' || return
   config_files "" || return
   in_vm '! ss -Hlt "sport = :2222" | grep -q .'
 }
@@ -190,8 +190,8 @@ u7_module_with_its_sysctl_and_sys_value() {
   [[ $(in_vm cat /sys/block/vda/queue/read_ahead_kb) == "$target" ]] || return
   in_vm 'sudo ip link add agostest0 type dummy && sudo ip link add agosother0 type dummy && sudo udevadm settle --timeout=5 &&
     [[ $(cat /sys/class/net/agostest0/tx_queue_len) == 1234 ]] &&
-    [[ $(cat /sys/class/net/agosother0/tx_queue_len) != 1234 ]]' || return
-  in_vm 'sudo ip link del agostest0; sudo ip link del agosother0' || return
+    other=$(cat /sys/class/net/agosother0/tx_queue_len) && [[ -n $other && $other != 1234 ]]' || return
+  in_vm 'sudo ip link del agostest0; sudo ip link del agosother0; sudo modprobe -r dummy 2>/dev/null || true' || return
   config_files "" || return
   [[ $(in_vm cat /sys/block/vda/queue/read_ahead_kb) == "$orig" ]]
 }
@@ -257,12 +257,12 @@ u18_uaccess_and_on_demand_wants() {
     test -r /dev/loop0 &&
     ! test -r /dev/loop1 &&
     [[ $(systemctl show -P ActiveState dev-seen.service) == inactive ]] &&
-    [[ $(systemctl show -P NInvocations dev-seen.service) == 0 ]] &&
+    [[ $(systemctl show -P ExecMainStartTimestampMonotonic dev-seen.service) == 0 ]] &&
     sudo ip link add agosdev0 type dummy &&
-    for _ in $(seq 1 50); do [[ $(systemctl show -P NInvocations dev-seen.service) -ge 1 ]] && break; sleep 0.1; done &&
-    [[ $(systemctl show -P NInvocations dev-seen.service) -ge 1 ]] &&
+    for _ in $(seq 1 50); do [[ $(systemctl show -P ExecMainStartTimestampMonotonic dev-seen.service) -gt 0 ]] && break; sleep 0.1; done &&
+    [[ $(systemctl show -P ExecMainStartTimestampMonotonic dev-seen.service) -gt 0 ]] &&
     sudo test -s /var/lib/dev-seen/seen' || return
-  in_vm 'sudo ip link del agosdev0' || return
+  in_vm 'sudo ip link del agosdev0; sudo modprobe -r dummy 2>/dev/null || true' || return
   undo_within 1 || return
   in_vm '! test -r /dev/loop0'
 }
@@ -273,12 +273,12 @@ u2_device_part() {
   svc='Service { name: "u2-dev", run: "echo triggered >> hit", when: .OnDemand }'
   in_vm 'sudo ip link del agosu2 2>/dev/null || true' || return
   config_files "Part { services: [$svc], files: [File { path: \"/etc/udev/rules.d/99-agos-u2.rules\", text: $(blood_str "$wants"$'\n') }] }" || return
-  in_vm '[[ $(systemctl show -P ActiveState u2-dev.service) == inactive && $(systemctl show -P NInvocations u2-dev.service) == 0 ]] &&
+  in_vm '[[ $(systemctl show -P ActiveState u2-dev.service) == inactive && $(systemctl show -P ExecMainStartTimestampMonotonic u2-dev.service) == 0 ]] &&
     sudo ip link add agosu2 type dummy &&
-    for _ in $(seq 1 50); do [[ $(systemctl show -P NInvocations u2-dev.service) -ge 1 ]] && break; sleep 0.1; done &&
-    [[ $(systemctl show -P NInvocations u2-dev.service) -ge 1 ]] &&
+    for _ in $(seq 1 50); do [[ $(systemctl show -P ExecMainStartTimestampMonotonic u2-dev.service) -gt 0 ]] && break; sleep 0.1; done &&
+    [[ $(systemctl show -P ExecMainStartTimestampMonotonic u2-dev.service) -gt 0 ]] &&
     sudo test -s /var/lib/u2-dev/hit' || return
-  in_vm 'sudo ip link del agosu2'
+  in_vm 'sudo ip link del agosu2; sudo modprobe -r dummy 2>/dev/null || true'
 }
 
 u2_dbus_broken_xml_goes_back() {
@@ -287,6 +287,7 @@ u2_dbus_broken_xml_goes_back() {
   bad='<busconfig><policy context="default"><unclosed></busconfig>'
   config_files "Part { files: [File { path: \"/etc/dbus-1/system.d/org.agos.Test.conf\", text: $(blood_str "$good"$'\n') }] }" || return
   before=$(system) || return
+  [[ -n $before ]] || return
   ! config_files "Part { files: [File { path: \"/etc/dbus-1/system.d/org.agos.Test.conf\", text: $(blood_str "$bad"$'\n') }] }" >"$state/refused" 2>&1 || return
   [[ $(system) == "$before" ]] && in_vm 'grep -qF "org.agos.Test" /etc/dbus-1/system.d/org.agos.Test.conf && ! grep -qF "unclosed" /etc/dbus-1/system.d/org.agos.Test.conf' || return
   config_files "" || return
@@ -301,6 +302,7 @@ u2_sshd_part() {
   config_files "Part { files: [File { path: \"/etc/ssh/sshd_config\", text: $good_sshd }] }" || return
   in_vm 'ss -Hlt "sport = :2223" | grep -q .' || return
   before=$(system) || return
+  [[ -n $before ]] || return
   ! config_files "Part { files: [File { path: \"/etc/ssh/sshd_config\", text: $allow_sshd }] }" >"$state/refused" 2>&1 || return
   [[ $(system) == "$before" ]] && in_vm 'ss -Hlt "sport = :2223" | grep -q .'
 }
@@ -308,6 +310,7 @@ u2_sshd_part() {
 silent_warnings_are_refused() {
   local before
   before=$(system) || return
+  [[ -n $before ]] || return
   # sysctl write-only, tmpfiles missing /sys and duplicate, udev bad MODE and missing RUN, no_module wrong name.
   ! config_files 'sysctl("vm.drop_caches", "3")' >/dev/null 2>&1 || return
   ! config_files 'sys_value("/sys/agos-missing/file", "1")' >/dev/null 2>&1 || return
@@ -321,13 +324,13 @@ silent_warnings_are_refused() {
 hanging_rule_does_not_hold_lock() {
   local rule start elapsed
   rule='ACTION=="add|change", SUBSYSTEM=="net", KERNEL=="agoshang0", IMPORT{program}="/bin/sh -c '\''sleep 30'\''"'
-  in_vm 'sudo ip link del agoshang0 2>/dev/null || true' || return
+  in_vm 'sudo ip link del agoshang0 2>/dev/null || true; sudo modprobe -r dummy 2>/dev/null || true' || return
   in_vm 'sudo ip link add agoshang0 type dummy' || return
   start=$SECONDS
-  config_files "Part { files: [File { path: \"/etc/udev/rules.d/99-agos-hang.rules\", text: $(blood_str "$rule"$'\n') }] }" >/dev/null 2>&1 || true
+  config_files "Part { files: [File { path: \"/etc/udev/rules.d/99-agos-hang.rules\", text: $(blood_str "$rule"$'\n') }] }" >"$state/hang.out" 2>&1 || true
   elapsed=$((SECONDS - start))
-  in_vm 'sudo ip link del agoshang0 2>/dev/null || true' || return
-  ((elapsed < 25)) && in_vm 'sudo flock -n /run/agos-activate.lock true'
+  in_vm 'sudo ip link del agoshang0 2>/dev/null || true; sudo modprobe -r dummy 2>/dev/null || true' || return
+  ((elapsed >= 8 && elapsed < 25)) && in_vm 'sudo flock -n /run/agos-activate.lock true'
 }
 
 base_flag_forwards_to_new_program() {
@@ -385,8 +388,8 @@ survives_restart() {
     sudo ip link add agosdev0 type dummy &&
     sudo udevadm settle --timeout=5 &&
     [[ \$(cat /sys/class/net/agostest0/tx_queue_len) == 1234 ]] &&
-    for _ in \$(seq 1 50); do [[ \$(systemctl show -P NInvocations dev-seen.service) -ge 1 ]] && break; sleep 0.1; done &&
-    [[ \$(systemctl show -P NInvocations dev-seen.service) -ge 1 ]]" || return
+    for _ in \$(seq 1 50); do [[ \$(systemctl show -P ExecMainStartTimestampMonotonic dev-seen.service) -gt 0 ]] && break; sleep 0.1; done &&
+    [[ \$(systemctl show -P ExecMainStartTimestampMonotonic dev-seen.service) -gt 0 ]]" || return
   # Undo after restart restores the saved sysctl value and clears its line from disk.
   undo_within 1 || return
   [[ $(in_vm cat /proc/sys/vm/swappiness) == "$orig_swap" ]] &&
