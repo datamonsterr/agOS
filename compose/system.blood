@@ -30,13 +30,13 @@ priv fn base_settings(m: fleet.Machine, installed: bool) -> Vec<(str, str)> {
     let boot = if installed && m.boot is .Bios { .. } { "Bios" } else { "${m.boot}" }
     let settings = [
         ("role", "${m.role}"), ("boot", boot), ("state_version", "${m.state_version}"),
-        ("watchdog_secs", "${m.watchdog_secs}"),
-        ("auto_update", "${m.auto_update}"), ("agent_memory_percent", "${m.agent_memory_percent}"),
+        ("watchdog_secs", "${m.watchdog_secs}"), ("agent_memory_percent", "${m.agent_memory_percent}"),
     ]
     if !installed {
         settings.push(("name", m.name.clone()))
         settings.push(("ssh_keys", "${m.ssh_keys}"))
         settings.push(("timezone", m.timezone.clone()))
+        settings.push(("auto_update", "${m.auto_update}"))
     }
     settings
 }

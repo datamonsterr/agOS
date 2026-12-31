@@ -6,11 +6,11 @@ priv fn quoted(text: str) -> str {
     "\"$plain\""
 }
 
-/// NAME.service. `path` has the programs of its packages.
+/// NAME.service. `path` has the programs of its packages, and `scripts` a hash of each script of ours that it runs.
 ///
 /// It ends up in one slice with the others, which has a limit for its memory. systemd never gives up on
 /// it: nobody is there to start it again. After a while it waits a minute between two tries.
-pub fn service_unit(s: fleet.Service, path: str) -> str {
+pub fn service_unit(s: fleet.Service, path: str, scripts: str) -> str {
     // Another text here means another unit, so a change in a file starts the service again.
     let files = std.json.encode(s.files)
     // systemd would take the name of the service, and names such as "clock" are groups already.
@@ -27,7 +27,7 @@ pub fn service_unit(s: fleet.Service, path: str) -> str {
     let run = quoted(s.run).replace("$$", "$$$$")
     let out = "[Unit]\nDescription=${s.name}, from the config\nAfter=network.target\nStartLimitIntervalSec=0\n"
     if s.user is .Agent { out.push("After=agos-home.service\n") }
-    out.push("X-Files=${nix_hash(files)}\n[Service]\nSlice=agos.slice\nStateDirectory=${s.name}\nWorkingDirectory=%S/${s.name}\n")
+    out.push("X-Files=${nix_hash(files)}\n${scripts}[Service]\nSlice=agos.slice\nStateDirectory=${s.name}\nWorkingDirectory=%S/${s.name}\n")
     out.push("Environment=${quoted("PATH=$path")}\nExecStart=/bin/sh -c $run\n$user$runs")
     out
 }
@@ -65,7 +65,13 @@ priv fn add_services(mut t: Tree, base: str, m: fleet.Machine, index: Index) nee
             }
         }
         path.push("/run/current-system/sw/bin")
-        t.put_text("units/${s.name}.service", service_unit(s, path))
+        // A release can change only the script behind a name that stays the same. That is another unit too.
+        let scripts = ""
+        for word in s.run.split(" ") {
+            if !word.starts_with("/etc/agos/") || !std.sys.Fs.exists("$base$word")? { continue }
+            scripts.push("X-Script=${nix_hash(std.sys.Fs.read("$base$word")?)}\n")
+        }
+        t.put_text("units/${s.name}.service", service_unit(s, path, scripts))
         match s.when {
             .Always => {
                 t.put("units/multi-user.target.wants/${s.name}.service", .Link { to: "../${s.name}.service" })
@@ -79,6 +85,12 @@ priv fn add_services(mut t: Tree, base: str, m: fleet.Machine, index: Index) nee
             }
         }
         list.push("\n")
+    }
+    // All installed machines share a base, where this timer is off. Others have it in their own base.
+    if m.auto_update && std.sys.Fs.exists("$base/agos/installed")? {
+        t.put_text("units/agos-update.timer", "[Timer]\nOnBootSec=2min\nOnUnitActiveSec=10min\nRandomizedDelaySec=1min\n")
+        t.put("units/timers.target.wants/agos-update.timer", .Link { to: "../agos-update.timer" })
+        list.push("agos-update.timer\n")
     }
     if list != "" { t.put_text("agos/services", list) }
     // The base always has sshd, and this turns it off. A closed port is not enough: Tailscale lets everything of
