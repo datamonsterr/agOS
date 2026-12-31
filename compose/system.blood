@@ -6,6 +6,8 @@ pub enum Problem {
     NoMachine { name: str, others: Vec<str> }
     UnknownPackage { machine: str, name: str, closest: Vec<str> }
     NeedsNewBase { machine: str, setting: str }
+    ServiceOfBase { machine: str, name: str }
+    FileOfBase { machine: str, path: str, base: str }
 }
 
 pub fn explain(problem: Problem) -> str {
@@ -16,6 +18,8 @@ pub fn explain(problem: Problem) -> str {
             "machine \"$machine\": there is no package \"$name\", $like"
         }
         .NeedsNewBase { machine, setting } => "machine \"$machine\": $setting is part of the base system, and \"agos apply\" cannot change it yet"
+        .ServiceOfBase { machine, name } => "machine \"$machine\": service \"$name\": the base system has a service with this name, take another one"
+        .FileOfBase { machine, path, base } => "machine \"$machine\": file \"$path\": $base is part of the base system"
     }
 }
 
@@ -23,18 +27,46 @@ pub fn explain(problem: Problem) -> str {
 priv fn base_settings(m: fleet.Machine) -> Vec<(str, str)> {
     [
         ("name", "${m.name}"), ("role", "${m.role}"), ("boot", "${m.boot}"), ("state_version", "${m.state_version}"),
-        ("ssh_keys", "${m.ssh_keys}"), ("open_ports", "${m.open_ports}"), ("watchdog_secs", "${m.watchdog_secs}"),
+        ("ssh_keys", "${m.ssh_keys}"), ("watchdog_secs", "${m.watchdog_secs}"),
         ("auto_update", "${m.auto_update}"), ("agent_memory_percent", "${m.agent_memory_percent}"),
     ]
 }
 
+/// The packages of the machine and of its services, each one once.
+priv fn all_packages(m: fleet.Machine) -> Vec<str> {
+    let all = m.packages.clone()
+    for s in m.services { for p in s.packages { if !all.contains(p) { all.push(p.clone()) } } }
+    all
+}
+
+/// What the base has at a path in /etc, or at a folder above it that is one link and cannot be opened.
+priv fn in_base(base: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    let at = ""
+    let parts = path.split("/")
+    for i in 1..parts.len() {
+        at.push("/${parts[i]}")
+        let kind = try { std.sys.Fs.stat("$base$at")?.kind } catch { std.sys.IoError { .. } => return .None }
+        // "etc" itself is a link.
+        if at != "/etc" && !(kind is .Dir) { return .Some(at) }
+    }
+    .Some(at)
+}
+
 /// Everything that is wrong, so one run is enough to fix all of it.
-pub fn problems(m: fleet.Machine, built_for: fleet.Machine, index: Index) -> Vec<Problem> {
+pub fn problems(base: str, m: fleet.Machine, built_for: fleet.Machine, index: Index) -> Vec<Problem> needs { std.sys.Fs } fails { std.sys.IoError } {
     let found: Vec<Problem> = []
-    for name in m.packages {
+    for name in all_packages(m) {
         if index.find(name) is .None {
             found.push(.UnknownPackage { machine: m.name.clone(), name: name.clone(), closest: closest(index, name) })
         }
+    }
+    for s in m.services {
+        if std.sys.Fs.exists("$base/etc/systemd/system/${s.name}.service")? {
+            found.push(.ServiceOfBase { machine: m.name.clone(), name: s.name.clone() })
+        }
+    }
+    for f in m.all_files() {
+        if in_base(base, f.path) is .Some(at) { found.push(.FileOfBase { machine: m.name.clone(), path: f.path.clone(), base: at }) }
     }
     let now = base_settings(m)
     let then = base_settings(built_for)
@@ -44,9 +76,9 @@ pub fn problems(m: fleet.Machine, built_for: fleet.Machine, index: Index) -> Vec
     found
 }
 
-/// Takes the top of the base system. What is a link stays the same link. A file that names its own
-/// system must name the new one. All other files become links to the base.
-priv fn take_base(mut t: Tree, base: str, folder: str, own: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Takes the top of the base system. What is a link stays the same link. A file that has an old name of
+/// `renames`, such as the one of its own system, must have the new one. All other files become links.
+priv fn take_base(mut t: Tree, base: str, folder: str, renames: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let entries = std.sys.Fs.list("$base$folder")?
     if entries.len() == 0 { t.put(folder[1..].clone(), .EmptyDir) }
     for e in entries {
@@ -54,13 +86,14 @@ priv fn take_base(mut t: Tree, base: str, folder: str, own: str) needs { std.sys
         let at = from[base.len() + 1..].clone()
         match e.kind {
             .Symlink => t.put(at, .Link { to: std.sys.Fs.read_link(from)? })
-            .Dir => take_base(mut t, base, "$folder/${e.name}", own)?
+            .Dir => take_base(mut t, base, "$folder/${e.name}", renames)?
             _ => {
                 let run = std.sys.Fs.stat(from)?.mode & 0o111 != 0
                 let bytes = std.sys.Fs.read(from)?
-                if std.bytes.find(bytes, 0, bytes.len(), base) < bytes.len() {
+                if renames.find_index({ r => std.bytes.find(bytes, 0, bytes.len(), r.0) < bytes.len() }) is .Some(_) {
                     let text = std.bytes.to_str(bytes) ?? ""
-                    t.put(at, .File { bytes: std.bytes.of_str(text.replace(base, own)), run })
+                    for r in renames { text = text.replace(r.0, r.1) }
+                    t.put(at, .File { bytes: std.bytes.of_str(text), run })
                 } else if at == "init" {
                     // The first program at boot follows links, and takes the folder of this file as the system.
                     t.put(at, .File { bytes, run })
@@ -75,7 +108,7 @@ priv fn take_base(mut t: Tree, base: str, folder: str, own: str) needs { std.sys
 /// Everything that the store needs before we can look into the packages.
 pub fn package_paths(m: fleet.Machine, index: Index) -> Vec<str> {
     let paths: Vec<str> = []
-    for name in m.packages { if index.find(name) is .Some(p) { paths.append_cloned(p.paths) } }
+    for name in all_packages(m) { if index.find(name) is .Some(p) { paths.append_cloned(p.paths) } }
     paths
 }
 
@@ -86,7 +119,22 @@ pub struct Source { pub path: str, pub text: str }
 /// The heart: the new system from the base system, one machine of the config and the package index.
 pub fn tree(base: str, m: fleet.Machine, index: Index, source: Vec<Source>) -> Tree needs { std.sys.Fs } fails { std.sys.IoError } {
     let t = Tree.new()
-    take_base(mut t, base, "", self_path("agos-${m.name}"))?
+    let own = self_path("agos-${m.name}")
+    let files = m.all_files()
+    let etc = if files.len() > 0 { std.sys.Fs.read_link("$base/etc")? } else { "" }
+    let renames: Vec<(str, str)> = [(base.clone(), own.clone())]
+    if etc != "" { renames.push((etc.clone(), "$own/etc")) }
+    take_base(mut t, base, "", renames)?
+    if etc != "" {
+        // The base has one link for all of /etc. We open it, to add our files. NixOS wants links there too.
+        let _ = t.leaves.remove("etc")
+        copy(mut t, "etc", etc)?
+        for f in files {
+            let at = f.path[5..].clone()
+            t.put_text("files/$at", f.text)
+            t.put("etc/$at", .Link { to: "$own/files/$at" })
+        }
+    }
     // It also keeps the base in the store.
     t.put("base", .Link { to: base.clone() })
     let programs = ""
@@ -106,8 +154,9 @@ pub fn tree(base: str, m: fleet.Machine, index: Index, source: Vec<Source>) -> T
         }
     }
     // An update applies it to the next base system.
-    for file in source { t.put("agos/config/${file.path}", .File { bytes: std.bytes.of_str(file.text), run: false }) }
-    t.put("agos/tools", .File { bytes: std.bytes.of_str(programs), run: false })
+    for file in source { t.put_text("agos/config/${file.path}", file.text) }
+    t.put_text("agos/tools", programs)
+    add_services(mut t, m, index)?
     t
 }
 

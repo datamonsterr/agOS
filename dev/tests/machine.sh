@@ -46,5 +46,5 @@ tests() {
   expect S3.3 "undo of a new base system takes 5 s or less" undo_works
   expect - "a system that locks you out goes back, also when nobody listens (S5.1)" lockout_goes_back
   timed "activate and undo"
-  if edit_to_live; then within S1.2 15 "edit to live"; else echo "FAIL S1.2  edit to live"; failed=1; fi
+  if edit_to_live; then within S1.2 3 "edit to live"; else echo "FAIL S1.2  edit to live"; failed=1; fi
 }

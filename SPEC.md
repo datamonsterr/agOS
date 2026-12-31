@@ -51,7 +51,7 @@ script can check are in `dev/rules`, not in text.
 | | Done when | |
 |---|---|---|
 | S1.1 | `dev/vm` boots a VM and checks it in 45 s or less, when nothing must be downloaded | ✅ |
-| S1.2 | `dev/vm` applies an edit to the running VM and checks it in 15 s or less. After M1: 3 s | ✅ |
+| S1.2 | `dev/vm` applies an edit of the config to the running VM and checks it in 3 s or less. When the base system changes too: 15 s | ✅ |
 | S1.3 | One run shows every failure. A bad config says everything that is wrong with it and how to fix it, and writes nothing | ✅ |
 | S1.4 | A pull request that makes edit to live 10% slower fails. Both versions take turns on the same computer, because seconds from two runs cannot be compared | ✅ |
 | S1.5 | Agents in two worktrees run `dev/check` and `dev/vm` at the same time, and each gets the result of its own code | ✅ |
@@ -84,7 +84,7 @@ to evaluate. Packages are the same store paths as in NixOS, so new nixpkgs versi
 | S3.6 | **Home profiles:** the config also holds the user's shell, Git, editor and agent settings. All machines share a profile, and one machine can change a part of it. It never destroys a file that it did not write, and goes back like the system | ⬜ |
 | S3.7 | For 20 config tasks, agents need at least 30% fewer tokens than with Nix, and succeed as often. We publish both | ⬜ |
 | S3.8 | **You can change everything that NixOS can:** any nixpkgs package, a patched package, a service, a user, a file in `/etc`, a kernel module, a firewall rule, a timer, a container, and a different value on one machine. A test does each one in Blood only | ⬜ |
-| S3.9 | You can put your own settings in a function with types and tests, and use it on many machines. A wrong value fails before anything changes | ⬜ |
+| S3.9 | You can put your own settings in a function with types and tests, and use it on many machines. A wrong value fails before anything changes | ✅ |
 
 A service that our core does not have is a few lines of Blood: the program, its user, its files. Or it
 runs as a container. NixOS modules from outside our core are not an option, because then a machine
@@ -216,6 +216,8 @@ outside of it is root.
 | Build in two parts: a base from CI, and the machine's own part in Blood | Only this removes the Nix evaluation from the machine. The language alone does not: one change took 3.67 s to evaluate from Nix, and 3.64 s from JSON |
 | Move from Nix to Blood step by step | The system boots and passes its tests after every step |
 | The tools of a config have a folder of their own, before the one of the base | Adding them to the folder of the base copies its 2,500 links. That took 0.29 s, and this takes 0.04 s |
+| Services of a config are in a folder that systemd reads before its own (`units` in the system) | Adding them to the folder of the base copies its 440 links. The switch looks only at what we made, so NixOS's own, which takes 2 s, runs only for a new base |
+| Open ports have their own chain in the firewall | One write changes all of them in 0.03 s. A reload of the firewall takes 0.7 s |
 | The boot menu names the default system, and not one version of it | So a change or an undo writes one link and never the boot loader |
 | A config runs in the virtual machine that Blood has for tests | To build it as a program, each machine would need 2 GB of C compiler. This way it also cannot read a file, the clock or the network, so the same config always means the same machine |
 | CI lists the 77,000 packages that the official cache has, once for each nixpkgs version | A config names any of them, and the machine downloads it. To make this list, Nix needs 2 minutes and 12 GB of memory. A machine finds a name in it in 0.01 s |

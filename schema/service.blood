@@ -1,0 +1,44 @@
+namespace fleet
+
+/// A program that the machine keeps running, or starts at a time. It starts in /var/lib/NAME, a folder of
+/// its own that stays. When it ends or fails, it starts again.
+@derive(std.Json, Eq, Show)
+pub struct Service {
+    pub name: str
+    /// A shell command. Its programs come from `packages` and from the base system.
+    pub run: str
+    /// nixpkgs attribute names, as for a machine.
+    pub packages: Vec<str> = []
+    pub when: When = .Always
+    pub user: User = .Agent
+    /// Open to every network. A new system is good only when something listens on them.
+    pub open_ports: Vec<u64> = []
+    /// Its settings. A change in one of them starts the service again.
+    pub files: Vec<File> = []
+}
+
+/// `At` takes a time as systemd writes it, such as "daily", "Mon 03:00" or "*:0/15" for every 15 minutes.
+/// A time that passed while the machine was off is made up for.
+@derive(std.Json, Eq, Show)
+pub enum When { Always, At { calendar: str } }
+
+/// `Own` is a user that only this service has, and that can write only in its folder.
+@derive(std.Json, Copy, Eq, Show)
+pub enum User { Agent, Root, Own }
+
+/// A file in /etc. Every user can read it, so it is no place for a secret.
+@derive(std.Json, Eq, Show)
+pub struct File { pub path: str, pub text: str }
+
+/// Everything that the machine and its services write in /etc.
+pub fn Machine.all_files(m: Machine) -> Vec<File> {
+    let all = m.files.clone()
+    for s in m.services { all.append_cloned(s.files) }
+    all
+}
+
+pub fn Machine.all_ports(m: Machine) -> Vec<u64> {
+    let all = m.open_ports.clone()
+    for s in m.services { all.append_cloned(s.open_ports) }
+    all
+}

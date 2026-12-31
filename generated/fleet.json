@@ -30,6 +30,8 @@
       "uv",
       "chromium"
     ],
+    "services": [],
+    "files": [],
     "watchdog_secs": 0,
     "auto_update": false,
     "agent_memory_percent": 80
