@@ -23,6 +23,9 @@ sidebar: { order: 1 }
 | `dev/check config` | Run Blood checks and supporting tests |
 | `dev/check nix` | Check the fork, package plan, workflows and machine evaluation |
 | `dev/check docs` | Build docs with installed dependencies and check output |
+| `dev/coverage` | Count the NixOS modules and use cases that the Blood config covers, and list what is missing |
+| `dev/coverage check` | Check the coverage tables. `dev/rules` runs it |
+| `dev/coverage audit REGEX` | Print the verdicts of the matching modules |
 | `dev/vm` | Start or switch the worktree VM and check it |
 | `dev/vm ssh` | Open a guest shell or run the supplied command |
 | `dev/vm down` | Stop the VMs of this worktree and of deleted worktrees, and delete their disks |

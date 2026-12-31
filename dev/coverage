@@ -1,27 +1,29 @@
 #!/usr/bin/env bash
-# What agent machines need from NixOS, and how much of it the config can do. See docs/coverage.md.
+# What agent machines need from NixOS, and how much of it the config can do. See
+# docs/src/content/docs/reference/coverage.md.
 #   dev/coverage           the numbers, and everything that is missing
 #   dev/coverage check     only what is wrong in the tables. dev/rules runs this
 #   dev/coverage audit REGEX   the lines of the modules that match, for the one who fills them in
 set -euo pipefail
 export LC_ALL=C
 cd "${AGOS_ROOT:-$(dirname "$0")/..}"
-cases=$(grep -E '^\| [UH][0-9]+ \|' docs/coverage.md)
+page=docs/src/content/docs/reference/coverage.md
+cases=$(grep -E '^\| [UH][0-9]+ \|' "$page")
 core=$(sed -nE 's|^  \./([^ ]+).*|\1|p' core/nixos/modules/module-list.nix | sort)
 
 case ${1:-} in
   audit) grep -hE "${2:?usage: dev/coverage audit REGEX}" docs/modules.tsv docs/home.tsv; exit ;;
   check | '') ;;
-  *) sed -n '2,5p' "$0"; exit 2 ;;
+  *) sed -n '2,6p' "$0"; exit 2 ;;
 esac
 
 wrong=0
 say() { echo "$1"; wrong=1; }
-known=$(grep -oE '^\| [UHN][0-9]+ ' docs/coverage.md | tr -d '| ' | sort)
+known=$(grep -oE '^\| [UHN][0-9]+ ' "$page" | tr -d '| ' | sort)
 twice=$(uniq -d <<<"$known")
-[[ -z $twice ]] || say "docs/coverage.md has an ID twice: $twice"
+[[ -z $twice ]] || say "$page has an ID twice: $twice"
 for table in docs/modules.tsv docs/home.tsv; do
-  found=$(awk -F'\t' -v known="$known" -v table="$table" '
+  found=$(awk -F'\t' -v known="$known" -v table="$table" -v page="$page" '
     BEGIN { n = split(known, a, "\n"); for (i = 1; i <= n; i++) ok[a[i]] = 1 }
     NR == 1 { next }
     function bad(text) { print table ":" NR ": " $1 ": " text }
@@ -32,7 +34,7 @@ for table in docs/modules.tsv docs/home.tsv; do
     $3 == "yes" {
       n = split($4, id, " ")
       if (!n) bad("needs a use case")
-      for (i = 1; i <= n; i++) if (id[i] !~ /^[UH]/ || !ok[id[i]]) bad("\"" id[i] "\" is not a use case in docs/coverage.md")
+      for (i = 1; i <= n; i++) if (id[i] !~ /^[UH]/ || !ok[id[i]]) bad("\"" id[i] "\" is not a use case in " page)
       next
     }
     $3 == "base" { if (length($4) < 8) bad("say what breaks without it"); next }
@@ -53,9 +55,9 @@ tested=$(grep -rhoE '(test "|expect )[UH][0-9]+ ' schema config compose dev/test
 while IFS='|' read -r _ id _ _ mark _; do
   id=${id// /} mark=${mark// /}
   if grep -qx "$id" <<<"$tested"; then
-    [[ $mark == ✅ ]] || say "$id has a test: mark it ✅ in docs/coverage.md"
+    [[ $mark == ✅ ]] || say "$id has a test: mark it ✅ in $page"
   else
-    [[ $mark == ⬜ ]] || say "$id is ✅ in docs/coverage.md, and no test names it"
+    [[ $mark == ⬜ ]] || say "$id is ✅ in $page, and no test names it"
   fi
 done <<<"$cases"
 if [[ ${1:-} == check ]]; then exit "$wrong"; fi

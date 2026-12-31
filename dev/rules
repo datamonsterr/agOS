@@ -57,6 +57,9 @@ for script in dev/* nix/agos/*.sh; do
   grep -Fxq "$command" <<<"$commands" || rule "Document $command in docs/src/content/docs/reference/cli.md"
 done
 
+# What agents need from NixOS: every module has a verdict, and every ✅ a test.
+found=$(dev/coverage check) || rule "$found"
+
 # Goals.
 milestone=$(grep -oE '^\| \*\*M[0-9]+' SPEC.md | grep -oE 'M[0-9]+' | head -n 1)
 missing=$(dev/goals tests "$milestone" | grep '^none')

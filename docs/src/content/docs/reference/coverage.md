@@ -1,4 +1,10 @@
-# What an agent machine needs from NixOS
+---
+title: Coverage of NixOS
+description: Which NixOS and Home Manager modules an agent machine needs, and how much of that the Blood config can do.
+kind: reference
+tags: [blood, config, nixos, home, coverage]
+sidebar: { order: 4 }
+---
 
 NixOS has 2,147 modules and Home Manager has 764 files with options. We want the part that helps an agent
 work alone, and all of it in Blood. This page defines that part. `dev/coverage` checks it and says what
@@ -17,8 +23,8 @@ is missing.
 
 ## Verdicts
 
-Each upstream module has one line in [modules.tsv](modules.tsv), and each home module one in
-[home.tsv](home.tsv): `module`, `homes`, `verdict`, `why`, with tabs between them.
+Each upstream module has one line in [modules.tsv](https://github.com/datamonsterr/agOS/blob/main/docs/modules.tsv), and each home module one in
+[home.tsv](https://github.com/datamonsterr/agOS/blob/main/docs/home.tsv): `module`, `homes`, `verdict`, `why`, with tabs between them.
 
 **Homes** counts in how many of 1,241 public configurations somebody sets an option of the module. We
 took only people who run coding agents from their configuration and made three or more commits by hand
@@ -52,7 +58,7 @@ A `yes` never brings a Nix module back: `core/` only shrinks (S2.5). It gets bui
 
 | | Done when an agent can, in Blood only | Homes | |
 |---|---|---|---|
-| U1 | add and remove a program | 1,236 | ⬜ |
+| U1 | add and remove a program | 1,236 | ✅ |
 | U2 | run a program as a service that starts again after a crash and at boot, with its own user, folder, limits and environment | 971 | ⬜ |
 | U3 | run a program at a time of day or every few minutes, also when the machine was off at that time | 556 | ⬜ |
 | U4 | put a file in `/etc` with an owner and rights | 795 | ⬜ |
