@@ -288,9 +288,10 @@ servers_answer() {
 # GOAT 2 can listen on the address that Tailscale gives. This is such an address without a tailnet behind it.
 goat_on_the_tailnet() {
   in_vm 'set -e
-    listens() { ss -Hltn "sport = :47021" | grep -F 100.101.102.103:47021; }
+    address=100.$((64 + RANDOM % 64)).$((RANDOM % 256)).$((1 + RANDOM % 254))
+    listens() { ss -Hltn "sport = :47021" | grep -F "$address:47021"; }
     sudo ip link add tailscale0 type dummy 2>/dev/null || true
-    sudo ip addr add 100.101.102.103/32 dev tailscale0
+    sudo ip addr add "$address/32" dev tailscale0
     sudo ip link set tailscale0 up
     sudo systemctl restart goat2
     for _ in {1..60}; do [[ $(</var/lib/goat2/agos-state) != running ]] || break; sleep 1; done
@@ -303,7 +304,7 @@ goat_on_the_tailnet() {
     goat2 settings set directMode off
     sleep 4
     if listens; then exit 1; fi
-    sudo ip addr del 100.101.102.103/32 dev tailscale0'
+    sudo ip addr del "$address/32" dev tailscale0'
 }
 
 # Use a synthetic key in the disposable guest. Never expose a key or a login URL in test output.
