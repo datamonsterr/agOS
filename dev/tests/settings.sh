@@ -358,8 +358,10 @@ folder_contents_roundtrip() {
   mkdir -p "$try"
   cp -r workspace.blood config schema compose "$try"
   local asset=$try/config/asset
-  mkdir -p "$asset/empty"
-  { printf '\x00\xffX'; printf '%200000s' '' | tr ' ' e; printf 'Y\n'; } >"$asset/raw.bin"
+  mkdir -p "$asset/empty" "$try/config/Night Owl"
+  echo dark >"$try/config/Night Owl/Café.txt"
+  # Programs that read PEM files have the marker in their binary.
+  { printf '\x00\xffX'; printf '%200000s' '' | tr ' ' e; printf 'Y PRIVATE KEY-----\n'; } >"$asset/raw.bin"
   printf '#!/bin/sh\necho folder-ok\n' >"$asset/run.sh"
   chmod 755 "$asset/run.sh"
   echo hello >"$asset/plain.txt"
@@ -373,6 +375,8 @@ pub fn test_home() -> Home {
     h.folders = [
         Folder { path: ".config/agos-test/asset", from: "asset" },
         Folder { path: ".config/agos-test/raw", from: "asset/raw.bin" },
+        Folder { path: ".config/agos-test/theme", from: "Night Owl" },
+        Folder { path: ".config/agos-test/colour", from: "Night Owl/Café.txt" },
     ]
     h
 }
@@ -384,9 +388,11 @@ BLOOD
 import os, pathlib, subprocess
 p = pathlib.Path.home() / ".config/agos-test/asset"
 assert p.is_symlink(), "folder must be one symlink"
-assert (p / "raw.bin").read_bytes() == b"\x00\xffX" + b"e" * 200000 + b"Y\n"
+assert (p / "raw.bin").read_bytes() == b"\x00\xffX" + b"e" * 200000 + b"Y PRIVATE KEY-----\n"
 assert p.with_name("raw").is_symlink()
 assert p.with_name("raw").read_bytes() == (p / "raw.bin").read_bytes()
+assert (p.with_name("theme") / "Café.txt").read_text() == "dark\n"
+assert p.with_name("colour").read_text() == "dark\n"
 assert os.access(p / "run.sh", os.X_OK)
 assert subprocess.check_output([str(p / "run.sh")], text=True).strip() == "folder-ok"
 assert not os.access(p / "plain.txt", os.X_OK)
@@ -430,6 +436,33 @@ PY' || return
   '
 }
 
+large_text() {
+  rm -rf "$try"
+  mkdir "$try"
+  cp -r workspace.blood config schema compose "$try"
+  head -c 96M /dev/zero | tr '\0' x >"$try/config/dictionary"
+  sed -i '0,/open_ports: .*/s//&, home: test_home()/' "$try/config/machines.blood"
+  cat >"$try/config/home_test.blood" <<'BLOOD'
+namespace fleet
+
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.folders = [Folder { path: ".config/agos-test/words", from: "dictionary" }]
+    h
+}
+BLOOD
+  apply "$try" || return
+  in_vm '
+    set -eu
+    cmp agos/config/dictionary ~/.config/agos-test/words
+    start=${EPOCHREALTIME/./}
+    agos apply agos/config
+    ms=$(((${EPOCHREALTIME/./} - start) / 1000))
+    echo "--    agos apply with 96 MiB of text: $ms ms"
+    ((ms <= 20 * '"${AGOS_TIME_PERCENT:-100}"'))
+  '
+}
+
 folder_refusals() {
   local before
   before=$(system)
@@ -461,7 +494,8 @@ pub fn test_home() -> Home {
   ln -s ../machines.blood "$try/config/esc/out-relative"
   ln -s nowhere "$try/config/dangling"
   ln -s cycle "$try/config/cycle"
-  printf 'PRIVATE KEY-----' >"$try/config/private"
+  printf '%9000sPRIVATE KEY-----' '' >"$try/config/private"
+  printf 'task-list%9000sghp_%020d' '' 1 >"$try/config/token"
   cat >"$try/config/home_test.blood" <<'BLOOD'
 namespace fleet
 
@@ -472,6 +506,7 @@ pub fn test_home() -> Home {
         Folder { path: ".config/agos-test/dangling", from: "dangling" },
         Folder { path: ".config/agos-test/cycle", from: "cycle" },
         Folder { path: ".config/agos-test/private", from: "private" },
+        Folder { path: ".config/agos-test/token", from: "token" },
         Folder { path: ".config/agos-test/pasted", from: "sample-PRIVATE KEY-----" },
     ]
     h
@@ -480,7 +515,7 @@ BLOOD
   sed -i '0,/open_ports: .*/s//&, home: test_home()/' "$try/config/machines.blood"
   ! apply "$try" >"$state/err" 2>&1 || return
   local name
-  for name in esc dangling cycle private; do
+  for name in esc dangling cycle private token; do
     grep -Fq "folder from \"$name\"" "$state/err" || { cat "$state/err"; return 1; }
   done
   grep -Fq "private key or token" "$state/err" || return
@@ -529,6 +564,7 @@ tests() {
   expect H7 "npm sees the profile setting and its own edit survives undo" settings_npm
   expect H7 "a restart reapplies the settings of the booted system" settings_merge_on_boot
   expect H15 "a folder preserves arbitrary bytes, run bits, empty folders, and internal links after GC" folder_contents_roundtrip
+  expect - "a repeated apply with a large text file takes at most 2 s (S3.1)" large_text
   expect H15 "a missing folder, a path outside the config, and a link leading out are refused" folder_refusals
   expect H15 "four machines sharing a 40 kB profile evaluate and apply" shared_large_profile_fits
   timed "settings and folders"

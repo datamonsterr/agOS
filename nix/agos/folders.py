@@ -8,9 +8,22 @@ import subprocess
 import sys
 
 
-# These files are public too. Look for the same keys as in schema/settings.blood without
-# copying a large file into memory or requiring its bytes to be text.
-secret = re.compile(rb"PRIVATE KEY-----|(?<![a-zA-Z0-9])(?:(?:sk-|ghp_|github_pat_|xox[bp]-)[\w-]{20}|AKIA[A-Z0-9]{16})")
+# Match schema/settings.blood. Search large files for literal prefixes first.
+token = re.compile(rb"[\w-]{20}")
+access_key = re.compile(rb"[A-Z0-9]{16}")
+
+
+def secret(data):
+    if data.find(b"PRIVATE KEY-----") >= 0:
+        return True
+    for prefix in (b"sk-", b"ghp_", b"github_pat_", b"xoxb-", b"xoxp-", b"AKIA"):
+        suffix = access_key if prefix == b"AKIA" else token
+        start = 0
+        while (at := data.find(prefix, start)) >= 0:
+            start = at + len(prefix)
+            if suffix.match(data, start) and (not at or not data[at - 1:at].isalnum()):
+                return True
+    return False
 
 
 def check(path, root):
@@ -28,7 +41,9 @@ def check(path, root):
         raise ValueError(f"{path} is not a plain file")
     elif path.stat().st_size:
         with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            if secret.search(data):
+            # Like Git, treat a NUL near the start as binary. Programs that read
+            # private keys often contain the marker as a literal string.
+            if b"\0" not in data[:8000] and secret(data):
                 raise ValueError(f"remove the private key or token in {path} before putting it in the public store")
 
 
@@ -38,13 +53,15 @@ names = {f["from"] for m in fleet["machines"] if m["name"] == sys.argv[2] for f 
 folders = {}
 for name in sorted(names):
     try:
-        if not name or os.path.isabs(name) or ".." in Path(name).parts or secret.search(os.fsencode(name)):
+        if not name or os.path.isabs(name) or ".." in Path(name).parts or secret(os.fsencode(name)):
             continue
         path = (config / name).resolve(strict=True)
         if path == config or not path.is_relative_to(config):
             continue
         check(path, path)
-        folders[name] = subprocess.check_output(["nix-store", "--add", path], text=True).strip()
+        # Store names allow fewer characters than names in the config.
+        add = ["nix", "--extra-experimental-features", "nix-command", "store", "add", "--name", "folder", path]
+        folders[name] = subprocess.check_output(add, text=True).strip()
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as e:
         # Compose reports each missing name together with other problems in the config.
         print(f"agos apply: {name}: {e}", file=sys.stderr)
