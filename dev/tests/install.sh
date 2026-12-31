@@ -92,6 +92,10 @@ installed() {
     git-lfs --version
     if grep NixOS /etc/issue; then exit 1; fi
     grep "agOS $(cat /etc/agos/version)" /etc/issue
+    menu=$(sudo find /boot \( -path "*/entries/*.conf" -o -name grub.cfg \) -exec grep -hE "^title |menuentry " {} +)
+    echo "$menu"
+    grep "agOS.* $(cat /etc/agos/version)" <<<"$menu"
+    if grep NixOS <<<"$menu" || grep "^PRETTY_NAME=.*NixOS" /etc/os-release; then exit 1; fi
     test "$(date +%Z)" = +07
     test "$(stat -c %a:%u:%g /etc/ssh/authorized_keys.d/agent)" = 444:0:0
     test -w ~/agos/config/machines.blood
@@ -238,6 +242,7 @@ downloads_go_on() {
     file=/var/lib/t3code/download/t3-0.1.18-linux-x64.tar.gz
     for _ in {1..240}; do (($(stat -c %s "$file" 2>/dev/null || echo 0) < 20000000)) || break; sleep 0.5; done
     agos hello | tee /dev/stderr | grep "^t3code  *downloading, [0-9]* of 198 MB"
+    agos hello | grep "^This was at .* Run agos hello to see how the servers are now"
     agos-check | tee /dev/stderr | grep "t3code: downloading"
     before=$(stat -c %s "$file")
     sudo systemctl restart t3code
