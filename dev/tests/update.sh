@@ -74,15 +74,17 @@ SH
 }
 
 bad_release_waits() {
-  # This service works on the old base only. An ordinary check failure still stops automatic retries.
+  # An unchanged service keeps running across the switch. Fail as soon as the new base is live.
   local before
   in_vm 'bash -se' <<'SH' || return
 agos undo
-sed -i '0,/open_ports: .*/s//&, services: [Service { name: "old-only", run: "grep -qx 9.9.9 \/etc\/agos\/version \&\& exit 1; exec sleep infinity" }]/' agos/config/machines.blood
+sed -i '0,/open_ports: .*/s//&, services: [Service { name: "old-only", run: "until grep -Fqx 9.9.9 \/etc\/agos\/version; do sleep 0.05; done; exit 1" }]/' agos/config/machines.blood
 agos apply agos/config
 SH
   before=$(in_vm readlink /run/current-system)
-  ! update >"$state/refused" && cat "$state/refused" && grep -q 'old-only' "$state/refused" &&
+  if update >"$state/refused"; then cat "$state/refused"; return 1; fi
+  cat "$state/refused"
+  grep -q 'old-only' "$state/refused" &&
     [[ $(in_vm readlink /run/current-system) == "$before" && $(in_vm cat /var/lib/agos/failed-release) == "$next" ]] &&
     update | grep 'failed on this machine before'
 }
