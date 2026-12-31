@@ -110,6 +110,7 @@
             nixfmt
             openssh
             procps
+            python3Packages.pyflakes
             shellcheck
             util-linux
             zizmor

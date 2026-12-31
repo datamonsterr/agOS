@@ -8,9 +8,13 @@ sidebar: { order: 2 }
 
 The agent account can become root without a prompt. Any key on the machine is within reach. Use a dedicated VM and give it only the credentials its work needs.
 
-## Why three memory limits?
+## Do the agents ask?
 
-A limit on `user.slice` misses builds launched by the Nix daemon and containers in `machine.slice`. `nix/machine.nix` applies the configured percentage separately to both slices and `nix-daemon.service`. Each gets a 1G swap limit. These limits do not form one pooled budget.
+Claude Code and Codex run commands without a question, because nobody is there to answer. `nix/machine.nix` sets this in `/etc/claude-code/managed-settings.json` and `/etc/codex/config.toml`. Claude Code refuses to start as root with this setting, so run it as `agent`. A session can still choose a stricter mode with `claude --permission-mode` or `codex --ask-for-approval`.
+
+## Why four memory limits?
+
+A limit on `user.slice` misses builds launched by the Nix daemon, containers in `machine.slice` and the services of your config in `agos.slice`. `nix/machine.nix` applies the configured percentage separately to the three slices and `nix-daemon.service`. Each gets a 1G swap limit. These limits do not form one pooled budget.
 
 ## Why a box per worktree?
 

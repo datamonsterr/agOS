@@ -25,10 +25,20 @@ jobs:
         id: release
       - name: Test the release pull request
         if: steps.release.outputs.prs_created == 'true'
-        run: gh workflow run ci.yml --ref "$BRANCH"
+        # Once, GitHub answered with an error, and the pull request had no checks for 7 minutes.
+        run: for _ in 1 2 3; do gh workflow run ci.yml --ref "$BRANCH" && exit; sleep 20; done; exit 1
         env:
           # GitHub reads this also when the step is skipped, and then there is no pull request.
           BRANCH: ${{ fromJSON(steps.release.outputs.pr || '{}').headBranchName }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+      # Or the next change would say that all is well.
+      - name: Is there a release that never became public?
+        if: ${{ !cancelled() && steps.release.outputs.tag_name == '' }}
+        run: |
+          drafts=$(gh release list --json isDraft,tagName --jq '.[] | select(.isDraft).tagName')
+          [[ -z $drafts ]] || { echo "$drafts is still a draft. Run the failed job \"base\" of its run again"; exit 1; }
+        env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
 
@@ -46,7 +56,7 @@ jobs:
           ref: ${{ needs.release.outputs.tag }}
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - name: Build, sign and publish
+      - name: Build, sign, test and publish
         run: |
           mapfile -t names < <(jq -r '.[].name' generated/fleet.json)
           mapfile -t wanted < <(jq -r '.[].name | ".#nixosConfigurations.\(.).config.system.build.toplevel"' generated/fleet.json)
@@ -56,6 +66,12 @@ jobs:
           (umask 077 && printf %s "$KEY" >"$RUNNER_TEMP/key")
           nix shell --inputs-from . nixpkgs#zstd -c setup/pack.sh "$RUNNER_TEMP/key" agos.tar.zst "${bases[@]}"
           rm "$RUNNER_TEMP/key"
+          # Nothing can change after it is public. So first install it from here, as a machine does.
+          web=$RUNNER_TEMP/web
+          mkdir -p "$web/latest/download" "$web/download/$TAG"
+          cp version.txt "$web/latest/download/"
+          cp agos.tar.zst "$web/download/$TAG/"
+          AGOS_RELEASES=file://$web setup/test-release.sh
           gh release upload "$TAG" agos.tar.zst version.txt
           gh release edit "$TAG" --draft=false --latest
         env:

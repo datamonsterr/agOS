@@ -10,7 +10,7 @@ pub fn agent_tools() -> Vec<str> {
     ]
 }
 
-/// Add a machine here. `main` checks all of them before it prints anything.
+/// Add a machine here, and run `setup/generate.sh`. It checks all of them before it writes anything.
 pub fn machines() -> Vec<Machine> {
     [
         Machine {

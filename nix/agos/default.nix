@@ -4,7 +4,6 @@
   writeShellApplication,
   runCommand,
   patchelf,
-  hello,
   busybox-sandbox-shell,
   coreutils,
   curl,
@@ -26,9 +25,9 @@
   blood,
 }:
 let
-  # A program built for a normal Linux, which only starts with nix-ld.
+  # A program built for a normal Linux, which only starts with nix-ld. It is C++, like many from npm and pip.
   foreign = runCommand "foreign-program" { nativeBuildInputs = [ patchelf ]; } ''
-    install -m 755 ${lib.getExe hello} $out
+    install -m 755 ${lib.getExe patchelf} $out
     patchelf --remove-rpath --set-interpreter /lib64/ld-linux-x86-64.so.2 $out
   '';
 in

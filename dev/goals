@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
-# Says which criteria of SPEC.md pass, from the last results of dev/check and dev/vm test in .agos/.
+# Where are we? Compares SPEC.md with the last results of dev/check and dev/vm test in .agos/.
 #
-#   dev/goals M0         passes only when every criterion of the milestone has a passing test.
-#                        This is the finish line for a /goal session
-#   dev/goals            passes when SPEC.md is true: each ✅ has a passing test, and no test that
-#                        passes is still ⬜. CI runs this
-#   dev/goals tests M0   lists the criteria of the milestone that have no test yet
+#   dev/goals            one line for each milestone, and each mark in SPEC.md that is not true: a ✅ without a
+#                        passing test, or a ⬜ with one. CI runs this
+#   dev/goals M1         also what is not built yet, and which branch works on it. Passes only when every
+#                        criterion of the milestone has a passing test: the finish line for a /goal session
+#   dev/goals tests M1   the criteria of the milestone that have no test yet
+#   dev/goals code       a hash of everything that the tests depend on. A result counts only for the same code
 set -euo pipefail
 cd "$(dirname "$0")/.."
+code() {
+  find . -mindepth 1 \( -path ./.git -o -path ./.agos -o -path ./.agents -o -path ./docs -o -path './[A-Z]*.md' \) -prune -o -type f -print0 |
+    LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16
+}
+if [[ ${1:-} == code ]]; then code; exit; fi
 tests=
 if [[ ${1:-} == tests ]]; then tests=1; shift; fi
 milestone=${1:-}
-[[ -z $milestone || $milestone =~ ^M[0-9]+$ ]] || { sed -n '2,9p' "$0"; exit 2; }
+[[ -z $milestone || $milestone =~ ^M[0-9]+$ ]] || { sed -n '2,10p' "$0"; exit 2; }
 
 # The lines "ok ID name" and "FAIL ID name". Or, for "tests", every ID that a script can report.
 lines() {
@@ -19,13 +25,31 @@ lines() {
     grep -rhoE '(start|run|expect|within|echo "(ok|FAIL)) +S[0-9]+\.[0-9]+ ' dev nix/agos .github/workflows | sed -E 's/.*(S[0-9.]+) /ok \1 test/'
     return
   fi
-  local file new
+  local file now
+  now=$(code)
   for file in .agos/check* .agos/vm-* .agos/ci; do
     [[ -f $file && $file != */vm-loop ]] || continue
-    new=$(find . -path './docs' -prune -o -newer "$file" -type f -not -path './.git/*' -not -path './.agos/*' -not -name '*.md' -print -quit)
-    if [[ -n $new ]]; then echo "goals: $file is older than $new. Run it again" >&2; else grep -hE '^(ok|FAIL) ' "$file" || true; fi
+    if [[ $file != .agos/ci && $(head -n 1 "$file") != "code $now" ]]; then
+      echo "goals: the code has changed since $file. Run it again" >&2
+    elif [[ $file != .agos/ci && $(tail -n 1 "$file") != end ]]; then
+      echo "goals: $file has no end. Its test still runs, or somebody stopped it" >&2
+    else
+      grep -hE '^(ok|FAIL) ' "$file" || true
+    fi
   done
 }
+# "S1, S2.1 to S2.3" in the table of milestones, as " S1. S2.1 S2.2 S2.3 ".
+members() {
+  local part from to last i list=' '
+  while IFS= read -r part; do
+    read -r from _ to <<<"$part"
+    [[ $from == *.* ]] || { list+="$from. "; continue; }
+    last=${to:-$from}
+    for ((i = ${from#*.}; i <= ${last#*.}; i++)); do list+="${from%.*}.$i "; done
+  done < <(grep -E "^\| \*\*$1 " SPEC.md | cut -d'|' -f4 | tr ',' '\n')
+  echo "$list"
+}
+member() { [[ $1 == *" $2 "* || $1 == *" ${2%.*}. "* ]]; }
 
 declare -A result
 failed=0
@@ -36,33 +60,47 @@ while read -r status id name; do
   [[ ${result[$id]:-} == FAIL ]] || result[$id]=$status
 done < <(lines)
 
-wanted=
+mapfile -t all < <(grep -oE '^\| \*\*M[0-9]+' SPEC.md | grep -oE 'M[0-9]+')
 if [[ -n $milestone ]]; then
-  # "S1, S2.1 to S2.3, S4" in the milestone table, as a list of IDs
-  row=$(grep -E "^\| \*\*$milestone " SPEC.md | cut -d'|' -f4 || true)
-  [[ -n $row ]] || { echo "goals: there is no $milestone in SPEC.md" >&2; exit 2; }
-  while IFS= read -r part; do
-    read -r from _ to <<<"$part"
-    [[ $from == *.* ]] || { wanted+=" $from."; continue; }
-    last=${to:-$from}
-    for ((i = ${from#*.}; i <= ${last#*.}; i++)); do wanted+=" ${from%.*}.$i "; done
-  done < <(tr ',' '\n' <<<"$row")
+  [[ " ${all[*]} " == *" $milestone "* ]] || { echo "goals: there is no $milestone in SPEC.md" >&2; exit 2; }
+  all=("$milestone")
+fi
+declare -A of count passed
+for m in "${all[@]}"; do of[$m]=$(members "$m") count[$m]=0 passed[$m]=0; done
+# A branch such as s3.4-two-agents says that somebody builds S3.4.
+branches=
+if [[ -n $milestone && -z $tests && -z ${CI:-} ]]; then
+  branches=$(timeout 5 git ls-remote --heads origin 2>/dev/null | sed -n 's|.*refs/heads/||p') || echo "goals: GitHub does not answer, so this does not show who works on what" >&2
 fi
 
-done=0 all=0
+unknown=()
 while IFS='|' read -r _ id text mark _; do
   id=${id// /} mark=${mark// /} text=${text# }
-  [[ -z $milestone || "$wanted " == *" $id "* || "$wanted " == *" ${id%.*}. "* ]] || continue
-  all=$((all + 1))
+  [[ -z $milestone ]] || member "${of[$milestone]}" "$id" || continue
   now=${result[$id]:-none}
-  if [[ $now == ok ]]; then done=$((done + 1)); fi
-  if [[ -n $milestone ]]; then
-    [[ $now == ok ]] || { failed=1; printf '%-5s %-5s %s\n' "$now" "$id" "$text"; }
-  elif [[ $now == ok && $mark != ✅ ]]; then
-    failed=1; echo "$id passes: mark it ✅ in SPEC.md"
-  elif [[ $now != ok && $mark == ✅ ]]; then
-    failed=1; echo "$id is ✅ in SPEC.md, but its test says: $now"
-  fi
+  for m in "${all[@]}"; do
+    member "${of[$m]}" "$id" || continue
+    count[$m]=$((count[$m] + 1))
+    [[ $now != ok ]] || passed[$m]=$((passed[$m] + 1))
+  done
+  case $now$mark in
+    ok✅ | FAIL*) ;;
+    ok*) [[ -n $tests ]] || { failed=1; echo "$id passes: mark it ✅ in SPEC.md"; } ;;
+    none✅)
+      if [[ -n $tests ]]; then failed=1; echo "none  $id $text"; else unknown+=("$id"); fi
+      ;;
+    *)
+      [[ -n $milestone ]] || continue
+      failed=1
+      if [[ -n $tests ]]; then echo "none  $id $text"; continue; fi
+      branch=$(grep -m 1 -iE "^$id-" <<<"$branches" || true)
+      echo "⬜    $id $text${branch:+ [on branch $branch]}"
+      ;;
+  esac
 done < <(grep -E '^\| S[0-9]+\.[0-9]+ \|' SPEC.md)
-echo "$done of $all criteria $([[ -n $tests ]] && echo "have a test" || echo pass)${milestone:+ in $milestone}"
+if ((${#unknown[@]} > 0)); then
+  failed=1
+  echo "✅ in SPEC.md, but without a result here: ${unknown[*]}. Run dev/check and dev/vm test, or let CI do it"
+fi
+for m in "${all[@]}"; do echo "$m: ${passed[$m]} of ${count[$m]} criteria $([[ -n $tests ]] && echo "have a test" || echo pass)"; done
 exit "$failed"

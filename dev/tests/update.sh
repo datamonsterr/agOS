@@ -32,11 +32,16 @@ new_release_is_installed() {
     in_vm 'claude --version && cmp /run/current-system/agos/config/machines.blood ~/agos/config/machines.blood &&
       ! ls -d /var/tmp/agos-update.* && ! sudo ls /root/.cache/nix | grep -E "eval|fetcher|tarball"'
 }
+# An update runs the whole switch of NixOS, and an edit does not.
+box() { in_vm "agos box --name stays run -- $1"; }
+box_goes_on() { box 'cat /tmp/mark' | grep "from before"; }
 newest_release_is_kept() { update | grep "$next is the newest"; }
 
 tests() {
   expect S2.4 "a release with the signature of somebody else is refused" stranger_is_refused
+  box 'sh -c "echo from before >/tmp/mark"' || { echo "FAIL S8.6  a box starts"; failed=1; }
   expect S2.4 "a new release is installed, and the config stays" new_release_is_installed
+  expect S8.6 "an update ends no box" box_goes_on
   timed "update"
   expect - "the newest release stays (S9.2)" newest_release_is_kept
 }

@@ -24,6 +24,8 @@ get_packages() {
   now=$(realpath /run/current-system)
   from=${base:-$(readlink "$now/base" || echo "$now")}
   compose >"$work/packages"
+  # An older base system does not know this field, and would go on.
+  [[ $fleet != *'"problems":['* ]] || { echo "agos apply: the config is wrong, see agos evaluate" >&2; exit 1; }
   # What the cache may not have, such as Claude Code, has a recipe here: a download from its maker.
   while read -r path; do readlink -e "$from/agos/downloads/${path##*/}" || echo "$path"; done <"$work/packages" |
     xargs --no-run-if-empty nix-store --add-root "$work/root" --realise >/dev/null
