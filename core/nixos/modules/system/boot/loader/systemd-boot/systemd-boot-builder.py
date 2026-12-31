@@ -675,7 +675,7 @@ def files_in_use() -> set[Path]:
     wanted = "nixos-*"
     if LOADER_CONF.exists():
         conf = dict(re.findall(r"^(\S+)\s+(.+)$", LOADER_CONF.read_text(), re.M))
-        wanted = conf.get("preferred", conf.get("default", wanted))
+        wanted = str(conf.get("preferred") or conf.get("default") or wanted)
     in_use: set[Path] = set()
     default: tuple[tuple[bool, bool, int], set[Path]] | None = None
     for entry in (BOOT_MOUNT_POINT / "loader/entries").glob("nixos-*.conf"):
