@@ -1,6 +1,6 @@
 ---
 // A line over time, made at build time. x is in percent and y in pixels, so it fits every width and its text keeps its size.
-import { day, show } from '../../scripts/goals.mjs';
+import { day, describe, show } from '../../scripts/goals.mjs';
 const { metric, small = false } = Astro.props;
 const { history, target, unit, label } = metric;
 
@@ -31,7 +31,6 @@ const step = [0.2, 0.5, 1, 2, 5].map(n => n * power).find(n => highest / n <= 4)
 const ticks = Array.from({ length: Math.floor(highest / step) + 1 }, (_, i) => i * step)
   .filter(value => value === target || Math.abs(y(value) - y(target)) > 16);
 const number = value => value.toLocaleString('en', { maximumFractionDigits: 3 });
-const text = r => `${show(r.value, unit)}, ${day(r.time)}, commit ${r.commit.slice(0, 7)}${r.note ? '. ' + r.note : ''}`;
 ---
 {!points.length ? <p class="no-results">No result yet</p> :
 <div class:list={['goal-chart', { small }]} role={small ? undefined : 'group'} aria-label={small ? undefined : `${label}, over time`}>
@@ -52,7 +51,7 @@ const text = r => `${show(r.value, unit)}, ${day(r.time)}, commit ${r.commit.sli
     {points.map(p => <circle cx={p.x + '%'} cy={p.y} r={small ? 3 : 4.5} />)}
   </svg>
   {!small && <>
-    {points.map(p => <button type="button" aria-label={text(p)} style={`left:${p.x}%;top:${p.y}px`}>
+    {points.map(p => <button type="button" aria-label={describe(p)} style={`left:${p.x}%;top:${p.y}px`}>
       <span class={p.x < 34 ? 'right' : p.x > 66 ? 'left' : 'middle'} aria-hidden="true">
         <strong>{show(p.value, unit)}</strong> {p.commit.slice(0, 7)}, {day(p.time)}{p.note && <em>{p.note}</em>}
       </span>

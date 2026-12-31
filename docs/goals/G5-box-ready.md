@@ -10,7 +10,8 @@ written, the screen answers and a port on localhost opens.
 
 ## Why these targets
 
-- `one` 0.5 s: as fast as the best hosted sandbox at its median. E2B needs 0.48 s, Daytona 0.64 s and Modal 0.67 s, with the network
+- `one` 0.5 s is our choice, near the median of well-known hosted sandboxes: E2B 0.48 s, Daytona 0.64 s, Modal 0.67 s, with the network. The
+  fastest one there needs 0.41 s
   ([AIMultiple](https://aimultiple.com/ai-agent-sandbox), December 2026). Ours is a p95 on a computer from 2014, but without a network.
 - An exploratory run had 0.72 s, with a box that only ran `true`.
 - It is possible as far as the runtime goes: a tuned `crun` starts a container in

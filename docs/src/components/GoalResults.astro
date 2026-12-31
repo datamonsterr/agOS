@@ -12,6 +12,7 @@ const metric = key => goal.metrics.find(m => m.key === key);
     <span>{goal.id}, due <time datetime={goal.due}>{day(goal.due)}</time></span>
     {goal.spec.map(s => <a href={'/agOS/project/specification/#' + s.toLowerCase().replace('.', '-')}>{s}</a>)}
   </p>
+  {goal.older > 0 && <p>{goal.older === 1 ? '1 older result has' : `${goal.older} older results have`} another definition.</p>}
   {goal.metrics.map(m => <section>
     <header>
       <h2>{m.label}</h2>

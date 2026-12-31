@@ -122,7 +122,7 @@ kbd { font-size: .8rem; align-self: center; }
 [data-status=met] { color: var(--met); }
 [data-status=close] { color: var(--close); }
 [data-status=missed] { color: var(--missed); }
-[data-status=unknown] { color: var(--unknown); }
+[data-status=unknown], [data-status=mixed] { color: var(--unknown); }
 .goal-chart { position: relative; margin-top: .5rem; }
 .goal-chart:not(.small) { margin-inline: 3.4rem .3rem; }
 .goal-chart svg { display: block; overflow: visible; }

@@ -83,7 +83,7 @@ const goalPages = readdirSync(new URL('../goals/', import.meta.url)).filter(file
 for (const file of goalPages) {
   if (!goals.some(g => g.page + '.md' === file)) throw Error(`docs/goals/${file} belongs to no goal in goals.json`);
 }
-write('data/goals.json', summarize(goals, parseResults(read('docs/goals/results.jsonl'), goals)));
+write('data/goals.json', summarize(goals, parseResults(read('docs/goals/results.jsonl'))));
 // A page that got another name must not stay.
 const goalsOut = new URL('content/docs/goals/', src);
 for (const file of readdirSync(goalsOut)) if (/^g\d.*\.md$/.test(file)) rmSync(new URL(file, goalsOut));

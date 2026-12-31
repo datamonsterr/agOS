@@ -29,7 +29,7 @@ For a new section, add its folder to the sidebar in `docs/astro.config.mjs`, the
 ## Goals and their charts
 
 The [Goals](/agOS/goals/) pages come from `docs/goals/`: targets in `goals.json`, one line for each measurement in `results.jsonl`, and a page for each goal.
-Only append to `results.jsonl`. The order of the lines does not matter: the time decides which result is the newest, and Git keeps the lines of two branches. The build refuses a broken or repeated line and names it. The status rules and their tests are in `docs/scripts/goals.mjs`.
+Only append to `results.jsonl`. The order of the lines does not matter: the time decides which result is the newest, and Git keeps the lines of two branches. The build refuses a broken line, and two lines with the same time, host, goal and metric. A line that does not fit the metric in `goals.json` any more is no error: it does not count. The status rules and their tests are in `docs/scripts/goals.mjs`.
 A merge to `main` builds the site again, so a new result is in the charts a few minutes later.
 
 ## Check the output

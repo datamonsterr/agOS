@@ -5,8 +5,9 @@
 **Measured:** ten worktrees run the commands that agents use (`grep`, `cat`, `sed`, `git status`...) at the same time, in at least
 5 rounds. Each agent also holds 150 MiB of memory. It is a replay without a model, so it costs nothing and repeats.
 
-- `command`: p95 of one command. A time and not a ratio, because a slower single agent would make a ratio better.
-- `fair`: the slowest agent's time for its list, divided by the median agent's. The worst round counts.
+- `command`: p95 of one command. All times here are absolute, because a ratio gets better when
+  the other side of it gets slower.
+- `slowest`: the mean time of a command for the slowest agent of a round. The worst round counts, so no agent may starve.
 - `ssh`: p95 of a new login from outside during the work.
 - `kills`: processes that the kernel killed for memory, in any round.
 
@@ -18,7 +19,7 @@
 - `command` 150 ms: an exploratory run had 210 ms with ten agents and 49 ms with one. It held no memory, so the true start is
   probably worse. 150 ms is our choice: about 30% less than that run.
 - `ssh` 1 s is S6.1. `kills` 0 follows from the "Must".
-- `fair` 1.5 is our choice. S6.1 allows an agent to fall to half of its fair share, which is 2.
+- `slowest` 100 ms is our choice: two thirds of the p95. S6.1 has the test for fair shares.
 
 ## Limits of this number
 

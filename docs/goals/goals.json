@@ -2,7 +2,7 @@
   { "id": "G1", "title": "Ten agents at once", "page": "G1-ten-agents", "due": "2027-02-21", "spec": ["S6.1", "S4.4"],
     "metrics": [
       { "key": "command", "label": "One command while ten agents work, p95", "unit": "ms", "target": 150, "samples": 1000 },
-      { "key": "fair", "label": "Slowest agent against the middle one, worst round", "unit": "x", "target": 1.5, "samples": 5, "of": "max" },
+      { "key": "slowest", "label": "Mean command of the slowest agent, worst round", "unit": "ms", "target": 100, "samples": 5, "of": "max" },
       { "key": "ssh", "label": "New SSH login under load, p95", "unit": "ms", "target": 1000, "samples": 20 },
       { "key": "kills", "label": "Processes killed for memory", "unit": "count", "target": 0, "samples": 5, "of": "max" }] },
   { "id": "G2", "title": "Act and see", "page": "G2-act-and-see", "due": "2027-01-31", "spec": ["S8.2"],

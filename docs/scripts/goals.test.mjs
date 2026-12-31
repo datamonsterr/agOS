@@ -5,9 +5,9 @@ import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmS
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fromSamples, isOld, parseGoals, parseResults, statusOf, summarize } from './goals.mjs';
+import { describe, fromSamples, isOld, metBy, parseGoals, parseResults, statusOf, summarize } from './goals.mjs';
 
-const metric = (key, target, more) => ({ key, label: key, unit: 'ms', target, samples: 1, ...more });
+const metric = (key, target, more) => ({ key, label: key, unit: 'ms', target, samples: 1, of: 'p95', ...more });
 const goal = (id, ...metrics) => ({ id, title: id, page: id + '-page', due: '2027-02-21', spec: [], metrics });
 const goals = [
   goal('G1', metric('a', 100), metric('b', 100)),
@@ -15,11 +15,13 @@ const goals = [
 ];
 const A = 'aaaaaaaaaaaa', B = 'bbbbbbbbbbbb';
 const result = (value, more = {}) => ({
-  time: '2027-01-01T00:00:00Z', commit: '1234567', eval: A, host: 'reference', goal: 'G1', metric: 'a', unit: 'ms',
-  value, samples: [value], ...more,
+  commit: '1234567', eval: A, host: 'reference', goal: 'G1', metric: 'a', unit: 'ms', of: 'p95', value, samples: [value], ...more,
 });
-const lines = (...results) => results.map(r => JSON.stringify(r)).join('\n') + '\n';
-const summary = (id, ...results) => summarize(goals, parseResults(lines(...results), goals)).find(g => g.id === id);
+const left = (value, more) => result(value, { goal: 'G2', metric: 'left', unit: 'count', of: 'max', ...more });
+// Each line is a day later than the one before it, unless it has a time of its own.
+const lines = (...results) => results.map((r, i) =>
+  JSON.stringify({ time: `2027-01-${String(i + 1).padStart(2, '0')}T00:00:00Z`, ...r }) + '\n').join('');
+const summary = (id, ...results) => summarize(goals, parseResults(lines(...results))).find(g => g.id === id);
 const first = (...results) => summary('G1', ...results).metrics[0];
 
 test('a metric is met, close or missed at the exact limits', () => {
@@ -71,13 +73,12 @@ test('old: more than 14 days, and a goal is as old as its oldest metric', () => 
 });
 
 test('an empty results file gives goals that are not measured', () => {
-  const all = summarize(goals, parseResults('', goals));
+  const all = summarize(goals, parseResults(''));
   assert.deepEqual(all.map(g => [g.status, g.lost, g.measured, g.recent]), Array(2).fill(['unknown', false, undefined, []]));
 });
 
 test('the worst goal is first, and the table has the last 10 results', () => {
-  const left = value => result(value, { goal: 'G2', metric: 'left', unit: 'count' });
-  const order = (...results) => summarize(goals, parseResults(lines(...results), goals)).map(g => g.id);
+  const order = (...results) => summarize(goals, parseResults(lines(...results))).map(g => g.id);
   assert.deepEqual(order(result(200), left(0)), ['G1', 'G2']);
   assert.deepEqual(order(result(90), left(3)), ['G2', 'G1']);
   assert.deepEqual(order(result(200), left(3)), ['G2', 'G1']);
@@ -88,17 +89,18 @@ test('the worst goal is first, and the table has the last 10 results', () => {
 test('two missed targets of 0 are both infinitely far, and are in order with the others', () => {
   const zero = id => goal(id, metric('left', 0, { unit: 'count', of: 'max' }));
   const three = [goal('G1', metric('a', 100)), zero('G2'), zero('G3')];
-  const left = id => result(3, { goal: id, metric: 'left', unit: 'count' });
-  const results = parseResults(lines(result(200), left('G2'), left('G3')), three);
+  const results = parseResults(lines(result(200), left(3), left(3, { goal: 'G3' })));
   for (const list of [three, [three[1], three[0], three[2]], [three[1], three[2], three[0]]]) {
     assert.deepEqual(summarize(list, results).map(g => g.id), ['G2', 'G3', 'G1']);
   }
 });
 
 test('the time decides which result is the newest, not the line', () => {
-  const late = result(90, { time: '2027-01-02T00:00:00Z' });
+  const late = result(90, { time: '2027-02-01T00:00:00Z' });
   assert.equal(first(late, result(200)).latest.value, 90);
   assert.deepEqual(summary('G1', late, result(200), result(300)).recent.map(r => r.value), [90, 300, 200]);
+  const same = [result(1, { time: late.time, metric: 'b' }), late];
+  assert.deepEqual(parseResults(lines(...same)), parseResults(lines(...same.toReversed())));
 });
 
 test('two branches that both append a result can be rebased', t => {
@@ -120,50 +122,94 @@ test('two branches that both append a result can be rebased', t => {
   git('switch', '-q', 'main');
   append(result(120, { time: '2027-01-03T00:00:00Z' }));
   git('rebase', 'main', 'other');
-  assert.deepEqual(parseResults(readFileSync(file, 'utf8'), goals).map(r => r.value), [200, 150, 151, 120]);
+  assert.deepEqual(parseResults(readFileSync(file, 'utf8')).map(r => r.value), [200, 150, 151, 120]);
 });
 
 test('a value is p95 by nearest rank, the median or the maximum', () => {
   const samples = Array.from({ length: 20 }, (_, i) => 20 - i);
-  assert.equal(fromSamples(samples), 19);
+  assert.equal(fromSamples(samples, 'p95'), 19);
   assert.equal(fromSamples(samples, 'median'), 10.5);
   assert.equal(fromSamples([3, 1, 2], 'median'), 2);
   assert.equal(fromSamples(samples, 'max'), 20);
-  assert.equal(fromSamples([7]), 7);
+  assert.equal(fromSamples([7], 'p95'), 7);
 });
 
 test('broken results are refused with their line', () => {
   const refused = (more, message) =>
-    assert.throws(() => parseResults(lines(result(90), result(90, more)), goals), error => {
+    assert.throws(() => parseResults(lines(result(90), result(90, more))), error => {
       assert.match(error.message, /results\.jsonl, line 2: /);
       assert.match(error.message, message);
       return true;
     });
-  refused({ goal: 'G9' }, /unknown goal "G9"/);
-  refused({ metric: 'z' }, /no metric "z"/);
-  refused({ unit: 's' }, /unit of G1 a is ms, not s/);
+  refused({ goal: undefined }, /needs a goal/);
+  refused({ metric: '' }, /needs a goal/);
+  refused({ unit: 's' }, /unknown unit "s"/);
+  refused({ of: 'p99' }, /"of" must be p95, median, max/);
+  refused({ of: undefined }, /"of" must be p95, median, max/);
+  refused({ samples: [80, 90], of: 'median' }, /median of its samples is 85/);
   refused({ samples: [80, 91] }, /p95 of its samples is 91/);
-  refused({ samples: undefined }, /no samples/);
+  refused({ samples: undefined }, /list of numbers/);
   refused({ samples: [] }, /list of numbers/);
   refused({ host: 'my-laptop' }, /reference, other, github/);
-  refused({}, /same as line 1/);
+  refused({ value: 80, samples: [80], commit: '7654321', time: '2027-01-01T00:00:00Z' }, /same time, host, goal and metric as line 1/);
   refused({ time: 'yesterday' }, /time must be like/);
+  refused({ time: '2027-02-31T00:00:00Z' }, /time must be like/);
+  refused({ time: ['2027-01-05T00:00:00Z'] }, /time must be like/);
   refused({ commit: 'main' }, /not a commit/);
+  refused({ commit: 1234567 }, /not a commit/);
+  refused({ eval: 123456789012 }, /hash of eval/);
   refused({ eval: 'new' }, /hash of eval/);
   refused({ value: '90' }, /must be a number/);
-  assert.throws(() => parseResults(lines(result(90)) + '{"time":', goals), /line 2: /);
+  assert.throws(() => parseResults(lines(result(90)) + '{"time":'), /line 2: /);
   refused({ eval: 'probe' }, /hash of eval/);
 });
 
-test('a result with fewer samples than its metric asks for is refused', () => {
-  const three = [goal('G1', metric('a', 100, { samples: 3 }))];
-  assert.throws(() => parseResults(lines(result(90, { samples: [90, 90] })), three), /line 1: it has 2 samples, and G1 a needs 3/);
-  assert.equal(parseResults(lines(result(90, { samples: [90, 90, 90] })), three).length, 1);
+test('a result with another definition is no error and does not count', () => {
+  const strict = [goal('G1', metric('a', 100, { samples: 2 }), metric('b', 100))];
+  const two = value => result(value, { samples: [value, value] });
+  const [g1] = summarize(strict, parseResults(lines(two(200),
+    result(90), // too few samples
+    { ...two(90), unit: 'MiB' }, { ...two(90), of: 'max' }, { ...two(90), metric: 'gone' }, { ...two(90), goal: 'G9' })));
+  assert.deepEqual(g1.metrics[0].history.map(r => r.value), [200]);
+  assert.equal(g1.metrics[0].status, 'missed');
+  assert.deepEqual(g1.recent.map(r => r.value), [200]);
+  assert.equal(g1.older, 4);
+});
+
+test('met by different commits or evals means: measure again', () => {
+  const b = (value, more) => result(value, { metric: 'b', ...more });
+  assert.equal(summary('G1', result(90), b(90)).commit, '1234567');
+  for (const other of [{ commit: '7654321' }, { eval: B }]) {
+    const mixed = summary('G1', result(90), b(90, other));
+    assert.equal(mixed.status, 'mixed');
+    assert.equal(mixed.commit, undefined);
+    assert.equal(summary('G1', result(90), b(110, other)).status, 'close');
+    assert.equal(summary('G1', result(90), b(200, other)).status, 'missed');
+    assert.equal(summary('G1', result(90), b(90, other), result(90, other)).status, 'met');
+  }
+  // The order: unknown, mixed, close.
+  const list = [goal('G3', metric('a', 100)), goal('G2', metric('left', 0, { unit: 'count', of: 'max' })), goals[0]];
+  const results = lines(result(90), b(90, { eval: B }), result(110, { goal: 'G3' }));
+  assert.deepEqual(summarize(list, parseResults(results)).map(g => g.status), ['unknown', 'mixed', 'close']);
+});
+
+test('one commit meets all goals only with one eval', () => {
+  const by = more => metBy(summarize(goals, parseResults(lines(result(90), result(90, { metric: 'b' }), left(0, more)))));
+  assert.equal(by({}), '1234567');
+  assert.equal(by({ commit: '7654321' }), undefined);
+  assert.equal(by({ eval: B }), undefined);
+  assert.equal(by({ value: 1, samples: [1] }), undefined);
+});
+
+test('the label of a dot says where a new eval begins', () => {
+  const { history } = first(result(90), result(95, { eval: B, note: 'Why' }));
+  assert.deepEqual(history.map(describe), ['90 ms, 1 Jan 2027, commit 1234567', 'new eval, 95 ms, 2 Jan 2027, commit 1234567. Why']);
 });
 
 test('broken goals are refused with their ID', () => {
   const refused = (bad, message) => assert.throws(() => parseGoals(JSON.stringify([bad])), message);
   assert.equal(parseGoals(JSON.stringify(goals)).length, 2);
+  assert.equal(parseGoals(JSON.stringify([goal('G1', metric('a', 1, { of: undefined }))]))[0].metrics[0].of, 'p95');
   refused(goal('G1', metric('a', 1, { unit: 's' })), /G1: a has the unit "s"/);
   refused(goal('G1', metric('a', -1)), /G1: a needs a target/);
   refused(goal('G1', metric('a', 1), metric('a', 1)), /G1: each metric needs a key/);
@@ -171,6 +217,7 @@ test('broken goals are refused with their ID', () => {
   refused(goal('G1', metric('a', 1, { unit: 'MB' })), /G1: a has the unit "MB"/);
   assert.equal(parseGoals(JSON.stringify([{ ...goal('G1', metric('a', 1, { unit: 'MiB' })), spec: [] }])).length, 1);
   refused({ ...goal('G1', metric('a', 1)), spec: undefined }, /G1: spec must be a list/);
+  refused({ ...goal('G1', metric('a', 1)), due: '2027-02-31' }, /G1: due must be a date/);
   refused(goal('G1'), /G1: it has no metrics/);
   refused({ ...goal('G1', metric('a', 1)), page: 'G2-x' }, /G1: the page must start with G1-/);
 });
