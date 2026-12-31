@@ -77,7 +77,7 @@ up() { # VM KEY, or only VM to start the same disk again, from the default syste
   fi
   # The redirects are around all of it. A process that keeps our output open would hang "dev/vm | tee",
   # and one that keeps file 8 open would hold the lock for as long as the VM runs.
-  (cd "$state" && NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid" QEMU_KERNEL_PARAMS=$params \
+  (cd "$state" && NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid ${extra_qemu:-}" QEMU_KERNEL_PARAMS=$params \
     QEMU_NET_OPTS="hostfwd=tcp:127.0.0.1:$port-:22" exec setsid "${as[@]}" "$vm"/bin/run-*-vm) \
     </dev/null >"$state/console.log" 2>&1 8>&- &
   local starting=$SECONDS
@@ -211,6 +211,10 @@ if [[ ${1:-} == test ]]; then
   mkdir -p "$state" && touch "$state/start"
   mapfile -t built < <(build dev-vm dev-key dev-system "${builds[@]}")
   ((${#built[@]} == 3 + ${#builds[@]})) || { echo "FAIL -     build"; exit 1; }
+  if declare -F disk_tests >/dev/null; then
+    disk_tests "${built[@]}"
+    exit "$failed"
+  fi
   built=("${built[@]:3}")
   timed "download and build"
   total=${EPOCHREALTIME/./}

@@ -3,6 +3,11 @@
 Each Git worktree has one box. The first command starts it, in about a second. Install and break
 what you want: only the worktree is shared with the machine, at the same path. The box ends with its
 worktree, or 30 minutes after its last use.
+
+  agos box add gimp                           from nixpkgs, and also: npm install -g, pip install, AppImages
+  agos box run --detach -- npm run dev        two boxes can use the same port
+  agos box open http://localhost:3000         in Chromium
+  agos box shot                               look at it, then click, type and drag
 """
 
 import argparse
@@ -13,8 +18,11 @@ import sys
 import time
 
 import mcp
+from apps import add
 from box import UID, Box, boxes, clean, prepare, systemctl
 from screen import ACTIONS, Failed
+
+COMMANDS = {"add": add, **ACTIONS}
 
 
 def size(text):
@@ -55,7 +63,7 @@ def arguments():
     run.add_argument("command", nargs="+", metavar="-- COMMAND")
     shot = command("shot", "take a picture of the screen (1440x900) and print its path")
     shot.add_argument("file", nargs="?", help="a .png. Without it, a file that goes away with the box")
-    for name, function in ACTIONS.items():
+    for name, function in COMMANDS.items():
         text = " ".join(function.__doc__.split())
         new = command(name, text[0].lower() + text[1:])
         names = function.__code__.co_varnames[1:function.__code__.co_argcount]
@@ -107,7 +115,7 @@ def main():
         elif do == "watch":
             text = box.watch(args["stay"])
         else:
-            text = ACTIONS[do](box, **args)
+            text = COMMANDS[do](box, **args)
     if text:
         print(text)
 

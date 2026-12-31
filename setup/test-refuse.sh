@@ -26,7 +26,7 @@ refuse "both problems of one machine" 's/open_ports: \[\]/open_ports: [22]/; s/a
 refuse "port 22" 's/open_ports: \[\]/open_ports: [22]/' 'machine "vm": port 22'
 
 # Two broken things in one run
-mkdir "$work/two" && copy "$work/two" && cp -r "$repo/dev" "$repo/blood-toolchain.json" "$work/two"
+mkdir "$work/two" && copy "$work/two" && cp -r "$repo/dev" "$repo/installer" "$repo/blood-toolchain.json" "$work/two"
 echo '[]' >"$work/two/generated/fleet.json"
 echo 'exit $unquoted' >>"$work/two/setup/blood.sh"
 AGOS_NO_NESTING=1 "$work/two/dev/check" config >"$work/out" 2>&1 && { echo "FAIL two failures: the check passed" >&2; exit 1; }

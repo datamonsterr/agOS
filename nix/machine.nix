@@ -5,6 +5,7 @@
   lib,
   pkgs,
   machine,
+  nixpkgsPath,
   ...
 }:
 let
@@ -62,6 +63,7 @@ let
 in
 {
   # This is the base system. "agos apply" adds the part that is in the config, see compose/.
+  system.build.agosIndex = index;
   system.systemBuilderCommands = ''
     mkdir $out/agos
     ln -s ${index} $out/agos/packages
@@ -89,6 +91,8 @@ in
   environment.profiles = lib.mkOrder 1400 [ "/run/current-system/tools" ];
 
   environment.etc."agos/version".source = ../version.txt;
+  environment.etc."agos/server".source = ./server.sh;
+  environment.etc."agos/tailscale".source = ./tailscale.sh;
   # The updater installs a release only if agos-check passes on it, and goes back if not.
   systemd.services.agos-update = {
     description = "Install the newest agOS release";
@@ -142,6 +146,7 @@ in
   environment.systemPackages = [
     pkgs.blood
     agos.main
+    agos.helloScreen
     agos.apply
     agos.evaluate
     agos.undo
@@ -211,6 +216,15 @@ in
     ];
     trusted-users = [ "agent" ];
   };
+  # "nixpkgs" means the version of this system, for "nix shell nixpkgs#gimp" and "nix-shell -p gimp". So
+  # they download only what the machine does not have.
+  nix.registry.nixpkgs.to = {
+    type = "github";
+    owner = "NixOS";
+    repo = "nixpkgs";
+    inherit (nixpkgsPath) rev narHash;
+  };
+  nix.nixPath = [ "nixpkgs=flake:nixpkgs" ];
 
   # The system updates Claude Code. By itself it would put a second one in the home folder.
   environment.etc."claude-code/managed-settings.json".text = builtins.toJSON {

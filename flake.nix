@@ -76,7 +76,15 @@
       uefi = installed "Uefi";
       bios = installed { Bios.disk = "nodev"; };
       agos-install-system = pkgs.callPackage ./installer/system.nix { inherit uefi bios; };
-      stick = import ./installer/stick { inherit lib pkgs agos-install-system uefi; core = ./core; };
+      stick = import ./installer/stick {
+        inherit
+          lib
+          pkgs
+          agos-install-system
+          uefi
+          ;
+        core = ./core;
+      };
     in
     {
       nixosConfigurations = lib.mapAttrs (_: settings: ours settings [ ]) fleet;
@@ -105,9 +113,26 @@
         base-uefi = uefi;
         base-bios = bios;
         inherit agos-install-system stick;
+        install-tools = pkgs.buildEnv {
+          name = "install-tools";
+          paths = with pkgs; [
+            dosfstools
+            e2fsprogs
+            gptfdisk
+            python3
+            xfsprogs
+            agos-install-system
+          ];
+        };
+        boot-test = pkgs.linkFarm "boot-test" {
+          qemu = "${pkgs.qemu_kvm}/bin/qemu-system-x86_64";
+          firmware = pkgs.OVMF.firmware;
+          variables = pkgs.OVMF.variables;
+        };
         # dev/vm starts the first and switches it to the second.
         dev-vm = dev.vm;
         dev-key = dev.testKey;
+        dev-index = dev.agosIndex;
         dev-system = dev.toplevel;
         # For the tests of agos-activate: a good change, and one that locks you out.
         dev-good = (devVm { environment.etc."agos/good".text = ""; }).toplevel;

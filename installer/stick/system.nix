@@ -8,6 +8,8 @@
   bases,
   packages,
   installer,
+  # Store paths that only their maker may give away.
+  forbidden,
   ...
 }:
 let
@@ -24,29 +26,62 @@ let
     PY
   '';
   # A folder for the choices of the owner. Mac and Windows open it too.
-  settings = pkgs.runCommand "settings.img" { nativeBuildInputs = [ pkgs.dosfstools pkgs.mtools ]; } ''
-    mkdir agos
-    sed 's/$/\r/' ${./README.txt} >agos/README.txt
-    truncate -s 64M $out
-    mkfs.vfat --invariant -n AGOS-STICK $out
-    mcopy -s -m -i $out agos ::
-  '';
-  # Everything that is the same after an edit of the installer. In a file of its own, because it takes
-  # minutes to compress.
-  heavy = pkgs.closureInfo {
-    rootPaths = bases ++ packages ++ [
-      pkgs.cage
-      pkgs.chromium
+  settings =
+    pkgs.runCommand "settings.img"
+      {
+        nativeBuildInputs = [
+          pkgs.dosfstools
+          pkgs.mtools
+        ];
+      }
+      ''
+        mkdir agos
+        sed 's/$/\r/' ${./README.txt} >agos/README.txt
+        truncate -s 64M $out
+        mkfs.vfat --invariant -n AGOS-STICK $out
+        mcopy -s -m -i $out agos ::
+      '';
+  # The paths that these need, in the format of "nix-store --load-db". Not closureInfo of nixpkgs: for a
+  # recipe it also takes what the recipe makes. So Claude Code would be on the stick, and its license does
+  # not allow that.
+  closure =
+    name: roots:
+    pkgs.runCommand name
+      {
+        __structuredAttrs = true;
+        exportReferencesGraph.closure = roots;
+        nativeBuildInputs = [ pkgs.jq ];
+        inherit forbidden;
+      }
+      ''
+        mkdir $out
+        jq -r '.forbidden as $no | .closure | sort_by(.path)[] | select(.path | IN($no[]) | not) | .path' \
+          "$NIX_ATTRS_JSON_FILE" >$out/store-paths
+        jq -r '.forbidden as $no | .closure | sort_by(.path)[] | select(.path | IN($no[]) | not)
+          | (.path, .narHash, .narSize, "", (.references | length), .references[])' "$NIX_ATTRS_JSON_FILE" >$out/registration
+      '';
+  # What stays the same after an edit of the installer or of the base system. It takes minutes to
+  # compress, so it is in a file of its own.
+  heavy = closure "agos-stick-heavy" (
+    packages
+    ++ [
       config.hardware.firmware
-      config.system.modulesTree
       config.nix.package
+      config.system.modulesTree
       config.systemd.package
-      pkgs.python3
-      pkgs.syslinux
-      pkgs.grub2
-      pkgs.grub2_efi
-    ];
-  };
+    ]
+    ++ (with pkgs; [
+      blood
+      cage
+      chromium
+      grub2
+      grub2_efi
+      perl
+      podman
+      python3
+      syslinux
+    ])
+  );
   squashfs = "-no-hardlinks -keep-as-directory -all-root -b 1048576 -comp zstd -Xcompression-level 19 -processors $NIX_BUILD_CORES -root-mode 0755";
   heavyStore =
     pkgs.runCommand "agos-stick-packages.squashfs"
@@ -58,7 +93,7 @@ let
       ''
         SOURCE_DATE_EPOCH=0 mksquashfs $(cat ${heavy}/store-paths) $out ${squashfs}
       '';
-  all = pkgs.closureInfo { rootPaths = config.isoImage.storeContents ++ bases ++ packages; };
+  all = closure "agos-stick-all" (config.isoImage.storeContents ++ bases ++ packages);
 in
 {
   imports = [
@@ -97,7 +132,10 @@ in
   fileSystems."/nix/.packages" = lib.mkImageMediaOverride {
     fsType = "squashfs";
     device = "/sysroot/iso/packages.squashfs";
-    options = [ "loop" "threads=multi" ];
+    options = [
+      "loop"
+      "threads=multi"
+    ];
     neededForBoot = true;
   };
   fileSystems."/nix/store" = lib.mkOverride 40 {
@@ -182,7 +220,10 @@ in
   users.users.screen = {
     isSystemUser = true;
     group = "screen";
-    extraGroups = [ "video" "input" ];
+    extraGroups = [
+      "video"
+      "input"
+    ];
   };
   users.groups.screen = { };
   fonts.packages = [

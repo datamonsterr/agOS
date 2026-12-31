@@ -32,21 +32,25 @@ make_outside() {
     ip addr add 10.99.0.1/24 dev in0 && ip link set in0 up &&
     ip -n out addr add 10.99.0.2/24 dev out0 && ip -n out link set out0 up"'
 }
-outside() { in_vm "sudo ip netns exec out curl -s --max-time 2 --retry 3 --retry-connrefused --retry-delay 0 http://10.99.0.1:$1"; }
+outside() { in_vm "sudo ip netns exec out curl -s --max-time 2 --retry 3 --retry-connrefused --retry-delay 1 http://10.99.0.1:$1"; }
+# The firewall gives no answer at all, so one try is enough. "Refused" would mean that it is open.
+closed() { in_vm "sudo ip netns exec out curl -s --max-time 1 http://10.99.0.1:$1; [[ \$? == 28 ]]"; }
 
 port_opens() {
   in_vm 'for port in 8090 8091; do systemd-run --quiet --user python3 -m http.server $port --directory /etc/agos; done'
-  ! outside 8090 && config_in_2s 8090 "" "" && outside 8090/version && ! outside 8091/version
+  closed 8090 && config_in_2s 8090 "" "" && outside 8090/version && closed 8091
 }
 file_is_there() { config_in_2s 8090 "$file" "" && in_vm cat /etc/app/app.conf | grep -Fx '100% "$HOME"'; }
 service_runs() { config_in_2s 8090 "$file" "$(page one), $steady" && [[ $(outside 8081) == one ]] && in_vm 'systemctl show -P User steady; systemctl show -P ControlGroup steady' | tee -a /dev/stderr | paste -sd' ' | grep -x 'agent /agos.slice/steady.service'; }
+pids() { in_vm systemctl show -P MainPID steady web-8081 | paste -sd' '; }
+# The web server reads its file for each request, so only its number says that it started again.
 only_the_changed_one_restarts() {
-  local before
-  before=$(in_vm systemctl show -P MainPID steady web-8081)
+  local before now
+  before=$(pids)
   config_in_2s 8090 "$file" "$(page two), $steady" && [[ $(outside 8081) == two ]] || return
-  echo "$before" | paste -sd' '
-  in_vm systemctl show -P MainPID steady web-8081 | paste -sd' ' | tee "$state/pids"
-  [[ $(head -n 1 <<<"$before") == "$(cut -d' ' -f1 "$state/pids")" ]]
+  now=$(pids)
+  echo "steady and web-8081 were $before and are $now"
+  [[ ${now% *} == "${before% *}" && ${now#* } != "${before#* }" ]]
 }
 timer_runs() {
   config_in_2s 8090 "$file" "$(page two), $steady, $clock" && sleep 3 && in_vm 'sudo cat /var/lib/clock/times' | tee -a /dev/stderr | wc -l | grep -vx '[01]'
@@ -111,7 +115,7 @@ all_there_after_a_power_cut() {
     in_vm 'systemd-run --quiet --user python3 -m http.server 8090 --directory /etc/agos' && outside 8090/version
 }
 nothing_is_left() {
-  config "" "" "" && ! outside 8081 && ! outside 8090 && in_vm 'find /etc/app /etc/web-8081 ! -type d; systemctl list-units --plain --no-legend "web-*" steady clock.timer' | tee -a /dev/stderr | wc -c | grep -x 0
+  config "" "" "" && closed 8081 && closed 8090 && in_vm 'find /etc/app /etc/web-8081 ! -type d; systemctl list-units --plain --no-legend "web-*" steady clock.timer' | tee -a /dev/stderr | wc -c | grep -x 0
 }
 
 tests() {

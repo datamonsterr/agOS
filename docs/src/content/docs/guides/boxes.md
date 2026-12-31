@@ -18,6 +18,36 @@ agos box shot
 
 The first run starts a user systemd unit and rootless Podman. `boxes/start.sh` starts Xvnc on display `:1` and Openbox. The screenshot command prints the path to a 1440 × 900 PNG. Copy it out before removing the box.
 
+## Install an app
+
+```sh
+agos search calculator
+agos box add galculator
+agos box run --detach -- galculator
+```
+
+`agos box add` takes a package from the official NixOS cache, by the name that `agos search` prints. npm, pip and AppImages work as on any Linux:
+
+```sh
+agos box run -- npm install --global electron
+agos box run -- pip install PySide6-Essentials
+agos box run --detach -- ./Some.AppImage
+```
+
+Apps go into the home of the box and leave with it. Downloads stay in the caches of the machine, so the next box installs faster. An app that draws with OpenGL needs `agos box add mesa` once in its box.
+
+The libraries for npm, pip and AppImages come with `chromium` in the packages of the machine.
+
+## Work in a second worktree
+
+Two worktrees of one project have two boxes. Both can use port 3000, and each has its own mouse. `git commit` works in a box, with your name and address from outside:
+
+```sh
+git worktree add ../app-two && cd ../app-two
+agos box run --detach -- python3 -m http.server 3000
+agos box open http://localhost:3000
+```
+
 ## Drive Chromium
 
 ```sh

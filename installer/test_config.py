@@ -62,6 +62,14 @@ class Config(unittest.TestCase):
         self.assertIn('tailscale()', text)
         self.assertIn('"claude-code"', text)
         self.assertNotIn('"gemini-cli"', text)
+        result = subprocess.run(["bash", "nix/agos/evaluate.sh", self.out / "config"],
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [machine] = json.loads(result.stdout)
+        self.assertEqual(machine["ssh_keys"], self.answers["ssh_keys"])
+        self.assertEqual(machine["timezone"], self.answers["timezone"])
+        self.assertEqual([s["name"] for s in machine["services"]],
+                         ["tailscale", "goat2", "t3code", "orca"])
 
 
 if __name__ == "__main__":

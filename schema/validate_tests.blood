@@ -134,7 +134,10 @@ test "a file outside of /etc, or one that the system writes, is refused" {
         m.files = [File { path: path.clone(), text: "" }]
         assert problems(m) == [.BadFilePath { name: "box", path: path.clone() }]
     }
-    for path in ["/etc/passwd", "/etc/static/x", "/etc/localtime", "/etc/ssh/authorized_keys.d/agent"] {
+    for path in [
+        "/etc/passwd", "/etc/static/x", "/etc/localtime", "/etc/localtime.mode", "/etc/hostname.mode", "/etc/ssh",
+        "/etc/ssh/authorized_keys.d", "/etc/ssh/authorized_keys.d/agent", "/etc/ssh/authorized_keys.d/agent.uid",
+    ] {
         m.files = [File { path: path.clone(), text: "" }]
         assert problems(m) == [.FileOfSystem { name: "box", path: path.clone() }]
     }

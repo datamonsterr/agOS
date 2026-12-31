@@ -9,6 +9,7 @@ import base64
 import json
 import sys
 
+from apps import add
 from screen import ACTIONS, Failed
 
 INTRODUCTION = """A box: a small Linux with a screen of its own, where you can try apps, servers and web pages.
@@ -27,7 +28,7 @@ def launch(box, command: str):
     return box.launch(["bash", "-c", command], command.split()[0] if command.split() else "launch")
 
 
-TOOLS = {"screenshot": screenshot, "launch": launch, **ACTIONS}
+TOOLS = {"screenshot": screenshot, "launch": launch, "add": add, **ACTIONS}
 
 
 def describe(name, function):
