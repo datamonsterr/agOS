@@ -1,8 +1,8 @@
 ---
 // A line over time, made at build time. x is in percent and y in pixels, so it fits every width and its text keeps its size.
-import { day, describe, show } from '../../scripts/goals.mjs';
+import { day, describe } from '../../scripts/goals.mjs';
 const { metric, small = false } = Astro.props;
-const { history, target, unit, label } = metric;
+const { history, target, label } = metric;
 
 const height = small ? 48 : 200;
 const top = small ? 6 : 38; // Above it are the labels of the breaks.
@@ -53,7 +53,7 @@ const number = value => value.toLocaleString('en', { maximumFractionDigits: 3 })
   {!small && <>
     {points.map(p => <button type="button" aria-label={describe(p)} style={`left:${p.x}%;top:${p.y}px`}>
       <span class={p.x < 34 ? 'right' : p.x > 66 ? 'left' : 'middle'} aria-hidden="true">
-        <strong>{show(p.value, unit)}</strong> {p.commit.slice(0, 7)}, {day(p.time)}{p.note && <em>{p.note}</em>}
+        <strong>{p.shown}</strong> {p.commit.slice(0, 7)}, {day(p.time)}{p.note && <em>{p.note}</em>}
       </span>
     </button>)}
     <p class="dates" aria-hidden="true">

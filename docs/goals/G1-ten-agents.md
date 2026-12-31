@@ -5,10 +5,10 @@
 **Measured:** ten worktrees run the commands that agents use (`grep`, `cat`, `sed`, `git status`...) at the same time, in at least
 5 rounds. Each agent also holds 150 MiB of memory. It is a replay without a model, so it costs nothing and repeats.
 
-- `command`: p95 of one command. All times here are absolute, because a ratio gets better when
+- `command`: p95 of one command, from 1000 or more. All times here are absolute, because a ratio gets better when
   the other side of it gets slower.
 - `slowest`: the mean time of a command for the slowest agent of a round. The worst round counts, so no agent may starve.
-- `ssh`: p95 of a new login from outside during the work.
+- `ssh`: p95 of a new login from outside during the work, from 20 or more.
 - `kills`: processes that the kernel killed for memory, in any round.
 
 ## Why these targets

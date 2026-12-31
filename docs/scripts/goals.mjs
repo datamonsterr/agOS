@@ -12,8 +12,9 @@ export const words = { missed: 'Missed', unknown: 'Not measured', mixed: 'Measur
 
 const isText = value => typeof value === 'string' && value !== '';
 const isNumber = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
-/** JavaScript takes 2027-02-31 for a day in March. */
-const isTime = time => !Number.isNaN(Date.parse(time)) && new Date(time).toISOString().replace('.000', '') === time;
+/** One form only, because times are sorted as text. And JavaScript takes 2027-02-31 for a day in March. */
+const isTime = time => isText(time) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(time) &&
+  !Number.isNaN(Date.parse(time)) && new Date(time).toISOString() === time.replace('Z', '.000Z');
 
 export function parseGoals(text) {
   const goals = JSON.parse(text);
@@ -79,7 +80,7 @@ export function parseResults(text) {
 
     const key = [time, host, goal, metric].join(' ');
     if (results.has(key)) refuse(`it has the same time, host, goal and metric as line ${results.get(key).line}`);
-    results.set(key, { line: i + 1, result });
+    results.set(key, { line: i + 1, result: { ...result, value: expected } });
   }
   // Git joins the lines of two branches in any order. The keys begin with the time, and no two are equal.
   return [...results].sort(([a], [b]) => a < b ? -1 : 1).map(([, { result }]) => result);
@@ -121,7 +122,10 @@ function further(a, b) {
 export function summarize(goals, results) {
   return goals.map(goal => {
     const own = results.filter(r => r.goal === goal.id);
-    const counted = own.filter(r => goal.metrics.some(m => m.key === r.metric && counts(r, m)));
+    const counted = own.flatMap(r => {
+      const metric = goal.metrics.find(m => m.key === r.metric && counts(r, m));
+      return metric ? { ...r, shown: show(r.value, r.unit, metric.target) } : [];
+    });
     const metrics = goal.metrics.map(m => summarizeMetric(m, counted.filter(r => r.metric === m.key)));
     const worst = statuses.find(s => metrics.some(m => m.status === s));
     const [{ latest }] = metrics;
@@ -149,8 +153,18 @@ export function isOld(time, now = Date.now()) {
   return now - Date.parse(time) > 14 * 24 * 60 * 60 * 1000;
 }
 
-export function show(value, unit) {
-  const number = value.toLocaleString('en', { maximumFractionDigits: 2 });
+/** The goals of each status, in words that are right for 0, 1 and more. */
+export function tally(goals) {
+  const parts = statuses.toReversed().map(s => `${goals.filter(g => g.status === s).length} ${words[s]}`);
+  return `${goals.length} goals: ${parts.join(', ')}.`;
+}
+
+/** Two decimals, and as many more as it takes to see that a value is not its target. Without a target: all decimals. */
+export function show(value, unit, target) {
+  const format = (n, digits) => n.toLocaleString('en', { maximumFractionDigits: digits });
+  let digits = target === undefined || target === value ? 20 : 2;
+  while (digits < 20 && format(value, digits) === format(target, 20)) digits++;
+  const number = format(value, digits);
   if (unit === 'count') return number;
   return number + (unit === 'x' || unit === '%' ? unit : ' ' + unit);
 }
@@ -160,6 +174,6 @@ export function day(time) {
 }
 
 /** What a screen reader says for a dot. The label of a new eval in the picture is hidden from it. */
-export function describe({ value, unit, time, commit, note, newEval }) {
-  return `${newEval ? 'new eval, ' : ''}${show(value, unit)}, ${day(time)}, commit ${commit.slice(0, 7)}${note ? '. ' + note : ''}`;
+export function describe({ shown, time, commit, note, newEval }) {
+  return `${newEval ? 'new eval, ' : ''}${shown}, ${day(time)}, commit ${commit.slice(0, 7)}${note ? '. ' + note : ''}`;
 }

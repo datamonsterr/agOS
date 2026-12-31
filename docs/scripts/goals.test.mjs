@@ -5,7 +5,7 @@ import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmS
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { describe, fromSamples, isOld, metBy, parseGoals, parseResults, statusOf, summarize } from './goals.mjs';
+import { describe, fromSamples, isOld, metBy, parseGoals, parseResults, statusOf, summarize, tally } from './goals.mjs';
 
 const metric = (key, target, more) => ({ key, label: key, unit: 'ms', target, samples: 1, of: 'p95', ...more });
 const goal = (id, ...metrics) => ({ id, title: id, page: id + '-page', due: '2027-02-21', spec: [], metrics });
@@ -204,6 +204,43 @@ test('one commit meets all goals only with one eval', () => {
 test('the label of a dot says where a new eval begins', () => {
   const { history } = first(result(90), result(95, { eval: B, note: 'Why' }));
   assert.deepEqual(history.map(describe), ['90 ms, 1 Jan 2027, commit 1234567', 'new eval, 95 ms, 2 Jan 2027, commit 1234567. Why']);
+});
+
+test('a failure within the second of a pass is refused, and a second later it counts', () => {
+  const real = parseGoals(readFileSync(new URL('../goals/goals.json', import.meta.url), 'utf8'));
+  const line = (g, m, value, time) => result(value, {
+    time, goal: g.id, metric: m.key, unit: m.unit, of: m.of, samples: Array(m.samples).fill(value) });
+  const passing = real.flatMap(g => g.metrics.map(m => line(g, m, m.target, '2027-01-01T00:00:00Z')));
+  const g8 = real.find(g => g.id === 'G8');
+  const with8 = time => summarize(real, parseResults(lines(...passing, line(g8, g8.metrics[0], 60000, time))));
+  assert.equal(metBy(summarize(real, parseResults(lines(...passing)))), '1234567');
+  for (const time of ['2027-01-01T00:00:00.500Z', '+002027-01-01T00:00:00Z', '2027-01-01T00:00Z']) {
+    assert.throws(() => with8(time), /line 19: the time must be like/);
+  }
+  const after = with8('2027-01-01T00:00:01Z');
+  const { status, lost } = after.find(g => g.id === 'G8');
+  assert.deepEqual([status, lost, metBy(after)], ['missed', true, undefined]);
+});
+
+test('the samples decide the status, not the value that was written', () => {
+  assert.equal(first(result(100, { samples: [100.00000001] })).status, 'close');
+  assert.equal(first(result(100.00000001, { samples: [100] })).status, 'met');
+});
+
+test('a value that is not its target never looks like it', () => {
+  const cpu = [goal('G1', metric('a', 0.1, { unit: '%' }))];
+  const shown = value => summarize(cpu, parseResults(lines(result(value, { unit: '%' }))))[0];
+  const { recent, metrics: [{ latest, history }] } = shown(0.104);
+  assert.deepEqual([latest.shown, recent[0].shown, describe(history[0])], ['0.104%', '0.104%', '0.104%, 1 Jan 2027, commit 1234567']);
+  assert.equal(shown(0.1).recent[0].shown, '0.1%');
+  assert.equal(shown(0.22222).recent[0].shown, '0.22%');
+  assert.equal(first(result(100.00000001)).latest.shown, '100.00000001 ms');
+  assert.equal(first(result(1456)).latest.shown, '1,456 ms');
+});
+
+test('the numbers of goals read well for 0, 1 and more', () => {
+  const list = ['met', 'close', 'close'].map(status => ({ status }));
+  assert.equal(tally(list), '3 goals: 1 Met, 2 Close, 0 Measure again, 0 Not measured, 0 Missed.');
 });
 
 test('broken goals are refused with their ID', () => {

@@ -13,7 +13,7 @@ const metric = key => goal.metrics.find(m => m.key === key);
     {goal.spec.map(s => <a href={'/agOS/project/specification/#' + s.toLowerCase().replace('.', '-')}>{s}</a>)}
   </p>
   {goal.status === 'mixed' && <p class="why">Measure again: all metrics are met, but not by the same commit and the same measurement.</p>}
-  {goal.lost && <p class="why">Lost: it was met before, with the same measurement, and now it is not.</p>}
+  {goal.lost && <p class="why">Lost: at least one metric was met before, with the same measurement, and now it is not.</p>}
   {goal.measured && <p class="why" hidden data-measured={goal.measured} data-old="Old: the last measurement is more than 14 days ago."></p>}
   {goal.older > 0 && <p class="why">{goal.older === 1 ? '1 older result has' : `${goal.older} older results have`} another definition.</p>}
   {goal.metrics.map(m => <section>
@@ -22,7 +22,7 @@ const metric = key => goal.metrics.find(m => m.key === key);
       <GoalStatus status={m.status} lost={m.lost} measured={m.latest?.time} />
     </header>
     <p class="value">
-      <strong>{m.latest ? show(m.latest.value, m.unit) : '–'}</strong>{' '}
+      <strong>{m.latest?.shown ?? '–'}</strong>{' '}
       <span>target {show(m.target, m.unit)}</span>
     </p>
     {m.latest && <GoalChart metric={m} />}
@@ -36,7 +36,7 @@ const metric = key => goal.metrics.find(m => m.key === key);
       <tr>
         <td><time datetime={r.time}>{day(r.time)}</time>{r.host !== 'reference' && <small>{r.host} computer</small>}</td>
         <td>{metric(r.metric).label}</td>
-        <td>{show(r.value, r.unit)}</td>
+        <td>{r.shown}</td>
         <td><a href={'https://github.com/datamonsterr/agOS/commit/' + r.commit}>{r.commit.slice(0, 7)}</a></td>
       </tr>
       {r.note && <tr class="note"><td colspan="4">{r.note}</td></tr>}

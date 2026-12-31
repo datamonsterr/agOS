@@ -16,7 +16,7 @@
   ([issue 30256](https://github.com/podman-container-tools/podman/issues/30256)), so it needs its own count.
 - `rm` 0.2 s is what [Test an app by hand](/agOS/goals/g3-manual-test/) has left for it. The only exploratory run took 0.49 s.
 - `ten` 2 s is our choice. Two exploratory runs had 3.3 s and 8.3 s, and nobody knows yet why they differ.
-- `worktree` 5 s: today a timer looks every 5 minutes, so a box can live 300 s too long, and one with Chromium held 438 MB. An event
+- `worktree` 5 s is our choice. Today a timer looks every 5 minutes, so a box can live 300 s too long, and one with Chromium held 438 MB. An event
   instead of a timer needs no more than `rm` and a short wait.
 
 ## Limits of this number

@@ -1,15 +1,14 @@
 ---
 import goals from '../data/goals.json';
-import { day, metBy, show } from '../../scripts/goals.mjs';
+import { day, metBy, show, tally } from '../../scripts/goals.mjs';
 import GoalChart from './GoalChart.astro';
 import GoalStatus from './GoalStatus.astro';
-const count = status => goals.filter(g => g.status === status).length;
 const last = goals.flatMap(g => g.metrics.flatMap(m => m.latest?.time ?? [])).sort().at(-1);
 const commit = metBy(goals);
 ---
 <div class="goals not-content">
   <p>
-    Of {goals.length} goals, {count('met')} are Met, {count('close')} Close, {count('mixed')} Measure again, {count('missed')} Missed and {count('unknown')} Not measured.{' '}
+    {tally(goals)}{' '}
     {last ? <>The last measurement was on <time datetime={last}>{day(last)}</time>.</> : 'Nothing has been measured yet.'}
   </p>
   <p>
@@ -25,7 +24,7 @@ const commit = metBy(goals);
           <GoalStatus {status} {lost} {measured} />
         </header>
         <p class="value">
-          <strong>{headline.latest ? show(headline.latest.value, headline.unit) : '–'}</strong>{' '}
+          <strong>{headline.latest?.shown ?? '–'}</strong>{' '}
           <span>target {show(headline.target, headline.unit)}</span>
         </p>
         <p>{headline.label}</p>

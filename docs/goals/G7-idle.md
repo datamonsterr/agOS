@@ -5,7 +5,8 @@
 **Measured:** in a new VM that passed `agos-check`, 30 s after the last job of systemd ended. The median of 3 or more starts.
 
 - `memory`: total - free - buffers - cache - reclaimable slab + shared memory, from `/proc/meminfo`, in MiB.
-- `cpu`: busy time of all processors together over 30 s, from `/proc/stat`. 100% means that all are busy.
+- `cpu`: busy time of all processors together over the next 30 s, from `/proc/stat`: all but `idle` and `iowait`. 100% means that
+  all are busy.
 
 ## Why these targets
 

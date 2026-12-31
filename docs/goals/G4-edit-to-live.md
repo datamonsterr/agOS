@@ -15,7 +15,8 @@ Each edit writes the list of tools in a new order with `hello` in it, and `hello
 
 ## Limits of this number
 
-It covers only the list of tools. S3.1 also names services, containers, ports and settings. Add them here when Blood makes them (S2.5).
+It covers only the list of tools. S3.1 also names services, containers, ports and settings, and a `fix-eval/` pull
+request should add them here, starting with those that a config can have already.
 
 ## Ideas
 
