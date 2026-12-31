@@ -3,7 +3,7 @@
 #   setup/update.sh nixpkgs
 #   setup/update.sh blood
 #   setup/update.sh claude-code
-#   setup/update.sh egm        by hand: these are instructions for agents, so somebody reads the difference first
+#   setup/update.sh egm        not weekly: these are instructions for agents, so an agent reads the difference first
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

@@ -74,4 +74,5 @@ After the merge, the author measures `main` with the new eval and records it, as
 file. Those that no longer fit the definition do not count.
 
 When one of the four changes, the fingerprint is another one, and a new review is needed. A rebase that leaves them alone keeps it. After a `fail`,
-the author repairs it, and a **new** reviewer looks at it. After three fails, ask the owner.
+the author repairs it, and a **new** reviewer looks at it. After three fails, close the pull request, write
+why under "Tried" on the page of the goal, and take another metric.

@@ -30,6 +30,18 @@ good() {
 }
 change() { good; sed -i "$1" .agos/plan.md; dev/goldfish ask; }
 models() { good; WITHOUT=${1:-} dev/goldfish ask | jq -r '[.[].target | .model, .options[].value] | join(" ")'; }
+git update-ref refs/remotes/origin/main HEAD
+# GitHub, with one open pull request of somebody else and our own.
+mkdir bin
+cat >bin/gh <<'END'
+#!/usr/bin/env bash
+[[ -z ${NO_GITHUB:-} ]] || exit 1
+echo '[{"number": 7, "headRefName": "s1.1-other", "files": [{"path": "dev/goldfish"}, {"path": "x"}]},
+  {"number": 8, "headRefName": "main", "files": [{"path": "dev/goldfish"}]}]' | jq -r "${@: -1}"
+END
+chmod +x bin/gh
+echo bin >>.git/info/exclude
+export PATH=$dir/bin:$PATH
 text() { printf '%s\n' "$2" | dev/goldfish line "$1"; }
 
 is "no such criterion" 1 "S9.9 is not in SPEC.md" dev/goldfish plan S9.9
@@ -39,6 +51,9 @@ is "a good plan" 0 "comprehension.md" dev/goldfish ask
 is "an old plan stays" 1 "is there already" dev/goldfish plan S3.4
 good G5
 is "a goal" 0 "gemini-helium" dev/goldfish ask
+is "who else changes the same file" 0 "dev/goldfish is also changed by #7 s1.1-other" dev/goldfish ask
+is "GitHub does not answer" 0 "does not show who else" env NO_GITHUB=1 dev/goldfish ask
+[[ $(dev/goldfish ask 2>&1) != *"#8"* ]] || { echo "wrong: our own pull request is not somebody else"; failed=1; }
 is "for a worker" 0 "implementation_readiness.md" dev/goldfish ask worker
 is "both models" 0 "gemini-helium medium gpt-6.1-terra medium" models
 is "one without quota" 0 "gemini-helium medium claude-haiku-5-5 medium" models terra
@@ -61,4 +76,23 @@ is "none, without a reason" 1 "nobody else read the plan" text s3.4-two "Goldfis
 is "more taken than found" 1 "nobody else read the plan" text s3.4-two "Goldfish: 1 finding, 6 taken"
 is "another branch" 0 "" text docs/a "It works"
 is "it reads a long text to the end" 0 "" text docs/a "$(printf 'word %.0s' {1..20000})"
+
+# Nobody makes a criterion easier while building it. A new one and a new mark are fine.
+spec() { # SPEC BRANCH TEXT
+  printf '%b' "$1" >SPEC.md
+  git add SPEC.md && git -c user.name=t -c user.email=t@localhost commit -q -m b
+  text "$2" "$3"
+  local got=$?
+  git reset -q --hard origin/main
+  return "$got"
+}
+reviewed="Goldfish: 2 findings, 1 taken"
+is "a new mark and a new criterion" 0 "" spec '| S3.4 | Two agents both succeed | ✅ |\n| S3.5 | New | ⬜ |\n' s3.4-two "$reviewed"
+is "easier, while building it" 1 "S3.4" spec '| S3.4 | One agent succeeds | ✅ |\n' s3.4-two "$reviewed"
+is "a criterion is gone" 1 "S3.4" spec '' goal/g5-lock "$reviewed"
+is "easier and done, from a branch with another name" 1 "S3.4" spec '| S3.4 | One agent succeeds | ✅ |\n' fix/x "$reviewed"
+is "done, from a branch with another name" 1 "nobody else read the plan" spec '| S3.4 | Two agents both succeed | ✅ |\n' fix/x "It works"
+is "done and reviewed, from a branch with another name" 0 "" spec '| S3.4 | Two agents both succeed | ✅ |\n' fix/x "$reviewed"
+is "a change of its own, not reviewed" 1 "nobody else read the plan" spec '| S3.4 | One agent succeeds | ⬜ |\n' spec/s3.4 "It works"
+is "a change of its own, reviewed" 0 "" spec '| S3.4 | One agent succeeds | ⬜ |\n' spec/s3.4 "$reviewed"
 exit "$failed"

@@ -19,8 +19,11 @@ A Linux distribution for a fleet on which coding agents work alone.
 6. Make it pass, and mark it ✅ in SPEC.md.
 7. `dev/merge`. Then delete the branch and the worktree, and go on until the milestone is done.
 
-To make it faster or smaller, use the skill `autoresearch`. Ask the owner only when SPEC.md does not decide it, when a goal cannot be reached, or
-before you erase a disk or spend money.
+Faster or smaller: the skill `autoresearch`.
+
+**No person reviews or approves.** The owner approved every `dev/merge` in advance, also of these instructions. SPEC.md leaves something open?
+Take what is easiest to undo. A criterion cannot be reached? Change it in its own pull request, `spec/NAME`, with the measurement. Only signing in, erasing
+a real disk and spending money need a person: leave that, and take the next ⬜.
 
 ## Commands
 

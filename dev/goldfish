@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Goldfish read a plan before it is built: new agents that never saw the conversation. See the skill egm.
 #   dev/goldfish plan ID       starts .agos/plan.md, for a criterion (S3.4), a goal (G5) or any other text
-#   dev/goldfish ask [worker]  checks the plan, and prints the tasks for GOAT as JSON. "worker": may somebody
-#                              else build it from this plan alone?
+#   dev/goldfish ask [worker]  checks the plan, says which open pull requests change the same files, and prints
+#                              the tasks for GOAT as JSON. "worker": may somebody else build it from this plan alone?
 #   dev/goldfish same          fails when a file changed since "ask", because goldfish only read
 #   dev/goldfish line BRANCH   fails when the text of a pull request, which it reads, has no result. CI runs this
 # WITHOUT=terra or WITHOUT=helium: that model has no quota left, and Haiku takes its place.
@@ -19,6 +19,21 @@ tree() {
   GIT_INDEX_FILE=$index git add -A
   GIT_INDEX_FILE=$index git write-tree
   rm -f "$index"
+}
+
+# The criteria of a commit, without their marks.
+criteria() { git show "$1:SPEC.md" | { grep -E '^\| S[0-9]+\.[0-9]+ \|' || true; } | sed -E 's/ \| [^|]* \|$//' | LC_ALL=C sort; }
+# The criteria that a commit marks as done.
+finished() { git show "$1:SPEC.md" | { grep '✅ |$' || true; } | { grep -oE '^\| S[0-9]+\.[0-9]+ ' || true; } | LC_ALL=C sort; }
+
+# Two agents that change one file cost a rebase, and maybe a design. So the plan knows it before the code.
+others() {
+  local list
+  list=$(gh pr list --limit 100 --json number,headRefName,files --jq '.[] | "#\(.number) \(.headRefName)" as $pr | .files[] | "\(.path)\t\($pr)"' 2>/dev/null) ||
+    { echo "GitHub does not answer, so this does not show who else changes these files" >&2; return 0; }
+  grep -oE '[A-Za-z0-9_./-]+' "$plan" | LC_ALL=C sort -u | awk -F'\t' -v own=" $(git branch --show-current)" '
+    NR == FNR { named[$1] = 1; next }
+    $1 in named && substr($2, index($2, " ")) != own { print $1 " is also changed by " $2 }' - <(echo "$list") >&2
 }
 
 check_plan() {
@@ -71,6 +86,7 @@ case ${1:-} in
     ;;
   ask)
     check_plan
+    others
     tree >.agos/goldfish-tree
     if [[ ${2:-} == worker ]]; then
       task worker terra "Read $(be implementation_readiness) and be that reviewer. Target Standard: $(by implementation-readiness)." | jq -s .
@@ -88,11 +104,21 @@ case ${1:-} in
   line)
     # The text of the template is a comment, and no result. Read all of it first, or the sender fails.
     text=$(tr -d '\r' | sed -E 's/<!--.*-->//g; s/\*\*//g')
-    # Only a criterion and a goal need a result.
-    [[ ${2:?usage: dev/goldfish line BRANCH} =~ ^(s[0-9]+\.[0-9]+-|goal/) ]] || exit 0
+    builds=
+    base=$(git merge-base origin/main HEAD)
+    [[ ! ${2:?usage: dev/goldfish line BRANCH} =~ ^(s[0-9]+\.[0-9]+-|goal/) ]] || builds=1
+    # An agent chooses the name of its branch, so a new ✅ counts too.
+    [[ -z $(comm -13 <(finished "$base") <(finished HEAD)) ]] || builds=1
+    # Who builds a criterion could make it easier. So that is a change of its own, and somebody else reads it.
+    changed=$(comm -23 <(criteria "$base") <(criteria HEAD) | grep -oE '^\| S[0-9.]+' | tr -d '| ' | paste -sd' ' || true)
+    if [[ -n $builds && -n $changed ]]; then
+      echo "This branch builds something, and also changes these criteria in SPEC.md: $changed. Do that in a pull request of its own, from a branch spec/NAME"
+      exit 1
+    fi
+    [[ -n $builds || -n $changed ]] || exit 0
     if [[ $text =~ (^|$'\n')Goldfish:\ ([0-9]+)\ findings?,\ ([0-9]+)\ taken ]] && ((BASH_REMATCH[3] <= BASH_REMATCH[2])); then exit; fi
     if grep -qE '^Goldfish: none, .{15,}' <<<"$text"; then exit; fi
-    echo "This builds a criterion or a goal, and nobody else read the plan. Use the skill egm, and write into the pull request"
+    echo "This builds or changes a criterion or a goal, and nobody else read the plan. Use the skill egm, and write into the pull request"
     echo "\"Goldfish: 9 findings, 6 taken\", or \"Goldfish: none, \" and why there was nothing to decide. Then run this job again"
     exit 1
     ;;
