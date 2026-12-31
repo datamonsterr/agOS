@@ -14,6 +14,7 @@ import contextlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import socket
 import subprocess
@@ -132,6 +133,12 @@ class Vm:
             assert time.monotonic() < end, f"no {line!r} after {seconds} s:\n" + "\n".join(lines[-25:])
             time.sleep(0.5)
 
+    def wait_until(self, ready, seconds):
+        end = time.monotonic() + seconds
+        while not ready():
+            assert time.monotonic() < end, f"nothing after {seconds} s"
+            time.sleep(0.2)
+
     def ssh(self, command, timeout=120):
         return subprocess.run(
             ["ssh", "-i", KEY, "-p", str(self.port), "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "StrictHostKeyChecking=no",
@@ -237,9 +244,12 @@ def proves(criterion):
 
 
 def no_program_that_only_its_maker_gives_away(machine):
-    found = machine.shell("ls -d /nix/store/*claude-code* /nix/store/*t3code* | grep -v '[.]drv$'; echo looked at $(ls /nix/store | wc -l)")
-    assert "looked at " in found, found
-    bad = [line for line in found.splitlines() if line.startswith("/nix/store/") and "*" not in line]
+    """Their recipes may be there, and so may our own settings for them."""
+    downloads = json.loads(pathlib.Path("nix/downloads.json").read_text())
+    text = machine.shell("ls /nix/store | cat; echo looked")
+    names = [line[33:] for line in text.split() if len(line) > 33 and line[32] == "-" and not line.endswith(".drv")]
+    assert len(names) > 500, text[-2000:]
+    bad = [n for n in names for d in downloads if re.match(rf"{re.escape(d)}-[0-9]", n)]
     assert not bad, f"these must not be on the stick: {bad}"
 
 
@@ -250,8 +260,8 @@ def first():
     on_stick("mcopy", f"{KEY}.pub", "::test.pub")
     new_disk("first")
     with vm("first", "uefi") as machine:
-        time.sleep(8)
-        machine.picture("menu", 0)
+        machine.wait_until(lambda: "graphical boot menu" in machine.log(), 30)
+        machine.picture("menu", 1.5)
         machine.wait_for("screen form", 180)
         no_program_that_only_its_maker_gives_away(machine)
         machine.picture("check", 8)
