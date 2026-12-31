@@ -15,6 +15,15 @@ priv fn sample() -> Machine {
     }
 }
 
+priv fn file(path: str, text: str) -> HomeFile {
+    HomeFile { path: path.clone(), text: text.clone(), run: false }
+}
+
+priv fn with_byte(b: u8) -> str {
+    let raw: Vec<u8> = ['a', b, 'b']
+    std.text.from_utf8(raw) ?? ""
+}
+
 test "a normal machine is valid" { assert problems(sample()) == [] }
 
 test "an agent machine without an SSH key is refused" {
@@ -138,4 +147,186 @@ test "a file outside of /etc, or one that the system writes, is refused" {
         m.files = [File { path: path.clone(), text: "" }]
         assert problems(m) == [.FileOfSystem { name: "box", path: path.clone() }]
     }
+}
+
+test "a machine without a home profile gets the empty one" {
+    assert sample().home == empty_home()
+}
+
+test "a bad home path is refused" {
+    let m = sample()
+    m.home.files = [file("a/../b", "")]
+    assert problems(m) == [.BadHomePath { name: "box", path: "a/../b" }]
+}
+
+test "home path edges: empty, slashes, dot parts, and control characters" {
+    let refused: Vec<str> = [
+        "", "/a", "a/", "a//b", ".", "./a", "a/./b", "a/.", "..", "../a", "a/..",
+        "a\nb", "a\tb", "a\rb", with_byte(0), with_byte(31), with_byte(127),
+    ]
+    for path in refused {
+        let m = sample()
+        m.home.files = [file(path, "")]
+        assert problems(m) == [.BadHomePath { name: "box", path: path.clone() }]
+    }
+    let allowed: Vec<str> = [
+        "a", ".bashrc", "..hidden", "a/b.c", ".config/htop/htoprc", "dir with space/file-1_2", "dir/~file",
+    ]
+    for path in allowed {
+        let m = sample()
+        m.home.files = [file(path, "")]
+        assert problems(m) == []
+    }
+}
+
+test "duplicate home files and git.ignore conflicts are refused" {
+    let m = sample()
+    m.home.files = [file(".config/tool", "a"), file(".config/tool", "b")]
+    assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/tool" }]
+
+    m.home.files = [file(".config/tool", "a"), file(".config/tool/rc", "b")]
+    let nested = problems(m)
+    assert nested.len() == 1 && nested[0] is .HomeFileTwice { .. }
+
+    m.home.git.ignore = ["*.log"]
+    m.home.files = [file(".config/git/ignore", "")]
+    assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/git/ignore" }]
+
+    m.home.files = [file(".config/git", "")]
+    let parent = problems(m)
+    assert parent.len() == 1 && parent[0] is .HomeFileTwice { .. }
+
+    m.home.files = [file(".config/git/ignore/sub", "")]
+    let child = problems(m)
+    assert child.len() == 1 && child[0] is .HomeFileTwice { .. }
+}
+
+test "non-conflicting home files and git.ignore without ignore list are allowed" {
+    let m = sample()
+    m.home.files = [file(".config/foo", "a"), file(".config/foobar", "b"), file(".config/git/ignore", "")]
+    assert problems(m) == []
+
+    m.home.git.ignore = ["*.log"]
+    m.home.files = [file(".config/git/a", "a"), file(".config/git/b", "b"), file(".config/git/attributes", "")]
+    assert problems(m) == []
+}
+
+test "a private key in a home file is refused" {
+    let m = sample()
+    m.home.files = [file(".config/key", "PRIVATE KEY-----")]
+    assert problems(m) == [.SecretInHome { name: "box", path: ".config/key" }]
+
+    m.home.files = [file(".config/key", "prefix PRIVATE KEY----- suffix")]
+    assert problems(m) == [.SecretInHome { name: "box", path: ".config/key" }]
+
+    for text in ["PRIVATE KEY----", "private key-----", "PUBLIC KEY-----", "PRIVATE  KEY-----"] {
+        m.home.files = [file(".config/key", text)]
+        assert problems(m) == []
+    }
+}
+
+test "a bad git setting key is refused" {
+    let m = sample()
+    m.home.git.settings = [GitSetting { key: "rebase", value: "true" }]
+    assert problems(m) == [.BadGitSetting { name: "box", key: "rebase" }]
+}
+
+test "git setting key edges: sections, variables, middle part, line breaks, and folders" {
+    let refused: Vec<str> = [
+        "", "rebase", ".rebase", "pull.", ".", "pull_x.rebase", "pull.re_base",
+        "pull .rebase", "pull.re base", "url.git@github.com:.instead\nOf",
+        "url.a\nb.insteadOf", "url.a\rb.insteadOf",
+    ]
+    for key in refused {
+        let m = sample()
+        m.home.git.settings = [GitSetting { key: key.clone(), value: "v" }]
+        assert problems(m) == [.BadGitSetting { name: "box", key: key.clone() }]
+    }
+    let allowed: Vec<str> = [
+        "pull.rebase", "a.b", "URL-1.Key-2", "url.git@github.com:.insteadOf",
+        "url.https://example.com/a b.insteadOf", "filter.lfs.process",
+    ]
+    for key in allowed {
+        let m = sample()
+        m.home.git.settings = [GitSetting { key: key.clone(), value: "v" }]
+        assert problems(m) == []
+    }
+    let m = sample()
+    m.home.git.folders = [GitFolder { folder: "~/work", name: "", email: "", settings: [GitSetting { key: "bad_sec.key", value: "1" }] }]
+    assert problems(m) == [.BadGitSetting { name: "box", key: "bad_sec.key" }]
+}
+
+test "a git folder without home or root prefix is refused" {
+    let m = sample()
+    m.home.git.folders = [GitFolder { folder: "work", name: "", email: "w@example.com", settings: [] }]
+    assert problems(m) == [.BadGitFolder { name: "box", folder: "work" }]
+
+    for folder in ["", "~", "~other/work", "./work", "../work"] {
+        m.home.git.folders = [GitFolder { folder: folder.clone(), name: "", email: "", settings: [] }]
+        assert problems(m) == [.BadGitFolder { name: "box", folder: folder.clone() }]
+    }
+    for folder in ["~/work", "/srv/repos", "~/", "/"] {
+        m.home.git.folders = [GitFolder { folder: folder.clone(), name: "", email: "", settings: [] }]
+        assert problems(m) == []
+    }
+}
+
+test "git signing without a key is refused" {
+    let m = sample()
+    m.home.git.signing = .Ssh { key: "" }
+    assert problems(m) == [.NoSigningKey { name: "box" }]
+
+    m.home.git.signing = .Gpg { key: "" }
+    assert problems(m) == [.NoSigningKey { name: "box" }]
+
+    for signing in [Signing.Off, Signing.Ssh { key: "/home/agent/.ssh/id_ed25519" }, Signing.Gpg { key: "ABCD1234" }] {
+        m.home.git.signing = signing.clone()
+        assert problems(m) == []
+    }
+}
+
+test "git lfs without git-lfs in packages is refused" {
+    let m = sample()
+    m.home.git.lfs = true
+    assert problems(m) == [.NoGitLfs { name: "box" }]
+
+    m.packages = ["git"]
+    assert problems(m) == [.NoGitLfs { name: "box" }]
+
+    m.packages = ["git-lfs"]
+    assert problems(m) == []
+
+    m.packages = []
+    m.home.git.lfs = false
+    assert problems(m) == []
+}
+
+test "several home problems are reported together" {
+    let m = sample()
+    m.agent_memory_percent = 99
+    m.home.files = [file("../bad", ""), file(".config/key", "PRIVATE KEY-----")]
+    m.home.git.signing = .Ssh { key: "" }
+    m.home.git.lfs = true
+    m.home.git.settings = [GitSetting { key: "no_dot", value: "1" }]
+    m.home.git.folders = [GitFolder { folder: "rel", name: "", email: "", settings: [] }]
+    let found = problems(m)
+    assert found.len() == 7
+    assert found.contains(.BadMemoryPercent { name: "box", percent: 99 })
+    assert found.contains(.BadHomePath { name: "box", path: "../bad" })
+    assert found.contains(.SecretInHome { name: "box", path: ".config/key" })
+    assert found.contains(.NoSigningKey { name: "box" })
+    assert found.contains(.NoGitLfs { name: "box" })
+    assert found.contains(.BadGitSetting { name: "box", key: "no_dot" })
+    assert found.contains(.BadGitFolder { name: "box", folder: "rel" })
+}
+
+test "home explanations name the machine and what to fix" {
+    assert explain(.BadHomePath { name: "box", path: "a/../b" }).contains("\"box\"")
+    assert explain(.BadHomePath { name: "box", path: "a/../b" }).contains("a/../b")
+    assert explain(.HomeFileTwice { name: "box", path: ".config/x" }).contains(".config/x")
+    assert explain(.SecretInHome { name: "box", path: ".config/k" }).contains(".config/k")
+    assert explain(.BadGitSetting { name: "box", key: "bad" }).contains("bad")
+    assert explain(.BadGitFolder { name: "box", folder: "rel" }).contains("rel")
+    assert explain(.NoSigningKey { name: "box" }).contains("\"box\"")
+    assert explain(.NoGitLfs { name: "box" }).contains("git-lfs")
 }

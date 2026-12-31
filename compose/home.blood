@@ -1,0 +1,6 @@
+namespace compose
+
+pub fn home_leaves(h: fleet.Home) -> Vec<(str, str, bool)> {
+    let _ = h
+    []
+}

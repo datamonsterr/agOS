@@ -1,0 +1,353 @@
+namespace compose
+
+@derive(Eq)
+priv struct GitEntry { section: str, subsection: str, key: str, value: str }
+
+priv fn find_leaf(leaves: Vec<(str, str, bool)>, path: str) -> Option<(str, bool)> {
+    for (p, text, run) in leaves {
+        if p == path { return .Some((text.clone(), run)) }
+    }
+    .None
+}
+
+priv fn parse_quoted(src: str, start: u64) -> Option<(str, u64)> {
+    if start >= src.len() || src.byte(start) != '"' { return .None }
+    let out = std.bytes.Bytes.new()
+    let i = start + 1
+    while i < src.len() {
+        let b = src.byte(i)
+        if b == '"' {
+            let text = out.to_str() ?? ""
+            return .Some((text, i + 1))
+        }
+        if b == '\\' {
+            i += 1
+            if i >= src.len() { return .None }
+            let e = src.byte(i)
+            match e {
+                '\\' => out.push_byte('\\')
+                '"' => out.push_byte('"')
+                'n' => out.push_byte('\n')
+                't' => out.push_byte('\t')
+                'b' => out.push_byte(8)
+                _ => return .None
+            }
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn parse_git_config(text: str) -> Option<Vec<GitEntry>> {
+    let entries: Vec<GitEntry> = []
+    let section = ""
+    let subsection = ""
+    for line in text.lines() {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("#") || t.starts_with(";") { continue }
+        if t.starts_with("[") {
+            let i: u64 = 1
+            while i < t.len() && (t.byte(i) == ' ' || t.byte(i) == '\t') { i += 1 }
+            let sec_start = i
+            while i < t.len() && t.byte(i) != ']' && t.byte(i) != ' ' && t.byte(i) != '\t' && t.byte(i) != '"' { i += 1 }
+            if i == sec_start { return .None }
+            section = std.text.ascii_lower_str(t[sec_start..i].clone())
+            subsection = ""
+            while i < t.len() && (t.byte(i) == ' ' || t.byte(i) == '\t') { i += 1 }
+            if i < t.len() && t.byte(i) == '"' {
+                let .Some((sub, next)) = parse_quoted(t, i) else { return .None }
+                subsection = sub
+                i = next
+                while i < t.len() && (t.byte(i) == ' ' || t.byte(i) == '\t') { i += 1 }
+            }
+            if i >= t.len() || t.byte(i) != ']' { return .None }
+            continue
+        }
+        let eq = t.find("=") catch { NotFound => return .None }
+        let key = std.text.ascii_lower_str(t[0..eq].trim())
+        if section.is_empty() || key.is_empty() { return .None }
+        let raw = t[eq + 1..].trim()
+        let .Some((value, end)) = parse_quoted(raw, 0) else { return .None }
+        if end != raw.len() { return .None }
+        entries.push(GitEntry { section: section.clone(), subsection: subsection.clone(), key, value })
+    }
+    .Some(entries)
+}
+
+priv fn split_git_key(full: str) -> (str, str, str) {
+    let first = full.find(".") catch { NotFound => return ("", "", "") }
+    let last = first
+    for i in first..full.len() {
+        if full.byte(i) == '.' { last = i }
+    }
+    let sec = std.text.ascii_lower_str(full[0..first].clone())
+    let sub = if first == last { "" } else { full[first + 1..last].clone() }
+    let key = std.text.ascii_lower_str(full[last + 1..].clone())
+    (sec, sub, key)
+}
+
+priv fn git_all(text: str, full_key: str) -> Vec<str> {
+    let .Some(entries) = parse_git_config(text) else { return [] }
+    let (sec, sub, key) = split_git_key(full_key)
+    let out: Vec<str> = []
+    for e in entries {
+        if e.section == sec && e.subsection == sub && e.key == key { out.push(e.value.clone()) }
+    }
+    out
+}
+
+priv fn git_get(text: str, full_key: str) -> Option<str> {
+    let all = git_all(text, full_key)
+    if all.is_empty() { return .None }
+    .Some(all[all.len() - 1].clone())
+}
+
+priv fn git_config_of(h: fleet.Home) -> str {
+    let .Some((cfg, run)) = find_leaf(home_leaves(h), "git/config") else { return "" }
+    assert !run
+    cfg
+}
+
+priv fn setting(key: str, value: str) -> fleet.GitSetting {
+    fleet.GitSetting { key: key.clone(), value: value.clone() }
+}
+
+test "H1 user.name, user.email, init.defaultBranch, pull.rebase and push.autoSetupRemote" {
+    let h = fleet.empty_home()
+    h.git.name = "AgOS Agent"
+    h.git.email = "agent@example.com"
+    h.git.settings = [
+        setting("init.defaultBranch", "main"),
+        setting("pull.rebase", "true"),
+        setting("push.autoSetupRemote", "true"),
+    ]
+    let cfg = git_config_of(h)
+    assert git_get(cfg, "user.name") == .Some("AgOS Agent")
+    assert git_get(cfg, "user.email") == .Some("agent@example.com")
+    assert git_get(cfg, "init.defaultBranch") == .Some("main")
+    assert git_get(cfg, "pull.rebase") == .Some("true")
+    assert git_get(cfg, "push.autoSetupRemote") == .Some("true")
+
+    let omitted = fleet.empty_home()
+    omitted.git.settings = [setting("pull.rebase", "true")]
+    let cfg2 = git_config_of(omitted)
+    assert git_get(cfg2, "user.name") == .None
+    assert git_get(cfg2, "user.email") == .None
+}
+
+test "H1 a value with quotes, a backslash, a line break and a tab is written so that Git reads it back" {
+    let h = fleet.empty_home()
+    let tricky = "say \"hi\" \\ line1\n\tline2"
+    h.git.settings = [setting("core.comment", tricky)]
+    let cfg = git_config_of(h)
+    assert git_get(cfg, "core.comment") == .Some(tricky)
+}
+
+test "H1 signing with an SSH key sets user.signingKey, gpg.format, commit.gpgSign and tag.gpgSign" {
+    let h = fleet.empty_home()
+    h.git.signing = .Ssh { key: "/home/agent/.ssh/id_ed25519.pub" }
+    let cfg = git_config_of(h)
+    assert git_get(cfg, "user.signingKey") == .Some("/home/agent/.ssh/id_ed25519.pub")
+    assert git_get(cfg, "gpg.format") == .Some("ssh")
+    assert git_get(cfg, "commit.gpgSign") == .Some("true")
+    assert git_get(cfg, "tag.gpgSign") == .Some("true")
+}
+
+test "H1 signing with a GPG key sets user.signingKey, gpg.format, commit.gpgSign and tag.gpgSign" {
+    let h = fleet.empty_home()
+    h.git.signing = .Gpg { key: "ABCDEF0123456789" }
+    let cfg = git_config_of(h)
+    assert git_get(cfg, "user.signingKey") == .Some("ABCDEF0123456789")
+    assert git_get(cfg, "gpg.format") == .Some("openpgp")
+    assert git_get(cfg, "commit.gpgSign") == .Some("true")
+    assert git_get(cfg, "tag.gpgSign") == .Some("true")
+}
+
+test "H1 signing off writes no signing keys" {
+    let h = fleet.empty_home()
+    h.git.name = "Agent"
+    let cfg = git_config_of(h)
+    assert git_get(cfg, "user.name") == .Some("Agent")
+    assert git_get(cfg, "user.signingKey") == .None
+    assert git_get(cfg, "gpg.format") == .None
+    assert git_get(cfg, "commit.gpgSign") == .None
+    assert git_get(cfg, "tag.gpgSign") == .None
+}
+
+test "H1 alias with ! shell command and quotes is read back unchanged" {
+    let h = fleet.empty_home()
+    let cmd = "!f() { git log --oneline -n 5 --format=\"%h %s\"; }; f"
+    h.git.settings = [setting("alias.lg", cmd)]
+    let cfg = git_config_of(h)
+    assert git_get(cfg, "alias.lg") == .Some(cmd)
+}
+
+test "H1 ignore writes .config/git/ignore and empty ignore writes none" {
+    let h = fleet.empty_home()
+    h.git.ignore = ["*.log", ".env.local", "target/"]
+    let leaves = home_leaves(h)
+    let .Some((text, run)) = find_leaf(leaves, "files/.config/git/ignore") else {
+        assert false
+        return
+    }
+    assert !run
+    assert text.lines().filter { l => !l.is_empty() } == ["*.log", ".env.local", "target/"]
+
+    assert find_leaf(home_leaves(fleet.empty_home()), "files/.config/git/ignore") == .None
+}
+
+test "H1 lfs writes the four filter.lfs keys, and lfs false writes none" {
+    let h = fleet.empty_home()
+    h.git.lfs = true
+    let cfg = git_config_of(h)
+    assert git_get(cfg, "filter.lfs.clean") == .Some("git-lfs clean -- %f")
+    assert git_get(cfg, "filter.lfs.smudge") == .Some("git-lfs smudge -- %f")
+    assert git_get(cfg, "filter.lfs.process") == .Some("git-lfs filter-process")
+    assert git_get(cfg, "filter.lfs.required") == .Some("true")
+
+    let off = fleet.empty_home()
+    off.git.name = "Agent"
+    let cfg_off = git_config_of(off)
+    assert git_get(cfg_off, "filter.lfs.clean") == .None
+    assert git_get(cfg_off, "filter.lfs.smudge") == .None
+    assert git_get(cfg_off, "filter.lfs.process") == .None
+    assert git_get(cfg_off, "filter.lfs.required") == .None
+}
+
+test "H1 credential.helper given twice keeps both values in order" {
+    let h = fleet.empty_home()
+    h.git.settings = [setting("credential.helper", ""), setting("credential.helper", "cache --timeout=300")]
+    let cfg = git_config_of(h)
+    assert git_all(cfg, "credential.helper") == ["", "cache --timeout=300"]
+}
+
+test "H1 url.git@github.com:.insteadOf and middle parts with quote and backslash" {
+    let h = fleet.empty_home()
+    h.git.settings = [
+        setting("url.git@github.com:.insteadOf", "https://github.com/"),
+        setting("url.https://a\"b\\c.example/.insteadOf", "https://old.example/"),
+    ]
+    let cfg = git_config_of(h)
+    assert git_get(cfg, "url.git@github.com:.insteadOf") == .Some("https://github.com/")
+    assert git_get(cfg, "url.https://a\"b\\c.example/.insteadOf") == .Some("https://old.example/")
+}
+
+test "H1 settings come last so they override generated values" {
+    let h = fleet.empty_home()
+    h.git.name = "Default Name"
+    h.git.signing = .Ssh { key: "/home/agent/.ssh/id_ed25519" }
+    h.git.lfs = true
+    h.git.settings = [
+        setting("user.name", "Override Name"),
+        setting("tag.gpgSign", "false"),
+        setting("filter.lfs.required", "false"),
+    ]
+    let cfg = git_config_of(h)
+    assert git_get(cfg, "user.name") == .Some("Override Name")
+    assert git_get(cfg, "tag.gpgSign") == .Some("false")
+    assert git_get(cfg, "filter.lfs.required") == .Some("false")
+}
+
+test "H1 folders write includeIf gitdir entries and separate folder configs" {
+    let h = fleet.empty_home()
+    h.git.name = "Default"
+    h.git.email = "default@example.com"
+    h.git.folders = [
+        fleet.GitFolder {
+            folder: "~/work"
+            name: "Work"
+            email: "work@example.com"
+            settings: [setting("core.autocrlf", "input")]
+        },
+        fleet.GitFolder {
+            folder: "/srv/oss"
+            name: ""
+            email: "oss@example.com"
+            settings: []
+        },
+    ]
+    let leaves = home_leaves(h)
+    let .Some((main_cfg, main_run)) = find_leaf(leaves, "git/config") else {
+        assert false
+        return
+    }
+    assert !main_run
+    assert git_get(main_cfg, "user.email") == .Some("default@example.com")
+    assert git_get(main_cfg, "includeIf.gitdir:~/work/.path") == .Some("/run/current-system/home/git/folder-0")
+    assert git_get(main_cfg, "includeIf.gitdir:/srv/oss/.path") == .Some("/run/current-system/home/git/folder-1")
+
+    let .Some((f0, r0)) = find_leaf(leaves, "git/folder-0") else {
+        assert false
+        return
+    }
+    assert !r0
+    assert git_get(f0, "user.name") == .Some("Work")
+    assert git_get(f0, "user.email") == .Some("work@example.com")
+    assert git_get(f0, "core.autocrlf") == .Some("input")
+
+    let .Some((f1, r1)) = find_leaf(leaves, "git/folder-1") else {
+        assert false
+        return
+    }
+    assert !r1
+    assert git_get(f1, "user.name") == .None
+    assert git_get(f1, "user.email") == .Some("oss@example.com")
+}
+
+test "H1 empty home has no files, no folders and no git settings" {
+    let leaves = home_leaves(fleet.empty_home())
+    for (path, text, run) in leaves {
+        assert !path.starts_with("files/")
+        assert !path.starts_with("git/folder-")
+        assert !run
+        if path == "git/config" {
+            assert parse_git_config(text) == .Some([])
+        }
+    }
+}
+
+test "H2 files are placed below files/ with their exact text and run bit" {
+    let h = fleet.empty_home()
+    h.files = [
+        fleet.HomeFile { path: ".config/htop/htoprc", text: "hide_kernel_threads=1\n", run: false },
+        fleet.HomeFile { path: ".local/bin/hello-agent", text: "#!/bin/sh\necho hi\n", run: true },
+    ]
+    let leaves = home_leaves(h)
+    assert find_leaf(leaves, "files/.config/htop/htoprc") == .Some(("hide_kernel_threads=1\n", false))
+    assert find_leaf(leaves, "files/.local/bin/hello-agent") == .Some(("#!/bin/sh\necho hi\n", true))
+}
+
+priv fn shared_profile() -> fleet.Home {
+    fleet.Home {
+        git: fleet.Git {
+            name: "Shared Agent"
+            email: "shared@example.com"
+            signing: .Ssh { key: "/home/agent/.ssh/id_ed25519" }
+            ignore: ["*.tmp"]
+            lfs: false
+            settings: [setting("pull.rebase", "true")]
+            folders: []
+        }
+        files: [fleet.HomeFile { path: ".config/shared", text: "base\n", run: false }]
+    }
+}
+
+test "H3 a profile function is shared and a machine changes one part and keeps the rest" {
+    let h = shared_profile()
+    h.git.email = "box2@example.com"
+    h.files.push(fleet.HomeFile { path: ".config/box2", text: "only-box2\n", run: false })
+    let leaves = home_leaves(h)
+    let .Some((cfg, _)) = find_leaf(leaves, "git/config") else {
+        assert false
+        return
+    }
+    assert git_get(cfg, "user.name") == .Some("Shared Agent")
+    assert git_get(cfg, "user.email") == .Some("box2@example.com")
+    assert git_get(cfg, "gpg.format") == .Some("ssh")
+    assert git_get(cfg, "pull.rebase") == .Some("true")
+    assert find_leaf(leaves, "files/.config/git/ignore") == .Some(("*.tmp\n", false))
+    assert find_leaf(leaves, "files/.config/shared") == .Some(("base\n", false))
+    assert find_leaf(leaves, "files/.config/box2") == .Some(("only-box2\n", false))
+}

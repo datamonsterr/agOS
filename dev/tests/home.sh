@@ -1,0 +1,314 @@
+# shellcheck shell=bash disable=SC2154
+# Home profiles and Git settings in a real VM. dev/vm runs this.
+system() { in_vm readlink /run/current-system; }
+
+try=$state/try
+apply_home() {
+  local body=$1 extra=${2:-}
+  rm -rf "$try"
+  mkdir "$try"
+  cp -r workspace.blood config schema compose "$try"
+  printf '%s\n' "$body" >"$try/config/home_test.blood"
+  if [[ -n $extra ]]; then
+    printf '%s\n' "$extra" >"$try/config/profile_test.blood"
+  fi
+  sed -i '0,/open_ports: .*/s//&, home: test_home()/' "$try/config/machines.blood"
+  apply "$try"
+}
+
+git_values_roundtrip() {
+  apply_home 'namespace fleet
+
+pub fn test_home() -> Home {
+    Home {
+        git: Git {
+            name: "AgOS Agent"
+            email: "agent@example.com"
+            signing: .Off
+            ignore: ["*.log", ".env.local"]
+            lfs: false
+            settings: [
+                GitSetting { key: "init.defaultBranch", value: "main" },
+                GitSetting { key: "pull.rebase", value: "true" },
+                GitSetting { key: "push.autoSetupRemote", value: "true" },
+                GitSetting { key: "core.comment", value: "say \"hi\" \\ line1\n\tline2" },
+                GitSetting { key: "alias.lg", value: "!git log --oneline -n 5 && echo \"done\"" },
+                GitSetting { key: "credential.helper", value: "" },
+                GitSetting { key: "credential.helper", value: "cache --timeout=300" },
+                GitSetting { key: "url.git@github.com:.insteadOf", value: "https://github.com/" },
+            ]
+            folders: [
+                GitFolder {
+                    folder: "~/work"
+                    name: "Work Agent"
+                    email: "work@example.com"
+                    settings: [GitSetting { key: "core.autocrlf", value: "input" }]
+                },
+            ]
+        }
+        files: []
+    }
+}' || return
+  in_vm 'python3 - <<"PY"
+import subprocess, sys
+
+def get(key, cwd=None):
+    r = subprocess.run(["git", "config", "--get", "-z", key], cwd=cwd, capture_output=True, check=True)
+    assert r.stdout.endswith(b"\0"), f"missing NUL for {key}"
+    return r.stdout[:-1].decode("utf-8")
+
+def get_all(key):
+    r = subprocess.run(["git", "config", "--get-all", "-z", key], capture_output=True, check=True)
+    parts = r.stdout.split(b"\0")
+    assert parts[-1] == b""
+    return [p.decode("utf-8") for p in parts[:-1]]
+
+assert get("user.name") == "AgOS Agent"
+assert get("user.email") == "agent@example.com"
+assert get("init.defaultBranch") == "main"
+assert get("pull.rebase") == "true"
+assert get("push.autoSetupRemote") == "true"
+assert get("core.comment") == "say \"hi\" \\ line1\n\tline2"
+assert get("alias.lg") == "!git log --oneline -n 5 && echo \"done\""
+assert get_all("credential.helper") == ["", "cache --timeout=300"]
+assert get("url.git@github.com:.insteadOf") == "https://github.com/"
+PY'
+}
+
+agent_global_config_wins() {
+  in_vm '
+    set -eu
+    git config --global user.name "Agent Override"
+    [[ $(git config --get user.name) == "Agent Override" ]]
+    git config --global --unset user.name
+    [[ $(git config --get user.name) == "AgOS Agent" ]]
+  '
+}
+
+folder_override_applies() {
+  in_vm '
+    set -eu
+    rm -rf ~/work/repo ~/other/repo
+    mkdir -p ~/work/repo ~/other/repo
+    git init -q ~/work/repo
+    git init -q ~/other/repo
+    [[ $(git -C ~/work/repo config --get user.email) == "work@example.com" ]]
+    [[ $(git -C ~/work/repo config --get user.name) == "Work Agent" ]]
+    [[ $(git -C ~/work/repo config --get core.autocrlf) == "input" ]]
+    [[ $(git -C ~/other/repo config --get user.email) == "agent@example.com" ]]
+    touch ~/other/repo/debug.log ~/other/repo/.env.local
+    git -C ~/other/repo check-ignore -q debug.log
+    git -C ~/other/repo check-ignore -q .env.local
+  '
+}
+
+ssh_commit_signing() {
+  in_vm '
+    set -eu
+    rm -rf ~/.ssh/agos_test_signing ~/.ssh/agos_test_signing.pub ~/sign-repo
+    mkdir -p ~/.ssh ~/sign-repo
+    chmod 700 ~/.ssh
+    ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/agos_test_signing
+  ' || return
+  apply_home 'namespace fleet
+
+pub fn test_home() -> Home {
+    Home {
+        git: Git {
+            name: "Signer Agent"
+            email: "signer@example.com"
+            signing: .Ssh { key: "/home/agent/.ssh/agos_test_signing" }
+            ignore: []
+            lfs: false
+            settings: []
+            folders: []
+        }
+        files: []
+    }
+}' || return
+  in_vm '
+    set -eu
+    git init -q ~/sign-repo
+    printf "signer@example.com namespaces=\"git\" %s\n" "$(cat ~/.ssh/agos_test_signing.pub)" >~/sign-repo/allowed_signers
+    git -C ~/sign-repo config gpg.ssh.allowedSignersFile "$HOME/sign-repo/allowed_signers"
+    echo ok >~/sign-repo/file.txt
+    git -C ~/sign-repo add file.txt
+    git -C ~/sign-repo commit -q -m "signed"
+    git -C ~/sign-repo verify-commit HEAD
+  '
+}
+
+files_and_run_bit() {
+  apply_home 'namespace fleet
+
+pub fn test_home() -> Home {
+    Home {
+        git: empty_home().git
+        files: [
+            HomeFile { path: ".config/agos-test/note.txt", text: "v1\n", run: false },
+            HomeFile { path: ".local/bin/agos-test-run", text: "#!/bin/sh\necho ran-ok\n", run: true },
+        ]
+    }
+}' || return
+  in_vm '
+    set -eu
+    [[ -L ~/.config/agos-test/note.txt ]]
+    [[ $(cat ~/.config/agos-test/note.txt) == "v1" ]]
+    [[ ! -x ~/.config/agos-test/note.txt ]]
+    [[ -L ~/.local/bin/agos-test-run ]]
+    [[ -x ~/.local/bin/agos-test-run ]]
+    [[ $(~/.local/bin/agos-test-run) == "ran-ok" ]]
+  '
+}
+
+existing_file_blocks_apply() {
+  local before
+  before=$(system)
+  in_vm 'mkdir -p ~/.config/agos-test && printf "hand-written\n" >~/.config/agos-test/mine.txt' || return
+  ! apply_home 'namespace fleet
+
+pub fn test_home() -> Home {
+    Home {
+        git: empty_home().git
+        files: [
+            HomeFile { path: ".config/agos-test/mine.txt", text: "from-config\n", run: false },
+        ]
+    }
+}' >"$state/err" 2>&1 || return
+  cat "$state/err"
+  grep -q '\.config/agos-test/mine\.txt' "$state/err" || return
+  [[ $(system) == "$before" ]] || return
+  in_vm '[[ -f ~/.config/agos-test/mine.txt && ! -L ~/.config/agos-test/mine.txt && $(cat ~/.config/agos-test/mine.txt) == "hand-written" ]]'
+}
+
+changed_text_is_live() {
+  apply_home 'namespace fleet
+
+pub fn test_home() -> Home {
+    Home {
+        git: empty_home().git
+        files: [
+            HomeFile { path: ".config/agos-test/note.txt", text: "v2\n", run: false },
+            HomeFile { path: ".local/bin/agos-test-run", text: "#!/bin/sh\necho ran-ok\n", run: true },
+        ]
+    }
+}' || return
+  in_vm '[[ $(cat ~/.config/agos-test/note.txt) == "v2" ]]'
+}
+
+removed_file_is_gone() {
+  apply_home 'namespace fleet
+
+pub fn test_home() -> Home {
+    Home {
+        git: empty_home().git
+        files: [
+            HomeFile { path: ".local/bin/agos-test-run", text: "#!/bin/sh\necho ran-ok\n", run: true },
+        ]
+    }
+}' || return
+  in_vm '[[ ! -e ~/.config/agos-test/note.txt && ! -L ~/.config/agos-test/note.txt && -L ~/.local/bin/agos-test-run ]]'
+}
+
+undo_restores_old_state() {
+  in_vm 'agos undo && [[ -L ~/.config/agos-test/note.txt && $(cat ~/.config/agos-test/note.txt) == "v2" ]]'
+}
+
+undo_continues_when_blocked() {
+  apply_home 'namespace fleet
+
+pub fn test_home() -> Home {
+    Home {
+        git: empty_home().git
+        files: [
+            HomeFile { path: ".config/agos-test/both.txt", text: "ours\n", run: false },
+            HomeFile { path: ".config/agos-test/clean.txt", text: "back\n", run: false },
+        ]
+    }
+}' || return
+  apply_home 'namespace fleet
+
+pub fn test_home() -> Home { empty_home() }' || return
+  in_vm '
+    set -eu
+    mkdir -p ~/.config/agos-test
+    printf "blocking\n" >~/.config/agos-test/both.txt
+    agos undo
+    [[ -f ~/.config/agos-test/both.txt && ! -L ~/.config/agos-test/both.txt && $(cat ~/.config/agos-test/both.txt) == "blocking" ]]
+    [[ -L ~/.config/agos-test/clean.txt && $(cat ~/.config/agos-test/clean.txt) == "back" ]]
+  '
+}
+
+links_survive_restart() {
+  local before boot
+  before=$(system)
+  boot=$(in_vm cat /proc/sys/kernel/random/boot_id)
+  halt
+  up "$(<"$state/vm")" && [[ $(system) == "$before" ]] &&
+    [[ $(in_vm cat /proc/sys/kernel/random/boot_id) != "$boot" ]] &&
+    in_vm '[[ -L ~/.config/agos-test/clean.txt && $(readlink ~/.config/agos-test/clean.txt) == /run/current-system/home/files/.config/agos-test/clean.txt && $(cat ~/.config/agos-test/clean.txt) == "back" ]]'
+}
+
+nothing_owned_by_root() {
+  in_vm '
+    set -eu
+    bad=$(find ~/.config/agos-test ~/.local/state/agos/home -user root)
+    [[ -z $bad ]]
+    if [[ -e ~/.config/git/config ]]; then
+      [[ $(stat -c %U ~/.config/git/config) == agent ]]
+    fi
+    [[ $(stat -c %U ~/.config/agos-test) == agent ]]
+    [[ $(stat -c %U ~/.local/state/agos) == agent ]]
+  '
+}
+
+shared_profile_override() {
+  apply_home 'namespace fleet
+
+pub fn test_home() -> Home {
+    let h = shared_profile()
+    h.git.email = "machine@example.com"
+    h.files.push(HomeFile { path: ".config/agos-test/extra.txt", text: "machine-only\n", run: false })
+    h
+}' 'namespace fleet
+
+pub fn shared_profile() -> Home {
+    Home {
+        git: Git {
+            name: "Shared Agent"
+            email: "shared@example.com"
+            signing: .Off
+            ignore: []
+            lfs: false
+            settings: [GitSetting { key: "init.defaultBranch", value: "main" }]
+            folders: []
+        }
+        files: [HomeFile { path: ".config/agos-test/shared.txt", text: "from-profile\n", run: false }]
+    }
+}' || return
+  in_vm '
+    set -eu
+    [[ $(git config --get user.name) == "Shared Agent" ]]
+    [[ $(git config --get user.email) == "machine@example.com" ]]
+    [[ $(git config --get init.defaultBranch) == "main" ]]
+    [[ -L ~/.config/agos-test/shared.txt && $(cat ~/.config/agos-test/shared.txt) == "from-profile" ]]
+    [[ -L ~/.config/agos-test/extra.txt && $(cat ~/.config/agos-test/extra.txt) == "machine-only" ]]
+  '
+}
+
+tests() {
+  expect H1 "git config --get returns each value byte for byte" git_values_roundtrip
+  expect H1 "git config --global of an agent still works and wins" agent_global_config_wins
+  expect H1 "a repository below a git folder has the other e-mail and ignore applies" folder_override_applies
+  expect H1 "a commit is signed with an SSH key and git verify-commit accepts it" ssh_commit_signing
+  expect H2 "home files are there with their text and run bit" files_and_run_bit
+  expect H2 "a file written before is not touched and apply is refused with its path" existing_file_blocks_apply
+  expect H2 "a changed home file text is live" changed_text_is_live
+  expect H2 "a removed home file is gone" removed_file_is_gone
+  expect H2 "agos undo brings back the old home state" undo_restores_old_state
+  expect H2 "agos undo goes on when a path is in the way" undo_continues_when_blocked
+  expect H2 "home links are right after a restart" links_survive_restart
+  expect H2 "no home file, link or state file is owned by root" nothing_owned_by_root
+  expect H3 "a shared profile function works with one machine overriding part of it" shared_profile_override
+  timed "home profiles"
+}

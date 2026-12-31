@@ -29,6 +29,7 @@ pub struct Machine {
     /// The share of RAM that each of these may use: the programs of agents, the services of the config,
     /// the containers of root, and Nix builds.
     pub agent_memory_percent: u64
+    pub home: Home = empty_home()
 }
 
 @derive(Eq, Show)
@@ -48,4 +49,11 @@ pub enum Invalid {
     DuplicateFile { name: str, path: str }
     WatchdogTooShort { name: str, secs: u64 }
     BadMemoryPercent { name: str, percent: u64 }
+    BadHomePath { name: str, path: str }
+    HomeFileTwice { name: str, path: str }
+    SecretInHome { name: str, path: str }
+    BadGitSetting { name: str, key: str }
+    BadGitFolder { name: str, folder: str }
+    NoSigningKey { name: str }
+    NoGitLfs { name: str }
 }

@@ -130,5 +130,12 @@ pub fn explain(problem: Invalid) -> str {
         .DuplicateFile { name, path } => "machine \"$name\": file \"$path\" is there twice, or also as a folder"
         .WatchdogTooShort { name, secs } => "machine \"$name\": watchdog_secs is $secs, use 10 or more, or 0 for off"
         .BadMemoryPercent { name, percent } => "machine \"$name\": agent_memory_percent is $percent, use 10 to 95"
+        .BadHomePath { name, path } => "machine \"$name\": home path \"$path\" must be relative with no empty, \".\" or \"..\" parts, leading or trailing \"/\", or control characters"
+        .HomeFileTwice { name, path } => "machine \"$name\": home file \"$path\" is listed twice or conflicts with a folder or git.ignore"
+        .SecretInHome { name, path } => "machine \"$name\": home file \"$path\" contains a private key; remove it because everybody on the machine can read the store"
+        .BadGitSetting { name, key } => "machine \"$name\": git setting key \"$key\" must have a \".\" with only a-z, A-Z, 0-9 and \"-\" before the first and after the last \".\", and no line break"
+        .BadGitFolder { name, folder } => "machine \"$name\": git folder \"$folder\" must start with \"~/\" or \"/\""
+        .NoSigningKey { name } => "machine \"$name\": git.signing needs a non-empty key, or set it to .Off"
+        .NoGitLfs { name } => "machine \"$name\": git.lfs is on, so add \"git-lfs\" to packages"
     }
 }
