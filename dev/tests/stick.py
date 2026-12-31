@@ -6,7 +6,8 @@ person does: with the keyboard, and by looking at the screen. "dev/stick test" r
     second   BIOS, an empty disk, no input at all
     data     UEFI, a disk with files: one key
 
-The parts use one stick, so each needs the ones before it. Pictures of all screens are in .agos/screens/."""
+The parts use one stick, so each needs the ones before it. Pictures of all screens are in .agos/screens/,
+and the results for dev/goals in .agos/vm-stick-PART."""
 
 import base64
 import contextlib
@@ -32,6 +33,7 @@ BUNDLE = json.loads(pathlib.Path("installer/bundle.json").read_text())
 # "ssh" installs almost nothing, for a quick look. The default is what an owner gets.
 CHOICE = os.environ.get("AGOS_BUNDLE", "default")
 failed = False
+results = []
 
 # The image has nothing for this test. systemd takes units from the firmware of a virtual machine: one says
 # on the serial port what the installer does, and one gives a console for a look after a failure.
@@ -229,6 +231,18 @@ def choose_software(machine):
     return ["ssh"]
 
 
+def proves(criterion):
+    """After the last line that could show the opposite."""
+    results.append(f"ok   {criterion}")
+
+
+def no_program_that_only_its_maker_gives_away(machine):
+    found = machine.shell("ls -d /nix/store/*claude-code* /nix/store/*t3code* | grep -v '[.]drv$'; echo looked at $(ls /nix/store | wc -l)")
+    assert "looked at " in found, found
+    bad = [line for line in found.splitlines() if line.startswith("/nix/store/") and "*" not in line]
+    assert not bad, f"these must not be on the stick: {bad}"
+
+
 def first():
     shutil.copyfile(IMAGE, STICK)
     KEY.unlink(missing_ok=True)
@@ -239,6 +253,7 @@ def first():
         time.sleep(8)
         machine.picture("menu", 0)
         machine.wait_for("screen form", 180)
+        no_program_that_only_its_maker_gives_away(machine)
         machine.picture("check", 8)
         machine.key("ret")
         machine.picture("machine", 2)
@@ -284,6 +299,7 @@ def again():
 def second():
     new_disk("second")
     with vm("second", "bios") as machine:
+        powered_on = time.monotonic()
         time.sleep(4)
         machine.picture("menu", 0)
         machine.wait_for("screen countdown", 240, also=["screen form", "screen ask"])
@@ -296,7 +312,11 @@ def second():
         machine.picture("done")
         machine.pull_out()
         works(machine, "lab-2")
+        minutes = (time.monotonic() - powered_on) / 60
+        print(f"--    second: from power on to a machine that passes its check in {minutes:.1f} minutes")
         machine.picture("first-start", 5)
+        assert minutes <= 15, f"{minutes:.1f} minutes"
+        proves("S10.1 empty-machine-in-15-minutes")
     assert [m["name"] for m in saved("machines.json")["machines"]] == ["lab-1", "lab-2"]
 
 
@@ -319,6 +339,9 @@ def data():
         machine.picture("done")
         works(machine, "lab-3")
         machine.picture("first-start", 5)
+        for part in ("again", "second"):
+            assert "FAIL" not in pathlib.Path(f".agos/vm-stick-{part}").read_text(), f"run {part} again"
+        proves("S10.7 stick-installs-the-next-machine")
 
 
 def main():
@@ -328,14 +351,20 @@ def main():
     SCREENS.mkdir(parents=True, exist_ok=True)
     WORK.mkdir(parents=True, exist_ok=True)
     for name in chosen:
-        start = time.monotonic()
+        start, now = time.monotonic(), time.time()
+        results.clear()
         try:
             parts[name]()
             status = "ok  "
         except Exception as error:
             status, failed = "FAIL", True
             print(f"{type(error).__name__}: {error}")
-        print(f"{status} -     stick: {name} ({time.monotonic() - start:.0f} s)", flush=True)
+        results.append(f"{status} -     stick: {name} ({time.monotonic() - start:.0f} s)")
+        print("\n".join(results), flush=True)
+        # The time of the code that it tested, for dev/goals.
+        file = pathlib.Path(f".agos/vm-stick-{name}")
+        file.write_text("\n".join(results) + "\n")
+        os.utime(file, (now, now))
         if failed:
             break
     if not failed and "data" in chosen:

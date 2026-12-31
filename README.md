@@ -5,8 +5,8 @@ machines in [Blood](https://github.com/anomalyco/blood). An agent changes one in
 back by itself when the change is bad.
 
 > [!WARNING]
-> An early experiment for my own machines. Today it runs only in a virtual machine, and there is no
-> installer. Agents get full control, so use a machine that has nothing else on it.
+> An early experiment for my own machines. The installer erases a whole disk, and it was tested in
+> virtual machines only. Agents get full control, so use a machine that has nothing else on it.
 
 Version: 0.1.0 <!-- x-release-please-version -->
 
@@ -31,6 +31,12 @@ You need Linux with KVM and [Nix](https://nixos.org/download/).
 | `dev/vm down` | Stops the VM |
 
 No Nix here? `dev/remote HOST dev/vm` does the same on another computer that has Docker and KVM.
+
+## Install it on a computer
+
+`dev/stick` makes an image for a USB stick, and `dev/stick write DEVICE` writes it. Start a computer from
+the stick and answer five short pages. After that, the same stick installs your next computers by itself.
+[How to install](https://datamonsterr.github.io/agOS/start/install/).
 
 ## Change a machine
 

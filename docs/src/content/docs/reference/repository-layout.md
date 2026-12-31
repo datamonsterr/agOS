@@ -23,6 +23,9 @@ sidebar: { order: 3 }
 | `boxes/box.py` | Box lifetime, screenshots and viewer |
 | `boxes/screen.py` | Mouse, keyboard, windows and Chromium |
 | `boxes/mcp.py` | MCP server for box tools |
+| `installer/bundle.json` | The software that the installer offers, and why |
+| `installer/config.py` | Answers of the installer to the Blood config of the new machine |
+| `installer/stick/` | The USB stick: its system, the page, the disk rules and the saved answers |
 | `dev/` | VM loop, comparisons, goals and rules |
 | `setup/` | Toolchain, upstream updates and repository setup |
 | `docs/` | Starlight sources and search |

@@ -35,7 +35,7 @@ script can check are in `dev/rules`, not in text.
 | Check the machine | none | 1.2 s | 0.5 s |
 | **Edit to live** | **10.2 s, unchecked** | **4.3 s** | **2 s** |
 
-✅ has a passing test · ⬜ not built yet
+✅ has a passing test · ✋ passes a test that is too long for a pull request, so somebody runs it by hand · ⬜ not built yet
 
 ## Milestones
 
@@ -207,6 +207,7 @@ outside of it is root.
 | S10.2 | One minute after its first start, it has its tools, home profile and API keys. A stick that somebody finds later opens nothing | ⬜ |
 | S10.3 | A change that passed on one machine runs on every other running machine in 60 s or less, and on the others 2 minutes after their start. Each checks it and goes back by itself. One command shows the version of each | ⬜ |
 | S10.4 | On the GTX 1060 machine, `nvidia-smi` works outside and inside a box | ⬜ |
+| S10.7 | The stick that installed one machine installs the next one with no question, or with one key when its disk has data. It never erases a machine that runs agOS by itself | ⬜ |
 
 ## Decisions
 
@@ -229,6 +230,8 @@ outside of it is root.
 | Each machine downloads Claude Code from its maker | Its license does not let us give it away. Nix on the machine takes only the file that CI has tested |
 | Podman stays stock | We only need our own box. We fork it when we have a patch that it needs |
 | Agents work on the machine, and only try things in a box | GOAT starts them there, in worktrees that must outlive a box |
+| The stick is the configuration of the installer | Another computer, a server or an account would have to exist first. The first install writes the answers on the stick, and you can edit them on any computer |
+| The installer never evaluates Nix, and its page is a web page in Chromium | The stick has a finished system, so an install needs a copy and one small config. Chromium also draws without a graphics driver, and an agent can test the page |
 | Agents are root | Questions stop the work. The cost: an agent can read every key on its machine |
 
 ## Parts

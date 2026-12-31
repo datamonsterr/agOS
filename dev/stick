@@ -55,7 +55,7 @@ write() { # DEVICE
   "${as[@]}" dd if="$image" of="$device" bs=4M oflag=direct conv=fsync status=progress
   # Some sticks lie about their size, or lose what they get.
   size=$(stat -c %s "$image")
-  "${as[@]}" dd if="$device" bs=4M iflag=direct,count_bytes count="$size" status=none | cmp - "$image" ||
+  cmp -n "$size" "$image" <("${as[@]}" dd if="$device" bs=4M iflag=direct 2>/dev/null) ||
     { echo "dev/stick: the stick has other bytes than the image. Take another stick" >&2; return 1; }
   echo "Ready. Pull it out, and start a computer from it"
 }

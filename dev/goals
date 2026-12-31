@@ -4,19 +4,20 @@
 #   dev/goals M0         passes only when every criterion of the milestone has a passing test.
 #                        This is the finish line for a /goal session
 #   dev/goals            passes when SPEC.md is true: each ✅ has a passing test, and no test that
-#                        passes is still ⬜. CI runs this
+#                        passes is still ⬜. CI runs this. It has no result for a ✋: that test takes too
+#                        long for a pull request, so somebody runs it by hand
 #   dev/goals tests M0   lists the criteria of the milestone that have no test yet
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tests=
 if [[ ${1:-} == tests ]]; then tests=1; shift; fi
 milestone=${1:-}
-[[ -z $milestone || $milestone =~ ^M[0-9]+$ ]] || { sed -n '2,9p' "$0"; exit 2; }
+[[ -z $milestone || $milestone =~ ^M[0-9]+$ ]] || { sed -n '2,10p' "$0"; exit 2; }
 
 # The lines "ok ID name" and "FAIL ID name". Or, for "tests", every ID that a script can report.
 lines() {
   if [[ -n $tests ]]; then
-    grep -rhoE '(start|run|expect|within|echo "(ok|FAIL)) +S[0-9]+\.[0-9]+ ' dev nix/agos .github/workflows | sed -E 's/.*(S[0-9.]+) /ok \1 test/'
+    grep -rhoE '(start|run|expect|within|echo "(ok|FAIL)|proves\(") *S[0-9]+\.[0-9]+ ' dev nix/agos .github/workflows | sed -E 's/.*(S[0-9.]+) /ok \1 test/'
     return
   fi
   local file new
@@ -58,8 +59,10 @@ while IFS='|' read -r _ id text mark _; do
   if [[ $now == ok ]]; then done=$((done + 1)); fi
   if [[ -n $milestone ]]; then
     [[ $now == ok ]] || { failed=1; printf '%-5s %-5s %s\n' "$now" "$id" "$text"; }
-  elif [[ $now == ok && $mark != ✅ ]]; then
-    failed=1; echo "$id passes: mark it ✅ in SPEC.md"
+  elif [[ $now == ok && $mark == ⬜ ]]; then
+    failed=1; echo "$id passes: mark it ✅ in SPEC.md, or ✋ when CI does not run its test"
+  elif [[ -n $tests && $now != ok && $mark == ✋ ]]; then
+    failed=1; echo "$id is ✋ in SPEC.md, and has no test"
   elif [[ $now != ok && $mark == ✅ ]]; then
     failed=1; echo "$id is ✅ in SPEC.md, but its test says: $now"
   fi

@@ -66,6 +66,8 @@ if [[ $what != nix && $what != docs ]]; then
   start - evaluate-config setup/test-evaluate.sh
   start - installer-config python3 -B installer/test_config.py
   start S1.6 keep-only-faster-commits setup/test-try.sh
+  start - stick-write-refuses setup/test-stick.sh
+  start - installer-stick bash -c 'cd installer/stick && python3 -B -m unittest'
   start - speed-judge slower_fails
   # It runs this script on a broken copy.
   [[ -n ${AGOS_NO_NESTING:-} ]] || start S1.3 every-failure-at-once setup/test-refuse.sh
