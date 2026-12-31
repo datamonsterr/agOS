@@ -62,6 +62,8 @@ boot_disk() {
   local start=$SECONDS efi=() as=()
   if [[ $1 == uefi ]]; then
     efi=(-drive "if=pflash,format=raw,readonly=on,file=$boot_test/firmware" -drive "if=pflash,format=raw,file=$state/vars")
+    # The boot menu adds this to its entry, so the serial port shows why a start hangs.
+    efi+=(-smbios "type=11,value=io.systemd.boot.kernel-cmdline-extra=console=ttyS0 systemd.journald.forward_to_console=1")
   fi
   if [[ $EUID == 0 ]]; then
     as=(setpriv --reuid=1000 --regid="$(stat -c %g /dev/kvm)" --clear-groups env HOME="$state")
@@ -75,7 +77,7 @@ boot_disk() {
     running || ((SECONDS - start < 5)) || break
     sleep 1
   done
-  tail -n 30 "$state/qemu.log" "$state/serial"
+  tail -n 700 "$state/qemu.log" "$state/serial"
   return 1
 }
 
@@ -110,10 +112,20 @@ installed() {
 }
 
 # The next release has a base for each way to start. This machine takes its own, and keeps its edited config.
+# With BIOS it has the firmware already, and works without that file. With UEFI the next firmware is another one.
 updates() { # MODE NEXT_BASE RELEASE_KEY
-  in_vm '! systemctl is-active agos-update.timer' && publish "$3/secret" "base-$1=$2" || return
+  local web=$state/web/download/v$next firmware news
+  in_vm '! systemctl is-active agos-update.timer' && pack "$3/secret" "base-$1=$2" || return
+  firmware=$(nix-store --query --requisites "$2" | grep -e -linux-firmware-for-pcs) || return
+  firmware=${firmware#/nix/store/}
+  if zstd -dqc "$web/agos.tar.zst" | tar -t | grep -F "${firmware%%-*}"; then echo "the large file has the firmware too"; return 1; fi
+  if [[ $1 == bios ]]; then rm "$web/firmware.tar.zst" || return; fi
+  send || return
   # The machine knows only the real key, which no test has.
-  in_vm 'cat >key && sudo mount --bind key /etc/agos/release.pub && sudo AGOS_RELEASES="file://$HOME/web" agos-update' <"$3/public" &&
+  in_vm 'cat >key && sudo mount --bind key /etc/agos/release.pub && sudo AGOS_RELEASES="file://$HOME/web" agos-update' <"$3/public" >"$state/updated" || { cat "$state/updated"; return 1; }
+  cat "$state/updated"
+  news=$(grep -c "has new firmware" "$state/updated")
+  [[ $1 == bios && $news == 0 || $1 == uefi && $news == 1 ]] &&
     [[ $(in_vm readlink /run/current-system/base) == "$2" ]] &&
     in_vm "test \$(cat /etc/agos/version) = $next && test \$(hostname) = desk && agos-check &&
       sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos apply ~/agos/config | grep 'live already'"
@@ -274,7 +286,8 @@ disk_tests() (
   halt
   if ! boot_disk "$mode"; then echo "FAIL -     restart $mode"; exit 1; fi
   expect - "the $mode installation keeps an edit across a restart" in_vm 'sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos-check &&
-    test "$(cat /etc/agos/version)" = 9.9.9'
+    test "$(cat /etc/agos/version)" = 9.9.9 && echo "--    $(systemd-analyze time | head -n 1)" &&
+    { journalctl -b -u sshd -u dhcpcd -o short-monotonic --no-pager | sed "s/^/--    /" || true; }'
   if [[ ${AGOS_SERVERS:-} == 1 ]]; then expect - "keep an offline key and offer login after refusal" refused_key; fi
   halt
   exit "$failed"

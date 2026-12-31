@@ -58,7 +58,7 @@ jobs:
           (umask 077 && printf %s "$KEY" >"$RUNNER_TEMP/key")
           nix shell --inputs-from . nixpkgs#zstd -c setup/pack.sh "$RUNNER_TEMP/key" agos.tar.zst "${bases[@]}"
           rm "$RUNNER_TEMP/key"
-          gh release upload "$TAG" agos.tar.zst version.txt
+          gh release upload "$TAG" agos.tar.zst firmware.tar.zst version.txt
           gh release edit "$TAG" --draft=false --latest
         env:
           KEY: ${{ secrets.AGOS_RELEASE_KEY }}

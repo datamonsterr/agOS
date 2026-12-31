@@ -1,0 +1,8 @@
+---
+import SiteTitle from '@astrojs/starlight/components/SiteTitle.astro';
+const { id } = Astro.locals.starlightRoute;
+---
+<SiteTitle><slot /></SiteTitle>
+<nav class="tabs" aria-label="Sections">
+  <a href="/agOS/goals/" aria-current={/^goals(\/|$)/.test(id) ? 'true' : undefined}>Goals</a>
+</nav>

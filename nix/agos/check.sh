@@ -148,8 +148,9 @@ for result in "$out"/*.result; do
   if [[ $line == FAIL* ]]; then
     failed=1
     sed 's/^/      /' "${result%.result}.log" | tail -n 20
-  else
-    sed -n 's/^-- /      /p' "${result%.result}.log"
+  elif [[ $result == */services_run.result ]]; then
+    # With bash alone: this runs in each change of a config, and one process for each check was slower.
+    while read -r line; do [[ $line != "-- "* ]] || echo "      ${line#-- }"; done <"${result%.result}.log"
   fi
 done
 ((started == 0)) || { echo "FAIL -     some checks gave no result"; failed=1; }

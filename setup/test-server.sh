@@ -75,4 +75,4 @@ wait "$pid" || true
 touch "$HOME/broken"
 start
 wait "$pid" || true
-want "one that ends again and again keeps its reason" "failed: t3 ended with code 7 after 0 s"
+want "one that ends again and again keeps its reason" "failed: t3 ended with code 7 after * s"

@@ -95,7 +95,11 @@ rec {
       jq
       util-linux
     ];
-    runtimeEnv.SCHEMA = lib.sourceFilesBySuffices ../../schema [ ".blood" ];
+    # Without its tests: Blood would compile them at each change of a config.
+    runtimeEnv.SCHEMA = lib.cleanSourceWith {
+      src = ../../schema;
+      filter = path: _: lib.hasSuffix ".blood" path && !lib.hasSuffix "_tests.blood" path;
+    };
     text = builtins.readFile ./evaluate.sh;
   };
   undo = writeShellApplication {
