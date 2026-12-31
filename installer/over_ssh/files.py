@@ -87,7 +87,7 @@ def index_of(top):
 
 class Rules:
     def __init__(self, rules, home):
-        """`home` is the old home folder, such as /home/dat."""
+        """`home` is the old home folder, such as /home/user."""
         self.home = home
         self.exact, self.names, self.patterns = {}, {}, []
         for action, path, reason in rules:

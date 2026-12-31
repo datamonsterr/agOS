@@ -58,7 +58,7 @@ hostname: studio
 timezone: Asia/Ho_Chi_Minh
 ssh_deletekeys: true
 users:
-  - name: dat
+  - name: user
     uid: 1001
     shell: /bin/bash
     sudo: ALL=(ALL) NOPASSWD:ALL
@@ -89,7 +89,7 @@ class Vm:
             "-display", "none", "-vga", "std", "-chardev", f"socket,id=serial,path={WORK}/serial,server=on,wait=off,logfile={self.console}", "-serial", "chardev:serial", "-qmp", f"unix:{control},server,nowait",
             # For a person who wants to look: connect to "serial" or "monitor".
             "-monitor", f"unix:{WORK}/monitor,server,nowait",
-            "-netdev", f"user,id=net,hostfwd=tcp:127.0.0.1:{PORT}-:22", "-device", "e1000e,id=nic,netdev=net",
+            "-netdev", f"user,id=net,net=192.0.2.0/24,hostfwd=tcp:127.0.0.1:{PORT}-:22", "-device", "e1000e,id=nic,netdev=net",
             "-drive", f"file={disk},if=none,id=disk,format=qcow2,discard=unmap,cache=unsafe", "-device", f"{kind},bootindex=1", *more,
         ]  # fmt: skip
         if firmware == "uefi":
@@ -224,15 +224,15 @@ mkdir -p tagged && printf 'Signature: 8a477f597d28d172789f06886806bc55\n' >tagge
 git init -q .cache/checkout && echo work >.cache/checkout/notes
 echo hidden >.cache/.env.local
 mkdir -p "odd names" && printf x >"odd names/a
-b" && ln -s /home/dat/code/app "odd names/link" && printf hard >"odd names/1" && ln "odd names/1" "odd names/2"
+b" && ln -s /home/user/code/app "odd names/link" && printf hard >"odd names/1" && ln "odd names/1" "odd names/2"
 install -m 750 /dev/null script.sh && install -m 2775 -d shared
-sudo sh -c 'echo root >/home/dat/of-root; chmod 640 /home/dat/of-root'
+sudo sh -c 'echo root >/home/user/of-root; chmod 640 /home/user/of-root'
 head -c 30000000 /dev/urandom >video
 sudo sh -c 'mkdir -p /srv/data /opt/tool /var/lib/docker/volumes/db/_data /var/lib/docker/overlay2/layer /root/bin
 echo served >/srv/data/file; echo tool >/opt/tool/run; echo table >/var/lib/docker/volumes/db/_data/table; echo layer >/var/lib/docker/overlay2/layer/file
 echo mine >/root/bin/mine; echo local >/usr/local/bin/local
-useradd -m other; echo theirs >/home/other/file
-echo "0 3 * * * /home/dat/script.sh" | crontab -u dat -
+useradd -m you; echo theirs >/home/you/file
+echo "0 3 * * * /home/user/script.sh" | crontab -u user -
 mkdir -p /usr/src/fix; cd /usr/src/fix; git init -q .; echo fix >fix'
 sync
 """
@@ -247,10 +247,10 @@ REST = {
 }  # fmt: skip
 NOT_BACK = [".cache/pip/file", "code/app/node_modules/pkg/index.js", "site/node_modules/pkg/index.js", "tagged/entry", ".local/share/goat2-host/versions/old/goat2-host"]
 KEPT = {
-    "home/dat/.cache/pip/file": "cached", "home/dat/code/app/node_modules/pkg/index.js": "module", "home/dat/site/node_modules/pkg/index.js": "module", "home/dat/tagged/entry": "x",
-    "home/dat/.local/share/goat2-host/versions/old/goat2-host": "old-server", "srv/data/file": "served", "opt/tool/run": "tool", "home/other/file": "theirs",
+    "home/user/.cache/pip/file": "cached", "home/user/code/app/node_modules/pkg/index.js": "module", "home/user/site/node_modules/pkg/index.js": "module", "home/user/tagged/entry": "x",
+    "home/user/.local/share/goat2-host/versions/old/goat2-host": "old-server", "srv/data/file": "served", "opt/tool/run": "tool", "home/you/file": "theirs",
     "var/lib/docker/volumes/db/_data/table": "table", "root/bin/mine": "mine", "usr/local/bin/local": "local", "usr/src/fix/fix": "fix",
-    "var/spool/cron/crontabs/dat": None, "etc/fstab": None,
+    "var/spool/cron/crontabs/user": None, "etc/fstab": None,
 }  # fmt: skip
 # Every file that is not a program or a log, with its content. Run on the old Linux before and after.
 MANIFEST = r"""
@@ -274,12 +274,12 @@ print(json.dumps(found))
 
 
 def manifest():
-    return json.loads(ssh("dat", "sudo python3 -", MANIFEST))
+    return json.loads(ssh("user", "sudo python3 -", MANIFEST))
 
 
 def nothing_of_ours():
     """After the plan. What an install leaves behind for the next try is not in the manifest."""
-    found = ssh("dat", "ls -d /.agos-remote /boot/agos-remote /boot/grub/custom.cfg 2>/dev/null; sudo grub-editenv /boot/grub/grubenv list; systemctl list-units --all 'agos*' --plain --no-legend")
+    found = ssh("user", "ls -d /.agos-remote /boot/agos-remote /boot/grub/custom.cfg 2>/dev/null; sudo grub-editenv /boot/grub/grubenv list; systemctl list-units --all 'agos*' --plain --no-legend")
     assert "agos" not in found and "custom.cfg" not in found and "next_entry=" not in found.replace("next_entry=\n", ""), found
 
 
@@ -329,31 +329,31 @@ def make_old(firmware, base):
         run(TOOLS / "bin/qemu-img", "create", "-q", "-f", "qcow2", new, "26G")
         cd += ["-drive", f"file={new},if=none,id=target,format=qcow2,cache=unsafe", "-device", "virtio-blk-pci,drive=target,serial=target"]
     with vm(f"make-{firmware}", firmware, first, cd) as machine:
-        wait_for("dat", 300)
-        ssh("dat", "cloud-init status --wait >/dev/null; true", seconds=300)
+        wait_for("user", 300)
+        ssh("user", "cloud-init status --wait >/dev/null; true", seconds=300)
         # Both end with a clean power off, or the new host keys are not on the disk yet.
-        ssh("dat", "sudo bash -s", TO_LVM if firmware == "bios" else "systemctl poweroff", 900, check=False)
+        ssh("user", "sudo bash -s", TO_LVM if firmware == "bios" else "systemctl poweroff", 900, check=False)
         machine.process.wait(120)
     if firmware == "bios":
         first.unlink()
     with vm(f"fill-{firmware}", firmware, new) as machine:
-        wait_for("dat", 300)
-        ssh("dat", "bash -s", FIXTURE)
+        wait_for("user", 300)
+        ssh("user", "bash -s", FIXTURE)
         # The real GOAT server, so that it is a host with an identity of its own.
         server = "mkdir -p /tmp/goat2 && STATE_DIRECTORY=/tmp/goat2 timeout {} bash -s goat2 {}"
-        ssh("dat", server.format(1800, "--only-get"), (ROOT / "nix/server.sh").read_text(), seconds=1900)
-        ssh("dat", server.format(60, ""), (ROOT / "nix/server.sh").read_text(), check=False)
-        ssh("dat", "test -s ~/.goat2/environment-id || { cat /tmp/goat2/agos-state; exit 1; }")
-        ssh("dat", "sudo systemctl poweroff", check=False)
+        ssh("user", server.format(1800, "--only-get"), (ROOT / "nix/server.sh").read_text(), seconds=1900)
+        ssh("user", server.format(60, ""), (ROOT / "nix/server.sh").read_text(), check=False)
+        ssh("user", "test -s ~/.goat2/environment-id || { cat /tmp/goat2/agos-state; exit 1; }")
+        ssh("user", "sudo systemctl poweroff", check=False)
         machine.process.wait(120)
     if firmware == "uefi":
         Path(f"{new}.fd").rename(f"{base}.fd")
     new.rename(base)
 
 
-# A tailnet of our own, only on this computer. The machine sees it at 10.0.2.2.
+# A tailnet of our own, only on this computer. The machine sees it at 192.0.2.2.
 TAILNET_PORT = 2323
-DERP = "regions: {900: {regionid: 900, regioncode: test, regionname: test, nodes: [{name: one, regionid: 900, hostname: 10.0.2.2}]}}"
+DERP = "regions: {900: {regionid: 900, regioncode: test, regionname: test, nodes: [{name: one, regionid: 900, hostname: 192.0.2.2}]}}"
 SIGN_IN = r"""set -euo pipefail
 sudo tar -xzf - --strip-components=1 -C /usr/bin --wildcards '*/tailscale' '*/tailscaled'
 sudo tee /etc/systemd/system/tailscaled.service >/dev/null <<U
@@ -380,7 +380,7 @@ def tailnet():
     (folder / "derp.yaml").write_text(DERP)
     # The rules of this repository find private addresses, and this range looks like one.
     settings = dict(
-        server_url=f"http://10.0.2.2:{TAILNET_PORT}", listen_addr=f"127.0.0.1:{TAILNET_PORT}", metrics_listen_addr="", grpc_listen_addr="127.0.0.1:0",
+        server_url=f"http://192.0.2.2:{TAILNET_PORT}", listen_addr=f"127.0.0.1:{TAILNET_PORT}", metrics_listen_addr="", grpc_listen_addr="127.0.0.1:0",
         noise=dict(private_key_path=f"{folder}/noise"), prefixes=dict(v4=f"100.{64}.0.0/10", allocation="sequential"), unix_socket=f"{folder}/socket",
         derp=dict(server=dict(enabled=False), urls=[], paths=[f"{folder}/derp.yaml"], auto_update_enabled=False), disable_check_updates=True,
         database=dict(type="sqlite", sqlite=dict(path=f"{folder}/db")), dns=dict(magic_dns=False, override_local_dns=False, base_domain="test.example"),
@@ -403,8 +403,8 @@ def tailnet():
 def sign_in():
     key = headscale("preauthkeys", "create", "--user", "1").strip().splitlines()[-1]
     with open(TOOLS / "tailscale", "rb") as file:
-        subprocess.run(["ssh", "-T", "-l", "dat", "studio", SIGN_IN], stdin=file, check=True, timeout=120)
-    ssh("dat", f"sudo tailscale up --login-server http://10.0.2.2:{TAILNET_PORT} --auth-key {key} --timeout 60s")
+        subprocess.run(["ssh", "-T", "-l", "user", "studio", SIGN_IN], stdin=file, check=True, timeout=120)
+    ssh("user", f"sudo tailscale up --login-server http://192.0.2.2:{TAILNET_PORT} --auth-key {key} --timeout 60s")
 
 
 # The command.
@@ -416,7 +416,7 @@ class Command:
     def __init__(self, *more, log):
         self.lines, self.times = [], []
         self.log = open(LOGS / f"{log}.log", "a")
-        self.process = subprocess.Popen([sys.executable, "-B", ROOT / "installer/remote", "dat@studio", *more], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        self.process = subprocess.Popen([sys.executable, "-B", ROOT / "installer/remote", "user@studio", *more], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, text=True, env=dict(os.environ, AGOS_REMOTE_STATE=str(WORK / "state")))  # fmt: skip
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
@@ -476,7 +476,7 @@ print(json.dumps(found))
 def installed(old):
     """The new system has all that the old one was."""
     assert ssh("agent", "hostname").strip() == "studio"
-    assert ssh("agent", "readlink /home/dat").strip() == "/home/agent"
+    assert ssh("agent", "readlink /home/user").strip() == "/home/agent"
     now = identity("agent")
     assert now == old, [name for name in old if now[name] != old[name]]
     if old["tailnet"]:
@@ -484,11 +484,11 @@ def installed(old):
         # A machine that signs in again is a second one there.
         nodes = json.loads(headscale("nodes", "list", "-o", "json"))
         assert len(nodes) == 1, nodes
-    goat = bool(old["/home/dat/.goat2/environment-id"])
+    goat = bool(old["/home/user/.goat2/environment-id"])
     # A GOAT that finds no identity makes a new one, and then it is another host.
     assert ssh("agent", "systemctl is-active goat2", check=False).strip() == ("active" if goat else "inactive")
     names = [*FIRST, *REST, *NOT_BACK, "script.sh", "shared"]
-    found = json.loads(ssh("agent", f"cd /home/dat && sudo python3 -c {shlex.quote(LOOK)}", json.dumps(names)))
+    found = json.loads(ssh("agent", f"cd /home/user && sudo python3 -c {shlex.quote(LOOK)}", json.dumps(names)))
     for name, content in (FIRST | REST).items():
         if not goat and "goat2" in name:
             continue
@@ -498,10 +498,10 @@ def installed(old):
     assert [found[n][1] for n in ("script.sh", "shared", ".codex/auth.json", "of-root")] == ["0750", "2775", "0600", "0640"], found
     assert not found.keys() & set(NOT_BACK), found.keys() & set(NOT_BACK)
     # State has the paths of the old home folder in it: the worktree of Git, for example.
-    assert ssh("agent", "git -C /home/dat/code/app log --format=%s origin/main..main").strip() == "not pushed"
+    assert ssh("agent", "git -C /home/user/code/app log --format=%s origin/main..main").strip() == "not pushed"
     if goat:
-        out = ssh("agent", "cd /home/dat/.goat2/worktrees/task && git status --short && git -C /home/dat/code/app worktree list")
-        assert "?? draft" in out and "/home/dat/.goat2/worktrees/task" in out, out
+        out = ssh("agent", "cd /home/user/.goat2/worktrees/task && git status --short && git -C /home/user/code/app worktree list")
+        assert "?? draft" in out and "/home/user/.goat2/worktrees/task" in out, out
     assert ssh("agent", "ls -ld /.agos-remote /boot/agos-remote 2>/dev/null; sudo grep -rl 'agOS installer' /boot/grub /boot/loader 2>/dev/null; true") == ""
     print(ssh("agent", "agos-check"), end="")
 
@@ -525,11 +525,11 @@ def private_copy(text):
 
 def names_files(text):
     """The plan says of each file what happens to it. What is in no copy matters most."""
-    for name in ("/usr", "/boot", "/var/lib/docker", "/var/cache", "/usr/local", "/srv", "/etc", "/home/other", "~/.goat2", "~/code", "~/video", "~/.cache"):
+    for name in ("/usr", "/boot", "/var/lib/docker", "/var/cache", "/usr/local", "/srv", "/etc", "/home/you", "~/.goat2", "~/code", "~/video", "~/.cache"):
         assert re.search(rf"^ +[\d.]+ [KMG]B  {re.escape(name)}(/|$)", text, re.M), f"{name} is not in the plan:\n{text}"
 
 
-IDENTITY = ["/etc/ssh/ssh_host_ed25519_key.pub", "/etc/ssh/ssh_host_rsa_key.pub", "/home/dat/.goat2/environment-id"]
+IDENTITY = ["/etc/ssh/ssh_host_ed25519_key.pub", "/etc/ssh/ssh_host_rsa_key.pub", "/home/user/.goat2/environment-id"]
 
 
 # Half of the parts do without the GOAT server: it is a big download, and says nothing about them.
@@ -544,16 +544,16 @@ CONTAINER = """sudo sh -c 'mkdir -p /var/lib/docker/containers/0123 && echo "{\\
 
 def local_clock(zone):
     """A computer that also has Windows keeps its clock in local time, so the installer finds it wrong by hours."""
-    ssh("dat", f"sudo timedatectl set-timezone {zone} && sudo timedatectl set-local-rtc 1")
+    ssh("user", f"sudo timedatectl set-timezone {zone} && sudo timedatectl set-local-rtc 1")
     assert abs(clock_error()) > 6 * 3600
 
 
 def clock_error():
     """How far the clock of the computer is from UTC, in seconds."""
-    return int(ssh("dat", "sudo cat /sys/class/rtc/rtc0/since_epoch")) - time.time()
+    return int(ssh("user", "sudo cat /sys/class/rtc/rtc0/since_epoch")) - time.time()
 
 
-def identity(user="dat"):
+def identity(user="user"):
     found = {name: ssh(user, f"sudo cat {name} 2>/dev/null || true") for name in IDENTITY}
     return found | {"tailnet": ssh(user, "tailscale ip -4 2>/dev/null || true")}
 
@@ -564,7 +564,7 @@ def identity(user="dat"):
 def looks(firmware):
     """The plan changes nothing."""
     with vm(f"{firmware}-plan", firmware, disk(firmware, "plan")):
-        wait_for("dat", 300)
+        wait_for("user", 300)
         time.sleep(20)
         before = manifest()
         text = Command(log=f"{firmware}-plan").end(300)
@@ -581,21 +581,21 @@ def looks(firmware):
 def comes_back(name, firmware, act=lambda machine, command: None, breaking=None, zone=None, after=lambda: None):
     """`act` spoils an install before the erase, and the old Linux must be there again by itself."""
     with vm(name, firmware, disk(firmware, name)) as machine:
-        wait_for("dat", 300)
+        wait_for("user", 300)
         time.sleep(20)
-        ssh("dat", NO_GOAT)
+        ssh("user", NO_GOAT)
         if breaking:
-            ssh("dat", "sudo bash -s", breaking)
+            ssh("user", "sudo bash -s", breaking)
         if zone:
             local_clock(zone)
             clock = clock_error()
         before = manifest()
-        boot = ssh("dat", "cat /proc/sys/kernel/random/boot_id")
+        boot = ssh("user", "cat /proc/sys/kernel/random/boot_id")
         command = Command("--erase", SERIAL[firmware], log=name)
         started = time.monotonic()
         act(machine, command)
         end = time.monotonic() + 900
-        while ssh("dat", "cat /proc/sys/kernel/random/boot_id", check=False) in ("", boot):
+        while ssh("user", "cat /proc/sys/kernel/random/boot_id", check=False) in ("", boot):
             assert time.monotonic() < end, f"the old Linux did not come back:\n{command.text()}"
             time.sleep(3)
         print(f"--    {name}: the old Linux is back after {time.monotonic() - started:.0f} s")
@@ -603,18 +603,18 @@ def comes_back(name, firmware, act=lambda machine, command: None, breaking=None,
         if zone:
             assert abs(clock_error() - clock) < 60, "the installer has changed the clock of the computer"
         # GRUB has forgotten the installer.
-        assert "next_entry=agos-remote" not in ssh("dat", "sudo grub-editenv /boot/grub/grubenv list")
+        assert "next_entry=agos-remote" not in ssh("user", "sudo grub-editenv /boot/grub/grubenv list")
         if name == "killed":
             # Nobody has cleaned up here, and also the next start is the old Linux.
-            boot = ssh("dat", "cat /proc/sys/kernel/random/boot_id").strip()
-            ssh("dat", "sudo systemctl reboot", check=False)
+            boot = ssh("user", "cat /proc/sys/kernel/random/boot_id").strip()
+            ssh("user", "sudo systemctl reboot", check=False)
             time.sleep(5)
-            wait_for("dat", 200, f"test $(cat /proc/sys/kernel/random/boot_id) != {boot}")
+            wait_for("user", 200, f"test $(cat /proc/sys/kernel/random/boot_id) != {boot}")
             same(before, manifest())
         else:
             text = command.end(900, 1)
             assert "old Linux" in text and "nothing was erased" in text, text
-            assert "custom.cfg" not in ssh("dat", "ls /boot/grub")
+            assert "custom.cfg" not in ssh("user", "ls /boot/grub")
         after()
 
 
@@ -682,16 +682,16 @@ def broken_image():
 
 def little_memory():
     # The plan takes it for text that gets small.
-    comes_back("little-memory", "uefi", breaking="head -c 4200000000 /dev/urandom >/home/dat/.codex/big; chown dat: /home/dat/.codex/big")
+    comes_back("little-memory", "uefi", breaking="head -c 4200000000 /dev/urandom >/home/user/.codex/big; chown user: /home/user/.codex/big")
 
 
 def bios_install():
     """The connection breaks when the erase begins, and it ends without us. Then the same command goes on."""
     with tailnet(), vm("bios-install", "bios", disk("bios", "bios-install")) as machine:
-        wait_for("dat", 300)
+        wait_for("user", 300)
         sign_in()
-        ssh("dat", TAKEN)
-        ssh("dat", CONTAINER)
+        ssh("user", TAKEN)
+        ssh("user", CONTAINER)
         old = identity()
         command = Command("--erase", SERIAL["bios"], log="bios-install")
         command.erasing(1500)
@@ -710,12 +710,12 @@ def bios_install():
 
 def uefi_install():
     with tailnet(), vm("uefi-install", "uefi", disk("uefi", "uefi-install")):
-        wait_for("dat", 300)
+        wait_for("user", 300)
         sign_in()
-        ssh("dat", TAKEN)
-        ssh("dat", CONTAINER)
+        ssh("user", TAKEN)
+        ssh("user", CONTAINER)
         # More than the memory holds beside the installer, so it comes back when agOS runs.
-        big = ssh("dat", "head -c 3500000000 /dev/urandom | tee ~/big | sha256sum")
+        big = ssh("user", "head -c 3500000000 /dev/urandom | tee ~/big | sha256sum")
         old = identity()
         text = Command("--erase", SERIAL["uefi"], log="uefi-install").end(2700)
         finished(text, "uefi")
@@ -750,9 +750,9 @@ def gives_way(firmware):
     """An agOS without a network cannot be reached. The installer must be back after two starts, and the same command installs again.
     Also, the downloads of the old Linux arrive broken in the memory. Then the installer gets them itself."""
     with vm(f"{firmware}-way-back", firmware, disk(firmware, "way-back")) as machine:
-        wait_for("dat", 300)
-        ssh("dat", NO_GOAT)
-        ssh("dat", "sudo bash -s", SPOIL.replace("FILE", "early.nar"))
+        wait_for("user", 300)
+        ssh("user", NO_GOAT)
+        ssh("user", "sudo bash -s", SPOIL.replace("FILE", "early.nar"))
         old = identity()
         command = Command("--erase", SERIAL[firmware], log=f"{firmware}-way-back")
         command.erasing(1800)

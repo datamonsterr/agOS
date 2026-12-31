@@ -1,0 +1,33 @@
+# After each run on main: one issue for each workflow that is broken, closed when it passes again.
+name: Alarm
+on:
+  # This uses no code and no text of a pull request.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [Release, Update, Docs, Nightly]
+    types: [completed]
+    branches: [main]
+permissions: {}
+concurrency:
+  group: alarm-${{ github.event.workflow_run.name }}
+
+jobs:
+  alarm:
+    # A fork can have a branch "main" too.
+    if: ${{ github.event.workflow_run.event != 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: setup/alarm.sh "$WORKFLOW" "$CONCLUSION" "$URL"
+        env:
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          URL: ${{ github.event.workflow_run.html_url }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

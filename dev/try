@@ -15,12 +15,17 @@ mkdir -p .agos
 finish() { # RESULT REASON
   printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%F_%H:%M)" "$commit" "$1" "$2" "$title" | tee -a .agos/tries.tsv
   [[ $1 == keep ]] && exit
+  # Hours may have passed, and a reset would also delete what somebody did here since then.
+  [[ $(git rev-parse --short HEAD) == "$commit" && -z $(git status --porcelain) ]] ||
+    { echo "Not taken back, because something here changed during the test. Do it yourself: git revert $commit"; exit 1; }
   git reset --quiet --hard HEAD~1
   echo "Taken back. \"git show $commit\" still has it"
   exit 1
 }
 
-"${run[@]}" dev/check >.agos/try.log 2>&1 || { grep -A 20 '^FAIL' .agos/try.log; finish drop "a check failed"; }
+# Also when it breaks before the first check, such as a computer that does not answer.
+failures() { grep -A 20 '^FAIL' .agos/try.log || tail -n 30 .agos/try.log; }
+"${run[@]}" dev/check >.agos/try.log 2>&1 || { failures; finish drop "a check failed"; }
 dev/compare prepare HEAD~1
 for pairs in 8 24; do
   if ! "${run[@]}" env PAIRS=$pairs dev/compare >.agos/try.log 2>&1; then tail -n 30 .agos/try.log; finish drop "slower or broken"; fi
@@ -29,5 +34,5 @@ for pairs in 8 24; do
   if ((wins * 10 >= all * 9)); then break; fi
   ((wins * 10 >= all * 7 && pairs == 8)) || finish drop "$change %, faster in only $wins of $all"
 done
-"${run[@]}" dev/vm test >.agos/try.log 2>&1 || { grep -A 20 '^FAIL' .agos/try.log; finish drop "$change %, but a test in the VM failed"; }
+"${run[@]}" dev/vm test >.agos/try.log 2>&1 || { failures; finish drop "$change %, but a test in the VM failed"; }
 finish keep "$change %"

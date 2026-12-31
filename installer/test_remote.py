@@ -41,7 +41,7 @@ KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "B" * 42 + "E"
 
 def ready():
     return dict(
-        user="dat", name="studio", timezone="Etc/UTC", arch="x86_64", firmware="bios", system="Debian", model="Disk", home="/home/dat", home_is_folder=True,
+        user="user", name="studio", timezone="Etc/UTC", arch="x86_64", firmware="bios", system="Debian", model="Disk", home="/home/user", home_is_folder=True,
         root_fs="ext4", root_uuid="abcd-123", boot_type="part", boot_fs="ext4", boot_free=1024**3, root_free=9 * 1024**3, grub=True, resets=True, serial="test1",
         disk="/dev/disk/by-id/virtio-test1", size=40 * 1024**3, internal=True, arrays=[], root_disks=1, sector=512, unique=True, encrypted=False, secure_boot=False,
         nic="eth0", wifi=False, virtual=False, dhcp=True, mem=7600, filesystems=[], problems=[], others=[], also_agos=[], containers=[], host_key="ssh-ed25519 test", keys=[KEY],
@@ -76,8 +76,8 @@ class Plan(unittest.TestCase):
         self.assertFalse(probe.reset_once(RESET.replace("set next_entry=\n", "")))
 
     def test_address_is_data(self):
-        self.assertEqual(plan.target("dat@studio"), ("dat", "studio"))
-        for bad in ("", "dat", "dat@", "-F@studio", "dat@-oPort=1", "dat@foo;echo", "dat@here\n", "a@b@c", "a/../../b@c"):
+        self.assertEqual(plan.target("user@studio"), ("user", "studio"))
+        for bad in ("", "user", "user@", "-F@studio", "user@-oPort=1", "user@foo;echo", "user@here\n", "a@b@c", "a/../../b@c"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 plan.target(bad)
 
@@ -107,14 +107,14 @@ class Plan(unittest.TestCase):
         self.assertFalse({"tailscale", "goat2"} & set(selected["bundle"]))
         selected = plan.answers(dict(ready(), goat2=True, tailscale=True, tailnet=True), config.catalogue())
         self.assertLessEqual({"tailscale", "goat2"}, set(selected["bundle"]))
-        self.assertIn("L /home/dat - - - - /home/agent", config.machine(selected, "bios"))
+        self.assertIn("L /home/user - - - - /home/agent", config.machine(selected, "bios"))
         self.assertNotIn("/home/agent -", config.machine(dict(selected, old_user="agent"), "bios"))
         with self.assertRaises(ValueError):
             config.machine(dict(selected, old_user="../../bad"), "uefi")
 
     def test_own_config_must_still_let_us_in(self):
         facts = ready()
-        link = dict(path="/etc/tmpfiles.d/agos-old-home.conf", text="L /home/dat - - - - /home/agent\n")
+        link = dict(path="/etc/tmpfiles.d/agos-old-home.conf", text="L /home/user - - - - /home/agent\n")
         machine = dict(name="studio", ssh=True, ssh_keys=[KEY + " me@pc"], boot={"Bios": {"disk": facts["disk"]}}, files=[link], services=[])
         self.assertEqual(plan.wrong_config(facts, [machine]), [])
         self.assertTrue(plan.wrong_config(facts, [machine, machine]))
@@ -134,7 +134,7 @@ class Fake(remote.Machine):
     """A machine that answers `what` to the users in `whos`, and has `state` in its memory."""
 
     def __init__(self, folder, record, what=None, whos=(), state=None):
-        super().__init__("dat", "studio", Path(folder))
+        super().__init__("user", "studio", Path(folder))
         self.record, self.what, self.whos, self.state = record, what, whos, state
 
     def look(self, whos):
@@ -197,11 +197,11 @@ class Steps(unittest.TestCase):
         before, after = dict(phase="ready", step="", error=""), dict(phase="ready", step="", error="the config is wrong")
         with self.assertRaisesRegex(remote.Stop, "back to the old Linux"):
             self.in_memory(before, after, 0)
-        machine = remote.Machine("dat", "studio", self.folder)
+        machine = remote.Machine("user", "studio", self.folder)
         self.assertNotIn("erased", machine.record)
         # And the next run finds the old Linux, whatever the last one thought.
         for record in (machine.record, dict(machine.record, erased=1), dict(machine.record, asked=1)):
-            machine = Fake(self.folder, record, "linux", ["dat"])
+            machine = Fake(self.folder, record, "linux", ["user"])
             with mock.patch.object(remote, "make_plan", return_value=ready()) as looked:
                 remote.work(machine, mock.Mock(erase=None))
             self.assertTrue(looked.called)
@@ -214,7 +214,7 @@ class Steps(unittest.TestCase):
                 for folder in (copy, older):
                     folder.mkdir(exist_ok=True)
                     (folder / "home.tar.zst").write_text("x")
-                machine = Fake(self.folder, dict(record, id="1", facts=ready()), "linux", ["dat"])
+                machine = Fake(self.folder, dict(record, id="1", facts=ready()), "linux", ["user"])
                 with mock.patch.multiple(remote, make_plan=mock.Mock(return_value=ready()), get_system=mock.Mock(return_value=(None, None)), pin=mock.DEFAULT,
                                          start_installer=mock.DEFAULT, in_memory=mock.DEFAULT, wait_for_agos=mock.DEFAULT, on_agos=mock.DEFAULT):  # fmt: skip
                     # Also after a run that only looks at the plan.
@@ -225,10 +225,10 @@ class Steps(unittest.TestCase):
 
     def test_another_host_key_deletes_no_copy(self):
         (self.folder / "files-1").mkdir()
-        machine = remote.Machine("dat", "studio", self.folder)
+        machine = remote.Machine("user", "studio", self.folder)
         with mock.patch.object(machine, "run", return_value=answer(255, err=b"@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @")):
             with self.assertRaises(remote.Stop) as stop:
-                machine.look(["dat"])
+                machine.look(["user"])
         self.assertIn("files-1", str(stop.exception))
         self.assertIn("move", str(stop.exception))
         self.assertNotIn("right, delete", str(stop.exception))
@@ -318,10 +318,10 @@ class Files(unittest.TestCase):
             ".cache/worktree/ignored": "home", "web/node_modules/edit/.git/index": "home", "web/node_modules/edit/src": "home", "repo/.git/HEAD": "home",
             "bare/HEAD": "home", "bare/objects/x": "home", "bare/refs/x": "home", "bare/node_modules/x": "home", "plain/with\nnewline": "home", "outside": "home",
             "/usr/bin/ls": "gone", "/usr/local/bin/mine": "kept", "/usr/src/fix/.git/HEAD": "kept", "/usr/src/fix/file": "kept", "/etc/fstab": "kept",
-            "/var/lib/docker/overlay2/x": "gone", "/var/lib/docker/volumes/db/_data": "kept", "/home/other/node_modules/x": "kept", "/srv/app/.env": "kept",
+            "/var/lib/docker/overlay2/x": "gone", "/var/lib/docker/volumes/db/_data": "kept", "/home/you/node_modules/x": "kept", "/srv/app/.env": "kept",
         }  # fmt: skip
         with TemporaryDirectory() as root:
-            home = Path(root, "home/dat")
+            home = Path(root, "home/user")
             for path in expected:
                 file = Path(root + path) if path.startswith("/") else home / path
                 file.parent.mkdir(parents=True, exist_ok=True)
@@ -333,12 +333,12 @@ class Files(unittest.TestCase):
             (home / "invalid/CACHEDIR.TAG").write_text("wrong")
             (home / "cycle").symlink_to(home)
             Path(root, ".agos-remote").mkdir()
-            rules = files.Rules(RULES, "/home/dat")
+            rules = files.Rules(RULES, "/home/user")
             found = {path: action for action, path, _ in files.walk(root, rules)}
             for path, action in expected.items():
                 with self.subTest(path=path):
-                    self.assertEqual(found[path if path.startswith("/") else f"/home/dat/{path}"], action)
-            self.assertFalse([p for p in found if p.startswith(("/home/dat/cycle/", "/home/dat/outside/", "/.agos-remote"))])
+                    self.assertEqual(found[path if path.startswith("/") else f"/home/user/{path}"], action)
+            self.assertFalse([p for p in found if p.startswith(("/home/user/cycle/", "/home/user/outside/", "/.agos-remote"))])
             # The probe looks at the real root, and calls it "".
             self.assertTrue(next(files.walk("", rules)))
             # Each file is in the plan, once.
@@ -357,7 +357,7 @@ class Files(unittest.TestCase):
 
         for version in ("2", "4"):
             with self.subTest(index=version), TemporaryDirectory() as root:
-                home = Path(root, "home/dat")
+                home = Path(root, "home/user")
                 app, task = home / "code/app", home / ".goat2/worktrees/task"
                 app.mkdir(parents=True)
                 git(app, "init", "-q", "-b", "main")
@@ -368,7 +368,7 @@ class Files(unittest.TestCase):
                 git(app, "add", "--all")
                 git(app, "commit", "-qm", "one")
                 git(app, "worktree", "add", "-q", task, "-b", "task")
-                # On its own disk, this machine calls it /home/dat.
+                # On its own disk, this machine calls it /home/user.
                 (task / ".git").write_text((task / ".git").read_text().replace(root, ""))
                 for top in (app, task):
                     put(top / "node_modules/pkg/index.js")
@@ -384,7 +384,7 @@ class Files(unittest.TestCase):
                 put(home / ".codex/tmp/x")
                 put(Path(root, "var/cache/build/.git/HEAD"))
                 put(Path(root, "var/cache/build/node_modules/x"))
-                found = {path: action for action, path, _ in files.walk(root, files.Rules(RULES, "/home/dat"))}
+                found = {path: action for action, path, _ in files.walk(root, files.Rules(RULES, "/home/user"))}
                 for top, stays in (("code/app", "home"), (".goat2/worktrees/task", "first")):
                     for path, action in {
                         "node_modules/pkg/index.js": "again", "target/debug/app": "again", "draft": stays, "file": stays, "node_modules/pkg/.env": stays,
@@ -394,10 +394,10 @@ class Files(unittest.TestCase):
                         "vendor/node_modules/patched/index.js": stays, "tracked/file": stays,
                     }.items():  # fmt: skip
                         with self.subTest(path=f"{top}/{path}"):
-                            self.assertEqual(found[f"/home/dat/{top}/{path}"], action)
+                            self.assertEqual(found[f"/home/user/{top}/{path}"], action)
                 # In doubt, it is work.
-                self.assertEqual(found["/home/dat/.cache/clone/node_modules/x"], "home")
-                self.assertEqual(found["/home/dat/.codex/tmp/x"], "again")
+                self.assertEqual(found["/home/user/.cache/clone/node_modules/x"], "home")
+                self.assertEqual(found["/home/user/.codex/tmp/x"], "again")
                 self.assertEqual(found["/var/cache/build/node_modules/x"], "kept")
 
 

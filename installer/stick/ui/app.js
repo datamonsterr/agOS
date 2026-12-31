@@ -25,9 +25,9 @@ let state = null; // the last answer of api/state
 let shown = null; // the view on the screen, and its name
 let step = 0; // of the form
 let zones = [];
-let sizes = { ready: false };
+let sizes = { ready: false, gone: {} };
 // The answers of the form. They stay when somebody goes back.
-const form = { name: null, zone: null, zoneChanged: false, disk: null, bundle: null, keys: null, tailscale: '' };
+const form = { name: null, zone: null, zoneChanged: false, disk: null, bundle: null, keys: null, reading: null, tailscale: '' };
 
 // Parts that more than one page has.
 
@@ -43,6 +43,8 @@ function page(title, text, body, buttons, note = '') {
   scroller.addEventListener('scroll', more);
   new ResizeObserver(more).observe(scroller);
   for (const child of scroller.children) new ResizeObserver(more).observe(child);
+  // An answer makes what was wrong old.
+  for (const change of ['input', 'change']) node.addEventListener(change, () => node.say(''));
   node.say = (message, wrong = true) => { noteLine.textContent = message.slice(0, 1).toUpperCase() + message.slice(1); noteLine.classList.toggle('wrong', wrong && !!message); };
   return node;
 }
@@ -238,9 +240,20 @@ function machineView() {
 function bundleView() {
   const total = $('span');
   const boxes = new Map();
+  // What its maker has taken away cannot be chosen.
+  const without = () => {
+    for (const [id, why] of Object.entries(sizes.gone)) {
+      form.bundle.delete(id);
+      const box = boxes.get(id);
+      if (box.disabled) continue;
+      Object.assign(box, { checked: false, disabled: true });
+      box.closest('.row').classList.add('off');
+      box.closest('.row').querySelector('small').textContent = `Cannot be downloaded: ${why}`;
+    }
+  };
   const count = () => `${chosenText()}. ${downloadText([...form.bundle])}`;
   const groups = state.bundle.map(group => {
-    const set = on => { for (const item of group.items) { boxes.get(item.id).checked = on; form.bundle[on ? 'add' : 'delete'](item.id); } total.textContent = count(); };
+    const set = on => { for (const item of group.items) { boxes.get(item.id).checked = on; form.bundle[on ? 'add' : 'delete'](item.id); } without(); total.textContent = count(); };
     const all = $('button', { type: 'button', class: 'small' }, 'All'), none = $('button', { type: 'button', class: 'small' }, 'None');
     all.addEventListener('click', () => set(true));
     none.addEventListener('click', () => set(false));
@@ -258,7 +271,7 @@ function bundleView() {
   });
   const node = page('What should it have?', 'You can change this later in its configuration.', groups, [back(() => move(-1)), go('Continue', () => move(1))]);
   node.querySelector('.note').append(total);
-  node.update = () => { total.textContent = count(); };
+  node.update = () => { without(); total.textContent = count(); };
   return node;
 }
 
@@ -279,14 +292,12 @@ function accessView() {
   const parts = [];
   let user;
   if (ssh) {
-    const first = !form.keys;
     form.keys ??= new Map();
     for (const key of form.keys.values()) keyRow(key, list);
-    if (first) {
-      const files = new Map(state.stick_keys.map(k => [k.key, k.file]));
-      const keys = [...new Set([...files.keys(), ...state.chosen_keys])];
-      if (keys.length) api('keys/show', { keys }).then(found => found.forEach(k => keyRow({ ...k, file: files.get(k.key) }, list))).catch(error => node.say(error.message));
-    }
+    const files = new Map(state.stick_keys.map(k => [k.key, k.file]));
+    const keys = [...new Set([...files.keys(), ...state.chosen_keys])];
+    form.reading ??= keys.length ? api('keys/show', { keys }) : Promise.resolve([]);
+    form.reading.then(found => found.forEach(k => keyRow({ ...k, file: files.get(k.key) }, list))).catch(error => { form.reading = null; node.say(error.message); });
     user = $('input', { type: 'text', spellcheck: false, id: 'github' });
     const typed = $('input', { type: 'text', spellcheck: false, id: 'typed', placeholder: 'ssh-ed25519 AAAA…' });
     const get = button('Get keys', async () => {
@@ -306,9 +317,12 @@ function accessView() {
   }
   if (tailscale) {
     parts.push($('h2', {}, 'Tailscale'), secretField('Auth key, if you have one', form.tailscale, value => { form.tailscale = value; },
-      'Without it, the screen of the machine shows a link to sign in after the first start.').node);
+      'Use a reusable key for more than one machine. Without a key, the screen of the machine shows a link to sign in after the first start.').node);
   }
-  const node = page('Who can reach it?', '', parts, [back(() => move(-1)), go('Continue', () => {
+  const node = page('Who can reach it?', '', parts, [back(() => move(-1)), go('Continue', async () => {
+    // Enter can come before the keys of the stick are here.
+    await form.reading;
+    if (!node.isConnected) return;
     if (ssh && ![...form.keys.values()].some(k => k.on)) { user.focus(); throw Error('SSH needs a key. Add one, or go back and turn SSH off'); }
     move(1);
   })]);
@@ -320,10 +334,12 @@ function summaryView() {
   if (!disk) { step = 1; return STEPS[1].view(); }
   const keys = form.bundle.has('ssh') ? [...form.keys.values()].filter(k => k.on) : [];
   const titles = state.bundle.flatMap(g => g.items).filter(i => form.bundle.has(i.id)).map(i => i.title);
-  const software = $('small');
+  const software = $('small'), warning = $('div');
+  api('warnings', { bundle: [...form.bundle] }).then(lines => { if (lines.length) warning.append($('p', { class: 'notice' }, lines.join(' '))); }).catch(() => {});
   const seen = marks();
   const node = page('Ready to install', '', [
     disk.content ? $('p', { class: 'notice' }, $('b', {}, `${disk.model} has ${disk.content}.`), ' All of it is lost.') : null,
+    warning,
     $('dl', {},
       $('dt', {}, 'Disk'), $('dd', {}, `${disk.model}, ${disk.size}`, $('small', {}, [disk.device, disk.serial].filter(Boolean).join(', '))),
       $('dt', {}, 'Name'), $('dd', {}, form.name, $('small', {}, form.zone.replaceAll('_', ' '))),
@@ -370,7 +386,7 @@ function askView() {
 }
 
 async function change() {
-  Object.assign(form, { name: null, zone: null, zoneChanged: false, disk: null, bundle: null, keys: null });
+  Object.assign(form, { name: null, zone: null, zoneChanged: false, disk: null, bundle: null, keys: null, reading: null });
   step = 0;
   await api('change', {});
 }
@@ -393,7 +409,7 @@ function sticksView() {
 function agosView() {
   return page('This computer has agOS already', 'Nothing was changed.', [
     $('p', { class: 'hero' }, 'Pull out the stick. The computer restarts by itself.')],
-  [Object.assign(button('Install it again', () => api('again', {})), { back: true })]);
+  [Object.assign(button('Install it again', () => api('again', {})), { back: true })], 'Press Tab for this.');
 }
 
 // The install and its end.
@@ -430,6 +446,8 @@ function workingView() {
 }
 
 function failedView() {
+  // A download can be the reason.
+  counted();
   return page('The install did not finish', '', [
     $('p', { class: 'notice' }, state.error.text),
     $('p', {}, state.error.saved ? 'The log is on the stick, in agos/install.log.' : 'The log could not be saved on the stick.'), ...logPart()],
@@ -462,10 +480,11 @@ function doneView() {
     $('dl', {},
       $('dt', {}, 'Log in'), has('ssh') ? $('dd', {}, ...done.addresses.map(a => $('div', {}, $('code', {}, `ssh agent@${a}`))), $('small', {}, 'Its address can change after the restart. Its screen shows the new one.')) : $('dd', {}, 'At its own keyboard. It asks for no password.'),
       $('dt', {}, 'First start'), $('dd', {}, 'Its screen shows how to connect', $('small', {}, signIn ? 'It also shows the link to sign in to Tailscale, and the other sign-ins that are open.' : 'It also shows the sign-ins that are still open.'))),
-    ...(state.unattended ? [] : [
+    ...(state.unattended ? [state.kept.error && $('p', { class: 'notice' }, state.kept.text)] : [
       $('h2', {}, 'Use this stick for your other machines'),
       saved,
-      done.has_secrets && box('secrets', 'Keep the Wi-Fi password and the Tailscale key on the stick', 'Whoever finds the stick can then join your Wi-Fi and your Tailscale network.'),
+      done.has_secrets && box('secrets', 'Keep the Wi-Fi password and the Tailscale key on the stick', 'Whoever finds the stick can then join your Wi-Fi and your Tailscale network.' +
+        (done.tailscale_key ? ' Use a reusable key for more than one machine.' : '')),
       old,
       box('erase', 'Erase the disk of other machines without asking', 'A computer with one disk is erased 30 seconds after it starts from this stick, whatever is on it.'),
     ]),
@@ -477,7 +496,7 @@ function doneView() {
     if (!writing) for (const [name, input] of Object.entries(boxes)) input.checked = state.kept[name];
     old.textContent = state.kept.ever && !state.kept.secrets ? 'This stick had a password or a key before. Its memory can still hold a copy, so make a new Tailscale key and take back the old one.' : '';
     old.hidden = !old.textContent;
-    saved.textContent = state.kept.error ? `The stick could not save this configuration: ${state.kept.error}` : 'Your configuration is saved on the stick now. Start another computer from it: with one empty disk it installs by itself, and with data on its disk it wants one key.';
+    saved.textContent = state.kept.text;
   };
   return node;
 }
@@ -530,6 +549,8 @@ function show() {
   }));
   document.getElementById('hint').textContent = state.screen === 'form' ? 'Arrows or Tab move, Space selects, Enter goes on, Esc goes back' : '';
   // With one disk, Enter goes on. With more, somebody has to choose first.
+  // On a computer that has agOS, Enter does nothing: two of them would erase it.
+  if (state.screen === 'agos') return;
   const open = node.querySelector('input[name=disk]') && !node.querySelector('input[name=disk]:checked');
   (open ? node.querySelector('input[name=disk]') : node.querySelector('#go:enabled') || node.querySelector('button:enabled'))?.focus();
 }

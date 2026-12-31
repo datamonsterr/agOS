@@ -15,14 +15,17 @@ priv fn cut(text: str, at: u64) -> u64 {
 }
 
 priv fn answer_text(all: Vec<Machine>) -> str {
-    let wrong = fleet_problems(all)
-    if wrong.len() > 0 { return std.text.join([explain(p) for p in wrong], "\n") }
+    let lines = [explain(p) for p in fleet_problems(all)]
     let text = std.json.encode(all)
-    if text.len() > PART * PARTS { return "the config has ${text.len()} bytes as JSON, and ${PART * PARTS} is the most" }
-    text
+    let size = text.len()
+    lines.push(text)
+    let answer = std.text.join(lines, "\n")
+    if answer.len() <= PART * PARTS { return answer }
+    lines[lines.len() - 1] = "the config has $size bytes as JSON, and ${PART * PARTS} is the most"
+    std.text.join(lines, "\n")
 }
 
-/// The machines as JSON, or a line for each problem. Fails with one part of it. The first part starts
+/// A line for each problem, and then the machines as JSON in one line. Fails with one part of it. The first part starts
 /// with the number of all parts, because each test takes 0.1 s, and most configs have one part.
 pub fn answer(all: Vec<Machine>, part: u64) needs { std.test.Asserts } {
     let text = answer_text(all)

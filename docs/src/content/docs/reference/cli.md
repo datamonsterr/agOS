@@ -12,18 +12,23 @@ sidebar: { order: 1 }
 | --- | --- |
 | `setup/generate.sh` | Evaluate the fleet and write `generated/fleet.json` |
 | `setup/index.sh FILE` | Write the package index for the official cache |
-| `setup/update.sh nixpkgs` | Update the pinned nixpkgs and package index. Use `setup/update.sh blood` for Blood |
+| `setup/update.sh nixpkgs` | Update the pinned nixpkgs and package index. Use `setup/update.sh blood` or `setup/update.sh claude-code` for the others |
 | `setup/pack.sh KEY FILE MACHINE=SYSTEM...` | Pack the finished base systems of machines into the signed file of a release, and their firmware into `firmware.tar.zst` next to it |
 | `setup/github.sh` | Apply repository settings as admin. Add `--check` to inspect only |
 | `setup/blood.sh DIR` | Download and verify the pinned Linux x86-64 toolchain |
+| `setup/test-release.sh` | Install the newest release into an empty store, as a machine does |
+| `setup/alarm.sh WORKFLOW CONCLUSION URL` | Open, extend or close the issue of a workflow that broke on `main` |
 | `setup/generate.sh --check` | Compare generated JSON with the checked-in fleet |
 | `dev/check` | Run all static checks, including docs when npm and dependencies are present |
 | `dev/check config` | Run Blood checks and supporting tests |
 | `dev/check nix` | Check the fork, package plan, workflows and machine evaluation |
 | `dev/check docs` | Build docs with installed dependencies and check output |
+| `dev/coverage` | Count the NixOS modules and use cases that the Blood config covers, and list what is missing |
+| `dev/coverage check` | Check the coverage tables. `dev/rules` runs it |
+| `dev/coverage audit REGEX` | Print the verdicts of the matching modules |
 | `dev/vm` | Start or switch the worktree VM and check it |
 | `dev/vm ssh` | Open a guest shell or run the supplied command |
-| `dev/vm down` | Stop the VM and delete its disk |
+| `dev/vm down` | Stop the VMs of this worktree and of deleted worktrees, and delete their disks |
 | `dev/vm edit` | Time one change to the guest tools in milliseconds |
 | `dev/vm metric [N]` | Report the 95th percentile over N edits (default 20) |
 | `dev/vm test [PART]` | Run all parts in fresh VMs or select one file from `dev/tests/` by basename without the extension |
@@ -35,9 +40,12 @@ sidebar: { order: 1 }
 | `dev/vm test remote` | Do that to virtual machines with a stock Ubuntu. Takes more than an hour, so CI does not run it. `AGOS_PARTS="bios-install"` selects parts |
 | `dev/compare` | Alternate edits against the baseline prepared with `dev/compare prepare REF` |
 | `dev/try [HOST]` | Test the latest commit and take it back unless it passes and improves speed |
-| `dev/goals` | Compare specification marks with recorded test results |
-| `dev/rules` | Check repository rules. Set `BASE=origin/main` to compare commits |
-| `dev/merge` | Rebase the branch, wait for green CI and merge the pull request by squash |
+| `dev/goals [M1]` | Compare specification marks with recorded test results. With a milestone, also list what is not built and which branch works on it |
+| `dev/goals code` | Print the hash that ties a result to the code it tested |
+| `dev/why [RUN]` | Print every failure of the last CI run of this branch |
+| `dev/changed [REF]` | Print whether a change needs the system tests and the docs build |
+| `dev/rules` | Check repository rules and look for private data. Set `BASE` to compare with another version than `origin/main` |
+| `dev/merge` | Rebase the branch, wait for green CI and merge the pull request by squash. Print the failures when CI is red |
 | `dev/remote HOST --remove` | Delete the remote development container, downloads and cached copies |
 | `dev/goals tests M0` | List criteria missing a test in M0 |
 | `dev/remote HOST dev/vm` | Run the VM loop on a disposable Docker and KVM host |
@@ -54,10 +62,11 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 | `agos-install-system --check CONFIG_FOLDER` | On the installer, say what is wrong with a config. Touches no disk and needs no root |
 | `agos-install-system ROOT CONFIG_FOLDER` | On the installer as root, fill a mounted disk and install its boot loader |
 | `agos-activate SYSTEM` | Test a system store path and make it the boot default on success |
-| `agos apply [FOLDER]` | Evaluate and switch the local machine. Use `--base SYSTEM` before the folder to replace the base |
+| `agos apply [FOLDER]` | Evaluate and switch the local machine. Use `--base SYSTEM` before the folder to replace the base. Exit 3 means the home check blocked the switch. Fix the reported path and try again |
 | `agos undo` | Restore the previous system generation |
 | `agos search WORD` | Search the local index by package or program name |
 | `agos evaluate [FOLDER]` | Print fleet JSON from a config directory (default current directory) |
+| `agos-home check SYSTEM` | Report every path that blocks the home profile before a switch. `agos-home link SYSTEM` restores the links as `agent` at boot, after a switch and on undo |
 | `agos-check` | Print each check with status, ID, name and time |
 | `agos-check --all` | Also start a container and exercise memory exhaustion |
 | `sudo agos-update` | Check the latest release and switch if eligible |

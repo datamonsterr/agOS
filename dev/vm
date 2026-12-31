@@ -9,7 +9,7 @@
 #                       (20). Prints none when an edit fails
 #   dev/vm edit     one such edit in the running VM. Prints its milliseconds, for dev/compare
 #   dev/vm ssh ...  a shell or a command in the VM
-#   dev/vm down     stop it and delete its disk
+#   dev/vm down     stop it and delete its disk, and also the VMs of folders that are gone
 set -euo pipefail
 export LC_ALL=C # EPOCHREALTIME has a dot
 cd "$(dirname "$0")/.."
@@ -25,16 +25,23 @@ lap=${EPOCHREALTIME/./} total=$lap
 # Prints the time since the last call. With an ID and a limit in seconds, it is a test too.
 within() { # ID LIMIT NAME
   local ms=$(((${EPOCHREALTIME/./} - total) / 1000)) status=ok
-  # The limits are for the reference box. The computers of GitHub can be half as fast, so CI gives them
-  # twice the time, and dev/compare finds what got slower. Fast and broken is not fast.
-  local limit=$(($2 * ${AGOS_TIME_PERCENT:-100} / 100))
+  # The limits are for the reference box. A computer of GitHub can be half as fast for some seconds, so CI
+  # gives twice the time to a limit under 20 s, and dev/compare finds what got slower.
+  local limit=$2
+  ((limit >= 20)) || limit=$((limit * ${AGOS_TIME_PERCENT:-100} / 100))
+  # Fast and broken is not fast.
+  local broken=
+  ((! failed)) || broken=', and a check before it failed'
   ((ms <= limit * 1000 && ! failed)) || { status=FAIL; failed=1; }
-  printf '%-4s %-5s %s (%d ms, limit %d s)\n' "$status" "$1" "$3" "$ms" "$limit"
+  printf '%-4s %-5s %s (%d ms, limit %d s%s)\n' "$status" "$1" "$3" "$ms" "$limit" "$broken"
 }
 timed() { local now=${EPOCHREALTIME/./}; printf -- '--    %s: %d.%d s\n' "$1" $(((now - lap) / 1000000)) $(((now - lap) / 100000 % 10)); lap=$now; }
 running() { [[ -e $state/pid ]] && kill -0 "$(<"$state/pid")" 2>/dev/null; }
 # path: and not the Git tree, so that new files count without "git add".
-build() { nix build --quiet --no-link --print-out-paths --log-format raw "${@/#/path:$PWD#}"; }
+# In CI, the log says what it downloads and builds, with the time.
+quiet=(--quiet)
+[[ -z ${GITHUB_ACTIONS:-} ]] || quiet=()
+build() { nix build "${quiet[@]}" --no-link --print-out-paths --log-format raw "${@/#/path:$PWD#}"; }
 in_vm() {
   ssh -i "$state/key" -p "$port" -o BatchMode=yes -o ConnectTimeout=2 -o ServerAliveInterval=2 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR agent@127.0.0.1 "$@"
@@ -51,6 +58,17 @@ halt() {
   fi
 }
 down() { halt; rm -rf "$state"; }
+# The VMs that nobody can name any more: their folder was deleted, or the test that started them was killed.
+down_orphans() {
+  local file mine=$state
+  for file in /tmp/agos-vm-"$EUID"-*/path; do
+    [[ -f $file && ! -d $(<"$file") ]] || continue
+    echo "Stopping the VM of $(<"$file"), which is gone"
+    state=${file%/path}
+    down
+  done
+  state=$mine
+}
 # A computer without enough memory may pause the VM, and that looks like a VM that hangs.
 awake() {
   [[ $(ps -o stat= -p "$(<"$state/pid")") != T* ]] ||
@@ -59,6 +77,8 @@ awake() {
 
 up() { # VM KEY, or only VM to start the same disk again, from the default system
   local vm=$1 params='' free
+  down_orphans
+  pwd >"$state/path"
   free=$(awk '/^MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
   ((free >= ${AGOS_FREE_MB:-3500})) ||
     { echo "FAIL -     only $free MB of memory are free, and a VM needs 3500. Stop another one first"; exit 1; }
@@ -77,7 +97,7 @@ up() { # VM KEY, or only VM to start the same disk again, from the default syste
   fi
   # The redirects are around all of it. A process that keeps our output open would hang "dev/vm | tee",
   # and one that keeps file 8 open would hold the lock for as long as the VM runs.
-  (cd "$state" && NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid ${extra_qemu:-}" QEMU_KERNEL_PARAMS=$params \
+  (cd "$state" && TMPDIR=$state NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid ${extra_qemu:-}" QEMU_KERNEL_PARAMS=$params \
     QEMU_NET_OPTS="hostfwd=tcp:127.0.0.1:$port-:22" exec setsid "${as[@]}" "$vm"/bin/run-*-vm) \
     </dev/null >"$state/console.log" 2>&1 8>&- &
   local starting=$SECONDS
@@ -96,23 +116,26 @@ up() { # VM KEY, or only VM to start the same disk again, from the default syste
 base_key() {
   {
     find flake.nix flake.lock blood-toolchain.json version.txt boxes core nix schema compose -type f ! -name '*_tests.blood' -print0 | sort -z | xargs -0 sha256sum
-    jq -c 'map(del(.packages, .services, .files, .open_ports))' generated/fleet.json
+    jq -c 'map(del(.packages, .services, .files, .open_ports, .home))' generated/fleet.json
   } | sha256sum
 }
-# Sends the config to the VM and makes it live there. Prints the results of the check.
-apply() { # FOLDER [agos apply ARGUMENTS...]
-  local folder=$1
+# Sends the config to the VM and makes it live there. Prints the results of the check. With another base system,
+# its own program does it, because only that one knows a setting that is new.
+apply() { # FOLDER [--base SYSTEM]
+  local folder=$1 program="agos apply"
   shift
+  [[ $# == 0 ]] || program=$2/sw/bin/agos-apply
   tar -C "$folder" -c workspace.blood config schema compose |
-    in_vm "rm -rf agos && mkdir agos && tar -C agos -xm && sudo rm -f /run/agos-activate.log && s=\${EPOCHREALTIME/./} && agos apply $* agos/config &&
+    in_vm "rm -rf agos && mkdir agos && tar -C agos -xm && sudo rm -f /run/agos-activate.log && s=\${EPOCHREALTIME/./} && $program $* agos/config &&
       echo \"--    agos apply: \$(((\${EPOCHREALTIME/./} - s) / 1000)) ms\" &&
       if [[ -e /run/agos-activate.log ]]; then grep ^ok /run/agos-activate.log; else agos-check; fi"
 }
 
 fresh='' changed='' limit=3 base_args=()
 live() {
-  local parts key
+  local parts key compiled
   key=$(base_key)
+  compiled=$(find schema compose -name '*.blood' ! -name '*_tests.blood' -print0 | sort -z | xargs -0 cat | sha256sum)
   ! running || awake || exit 1
   if ! running || [[ $key != "$(cat "$state/base-key" 2>/dev/null)" ]]; then
     # All parts in one go, because each "nix build" reads all of Nix again.
@@ -126,12 +149,13 @@ live() {
       know "${parts[2]}"
       base_args=(--base "${parts[2]}")
       limit=15
+      [[ $compiled == "$(cat "$state/compiled-key" 2>/dev/null)" ]] || limit=60
     fi
-    echo "$key" >"$state/base-key"
   fi
   changed=1
   # The folder of the config stays the same, so that Blood finds what it compiled before.
-  apply . "${base_args[@]}" || { echo "FAIL -     apply the config"; failed=1; }
+  # Only then the VM has this base. Before, the next run would check the old system and say ok.
+  if apply . "${base_args[@]}"; then echo "$key" >"$state/base-key"; echo "$compiled" >"$state/compiled-key"; else echo "FAIL -     apply the config"; failed=1; fi
   timed "apply and check"
 }
 # The VM has our store, but its database knows only what it started with.
@@ -165,7 +189,14 @@ edit_to_live() {
 }
 
 case ${1:-loop} in
-  down) down; exit ;;
+  down)
+    # Also what dev/compare and dev/tests/worktrees.sh started, when somebody killed them.
+    [[ ! -x .agos/base/dev/vm ]] || (cd .agos/base && dev/vm down) || true
+    rm -rf "$state-copy" "$state-copy-good"
+    down
+    down_orphans
+    exit
+    ;;
   ssh) shift; in_vm "$@"; exit ;;
   edit) edit_to_live && echo "$(((${EPOCHREALTIME/./} - total) / 1000))"; exit ;;
   loop | test | metric) ;;
@@ -196,12 +227,21 @@ if [[ ${1:-} == test && -z ${2:-} ]]; then
   exit "$failed"
 fi
 
-# dev/goals reads the results. They count only for the code of this moment, so they get its time.
+# dev/goals reads the results. They count only for the code that this run started with.
 results=.agos/vm-${2:-loop}
-touch "$state/start"
-exec > >(tee "$results") 2>&1
+echo "code $(dev/goals code)" >"$results"
+exec > >(tee -a "$results") 2>&1
 writer=$!
-finish() { local r=$?; exec >&- 2>&-; wait "$writer"; touch -r "$state/start" "$results"; exit "$r"; }
+finish() {
+  local r=$?
+  # Something broke between two tests. The ones after it did not run, and the ones before it are not enough.
+  ((r == 0 || failed)) || echo "FAIL -     it stopped before the end"
+  exec >&- 2>&-
+  wait "$writer"
+  # Without this line, dev/goals knows that the test still runs, or that somebody killed it.
+  echo end >>"$results"
+  exit "$r"
+}
 trap finish EXIT
 
 if [[ ${1:-} == test ]]; then
@@ -210,7 +250,7 @@ if [[ ${1:-} == test ]]; then
   # shellcheck source=dev/tests/machine.sh
   . "dev/tests/$2.sh"
   down
-  mkdir -p "$state" && touch "$state/start"
+  mkdir -p "$state"
   mapfile -t built < <(build dev-vm dev-key dev-system "${builds[@]}")
   ((${#built[@]} == 3 + ${#builds[@]})) || { echo "FAIL -     build"; exit 1; }
   if declare -F disk_tests >/dev/null; then

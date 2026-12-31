@@ -29,7 +29,7 @@ page = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(page)
 
 GB = disks.GB
-BUNDLE = [{"title": "Access", "items": [{"id": "ssh", "packages": []}, {"id": "claude-code", "packages": ["claude-code"]}]}]
+BUNDLE = [{"title": "Access", "items": [{"id": "ssh", "title": "SSH", "packages": []}, {"id": "claude-code", "title": "Claude Code", "packages": ["claude-code"]}]}]
 KEY = "ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + b"k" * 32).decode()
 
 
@@ -274,6 +274,10 @@ class Saved(unittest.TestCase):
         self.assertEqual(saved.next_name("agos-1", set()), "agos-1")
         self.assertEqual(saved.next_name("box", {"box"}), "box-1")
         self.assertEqual(saved.next_name("7", {"7"}), "agos-1")
+        # Not a name before it: the machines before this one can be on another stick.
+        self.assertEqual(saved.next_name("lab-7", {"lab-7"}), "lab-8")
+        saved.check_name(saved.next_name("9" * 63, {"9" * 63}))
+        saved.check_name(saved.next_name("a" + "9" * 62, {"a" + "9" * 62}))
         saved.check_name(saved.next_name("a" * 63, {"a" * 63}))
 
     def test_keys_on_the_stick(self):
@@ -284,6 +288,20 @@ class Saved(unittest.TestCase):
 
 
 class Net(unittest.TestCase):
+    def test_its_own_name_is_not_in_use(self):
+        """The router still knows the name that this machine had, with the address that it has now."""
+        known = {"lab-1": "192.0.2.2", "lab-2.lan": "192.0.2.9"}
+
+        def ask(name, _):
+            if name not in known:
+                raise OSError("no such name")
+            return [(None, None, None, "", (known[name], 0))]
+
+        self.addCleanup(setattr, net.socket, "getaddrinfo", net.socket.getaddrinfo)
+        self.addCleanup(setattr, net, "own_addresses", getattr(net, "own_addresses", None))
+        net.socket.getaddrinfo, net.own_addresses = ask, lambda: {"192.0.2.2"}
+        self.assertEqual(net.names_in_use(["lab-1", "lab-2", "lab-3"]), {"lab-2"})
+
     def test_wifi_file(self):
         self.assertEqual(net.psk_file("Home 5G", "secret-word"), ("Home 5G.psk", "[Security]\nPassphrase=secret-word\n"))
         self.assertEqual(net.psk_file("Nhà", " a\\bcdefg")[0], "=" + "Nhà".encode().hex() + ".psk")
@@ -299,8 +317,8 @@ class Net(unittest.TestCase):
 
     def test_addresses(self):
         # As "ip -json address show scope global up" answers on the stick.
-        links = [{}, {"ifname": "eth0", "addr_info": [{"family": "inet", "local": "10.0.2.15"}, {}]}, {"ifname": "eth1", "addr_info": [{}]}]
-        self.assertEqual(net.addresses_in(links), ["10.0.2.15"])
+        links = [{}, {"ifname": "eth0", "addr_info": [{"family": "inet", "local": "192.0.2.15"}, {}]}, {"ifname": "eth1", "addr_info": [{}]}]
+        self.assertEqual(net.addresses_in(links), ["192.0.2.15"])
 
     def test_key(self):
         shown = net.show_key(KEY + " me@laptop")
@@ -333,10 +351,70 @@ class Sizes(unittest.TestCase):
         self.assertEqual(sizes.paths_of(["a\t/s/1 /s/2\tprog\n", "b\t/s/3\t\n"], {"a"}), {"a": ["/s/1", "/s/2"]})
         self.assertEqual(sizes.read_narinfo("StorePath: x\nFileSize: 12\nReferences: a b\n"), (12, ["a", "b"]))
 
+    def test_knows_what_the_servers_download(self):
+        found = sizes.servers(pathlib.Path("../../nix/server.sh").read_text())
+        items = [i for g in json.loads(pathlib.Path("../bundle.json").read_text()) for i in g["items"]]
+        self.assertEqual(sorted(found), sorted(i["service"] for i in items if "first_start_mb" in i))
+        self.assertEqual([len(urls) for _, urls in sorted(found.items())], [2, 1, 1])
+        for url in sum(found.values(), []):
+            self.assertRegex(url, r"^https://github\.com/[^$]+/download/[^$]+/[^$/]+$")
+
+    def base(self, url, server=""):
+        """A base system with one package from its maker, and one server."""
+        root = pathlib.Path(folder(self))
+        (root / "agos/downloads").mkdir(parents=True)
+        (root / "etc/agos").mkdir(parents=True)
+        name = f"{1:032}-claude"
+        (root / "agos/packages").write_text(f"claude\t/nix/store/{name}\tclaude\n")
+        (root / f"agos/downloads/{name}").write_text(f'Derive([("url","{url}/claude")])')
+        (root / "etc/agos/server").write_text(f"  goat2)\n    url={url}\n    file=goat.tar.gz mb=1\n    ;;\n")
+        return str(root)
+
+    def test_a_download_that_its_maker_has_removed(self):
+        gone = set()
+
+        class Maker(page.http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_HEAD(self):
+                self.send_response(404 if self.path in gone else 200)
+                self.send_header("Content-Length", "7")
+                self.end_headers()
+
+        root = self.base(self.serve(Maker))
+        bundle = [{"items": [{"id": "claude-code", "title": "Claude Code", "packages": ["claude"], "service": None}, {"id": "goat2", "title": "GOAT 2", "packages": [], "service": "goat2"}]}]
+
+        def counted():
+            now = sizes.Sizes(bundle, root)
+            end = time.monotonic() + 4
+            while not now.ready:
+                self.assertLess(time.monotonic(), end, "it counts for ever")
+                time.sleep(0.01)
+            return now
+
+        now = counted()
+        self.assertEqual((now.known()["gone"], sum(now.sizes.values())), ({}, 7))
+        now.check(["claude-code", "goat2"])
+        # It was there when the page counted, and is not there right before the disk is erased.
+        for path, one, title in (("/claude", "claude-code", "Claude Code"), ("/goat.tar.gz", "goat2", "GOAT 2")):
+            gone.clear()
+            gone.add(path)
+            with self.assertRaisesRegex(saved.Bad, f"{title} cannot be downloaded: .+404.+ Nothing was erased"):
+                now.check(["claude-code", "goat2"])
+            self.assertEqual(list(counted().known()["gone"]), [one])
+        now.check(["claude-code"])
+
+    def serve(self, handler):
+        server = page.http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}"
 
     def test_a_network_that_loses_answers(self):
-        root = pathlib.Path(folder(self))
-        (root / "agos").mkdir()
+        root = pathlib.Path(self.base("http://127.0.0.1:1"))
         names = [f"{n:032}-part{n}" for n in range(30)]
         (root / "agos/packages").write_text(f"big\t/nix/store/{names[0]}\tbig\n")
         asked = []
@@ -361,13 +439,8 @@ class Sizes(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(text)
 
-        server = page.http.server.ThreadingHTTPServer(("127.0.0.1", 0), Cache)
-        server.daemon_threads = True
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
         self.addCleanup(setattr, sizes, "CACHE", sizes.CACHE)
-        sizes.CACHE = f"http://127.0.0.1:{server.server_port}"
+        sizes.CACHE = self.serve(Cache)
         counted = sizes.Sizes([{"title": "a", "items": [{"id": "big", "packages": ["big"]}]}], str(root))
         end = time.monotonic() + 4
         while not counted.ready:
@@ -392,7 +465,7 @@ class Computer:
         self.blind, self.looks = None, 0
 
     memory = staticmethod(lambda: 8 << 30)
-    addresses = staticmethod(lambda: ["10.0.0.2"])
+    addresses = staticmethod(lambda: ["192.0.2.2"])
     zone = staticmethod(lambda: "Asia/Ho_Chi_Minh")
     correct_clock = staticmethod(lambda right: False)
     probe = staticmethod(time.time)
@@ -439,11 +512,10 @@ class Install(unittest.TestCase):
 
     def look(self, *found):
         disks.scan = lambda: [STICK, *found]
-        disk, left_over = install.look_once_more(self.shown)
-        return disk["path"], left_over
+        return install.look_once_more(self.shown)["path"]
 
     def test_looks_at_the_disk_once_more(self):
-        self.assertEqual(self.look(disk("sda", model="A", serial="S1")), ("/dev/sda", []))
+        self.assertEqual(self.look(disk("sda", model="A", serial="S1")), "/dev/sda")
         for now in (
             [],
             [disk("sda", model="A", serial="S2")],
@@ -489,10 +561,23 @@ class Install(unittest.TestCase):
             self.assertEqual(erased, [])
             self.assertIn("Old, 1.0 TB, has agOS too", says)
         self.assertEqual(self.erased(WINDOWS | {"path": "/dev/sdd"})[0], ["/dev/sda"])
-        # This one was cut off, so it was given up already.
-        self.assertEqual(self.erased(cut_off("sdc"))[0], ["/dev/sdc1", "/dev/sdc2", "/dev/sda"])
-        # And this one has something else too.
-        self.assertEqual(self.erased(cut_off("sdc", {"fstype": "ext4"}))[0], [])
+        # An install that was cut off has the labels too. Nothing but the chosen disk is ever written.
+        for other in (cut_off("sdc", model="Old"), cut_off("sdc", {"fstype": "ext4"}, model="Old")):
+            erased, says = self.erased(other)
+            self.assertEqual(erased, [])
+            self.assertRegex(says, "Old, .+ Take that disk out, or install on it")
+
+    def test_looks_for_the_downloads_and_the_wifi_before_it_erases(self):
+        for name, value in (("run", lambda *command, text=None: ""), ("prepare", lambda *_: self.fail("the disk was erased"))):
+            self.addCleanup(setattr, install, name, getattr(install, name))
+            setattr(install, name, value)
+
+        def gone(ids):
+            raise saved.Bad(f"{ids} is gone")
+
+        for secrets, check, says in (({}, gone, "claude-code.. is gone"), ({"wifi": {"ssid": "x", "password": "short"}}, lambda ids: None, "8 to 63")):
+            with self.assertRaisesRegex(saved.Bad, says):
+                install.install({"bundle": ["claude-code"]}, secrets, self.shown, lambda name: None, None, lambda line: None, None, check)
 
     def test_erases_only_its_own_partitions(self):
         self.assertEqual(self.erased(chosen=disk("sda", parts=[{}, {}]))[0], ["/dev/sda1", "/dev/sda2", "/dev/sda"])
@@ -557,7 +642,7 @@ class Flow(unittest.TestCase):
         self.addCleanup(setattr, disks, "plan", real)
         disks.plan = lambda *a: {**(p := real(*a)), **({"seconds": p["seconds"] / 50} if "seconds" in p else {})}
 
-    def flow(self, *found, answers=None, secrets=None, machines=(), online=True, half=None):
+    def flow(self, *found, answers=None, secrets=None, machines=(), online=True, half=None, history=None):
         folder = pathlib.Path(self.root) / "agos"
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir()
@@ -567,7 +652,7 @@ class Flow(unittest.TestCase):
             (folder / "answers.json").write_text(half)
         if secrets:
             (folder / "secrets.json").write_text(json.dumps(secrets))
-        (folder / "machines.json").write_text(json.dumps({"machines": [{"name": n} for n in machines]}))
+        (folder / "machines.json").write_text(history or json.dumps({"machines": [{"name": n} for n in machines]}))
         self.machine = Computer(self.root, *found)
         self.machine.online = online
         run = flow.Flow(self.machine, BUNDLE)
@@ -717,6 +802,66 @@ class Flow(unittest.TestCase):
         run.keep(False, False)
         self.assertEqual((run.state()["kept"]["erase"], run.state()["kept"]["error"]), (True, "it is gone"))
 
+    def test_another_disk_with_half_an_install(self):
+        """Nothing but the chosen disk is ever written, so a person must take it out, or choose it."""
+        run = self.flow(WINDOWS, cut_off("sdc", model="Old"), answers={})
+        shown = self.wait(run, "ask")
+        with self.assertRaisesRegex(saved.Bad, "Old, .+ Take that disk out, or install on it"):
+            self.begin(run, {"disk": "/dev/sda"})
+        self.assertEqual(self.machine.installed, [])
+        self.assertEqual(len(shown["disks"]), 2)
+        self.begin(run, {"disk": "/dev/sdc"})
+        self.wait(run, "done")
+
+    def test_try_again_keeps_the_name(self):
+        run = self.flow(WINDOWS, answers={"name": "lab-1"}, machines=["lab-1"])
+        self.wait(run, "ask")
+        self.machine.breaks = "no space"
+        self.begin(run, {"disk": "/dev/sda"})
+        self.wait(run, "failed")
+        self.machine.breaks = None
+        # Now the network has the name that this machine got, from the failed try.
+        run.taken = {"lab-2"}
+        self.begin(run, {"disk": "/dev/sda"})
+        self.wait(run, "done")
+        self.assertEqual(self.machine.installed[0][0]["name"], "lab-2")
+
+    def test_try_again_after_an_install_without_a_person(self):
+        run = None
+        real = Computer.__init__
+        self.addCleanup(setattr, Computer, "__init__", real)
+        Computer.__init__ = lambda computer, *args: (real(computer, *args), setattr(computer, "breaks", "no space"))[0]
+        run = self.flow(NVME, answers={"name": "lab-1"}, machines=["lab-1"])
+        self.wait(run, "failed")
+        self.machine.breaks = None
+        run.begin({"disk": run.state()["disk"]["path"]}, None)
+        self.wait(run, "done")
+        self.assertEqual(self.machine.installed[0][0]["name"], "lab-2")
+
+    def test_a_damaged_list_of_machines(self):
+        for damaged in ('{"machines": [{"name": "lab-1"}, {"na', '["lab-1"]', '{"machines": null}'):
+            with self.subTest(damaged):
+                run = self.flow(NVME, answers={"name": "lab-1"}, history=damaged)
+                shown = self.wait(run, "form")
+                self.assertRegex(shown["problem"], "machines.json .+ damaged")
+                self.assertEqual((shown["name"], self.machine.installed), ("", []))
+                self.begin(run, {"name": "lab-7", "disk": shown["disks"][0]["path"], "bundle": []})
+                self.wait(run, "done")
+                folder = pathlib.Path(self.root, "agos")
+                self.assertEqual((folder / "machines.damaged-1.json").read_text(), damaged)
+                self.assertEqual([m["name"] for m in json.loads((folder / "machines.json").read_text())["machines"]], ["lab-7"])
+
+    def test_a_serial_that_repeats(self):
+        """Cheap disks and virtual machines can all have the same one."""
+        serial = "1"
+        one = {**WINDOWS, "serial": serial}
+        run = self.flow(one, answers={"name": "lab-1"}, history=json.dumps({"machines": [{"name": "agos-3", "serial": serial}]}))
+        # The test network knows agos-3.
+        self.assertEqual(self.wait(run, "ask")["disks"][0]["name"], "lab-1")
+        twice = [{"name": "lab-1", "serial": serial}, {"name": "lab-2", "serial": serial}]
+        run = self.flow(one, answers={"name": "lab-1"}, history=json.dumps({"machines": twice}))
+        self.assertEqual(self.wait(run, "ask")["disks"][0]["name"], "lab-3")
+
     def test_two_sticks(self):
         run = self.flow(NVME, answers={})
         self.wait(run, "done")
@@ -779,6 +924,79 @@ class Flow(unittest.TestCase):
         self.wait(run, "done")
         self.assertEqual(self.machine.wifi, [("home", "wifi-password")])
         self.assertNotIn("wifi-password", "\n".join(run.log))
+
+    def test_a_wifi_that_comes_back_later(self):
+        run = self.flow(NVME, answers={}, secrets={"wifi": {"ssid": "home", "password": "wifi-password"}}, online=False)
+        run.pause, tries = 0.05, []
+        run.wait_for_network = lambda seconds, real=run.wait_for_network: real(min(seconds, 2))
+
+        def connect(ssid, password):
+            tries.append(ssid)
+            if len(tries) < 4:
+                raise net.NoNetwork("home is not there now")
+            self.machine.online = True
+
+        self.machine.connect = connect
+        self.wait(run, "done")
+        self.assertEqual(tries, ["home"] * 4)
+
+    def test_look_again_keeps_the_wifi_that_somebody_typed(self):
+        run = self.flow(WINDOWS, secrets={"wifi": {"ssid": "old", "password": "wifi-password"}})
+        self.wait(run, "form")
+        run.join_wifi("new", "wifi-password")
+        run.first_look()
+        self.assertEqual(run.secrets["wifi"]["ssid"], "new")
+
+    def test_the_serial_of_another_kind_of_disk(self):
+        record = {"name": "lab-1", "serial": "S1", "disk": "Old disk, 500 GB"}
+        run = self.flow(NVME, answers={"name": "lab-1"}, history=json.dumps({"machines": [record]}))
+        shown = self.wait(run, "ask")
+        self.assertRegex(shown["notice"], "same serial number as the one of lab-1")
+        self.assertEqual((shown["disks"][0]["name"], self.machine.installed), ("lab-2", []))
+        # The same disk: this is lab-1, and nobody has to say so.
+        record["disk"] = flow.disk_text(shown["disks"][0])
+        run = self.flow(NVME, answers={"name": "lab-1"}, history=json.dumps({"machines": [record]}))
+        self.wait(run, "done")
+        self.assertEqual(self.machine.installed[0][0]["name"], "lab-1")
+
+    def test_what_the_last_page_promises(self):
+        def full(*_):
+            raise OSError("no space left")
+
+        answers = {"disk": "/dev/sda", "name": "lab-1", "bundle": []}
+        run = self.flow(WINDOWS)
+        self.wait(run, "form")
+        self.begin(run, answers)
+        self.assertRegex(self.wait(run, "done")["kept"]["text"], "saved on the stick now. Start .+ installs by itself")
+        run = self.flow(WINDOWS)
+        self.wait(run, "form")
+        run.join_wifi("home", "wifi-password")
+        self.begin(run, answers)
+        self.assertRegex(self.wait(run, "done")["kept"]["text"], "without the Wi-Fi password. .+ asks for the Wi-Fi first")
+        run.keep(True, False)
+        self.assertNotIn("asks for the Wi-Fi", run.state()["kept"]["text"])
+        # Without a person, only what went wrong.
+        for broken in (False, True):
+            run = self.flow(WINDOWS, answers={"name": "lab-1"})
+            self.wait(run, "ask")
+            if broken:
+                self.machine.stick.installed = full
+            self.begin(run, {"disk": "/dev/sda"})
+            text = self.wait(run, "done")["kept"]["text"]
+            self.assertEqual(text, "The stick could not remember the name lab-1: no space left. The next computer could get the same one." if broken else "")
+
+    def test_warnings(self):
+        run = self.flow(WINDOWS)
+        run.titles = {"goat2": "GOAT 2", "t3code": "T3 Code", "git": "Git", "ssh": "SSH"}
+        for bundle, says in (
+            (["goat2", "git", "ssh", "tailscale"], []),
+            (["claude-code"], []),
+            (["goat2", "t3code", "ssh"], ["GOAT 2 and T3 Code cannot work on code without Git."]),
+            (["goat2", "git"], ["Without SSH, you can use GOAT 2 only at the machine itself."]),
+            (["tailscale"], ["Without SSH, nobody can log in over Tailscale."]),
+        ):
+            self.assertEqual(run.warnings(bundle), says)
+        self.wait(run, "form")
 
     def test_asks_only_for_the_wifi(self):
         run = self.flow(NVME, answers={}, online=False)
@@ -845,8 +1063,9 @@ class Flow(unittest.TestCase):
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
-        def ask(path, body=None):
-            request = urllib.request.Request(f"http://127.0.0.1:{server.server_port}{path}", body, {"Content-Type": "application/json"})
+        def ask(path, body=None, host=None):
+            kind = {"Content-Type": "application/json", **({"Host": host} if host else {})}
+            request = urllib.request.Request(f"http://127.0.0.1:{server.server_port}{path}", body, kind)
             try:
                 with urllib.request.urlopen(request) as answer:
                     return answer.status, json.load(answer)
@@ -855,6 +1074,9 @@ class Flow(unittest.TestCase):
                     return error.code, json.load(error)
 
         self.assertEqual(ask("/api/state")[1]["screen"], "form")
+        for host in ("evil.example", f"localhost:{server.server_port}", "127.0.0.1"):
+            self.assertEqual(ask("/api/state", None, host)[0], 403)
+            self.assertEqual(ask("/api/disks", b"{}", host)[0], 403)
         self.machine.memory = lambda: {}["family"]
         for _ in range(3):
             self.assertEqual(ask("/api/state"), (500, {"error": "KeyError: 'family'"}))

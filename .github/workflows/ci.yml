@@ -31,21 +31,17 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: files
-        name: Does this change more than docs?
+        name: What must be tested?
         run: |
-          files=$(git diff --name-only origin/main...HEAD)
-          code=false
-          docs=false
-          if [[ -n $files ]] && grep -qvE '^(README|AGENTS|CHANGELOG)\.md$|^docs/|^\.(agents|claude)/|^version\.txt$|^\.release-please-manifest\.json$' <<<"$files"; then code=true; fi
-          if grep -qE '^(SPEC|CHANGELOG)\.md$|^version\.txt$|^docs/|^\.github/workflows/docs\.yml$' <<<"$files"; then docs=true; fi
-          echo "docs=$docs" | tee -a "$GITHUB_OUTPUT"
-          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+          dev/changed | tee -a "$GITHUB_OUTPUT"
           # The remote installer boots two stock machines repeatedly. Run dev/vm test remote by name.
           parts=$(basename -as .sh dev/tests/*.sh | grep -vx remote | jq -Rnc '[inputs]')
           echo "parts=$parts" | tee -a "$GITHUB_OUTPUT"
       - run: dev/rules
         env:
           BASE: origin/main
+          # Names of real machines, one on each line. Empty for a pull request from a stranger.
+          PRIVATE_WORDS: ${{ secrets.PRIVATE_WORDS }}
       # The title becomes a line of the changelog. Read now, so that a new title and a re-run is enough.
       - if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: |
@@ -106,7 +102,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - run: nix shell --inputs-from . nixpkgs#nixfmt nixpkgs#actionlint nixpkgs#shellcheck nixpkgs#zizmor -c dev/check nix
+      - run: nix shell --inputs-from . nixpkgs#nixfmt nixpkgs#actionlint nixpkgs#shellcheck nixpkgs#zizmor nixpkgs#python3Packages.pyflakes -c dev/check nix
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -131,11 +127,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ matrix.part == 'speed' && 2 || 1 }}
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      # The test starts with an edit of the Blood config.
-      - run: setup/blood.sh ~/blood && echo "$HOME/blood" >>"$GITHUB_PATH"
+      # The other parts use Blood only in the VM.
+      - if: matrix.part == 'worktrees'
+        run: setup/blood.sh ~/blood && echo "$HOME/blood" >>"$GITHUB_PATH"
+      # The main that GitHub merged this pull request into. The newest one can be faster for another reason.
       - if: matrix.part == 'speed'
-        run: git fetch --quiet --depth 1 origin main && dev/compare prepare FETCH_HEAD
+        run: dev/compare prepare HEAD^1
       - run: dev/vm test "$PART"
         env:
           PART: ${{ matrix.part }}
@@ -174,16 +173,23 @@ jobs:
         run: |
           mkdir -p .agos
           failed=0
-          started=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)
-          seconds=$(($(date +%s) - $(date -d "$started" +%s)))
+          # The time of our work. Waiting for a free computer is not a reason to refuse a change.
+          seconds=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '
+            [.jobs[] | select(.completed_at and .name != "ci" and .conclusion != "skipped") | {name, seconds: ((.completed_at | fromdate) - (.started_at | fromdate))}]
+            | (map(select(.name == "rules").seconds) | add) + (map(select(.name != "rules").seconds) | max // 0)')
           if ((seconds <= 240)); then echo "ok   S9.1  a pull request takes $seconds s"; else echo "FAIL S9.1  a pull request takes $seconds s, limit 240"; fi >.agos/ci
-          grep -hE '^FAIL' .agos/* && failed=1
-          jq -e '.rules.result == "success" and all(.[]; .result == "success" or .result == "skipped")' <<<"$NEEDS" >/dev/null ||
-            { jq -r 'to_entries[] | select(.value.result != "success") | "job \(.key): \(.value.result)"' <<<"$NEEDS"; failed=1; }
-          [[ $CODE == false ]] || dev/goals || failed=1
+          cat .agos/ci
+          grep -rhE '^FAIL' .agos --exclude-dir=log && failed=1
+          for job in $JOBS; do
+            [[ $job == *=success || $job == *=skipped && $job != rules=* ]] || { echo "job $job"; failed=1; }
+          done
+          if [[ $CODE != false ]]; then dev/goals || failed=1; elif [[ $JOBS != *nix=skipped* || $JOBS != *vm=skipped* ]]; then
+            echo "FAIL S9.1  a change of the docs started a build of the system"
+            failed=1
+          fi
           exit "$failed"
         env:
-          NEEDS: ${{ toJSON(needs) }}
+          JOBS: rules=${{ needs.rules.result }} docs=${{ needs.docs.result }} config=${{ needs.config.result }} nix=${{ needs.nix.result }} vm=${{ needs.vm.result }}
           CODE: ${{ needs.rules.outputs.code }}
           GH_TOKEN: ${{ github.token }}
       # GitHub does not show a run that a workflow started in its pull request. A status does show.

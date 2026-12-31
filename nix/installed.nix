@@ -1,5 +1,10 @@
 # Both installer bases run on a machine that we have never seen.
-{ machine, lib, ... }:
+{
+  config,
+  machine,
+  lib,
+  ...
+}:
 {
   imports = [
     ./installer-hardware.nix
@@ -20,6 +25,8 @@
   services.timesyncd.enable = true;
   # Also after "exit". There is no password, so a question for one would lock the console.
   services.getty.autologinUser = "agent";
+  services.getty.greetingLine = "<<< agOS ${config.system.nixos.label} (\\m) - \\l >>>";
+  services.getty.helpLine = lib.mkForce "";
   users.users.agent.uid = 1000;
   users.allowNoPasswordLogin = lib.mkForce true;
   environment.localBinInPath = true;

@@ -30,14 +30,19 @@
           ++ extra;
         };
       # compose/ adds these. dev/vm has the same list, to know when it must build.
-      notInBase = {
-        packages = [ ];
-        services = [ ];
-        files = [ ];
-        open_ports = [ ];
-      };
+      notInBase =
+        m:
+        (removeAttrs m [
+          "services"
+          "files"
+          "home"
+        ])
+        // {
+          packages = [ ];
+          open_ports = [ ];
+        };
       fleet = lib.listToAttrs (
-        map (m: lib.nameValuePair m.name (m // notInBase)) (
+        map (m: lib.nameValuePair m.name (notInBase m)) (
           builtins.fromJSON (builtins.readFile ./generated/fleet.json)
         )
       );
@@ -59,21 +64,18 @@
       installed =
         boot: extra:
         (ours
-          (
-            notInBase
-            // {
-              inherit boot;
-              name = "";
-              role = "Agent";
-              state_version = "26.11";
-              ssh_keys = [ ];
-              ssh = false;
-              timezone = "UTC";
-              watchdog_secs = 0;
-              auto_update = false;
-              agent_memory_percent = 80;
-            }
-          )
+          (notInBase {
+            inherit boot;
+            name = "";
+            role = "Agent";
+            state_version = "26.11";
+            ssh_keys = [ ];
+            ssh = false;
+            timezone = "UTC";
+            watchdog_secs = 0;
+            auto_update = false;
+            agent_memory_percent = 80;
+          })
           [
             ./nix/installed.nix
             extra
@@ -99,13 +101,28 @@
     {
       nixosConfigurations = lib.mapAttrs (_: settings: ours settings [ ]) fleet;
 
-      # Two machines and the test VM, built from our core and from the NixOS that it came from.
+      # Two machines and the test VM, built from our core and from the NixOS that it came from. We changed the two
+      # programs that write the boot menu (setup/test-boot.py says why), so both get them, and in the same order.
       coreTest =
         lib.mapAttrs
           (
             _: core:
             let
-              build = extra: (machine core everything fleet.vm [ extra ]).config.system.build;
+              loader = "nixos/modules/system/boot/loader";
+              programs = [
+                "${loader}/systemd-boot/systemd-boot.nix"
+                "${loader}/grub/grub.nix"
+              ];
+              ourPrograms = {
+                disabledModules = map (file: "${core}/${file}") programs;
+                imports = map (file: import (./core + "/${file}")) programs;
+              };
+              build =
+                extra:
+                (machine core everything fleet.vm [
+                  extra
+                  ourPrograms
+                ]).config.system.build;
             in
             map (d: d.drvPath) [
               (build ./nix/dev-vm.nix).toplevel
@@ -151,6 +168,26 @@
           firmware = pkgs.OVMF.firmware;
           variables = pkgs.OVMF.variables;
         };
+        # For setup/test-boot.py.
+        boot-tools = pkgs.buildEnv {
+          name = "boot-tools";
+          paths = with pkgs; [
+            bash
+            coreutils
+            gcc
+            gnugrep
+            gnused
+            python3
+            strace
+            (perl.withPackages (p: [
+              p.FileCopyRecursive
+              p.FileSlurp
+              p.JSON
+              p.ListCompare
+              p.XMLLibXML
+            ]))
+          ];
+        };
         # dev/vm starts the first and switches it to the second.
         dev-vm = dev.vm;
         dev-key = dev.testKey;
@@ -170,7 +207,11 @@
             '')
           ];
         };
-        dev-next-bios = bios nextRelease;
+        # With another initrd, so that the update writes it to a full /boot.
+        dev-next-bios = bios {
+          imports = [ nextRelease ];
+          boot.initrd.systemd.contents."/etc/agos-next".text = "next";
+        };
         dev-release-key = dev.releaseKey;
         dev-lockout = (devVm { services.openssh.enable = lib.mkForce false; }).toplevel;
         # For dev/stick test. The same QEMU as for dev/vm.
@@ -206,6 +247,7 @@
             openssh
             procps
             python3
+            python3Packages.pyflakes
             shellcheck
             util-linux
             zizmor

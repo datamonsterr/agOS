@@ -8,19 +8,21 @@ back by itself when the change is bad.
 > An early experiment for my own machines. The installer erases a whole disk, and it was tested in
 > virtual machines only. Agents get full control, so use a machine that has nothing else on it.
 
-Version: 0.1.0 <!-- x-release-please-version -->
+Version: 0.2.0 <!-- x-release-please-version -->
 
 ```text
-Blood config ── check ──▶ your tools, services, home profile ─┐
+Blood config ── check ──▶ your tools, services, files, ports ─┐
                                                               ├─▶ new system ─▶ live ─▶ undo
 core/ (our fork of NixOS) + packages from nixpkgs ─▶ base ────┘
 ```
 
-Blood adds the tools today, and the rest of a config is still part of the base. [SPEC.md](SPEC.md) says what works, what comes when, and why.
+Tools, services, timers, files and open ports are live in seconds today. The rest of a config is still
+part of the base. [SPEC.md](SPEC.md) says what works, what comes when, and why.
 
 ## Try it
 
-You need Linux with KVM and [Nix](https://nixos.org/download/).
+You need Linux with KVM and [Nix](https://nixos.org/download/). `nix develop` has every
+other tool but `gh` and npm.
 
 | Command | What it does |
 |---|---|
@@ -44,7 +46,7 @@ Its name, home folder and sign-ins stay. [How to install over SSH](https://datam
 ## Change a machine
 
 1. Edit `config/machines.blood`.
-2. Run `setup/generate.sh`. It lists everything that is wrong with the config.
+2. Run `setup/generate.sh`. It lists every wrong setting. Step 3 finds an unknown package.
 3. Run `dev/vm`.
 
 On the machine itself, `agos apply FOLDER` makes the config in a folder live and checks it, and `agos undo`

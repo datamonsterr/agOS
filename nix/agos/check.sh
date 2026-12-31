@@ -10,8 +10,16 @@ trap 'rm -rf "$out"' EXIT
 
 as_agent() { timeout 30 runuser -l agent -c "$1"; }
 
+# With "ssh: false", sshd does not run at all.
+ssh_is_off() { [[ /run/current-system/units/sshd.service -ef /dev/null ]]; }
 ssh_refuses_passwords() {
   local reply
+  if ssh_is_off; then
+    reply=$(ss -Hltnp 'sport = :22')
+    echo "$reply"
+    [[ -z $reply ]]
+    return
+  fi
   reply=$(ssh -o BatchMode=yes -o PubkeyAuthentication=no -o ConnectTimeout=5 -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null agent@localhost true 2>&1) && return 1
   echo "$reply"
@@ -19,6 +27,8 @@ ssh_refuses_passwords() {
 }
 sudo_without_password() { [[ $(as_agent 'sudo -n id -u') == 0 ]]; }
 tools_start() {
+  # A system with a config has the list of its tools. Without the list, this would test nothing.
+  [[ -e /run/current-system/agos/tools || ! -e /run/current-system/base ]] || { echo "there is no list of the tools"; return 1; }
   # All at once, as the agent finds them. Each has its own way to say its version.
   # shellcheck disable=SC2016
   as_agent 'cd /tmp; for tool in $(cat /run/current-system/agos/tools) blood; do
@@ -27,7 +37,7 @@ tools_start() {
   cat "$out/broken"
   [[ ! -s $out/broken ]]
 }
-foreign_program_starts() { as_agent "$FOREIGN"; }
+foreign_program_starts() { as_agent "$FOREIGN --version"; }
 stays_awake() {
   local way
   for way in CanSuspend CanHibernate CanHybridSleep CanSuspendThenHibernate; do
@@ -97,13 +107,22 @@ container_without_root() {
   as_agent "tar -C $SHELL_ROOT -c bin | podman import - agos-probe && podman run --rm agos-probe /bin/sh -c 'echo container-ok'; podman rmi agos-probe" |
     grep -x container-ok
 }
+# How agents and people reach the machine: over SSH, or on its console.
+still_answers() { if ssh_is_off; then as_agent true; else ssh_refuses_passwords; fi; }
 runaway_program_dies() {
-  # This program asks for more memory than there is, where the programs of agents run.
-  local asked=0 result=
+  # Nix builds have their limit in the service.
+  [[ $(systemctl show -p MemoryMax --value nix-daemon) != infinity ]] || { echo "Nix builds have no limit"; return 1; }
+  # Programs of agents, containers of root, and services from a config.
+  for slice in user machine agos; do runaway_dies_in "$slice.slice"; done
+}
+runaway_dies_in() { # SLICE
+  # This program asks for more memory than there is.
+  local asked=0 result='' start
+  start=$(date +%s)
   systemctl reset-failed agos-runaway 2>/dev/null || true
-  systemd-run --quiet --unit=agos-runaway --slice=user.slice -- tail /dev/zero
+  systemd-run --quiet --unit=agos-runaway --slice="$1" -- tail /dev/zero
   while [[ $(systemctl is-active agos-runaway) == active ]] && ((asked < 200)); do
-    timeout 5 "$0" --ssh || { result="still running, and SSH did not answer in 5 s"; break; }
+    timeout 5 "$0" --answers || { result="still running, and the machine did not answer in 5 s"; break; }
     asked=$((asked + 1))
     sleep 0.2
   done
@@ -111,11 +130,13 @@ runaway_program_dies() {
   result=${result:-$(systemctl show -p Result --value agos-runaway)}
   systemctl stop agos-runaway 2>/dev/null || true
   systemctl reset-failed agos-runaway 2>/dev/null || true
-  echo "SSH answered $asked times. The program: $result"
+  echo "$1: the machine answered $asked times. The program: $result"
   [[ $result == oom-kill && $asked -gt 0 ]]
+  # Our limit did it, and not the kernel because the whole machine was full.
+  journalctl --quiet --dmesg --since "@$start" --grep "oom_memcg=/$1" | tail -n 1 | grep .
 }
 
-if [[ ${1:-} == --ssh ]]; then ssh_refuses_passwords; exit; fi
+if [[ ${1:-} == --answers ]]; then still_answers; exit; fi
 
 run() {
   local id=$1 name=$2 start=${EPOCHREALTIME/./} status=ok

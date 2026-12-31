@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
-# Brings the pull request of this branch into main: rebases it, waits for a green "ci", and merges.
-# Prints what failed when "ci" is red. The merge has the title of the pull request.
-#   dev/merge            squash. The pull request becomes one commit
-#   dev/merge --merge    keeps the commits
+# Brings the pull request of this branch into main: rebases it, waits for a green "ci", and makes one commit
+# of it, with the title of the pull request. When "ci" is red, dev/why prints every failure.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-how=${1:---squash}
 mail=$(git config user.email)
 # Without this address, GitHub writes the private one of the account into the commit.
 [[ $mail == *@users.noreply.github.com ]] || { echo "Set user.email to the noreply address of GitHub first"; exit 1; }
 branch=$(git branch --show-current)
 [[ $branch != main && -z $(git status --porcelain) ]] || { echo "Run this on a branch, with everything committed"; exit 1; }
+gh pr view "$branch" --json number >/dev/null 2>&1 || { echo "Open a draft pull request first: gh pr create --draft. Without one, there is no ci"; exit 1; }
 api() { gh api "repos/{owner}/{repo}/$1" --jq "$2" 2>/dev/null; }
 
 for _ in 1 2 3; do
   git fetch --quiet origin main
-  git merge-base --is-ancestor origin/main HEAD || git rebase --quiet origin/main
+  git merge-base --is-ancestor origin/main HEAD || git rebase --quiet origin/main || {
+    echo "Another change is in the way, in: $(git diff --name-only --diff-filter=U | paste -sd' ')"
+    echo "Fix the marks, and in SPEC.md keep each ✅ of both sides. Then: git add FILES, git rebase --continue, dev/merge"
+    exit 1
+  }
   sha=$(git rev-parse HEAD)
   [[ $(git ls-remote origin "refs/heads/$branch" | cut -f1) == "$sha" ]] || git push --quiet --force-with-lease origin "HEAD:$branch"
   state='' start=$SECONDS
@@ -26,14 +28,15 @@ for _ in 1 2 3; do
   done
   if [[ $state != success ]]; then
     echo "ci: ${state:-no result after 15 minutes}"
-    run=$(gh run list --workflow ci.yml --commit "$sha" --limit 1 --json databaseId --jq '.[0].databaseId')
-    gh run view "$run" --log-failed | sed -E 's/^([^\t]*)\t[^\t]*\t[^ ]* /\1: /' | grep -vE '\[36;1m|##\[(group|endgroup)' | tail -n 60
+    dev/why || true
     exit 1
   fi
   gh pr ready "$branch" >/dev/null 2>&1 || true
   # GitHub refuses when main has moved since. Then again from the start.
-  if gh pr merge "$branch" "$how" --match-head-commit "$sha" --author-email "$mail"; then
+  if gh pr merge "$branch" --squash --match-head-commit "$sha" --author-email "$mail"; then
+    dev/vm down || true
     echo "Merged. Now delete the worktree and the branch: git worktree remove, git branch -D $branch"
+    echo "If its VM runs on another computer, before that: dev/remote HOST dev/vm down"
     exit
   fi
 done

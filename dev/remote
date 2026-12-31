@@ -52,7 +52,8 @@ docker exec -i -u 0:0 -w "/agos/$copy" -e USER=root -e HOME=/root agos-dev /root
   fi
   exec "$@"' bash "$@" </dev/null
 REMOTE
-# The results, for dev/goals here. The image of a stick is 2 GB, so only its own command brings it.
+# The results, for dev/goals here. Not the disk of a VM: a test that is stopped can leave one of many GB. The
+# image of a stick has 2 GB, so only its own command brings it.
 [[ $* == dev/stick ]] && big=() || big=(--exclude '*.iso*')
-rsync -a --exclude /base "${big[@]}" "$host:.cache/agos-dev/$copy/.agos/" .agos/ 2>/dev/null || true
+rsync -a --exclude /base --exclude '/disk.*' --exclude '*.raw' --exclude '*.qcow2' "${big[@]}" "$host:.cache/agos-dev/$copy/.agos/" .agos/ 2>/dev/null || true
 exit "$status"

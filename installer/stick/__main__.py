@@ -28,7 +28,8 @@ class Machine:
     other_disks = install.Changed
     expected = (install.Failed, saved.Bad, net.NoNetwork, OSError)
 
-    def __init__(self):
+    def __init__(self, counted):
+        self.sizes = counted
         self.stick = saved.Stick(saved.mounted)
         self.firmware = install.firmware()
 
@@ -49,7 +50,9 @@ class Machine:
     correct_clock = staticmethod(net.correct_clock)
     names_in_use = staticmethod(net.names_in_use)
     connect = staticmethod(net.connect)
-    install = staticmethod(install.install)
+
+    def install(self, *given):
+        return install.install(*given, self.sizes.check)
 
     def restart(self, left, stopped, names=None):
         install.restart_when_pulled(names or [self.stick_disk()], left, stopped)
@@ -95,6 +98,10 @@ class Page(http.server.BaseHTTPRequestHandler):
 
     def guarded(self, work):
         """The page shows whatever goes wrong here."""
+        # A page of somebody else can use a name of its own for this address.
+        if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
+            self.close_connection = True
+            return self.answer({"error": "not this page"}, status=403)
         try:
             work()
         except ConnectionError:
@@ -149,6 +156,8 @@ class Page(http.server.BaseHTTPRequestHandler):
                 return net.github_keys(given["user"].strip())
             case "/api/keys/show":
                 return [net.show_key(key) for key in given["keys"]]
+            case "/api/warnings":
+                return run.warnings(given["bundle"])
             case "/api/disks":
                 run.look_again()
             case "/api/install":
@@ -180,8 +189,9 @@ def serve(run, counted, port=PORT):
 def main():
     with open(f"{install.TOOLS}/bundle.json") as file:
         bundle = json.load(file)
-    run = flow.Flow(Machine(), bundle)
-    server = serve(run, sizes.Sizes(bundle, os.environ["AGOS_BASE"]))
+    counted = sizes.Sizes(bundle, os.environ["AGOS_BASE"])
+    run = flow.Flow(Machine(counted), bundle)
+    server = serve(run, counted)
     threading.Thread(target=run.start, daemon=True).start()
     if "NOTIFY_SOCKET" in os.environ:
         # Now there is a page to show.

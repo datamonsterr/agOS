@@ -41,7 +41,8 @@ jobs:
           body: The weekly update. CI builds and tests it like any other change.
           delete-branch: true
       - if: contains(fromJSON('["created", "updated"]'), steps.pr.outputs.pull-request-operation)
-        run: gh workflow run ci.yml --ref "update/$INPUT"
+        # Once, GitHub answered with an error, and the pull request had no checks for 7 minutes.
+        run: for _ in 1 2 3; do gh workflow run ci.yml --ref "update/$INPUT" && exit; sleep 20; done; exit 1
         env:
           INPUT: ${{ matrix.input }}
           GH_TOKEN: ${{ github.token }}

@@ -23,9 +23,10 @@ packages_are_ready() {
   drv=$(nix eval --raw "path:$PWD#dev-system.drvPath") || return
   nix copy --quiet --derivation --no-check-sigs --to "$empty" "$drv" || return
   plan=$(nix build --dry-run --store "$empty" "$drv^out" 2>&1) || { echo "$plan"; return 1; }
-  # A package that only links others together says that it is built locally.
+  # A package that only links others together says that it is built locally. What has a compiler does not.
   sed -n '/will be built/,/will be fetched/p' <<<"$plan" | grep -oE '/nix/store/[^ ]+\.drv' | xargs nix derivation show |
-    jq -r '(.derivations // .)[] | (.structuredAttrs // .env) | select(.pname and (.preferLocalBuild | tostring | IN("1", "true") | not)).pname' |
+    jq -r '(.derivations // .)[] | (.structuredAttrs // .env) |
+      select((.stdenv // "" | endswith("-stdenv-linux")) or (.pname and (.preferLocalBuild | tostring | IN("1", "true") | not))) | .pname // .name' |
     sort -u >"$out/compiled"
   # Blood is a download from its maker. When it is not in the plan, this test looked at nothing.
   grep -qx blood "$out/compiled" || { echo "The plan is not complete: $plan" | head -n 40; return 1; }
@@ -36,8 +37,16 @@ slower_fails() {
 }
 eval_machine() { nix eval --raw "path:$PWD#nixosConfigurations.$1.config.system.build.toplevel.drvPath"; }
 
-mkdir -p .agos
-touch "$out/start"
+what=${1:-all}
+wanted=()
+case $what in all | config) wanted+=(blood clang jq shellcheck) ;; esac
+case $what in all | nix) wanted+=(nix jq nixfmt actionlint zizmor pyflakes) ;; esac
+[[ $what != docs ]] || wanted+=(npm)
+for name in "${wanted[@]}"; do command -v "$name" >/dev/null || missing+=" $name"; done
+[[ -z ${missing:-} ]] || { echo "Missing here:$missing. \"nix develop\" has every tool but npm, and dev/remote HOST needs none"; exit 2; }
+
+mkdir -p .agos/log
+code=$(dev/goals code)
 names=()
 start() { # ID NAME COMMAND...
   local name=$1:$2
@@ -45,7 +54,6 @@ start() { # ID NAME COMMAND...
   names+=("$name")
   { "$@" >"$out/$name" 2>&1; echo $? >"$out/$name.status"; } &
 }
-what=${1:-all}
 docs() {
   local file
   (cd docs && npm run build) || return
@@ -67,39 +75,52 @@ if [[ $what != nix && $what != docs ]]; then
   start - installer-config python3 -B installer/test_config.py
   start - remote-install python3 -B installer/test_remote.py
   start - downloaded-server setup/test-server.sh
+  start - coverage-tables setup/test-coverage.sh
   start S1.6 keep-only-faster-commits setup/test-try.sh
   start - stick-write-refuses setup/test-stick.sh
   start - installer-stick bash -c 'cd installer/stick && python3 -B -m unittest'
+  start S9.1 docs-start-no-build setup/test-changed.sh
+  start - goals setup/test-goals.sh
+  start - alarm setup/test-alarm.sh
   start - speed-judge slower_fails
   # It runs this script on a broken copy.
   [[ -n ${AGOS_NO_NESTING:-} ]] || start S1.3 every-failure-at-once setup/test-refuse.sh
   mapfile -t scripts < <(grep -slE '^#!.*(sh|bash)$' dev/* setup/* nix/agos/*; ls dev/tests/*.*sh boxes/*.sh installer/over_ssh/*.sh nix/server.sh nix/tailscale.sh)
   # In CI, a job of its own runs the rules, also for a change of the docs.
   [[ $what == config ]] || start - rules dev/rules
-  start - shellcheck shellcheck "${scripts[@]}"
+  start - shellcheck shellcheck --format=gcc "${scripts[@]}"
+  # Nix adds the first line to these.
+  mapfile -t scripts < <(grep -LE '^#!' nix/agos/*.sh)
+  start - shellcheck-agos shellcheck --format=gcc -s bash "${scripts[@]}"
 fi
 if [[ $what != config && $what != docs ]]; then
   start - installer-bundle setup/test-bundle.sh
   start - nixfmt bash -c 'nixfmt --check flake.nix $(find nix boxes installer -name "*.nix")'
   start - actionlint actionlint .github/workflows/*.yml
   start - zizmor zizmor --offline --quiet .github
+  start - python pyflakes boxes/*.py installer/*.py installer/stick/*.py setup/*.py dev/tests/stick.py
+  start - boot-menu-after-a-power-cut nix shell "path:$PWD#boot-tools" -c setup/test-boot.py
   start S2.1 core-same-as-upstream same_as_upstream
   start S2.2 packages-are-ready packages_are_ready
   for name in $(jq -r '.[] | select(.role != "Test").name' generated/fleet.json); do start - "machine-$name" eval_machine "$name"; done
 fi
 wait
 
-# dev/goals reads the results. They count only for the code of this moment, so they get its time.
+# dev/goals reads the results. They count only for the code that this run started with.
 results=.agos/check${1:+-$1}
-exec > >(tee "$results") 2>&1
+echo "code $code" >"$results"
+exec > >(tee -a "$results") 2>&1
 writer=$!
-finish() { local r=$?; exec >&- 2>&-; wait "$writer"; touch -r "$out/start" "$results"; clean; exit "$r"; }
+finish() { local r=$?; exec >&- 2>&-; wait "$writer"; echo end >>"$results"; clean; exit "$r"; }
 trap finish EXIT
 failed=0
 for name in "${names[@]}"; do
   if [[ $(<"$out/$name.status") == 0 ]]; then printf 'ok   %-5s %s\n' "${name%%:*}" "${name#*:}"; else
     printf 'FAIL %-5s %s\n' "${name%%:*}" "${name#*:}"
-    sed 's/^/      /' "$out/$name" | tail -n 60
+    # A long one keeps its start and its end here, and all of it in a file.
+    log=.agos/log/${name#*:} lines=$(wc -l <"$out/$name")
+    cp "$out/$name" "$log"
+    { if ((lines <= 60)); then cat "$log"; else head -n 30 "$log"; echo "... $((lines - 60)) more lines in $log"; tail -n 30 "$log"; fi; } | sed 's/^/      /'
     failed=1
   fi
 done

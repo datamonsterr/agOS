@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Prints the machines of a config as JSON. When something is wrong, prints all of it and fails.
 #   agos evaluate [FOLDER]
-#   agos evaluate --with-source [FOLDER]    for "agos apply": also the files of the config
+#   agos evaluate --with-source [FOLDER]    for "agos apply": also the files of the config. Then problems are a
+#                                           part of the answer, so that compose/ can add what it finds
 # Blood's virtual machine for tests runs the config, so it can read no file, clock or network. It has one
 # way to give us text: a test that fails with a message. "blood run" would need clang, which is 2 GB on
 # each machine, and takes longer.
 set -euo pipefail
+# A service has no HOME. This gives the one of the user, and keeps one that is set.
+export HOME=~
 with_source=
 if [[ ${1:-} == --with-source ]]; then
   with_source=1
@@ -46,17 +49,22 @@ if ((count > 1)); then
   mapfile -t more < <(seq -f 'fleet.answer%g' $((count - 1)))
   answer+=$(parts "${more[@]}")
 fi
-if [[ $answer == "["* && -n $with_source ]]; then
+# The last line has the machines, and each line before it is a problem.
+machines=${answer##*$'\n'}
+problems=${answer%"$machines"}
+if [[ $machines != "["* ]]; then problems=$answer machines=; fi
+if [[ -n $machines && -n $with_source ]]; then
   # From our copy: somebody can edit the config at this moment.
   cd config
   find . -name '*.blood' ! -name answer_tests.blood -printf '%P\0' | sort -z |
     while read -r -d '' file; do jq --raw-input --slurp --arg path "$file" '{$path, text: .}' "$file"; done |
-    jq --slurp --compact-output --argjson machines "$answer" '{$machines, source: .}'
-elif [[ $answer == "["* ]]; then
-  echo "$answer"
-elif [[ -n $answer ]]; then
-  echo "$answer" >&2
+    jq --slurp --compact-output --argjson machines "$machines" --arg problems "$problems" \
+      '{$machines, source: .} + if $problems == "" then {} else {problems: ($problems | rtrimstr("\n") | split("\n"))} end'
+elif [[ -n $problems ]]; then
+  echo "${problems%$'\n'}" >&2
   exit 1
+elif [[ -n $machines ]]; then
+  echo "$machines"
 else
   # The config does not compile. This says why.
   blood check >&2 || exit 1

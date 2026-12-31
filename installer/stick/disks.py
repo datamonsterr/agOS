@@ -90,14 +90,13 @@ def has_agos(disk):
 
 def same_labels(device, disks):
     """With the labels of agOS on two disks, a machine can start from the wrong one. So this finds the other
-    disks that have them, and the partitions of installs that were cut off, which may lose them."""
-    others = [d for d in disks if d["path"] != device and d["type"] == "disk" and not is_stick(d) and agos_parts(d)]
-    left_over = [d for d in others if is_internal(d) and is_unfinished(d)]
-    return [describe(d) for d in others if d not in left_over], [p for d in left_over for p in agos_parts(d)]
+    disks that have them, also from an install that was cut off."""
+    return [describe(d) for d in disks if d["path"] != device and d["type"] == "disk" and not is_stick(d) and agos_parts(d)]
 
 
 def also_has_agos(other):
-    return f"{other['model']}, {other['size']}, has agOS too, and this computer could start from the wrong disk. Take that disk out, or install on it"
+    what = "agOS too" if other["agos"] else "a part of an agOS install that was cut off"
+    return f"{other['model']}, {other['size']}, has {what}, and this computer could start from the wrong disk. Take that disk out, or install on it"
 
 
 def content(disk):
@@ -176,6 +175,7 @@ def describe(disk):
         "size": size_name(disk["size"]),
         "content": content(disk),
         "agos": has_agos(disk),
+        "labels": bool(agos_parts(disk)),
         "too_small": disk["size"] < SMALLEST,
         "identity": json.dumps([disk["path"], *(disk.get(k) for k in ("id", "seq", "model", "serial", "wwn", "size"))]),
         "mark": mark(disk),

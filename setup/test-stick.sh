@@ -14,7 +14,8 @@ cat >bin/lsblk <<'SH'
 #!/usr/bin/env bash
 cd "$(dirname "$0")/.."
 case "$*" in
-  *--json*--tree*) if [[ -e asked && -e later.json ]]; then cat later.json; else cat disk.json; fi; touch asked ;;
+  *--json*--tree*) if [[ -n ${AGOS_TEST_SEQ:-} && -e asked ]]; then echo 8 >sys/block/sdx/diskseq; fi
+    if [[ -e asked && -e later.json ]]; then cat later.json; else cat disk.json; fi; touch asked ;;
   *--json*) jq '{blockdevices: [.blockdevices[0] | del(.children), .children[]?]}' disk.json ;;
   *) [[ -e unmounted ]] || jq -r '.. | .mountpoints? // empty | .[] // ""' disk.json ;;
 esac
@@ -22,7 +23,7 @@ SH
 printf '#!/bin/sh\nexec "$@"\n' >bin/sudo
 printf '#!/bin/sh\n[ ! -e "%s/busy" ] && touch "%s/unmounted"\n' "$dir" "$dir" >bin/umount
 chmod +x bin/*
-export PATH=$dir/bin:$PATH
+export PATH=$dir/bin:$PATH AGOS_SYS=$dir/sys
 
 failed=0
 stick='{"path":"/dev/sdx","type":"disk","tran":"usb","rm":true,"hotplug":true,"size":8000000000,"vendor":"Test   ","model":"Stick","label":null,"mountpoints":[null],"children":[{"path":"/dev/sdx1","type":"part","label":"PHOTOS","mountpoints":["/media/me/PHOTOS"]}]}'
@@ -30,6 +31,7 @@ try() { # NAME WANTED CHANGE ANSWER: a part of the message, and what jq changes 
   local out wrote=no
   head -c 12582912 /dev/zero >sdx
   rm -f asked unmounted
+  mkdir -p sys/block/sdx && echo 7 >sys/block/sdx/diskseq
   jq "{blockdevices: [$3]}" <<<"$stick" >disk.json
   out=$(dev/stick write sdx 2>&1 <<<"$4") || true
   if cmp -s -n 9000960 sdx .agos/agos-stick.iso; then wrote=yes; fi
@@ -55,6 +57,11 @@ try "a partition that somebody uses" "is in use. Nothing was written" . sdx
 rm busy
 jq '{blockdevices: [.serial = "2"]}' <<<"$stick" >later.json
 try "another stick after the question" "is another stick now" . sdx
+# Cheap ones have no serial. The kernel counts each one that comes.
+cp disk.json later.json
+AGOS_TEST_SEQ=1 try "a twin of the same model" "is another stick now" . sdx
+jq '{blockdevices: [.ptuuid = "2"]}' <<<"$stick" >later.json
+try "another table of partitions" "is another stick now" '.ptuuid = "1"' sdx
 rm later.json
 # A stick that loses what it gets.
 printf '#!/bin/sh\nfor a; do case $a in of=*) exit 0;; esac; done\nexec %s "$@"\n' "$(command -v dd)" >bin/dd

@@ -1,0 +1,2148 @@
+module	homes	verdict	why
+config/appstream.nix	3	no	N1 AppStream desktop app metadata paths (/share/metainfo, /share/appdata)
+config/console.nix	516	no	N1 virtual console font, keymap and colors (vconsole.conf) for a physical keyboard/screen
+config/debug-info.nix	5	yes	U1 U4 U9
+config/fanout.nix	1	yes	U2 U8
+config/fonts/fontconfig.nix	668	yes	U1 U4 U34
+config/fonts/fontdir.nix	195	no	N1 legacy X11 font directory (mkfontdir, FontPath) for X server applications
+config/fonts/ghostscript.nix	32	no	N5 config/fonts/packages.nix: only adds pkgs.ghostscript.fonts to fonts.packages
+config/fonts/packages.nix	879	yes	U1 U34
+config/getaddrinfo.nix	10	yes	U4
+config/gtk/gtk-icon-cache.nix	17	no	N1 GTK icon theme cache generation for graphical desktop applications
+config/i18n.nix	898	yes	U1 U4 U9 U21
+config/iproute2.nix	10	yes	U4
+config/ldap.nix	0	yes	U2 U4 U6 U17 U30
+config/ldso.nix	5	yes	U10 S4.2
+config/lix-remote-build.nix	0	no	N5 config/nix-remote-build.nix: Lix-specific variant of distributed builds (U15)
+config/locale.nix	1035	yes	U4 U9 U21
+config/malloc.nix	8	yes	U4
+config/mysql.nix	1	yes	U2 U4 U17 U30
+config/networking.nix	394	yes	U4 U9 U17
+config/nix-channel.nix	405	no	N4 S2.4: legacy Nix channels (NIX_PATH, nix-channel); agent machines never evaluate Nix
+config/nix-flakes.nix	373	yes	U4
+config/nix-remote-build.nix	200	yes	U4 U15
+config/nix.nix	1214	yes	U1 U4 U6 U10 U14
+config/nsswitch.nix	27	yes	U4 U17
+config/power-management.nix	234	yes	U2
+config/qt.nix	295	no	N1 Qt platform theme, style override and plugin paths for desktop GUI appearance
+config/resolvconf.nix	95	yes	U1 U2 U4 U6 U17
+config/shells-environment.nix	815	yes	U4 U9
+config/stevenblack.nix	9	no	N5 config/networking.nix: hosts-file ad/content blocklist via networking.hostFiles
+config/stub-ld.nix	17	no	N4 S4.2: stub loader refuses non-NixOS binaries (exit 127); S4.2 requires them to run
+config/swap.nix	810	yes	U2 U28 U29
+config/sysctl.nix	663	yes	U4 U7 S4.3
+config/sysfs.nix	18	yes	U7
+config/system-environment.nix	688	yes	U4 U9
+config/system-path.nix	1177	yes	U1
+config/terminfo.nix	71	yes	U1 U4 U9
+config/unix-odbc-drivers.nix	0	yes	U4
+config/users-groups.nix	1205	yes	U2 U4 U6
+config/vte.nix	11	no	N1 VTE terminal window-title CWD integration script for interactive GUI terminals
+config/xdg/autostart.nix	72	no	N1 XDG desktop application autostart (/etc/xdg/autostart) for GUI sessions
+config/xdg/directories.nix	2	yes	U9
+config/xdg/icons.nix	55	no	N1 XDG icon and cursor theme paths (hicolor-icon-theme, XCURSOR_PATH) for GUI apps
+config/xdg/menus.nix	28	no	N1 XDG desktop menu paths (/etc/xdg/menus) for GUI launchers
+config/xdg/mime.nix	184	no	N1 XDG MIME type default desktop app associations (mimeapps.list) for GUI opening
+config/xdg/portal.nix	614	no	N1 xdg-desktop-portal backend routing and D-Bus services for desktop GUI sandboxes
+config/xdg/portals/lxqt.nix	3	no	N1 LXQt desktop portal backend (xdg-desktop-portal-lxqt) and Qt styles
+config/xdg/portals/wlr.nix	113	no	N1 wlroots Wayland screencast portal (xdg-desktop-portal-wlr) for desktop sessions
+config/xdg/sounds.nix	38	no	N1 XDG desktop sound theme (sound-theme-freedesktop) for GUI alerts
+config/xdg/terminal-exec.nix	81	no	N1 default GUI terminal launcher specification (xdg-terminal-exec)
+config/zram.nix	566	yes	U28
+hardware/acpilight.nix	38	no	N1 screen backlight tool (acpilight/xbacklight) for a person at a display, via video group udev rules
+hardware/all-firmware.nix	532	yes	U8
+hardware/all-hardware.nix	53	yes	U8
+hardware/apple-touchbar.nix	7	no	N1 Apple laptop Touch Bar daemon (tiny-dfr) and config for a person at the laptop
+hardware/bladeRF.nix	0	yes	U6 U18
+hardware/brillo.nix	9	no	N1 screen backlight brightness tool (brillo) for a person at a display, via video group udev rules
+hardware/ckb-next.nix	4	no	N1 Corsair gaming keyboard/mouse daemon (ckb-next-daemon) for a person's desk peripherals
+hardware/coral.nix	2	yes	U6 U8 U18
+hardware/corectrl.nix	15	no	N1 desktop GPU/CPU overclocking tool (corectrl) requiring local active user polkit check
+hardware/cpu/amd-microcode.nix	613	yes	U8
+hardware/cpu/amd-ryzen-smu.nix	16	yes	U1 U8
+hardware/cpu/amd-sev.nix	3	yes	U6 U8 U12 U18
+hardware/cpu/intel-microcode.nix	679	yes	U8
+hardware/cpu/intel-npu.nix	60	yes	U1 U8 U27
+hardware/cpu/intel-sgx.nix	3	yes	U6 U18
+hardware/cpu/x86-msr.nix	5	yes	U6 U8 U18 U19
+hardware/decklink.nix	1	yes	U2 U8
+hardware/device-tree.nix	66	no	N3 Device Tree (.dtb/.dtbo) overlays for non-discoverable hardware (ARM/embedded), not x86-64 ACPI
+hardware/digitalbitbox.nix	1	no	N1 personal hardware crypto wallet (Digital Bitbox) udev rules, not project hardware
+hardware/facter	71	no	N4 S2.4: evaluates NixOS modules from facter.json report (and extendModules in debug.nix)
+hardware/flipperzero.nix	13	yes	U1 U18
+hardware/flirc.nix	0	no	N1 Flirc USB infrared remote receiver software and udev rules for media control
+hardware/fw-fanctrl.nix	9	yes	U1 U2 U4
+hardware/glasgow.nix	0	yes	U1 U6 U18
+hardware/gpgsmartcards.nix	32	yes	U18
+hardware/graphics.nix	860	yes	U27
+hardware/hackrf.nix	5	yes	U6 U18
+hardware/hid-fanatecff.nix	0	no	N1 Fanatec sim-racing steering wheel/pedal kernel driver and udev rules
+hardware/i2c.nix	178	yes	U6 U8 U18
+hardware/infiniband.nix	3	yes	U1 U2 U8
+hardware/inputmodule.nix	3	no	N1 Framework laptop input module (LED matrix/accessory) control tool and udev rules
+hardware/iosched.nix	10	yes	U4 U7
+hardware/keyboard/qmk.nix	92	yes	U6 U18
+hardware/keyboard/teck.nix	0	yes	U18
+hardware/keyboard/uhk.nix	3	yes	U18
+hardware/keyboard/zsa.nix	50	yes	U18
+hardware/kryoflux.nix	0	yes	U1 U6 U18
+hardware/ksm.nix	26	yes	U7
+hardware/ledger.nix	21	no	N1 personal hardware crypto wallet (Ledger) udev rules, not project hardware
+hardware/libftdi.nix	3	yes	U6 U18
+hardware/libjaylink.nix	1	yes	U6 U18
+hardware/logitech.nix	70	no	N1 Logitech wireless mouse/keyboard receiver and G15 LCD keyboard daemon
+hardware/mcelog.nix	2	yes	U2
+hardware/network/ath-user-regd.nix	1	yes	U19
+hardware/network/b43.nix	7	no	N5 hardware/all-firmware.nix: b43Firmware_5_1_138 is already included in all-firmware.nix:92
+hardware/network/eg25-manager.nix	1	yes	U2 U18
+hardware/network/intel-2200bg.nix	3	no	N5 hardware/all-firmware.nix: ipw2200-firmware is already included in all-firmware.nix:76
+hardware/new-lg4ff.nix	7	no	N1 Logitech driving wheel out-of-tree kernel driver (new-lg4ff) for gaming peripherals
+hardware/nfc-nci.nix	0	yes	U1 U2 U4 U8 U18
+hardware/nitrokey.nix	4	yes	U18
+hardware/onlykey/default.nix	3	yes	U18
+hardware/openrazer.nix	53	no	N1 OpenRazer gaming peripheral driver and graphical-session user daemon (openrazer-daemon)
+hardware/opentabletdriver.nix	53	no	N1 drawing tablet driver and graphical-session daemon (otd-daemon) for a person at a screen
+hardware/pcmcia.nix	1	no	N5 legacy PCMCIA card support (pcmciautils); uses overrideAttrs requiring Nix rebuild
+hardware/printers.nix	92	no	N2 CUPS printer and class provisioning (lpadmin) for office/desktop printing, not a project service
+hardware/raid/hpsa.nix	0	yes	U1 U8
+hardware/rtl-sdr.nix	20	yes	U1 U6 U8 U18
+hardware/saleae-logic.nix	2	yes	U18
+hardware/sata.nix	0	yes	U2 U18
+hardware/sensor/hddtemp.nix	3	yes	U2
+hardware/sensor/iio.nix	57	no	N1 screen orientation and ambient light sensor daemon (iio-sensor-proxy) for mobile/desktop displays
+hardware/sheep-net.nix	0	no	N1 out-of-tree sheep_net driver for SheepShaver classic Mac emulator networking
+hardware/steam-hardware.nix	115	no	N1 Steam Controller, gamepad and HTC Vive VR headset udev rules (steam-devices-udev-rules)
+hardware/system-76.nix	16	yes	U1 U2 U8 U18
+hardware/tenstorrent.nix	0	yes	U1 U8 U18
+hardware/tuxedo-drivers.nix	9	yes	U7 U8
+hardware/ubertooth.nix	0	yes	U1 U6 U18
+hardware/uinput.nix	128	yes	U6 U8 U18
+hardware/uni-sync.nix	2	no	N1 Lian Li case fan RGB/PWM controller tool (uni-sync) and config
+hardware/usb-modeswitch.nix	17	yes	U2 U4 U18
+hardware/usb-storage.nix	1	yes	U7
+hardware/video/bumblebee.nix	1	no	N5 hardware/video/nvidia.nix: legacy Optimus switcher (bumblebee/primus); replaced by NVIDIA PRIME
+hardware/video/capture/mwprocapture.nix	1	no	N1 Magewell Pro Capture HDMI/SDI audio/video capture card driver and modprobe config
+hardware/video/displaylink.nix	1	no	N1 DisplayLink USB monitor adapter driver (evdi) and X11/display-manager daemon
+hardware/video/intel-gpu-tools.nix	20	yes	U1 U26
+hardware/video/nvidia.nix	561	yes	U1 U2 U4 U8 U10 U18 U19 U27 S10.4
+hardware/video/switcheroo-control.nix	16	no	N1 D-Bus dual-GPU launcher helper (switcheroo-control) for desktop environments
+hardware/video/uvcvideo/default.nix	0	yes	U1 U18
+hardware/video/virtualbox.nix	0	no	N3 VirtualBox guest X11 video driver (virtualbox-guest-additions); not an owned x86-64 or KVM guest
+hardware/video/webcam/facetimehd.nix	7	yes	U8
+hardware/video/webcam/ipu6.nix	11	yes	U2 U8 U10 U18
+hardware/video/webcam/ipu7.nix	4	yes	U2 U8 U18
+hardware/wooting.nix	14	no	N1 Wooting gaming keyboard configuration app (wootility) and udev rules
+hardware/xone.nix	49	no	N1 Xbox One/Series controller driver (xone) and dongle firmware for gaming
+hardware/xpad-noone.nix	5	no	N1 Xbox controller driver (xpad-noone) for gaming peripherals
+hardware/xpadneo.nix	77	no	N1 Xbox One Bluetooth gamepad driver (hid_xpadneo) with rumble/deadzone options
+i18n/input-method/default.nix	209	no	N1 desktop text input method framework and GTK2/GTK3 IM module caches
+i18n/input-method/fcitx5.nix	180	no	N1 Fcitx5 desktop input method configuration for human typing
+i18n/input-method/ibus.nix	23	no	N1 IBus desktop input method configuration for human typing
+i18n/input-method/kime.nix	0	no	N1 Kime Korean desktop input method for human typing
+i18n/input-method/nabi.nix	0	no	N1 Nabi Korean X11 input method started via displayManager.sessionCommands
+i18n/input-method/uim.nix	1	no	N1 uim X11 input method started via displayManager.sessionCommands
+image/images.nix	22	no	N4 S2.4: evaluates NixOS image variants (system.build.images); CI builds the base image
+installer/tools/tools.nix	24	no	N4 S2.4: NixOS evaluation/rebuild tools (nixos-rebuild, nixos-install); agOS uses Blood
+misc/assertions.nix	0	no	N5 internal module importing lib/modules/generic/assertions.nix
+misc/crashdump.nix	12	no	N4 S5.6 excludes kexec, which loads the crash kernel.
+misc/documentation.nix	394	base	without it /share/man, /share/info and /share/doc outputs are not linked into the system path
+misc/documentation/modular-services.nix	0	no	N5 internal helper rendering NixOS modular service option docs
+misc/extra-arguments.nix	0	no	N5 internal module injecting _module.args.utils
+misc/ids.nix	74	no	N5 config/users-groups.nix and config/nix.nix consume internal UID and GID tables for U6.
+misc/label.nix	56	no	N4 boot menu labels for NixOS generations; agOS boot menu names only the default system
+misc/lib.nix	0	no	N5 internal options.lib container for module helper functions
+misc/locate.nix	49	yes	U1 U2 U3 U4 U6 U26
+misc/man-db.nix	22	base	without it the man command and /etc/man_db.conf are missing
+misc/mandoc.nix	12	no	N5 misc/man-db.nix: alternative man page viewer mutually exclusive with man-db
+misc/meta.nix	0	no	N5 internal meta.doc and meta.buildDocsInSandbox options for NixOS docs
+misc/nixops-autoluks.nix	0	no	N5 deprecated NixOps AutoLuks assertion stub
+misc/nixpkgs-flake.nix	63	no	N4 S2.4: pins nix.registry.nixpkgs and NIX_PATH for Nix evaluation; machines do not evaluate Nix
+misc/nixpkgs.nix	1205	yes	U1 U38
+misc/passthru.nix	0	no	N5 internal options.passthru attribute export for NixOS evaluation
+misc/version.nix	1214	base	without it /etc/os-release, /etc/lsb-release and initrd-release are missing
+misc/wordlist.nix	6	yes	U4 U9
+programs/_1password-gui.nix	176	no	N1 1Password desktop GUI app with setgid 1Password-BrowserSupport; S7 uses sops+age, not GUI
+programs/_1password.nix	179	yes	U1 U6 U26
+programs/alvr.nix	10	no	N1 VR desktop streamer (alvr) with optional firewall ports 9943-9944; for a person at a headset
+programs/amnezia-vpn.nix	8	no	N5 U24: AmneziaVPN client daemon and dbus service; private networking is U24 (Tailscale/WireGuard)
+programs/appgate-sdp.nix	2	no	N5 U24: AppGate SDP enterprise VPN client (tun, dbus, daemons); private networking is U24
+programs/appimage.nix	155	yes	U1 U13 S8.3
+programs/arp-scan.nix	0	yes	U1 U26
+programs/atop.nix	9	yes	U1 U2 U3 U4 U8 U26
+programs/atuin.nix	259	yes	U1 U4 U9 H4 H10
+programs/ausweisapp.nix	11	no	N1 German eID card reader desktop app (ausweisapp) with optional UDP port 24727
+programs/autoenv.nix	0	no	N5 H9: another directory-env loader (autoenv bash/zsh hook); H9 covers project env loading
+programs/autojump.nix	11	no	N1 interactive directory-jump helper for bash/zsh/fish; agents pass explicit paths
+programs/bandwhich.nix	15	yes	U1 U26
+programs/bash-my-aws.nix	0	no	N5 H4: Bash helper wrapper for AWS CLI (bma-init); shell functions are H4 and CLI is U1
+programs/bash/bash-completion.nix	36	no	N1 Interactive Bash prompt plugin loads tab completion scripts for a person typing commands.
+programs/bash/bash.nix	441	yes	U4 U6 U9 H4
+programs/bash/blesh.nix	3	no	N1 interactive Bash line editor (ble.sh) for human typing in a terminal
+programs/bash/ls-colors.nix	6	no	N1 dircolors ANSI colors for ls in interactive bash; visual display only
+programs/bash/undistract-me.nix	1	no	N1 notifications and sounds when long-running interactive commands finish
+programs/bat.nix	379	yes	U1 U4 H4
+programs/bazecor.nix	1	no	N1 Bazecor GUI configurator and udev rules for Dygma keyboards
+programs/bcc.nix	13	yes	U1 U8
+programs/benchexec.nix	1	yes	U1 U2
+programs/brave.nix	33	no	N5 programs/chromium.nix: Brave package and /etc/brave policies JSON; S8 uses Chromium (S8.3)
+programs/browserpass.nix	14	no	N1 browser extension native messaging host for pass password manager
+programs/btrfs-heatmap.nix	1	no	N1 btrfs-heatmap visual disk-layout heatmap tool (cap_sys_admin+p wrapper)
+programs/calls.nix	6	no	N1 GNOME Calls mobile phone dialer and call handler (calls, callaudiod)
+programs/captive-browser.nix	21	no	N1 dedicated Chromium+SOCKS5 launcher for human captive-portal Wi-Fi login
+programs/ccache.nix	22	no	N4 S2.2: Nix overlay compiles packages with ccacheStdenv; S2.2 forbids compiling, S6.6 uses sccache
+programs/cdemu.nix	5	no	N1 virtual CD/DVD optical drive emulator with gcdemu GUI and vhba module
+programs/cfs-zen-tweaks.nix	0	no	N5 U2: single oneshot unit (set-cfs-tweaks) applying Zen CFS tweaks; U2/U7 cover it
+programs/chromium.nix	219	yes	U4
+programs/chrysalis.nix	0	no	N1 Chrysalis GUI keyboard configurator and udev rules
+programs/clash-verge.nix	8	yes	U1 U2 U26
+programs/cnping.nix	0	no	N1 cnping graphical ping plotter (cap_net_raw+ep wrapper); CLI ping covers connectivity
+programs/comma.nix	2	yes	U1 H4
+programs/command-not-found/command-not-found.nix	144	yes	U1 H4
+programs/compsize.nix	1	yes	U1 U26
+programs/coolercontrol.nix	38	yes	U1 U2 U6
+programs/corefreq.nix	2	yes	U1 U2 U8
+programs/cpu-energy-meter.nix	1	yes	U1 U8 U26
+programs/criu.nix	0	yes	U1 U19
+programs/dconf.nix	503	yes	U1 U2 U4 U9
+programs/devenv.nix	18	yes	U1 H4 H9
+programs/digitalbitbox/default.nix	0	no	N1 hardware cryptocurrency wallet desktop app and udev rules (digitalbitbox)
+programs/direnv.nix	806	yes	U1 U4 U9 H4 H9
+programs/dmrconfig.nix	0	no	N1 amateur radio DMR transceiver programming tool and udev rules
+programs/droidcam.nix	9	no	N1 phone-as-webcam desktop client loading v4l2loopback and snd-aloop
+programs/dublin-traceroute.nix	1	yes	U1 U26
+programs/dux-calendar.nix	3	no	N1 standalone Quickshell calendar desktop app (dux-calendar)
+programs/dux-files.nix	11	no	N1 standalone Wayland file manager and XDG file-chooser portal (dux-files)
+programs/dux-search.nix	8	yes	U1 H10
+programs/ente-auth.nix	1	no	N1 2FA authenticator GUI app (ente-auth); enables gnome-keyring
+programs/environment.nix	1	base	global PATH, XDG dirs, NIX_PROFILES and profile links break without it
+programs/ergohaven-entropy.nix	0	no	N1 programmable keyboard configurator, udev rules and ibus engine
+programs/evince.nix	8	no	N1 GNOME GUI document viewer (evince)
+programs/extra-container.nix	5	no	N5 virtualisation/nixos-containers.nix runs system containers independently of the host rebuild.
+programs/fcast-receiver.nix	0	no	N1 FCast media-casting receiver with optional TCP port 46899
+programs/feedbackd.nix	8	no	N1 mobile haptic/LED/sound feedback D-Bus service and themes (feedbackd)
+programs/firefox.nix	485	yes	U1 U4
+programs/firejail.nix	33	yes	U1 U4 U26
+programs/fish.nix	422	yes	U1 U4 H4
+programs/flashprog.nix	0	yes	U1 U18
+programs/flashrom.nix	1	no	N5 programs/flashprog.nix: another flash-chip programmer CLI and udev rules
+programs/flexoptix-app.nix	0	yes	U1 U18
+programs/foot	89	no	N1 foot Wayland terminal emulator with /etc/xdg/foot/foot.ini and autostart
+programs/framework-settings.nix	0	yes	U1 U2
+programs/freetds.nix	0	yes	U4 U9
+programs/fuse.nix	149	yes	U1 U4 U26
+programs/fzf.nix	488	yes	U1 H4
+programs/gamemode.nix	369	no	N1 GameMode desktop/gaming performance daemon (renice, GPU clocks, pkexec)
+programs/gamescope.nix	254	no	N1 SteamOS gaming compositor (gamescope) with optional cap_sys_nice and WSI
+programs/gdk-pixbuf.nix	23	yes	U9
+programs/geary.nix	9	no	N1 Geary GNOME desktop email client (enables dconf, keyring, GOA)
+programs/ghidra.nix	5	yes	U1 U4
+programs/git-worktree-switcher.nix	2	no	N1 interactive shell cd-wrapper for Git worktrees; agents pass explicit paths
+programs/git.nix	950	yes	U1 U4 H1
+programs/gnome-disks.nix	24	no	N1 GNOME Disks graphical front-end for UDisks2
+programs/gnome-terminal.nix	16	no	N1 GNOME Terminal emulator with dbus, systemd and VTE shell hooks
+programs/gnupg.nix	270	yes	U1 U4 U9 H4 H8 H10
+programs/google-chrome.nix	27	no	N5 programs/chromium.nix: Google Chrome and /etc/opt/chrome policies; S8 uses Chromium
+programs/gpaste.nix	7	no	N1 GPaste desktop clipboard manager and GNOME/Cinnamon session data
+programs/gphoto2.nix	4	yes	U1 U6 U18
+programs/gpu-screen-recorder.nix	87	no	N1 desktop GPU screen-recorder with overlay UI, GTK frontend and hotkeys
+programs/haguichi.nix	0	no	N1 Haguichi GUI frontend for proprietary LogMeIn Hamachi
+programs/hamster.nix	0	no	N1 Hamster desktop time-tracking app and D-Bus service
+programs/htop.nix	111	no	N1 needs a person at the keys. U1 adds it all the same
+programs/i3lock.nix	9	no	N1 i3lock X11 screen locker with optional setuid U2F PAM
+programs/iay.nix	0	no	N1 minimalistic interactive shell prompt (iay) for bash and zsh
+programs/idescriptor.nix	1	yes	U1 U6 U18
+programs/iftop.nix	8	yes	U1 U26
+programs/iio-hyprland.nix	3	no	N1 Hyprland auto-rotation helper using iio-sensor-proxy
+programs/immersed.nix	1	no	N1 Immersed VR desktop streamer (v4l2loopback, snd-aloop, ports 21000/21010)
+programs/ioquake3.nix	0	no	N1 Quake 3 game engine package and /etc/xdg/ioquake3/baseq3/settings.cfg
+programs/iotop.nix	11	yes	U1 U7 U26
+programs/jai-jail.nix	1	no	N5 S8: setuid AI-agent sandbox (jai-jail); S8 isolates runs in rootless Podman boxes
+programs/java.nix	87	yes	U1 U13 H4
+programs/joycond-cemuhook.nix	1	no	N1 joycond-cemuhook game controller UDP bridge for emulators
+programs/k3b.nix	4	no	N1 K3b KDE optical disc-burning GUI with setuid cdrdao/cdrecord
+programs/k40-whisperer.nix	0	yes	U1 U6 U18
+programs/kbdlight.nix	1	no	N1 laptop keyboard backlight CLI with setuid wrapper
+programs/kclock.nix	1	no	N1 KClock KDE desktop clock/alarm app and D-Bus service
+programs/kde-pim.nix	43	no	N1 KDE PIM desktop suite (KMail, Kontact, Merkuro, Akonadi)
+programs/kdeconnect.nix	168	no	N1 KDE Connect phone-desktop integration (uinput, ports 1714-1764)
+programs/kubeswitch.nix	8	yes	U1 H4
+programs/ladybird.nix	3	no	N1 Ladybird desktop web browser (enables fonts.fontDir); S8 uses Chromium/Playwright
+programs/lazygit.nix	248	no	N1 needs a person at the keys. U1 adds it all the same
+programs/less.nix	55	no	N1 Interactive pager choices, command keys and lesskey bindings for a person.
+programs/liboping.nix	0	yes	U1 U26
+programs/librepods.nix	9	no	N1 Apple AirPods management app (librepods, cap_net_admin+ep wrapper)
+programs/lix.nix	0	no	N5 U14: alternative Nix daemon (lix) gated on pname == "lix"; U14 covers Nix daemon
+programs/localsend.nix	76	no	N1 LocalSend LAN AirDrop-like file-sharing app (TCP/UDP 53317)
+programs/mdevctl.nix	0	yes	U1 U4
+programs/mepo.nix	0	no	N1 Mepo OpenStreetMap viewer GUI with geoclue2/gpsd backends
+programs/mininet.nix	0	yes	U1 U2
+programs/minipro.nix	0	yes	U1 U6 U18
+programs/miriway.nix	1	no	N1 Miriway Mir-based Wayland desktop compositor and session files
+programs/moonlight-qt.nix	10	no	N1 Moonlight Qt game-streaming client with optional cap_sys_nice wrapper
+programs/mosh.nix	115	yes	U1 U5 U26
+programs/mouse-actions.nix	0	no	N1 mouse-gesture desktop launcher with udev and graphical-session service
+programs/msmtp.nix	62	yes	U1 U4 U32 S7.1
+programs/mtr.nix	74	yes	U1 U26
+programs/nano.nix	64	no	N1 Console editor with interactive editing and highlighting settings, no agent integration shown.
+programs/nautilus-open-any-terminal.nix	28	no	N1 GNOME Nautilus file-manager extension opening a terminal emulator
+programs/nbd.nix	4	yes	U1 U8
+programs/neovim.nix	341	yes	U1 U4 U9
+programs/nethoscope.nix	0	yes	U1 U26
+programs/nexttrace.nix	3	yes	U1 U26
+programs/nh.nix	398	no	N4 S2.4: NixOS flake helper (nh os switch, NH_FLAKE, nh clean); agOS never evaluates Nix on machines
+programs/nix-index.nix	222	yes	U1 U39 H4
+programs/nix-ld.nix	716	yes	U1 U9 S4.2
+programs/nix-required-mounts.nix	4	no	N4 S2.2: Nix pre-build-hook mounting GPU paths in build sandbox; S2.2 forbids local Nix builds
+programs/nixbit.nix	1	no	N1 Desktop autostart entry and Git repository setting for the application.
+programs/nm-applet.nix	52	no	N1 NetworkManager GNOME desktop tray applet (nm-applet)
+programs/nncp.nix	1	yes	U1 U2 U4 U10 U30
+programs/noisetorch.nix	31	no	N1 virtual microphone noise-suppression app (cap_sys_resource=+ep wrapper)
+programs/npm.nix	38	yes	U1 U4 U9
+programs/ns-usbloader.nix	1	no	N1 Nintendo Switch USB payload loader GUI and udev rules
+programs/nushell.nix	130	yes	U1 H4
+programs/nvrs.nix	0	yes	U1 U4
+programs/nxdumpclient.nix	0	no	N1 Nintendo Switch game-dump client and udev rules (nxdumpclient)
+programs/oblogout.nix	0	no	N5 removed option module (programs.oblogout archived upstream)
+programs/obs-studio.nix	191	no	N1 OBS Studio video recording/streaming GUI with optional v4l2loopback
+programs/oddjobd.nix	1	yes	U2
+programs/onlyoffice.nix	11	no	N1 ONLYOFFICE desktop office suite GUI
+programs/opengamepadui.nix	2	no	N1 gaming handheld/TV UI with gamescope session (opengamepadui)
+programs/openlogi.nix	10	no	N1 Logitech HID++ peripheral companion app and udev rules
+programs/openvpn3.nix	11	no	N5 U24: OpenVPN3 VPN client (dbus, /etc/openvpn3); private networking is U24
+programs/partition-manager.nix	40	no	N1 KDE Partition Manager GUI front-end for kpmcore
+programs/passless.nix	1	yes	U1 U4 U6 U8 U18 H10
+programs/pay-respects.nix	34	no	N1 interactive console command-typo corrector (pay-respects alias f)
+programs/plotinus.nix	1	no	N1 GTK 3 menu-search popup plugin (Ctrl-Shift-P)
+programs/pmount.nix	0	yes	U1 U10 U20 U26
+programs/projecteur.nix	1	no	N1 Logitech Spotlight presentation laser-pointer app and udev rules
+programs/proxychains.nix	14	yes	U1 U4
+programs/pulseview.nix	2	no	N1 sigrok logic-analyzer GUI (pulseview) with libsigrok udev rules
+programs/qdmr.nix	0	no	N1 amateur radio DMR programmer GUI/CLI and udev rules
+programs/qgroundcontrol.nix	0	no	N1 drone ground-control GUI (QGroundControl) and ttyUSB ModemManager rule
+programs/qt5ct.nix	0	no	N5 removed option module (use qt5.platformTheme = "qt5ct")
+programs/quark-goldleaf.nix	1	no	N1 Nintendo Switch Goldleaf USB installer helper and udev rules
+programs/renderdoc.nix	0	yes	U1 U4
+programs/rog-control-center.nix	6	no	N1 ASUS ROG laptop control-center GUI (enables asusd)
+programs/rush.nix	1	yes	U1 U4 U26
+programs/rust-motd.nix	6	no	N1 dynamic MOTD banner generator for human SSH login
+programs/ryzen-monitor-ng.nix	4	yes	U1 U8
+programs/schroot.nix	0	no	N5 S8: setuid chroot environment manager (schroot); S8 uses rootless Podman boxes
+programs/screen.nix	6	no	N5 programs/tmux.nix: another terminal multiplexer (GNU Screen vs tmux)
+programs/seahorse.nix	82	no	N1 GNOME Keyring GUI manager (seahorse) and ssh-askpass
+programs/sedutil.nix	1	yes	U1 U19
+programs/shadow.nix	240	yes	U1 U4 U6 U26
+programs/sharing.nix	0	no	N2 CLI local file-sharing HTTP server opening TCP port 7478
+programs/singularity.nix	6	yes	U1 U10 U26
+programs/skim.nix	26	no	N5 programs/fzf.nix: another CLI fuzzy finder with shell keybindings (skim vs fzf)
+programs/slock.nix	7	no	N1 slock X11 screen locker with setuid wrapper
+programs/sniffnet.nix	3	no	N1 sniffnet GUI network traffic monitor (cap_net_raw,cap_net_admin=eip)
+programs/solaar.nix	71	no	N1 Solaar GUI/tray manager for Logitech wireless peripherals
+programs/soundmodem.nix	0	no	N1 amateur radio soundcard packet modem and config wrapper
+programs/ssh.nix	790	yes	U1 U4 U9 H8 H10
+programs/starship.nix	562	no	N1 Starship interactive shell prompt with themes and transient prompts
+programs/steam.nix	664	no	N1 Steam gaming platform, gamescope session, Remote Play and game-transfer ports
+programs/streamcontroller.nix	5	no	N1 Elgato Stream Deck macro-pad desktop app and udev rules
+programs/streamdeck-ui.nix	0	no	N1 Elgato Stream Deck UI desktop app, autostart and udev rules
+programs/sysdig.nix	3	yes	U1 U8
+programs/system-config-printer.nix	32	no	N1 GUI for CUPS printer administration (system-config-printer)
+programs/systemtap.nix	1	yes	U1 U19
+programs/tack.nix	9	no	N4 S2.4: Nix TOML pin manager (TACK_NIX_CONF_TOKENS); machines do not evaluate Nix
+programs/tcpdump.nix	7	yes	U1 U6 U26
+programs/television.nix	31	no	N5 programs/fzf.nix: another interactive fuzzy finder TUI with shell hooks (television)
+programs/throne.nix	8	no	N5 programs/clash-verge.nix also supplies a TUN proxy with a privileged helper.
+programs/thunar.nix	98	no	N1 Thunar Xfce GUI file manager and plugins
+programs/thunderbird.nix	110	no	N1 Thunderbird desktop email client and policies
+programs/tmux.nix	454	yes	U1 U4 U9 U26
+programs/traceroute.nix	11	yes	U1 U26
+programs/trippy.nix	8	yes	U1 U26
+programs/tsm-client.nix	1	no	N5 U1 U4: IBM Storage Protect backup client wrapper; only puts dsm.sys in package override
+programs/turbovnc.nix	2	no	N5 hardware/graphics.nix: only sets hardware.graphics.enable = true for Mesa llvmpipe
+programs/udevil.nix	3	no	N5 U20: setuid wrapper to mount filesystems without password; agents are root and use U20
+programs/unifi-endpoint.nix	2	no	N5 U24: proprietary UniFi Identity VPN/WiFi GUI client with pkexec helper and user daemon
+programs/upki.nix	1	yes	U1 U2 U3 U4 U6
+programs/usbtop.nix	6	yes	U1 U8
+programs/vim.nix	84	yes	U1 U9
+programs/virt-manager.nix	259	no	N1 desktop GUI for managing libvirt VMs; writes dconf connections
+programs/vivid.nix	12	no	N1 LS_COLORS theme generator hooked into interactive bash and zsh init
+programs/vlc.nix	7	no	N1 VLC desktop media player with VLC_PLUGIN_PATH and Chromecast port 8010
+programs/vscode.nix	207	yes	U1 U4 U9
+programs/wavemon.nix	1	yes	U1 U26
+programs/wayland/dux-shell.nix	22	no	N1 Wayland desktop shell with quickshell plugins and dms user service
+programs/wayland/dwl.nix	4	no	N1 Wayland desktop compositor with displayManager session and xdg.portal
+programs/wayland/gtklock.nix	6	no	N1 GTK Wayland lockscreen with PAM service and config.ini
+programs/wayland/hyprland.nix	391	no	N1 Hyprland tiling Wayland compositor with portals, rtkit and displayManager session
+programs/wayland/hyprlock.nix	177	no	N1 GPU-accelerated Wayland screen locker enabling hypridle and PAM service
+programs/wayland/ironbar.nix	1	no	N1 Wayland status bar user service targeting graphical-session.target
+programs/wayland/kanshi.nix	55	no	N1 Wayland daemon that automatically configures monitor outputs
+programs/wayland/labwc.nix	7	no	N5 S8.1 and S8.2 supply a controllable screen. This registers another desktop session.
+programs/wayland/mango.nix	26	no	N1 Mango Wayland compositor with xdg.portal and displayManager session
+programs/wayland/miracle-wm.nix	1	no	N1 Mir-based tiling Wayland compositor with displayManager session
+programs/wayland/niri.nix	337	no	N1 niri scrollable-tiling Wayland compositor with portals, gnome-keyring and nautilus
+programs/wayland/noctalia.nix	189	no	N1 Wayland desktop shell with sound theme and optional bluetooth/power daemons
+programs/wayland/pinnacle.nix	0	no	N1 Pinnacle Wayland compositor with optional portals and displayManager/UWSM session
+programs/wayland/river.nix	6	no	N1 river-classic tiling Wayland compositor with swaylock/foot/dmenu defaults
+programs/wayland/sway.nix	102	no	N5 S8.1 and S8.2 cover a headless session and remote control. Sway supplies another compositor.
+programs/wayland/umbriel.nix	64	no	N1 Umbriel Wayland compositor with displayManager session and xdg.portal
+programs/wayland/uwsm.nix	63	no	N1 session manager wrapping standalone Wayland compositors into graphical-session.target
+programs/wayland/waybar.nix	204	no	N1 Wayland status bar user service targeting graphical-session.target
+programs/wayland/wayfire.nix	4	no	N1 Wayfire Wayland compositor with plugins, portals and displayManager session
+programs/wayland/wayvnc.nix	2	no	N4 S8: VNC server for wlroots Wayland compositors; S8 boxes use TigerVNC and openbox
+programs/weylus.nix	8	no	N1 turns a smartphone into a graphic tablet or touchscreen via uinput
+programs/whois.nix	4	yes	U1 U4
+programs/winbox.nix	7	no	N1 MikroTik Winbox desktop GUI client with neighbor discovery UDP ports
+programs/wireshark.nix	117	yes	U1 U6 U18 U26
+programs/wshowkeys.nix	6	no	N1 displays keypresses on screen on Wayland compositors via setuid wrapper
+programs/xastir.nix	0	no	N1 graphical APRS amateur radio client with cap_net_raw wrapper
+programs/xfconf.nix	36	no	N1 Xfce desktop configuration storage system (package and D-Bus service)
+programs/xfs_quota.nix	0	yes	U2 U4
+programs/xonsh.nix	2	no	N5 H4: another interactive shell; H4 covers Bash, Zsh and Fish
+programs/xppen.nix	2	no	N1 XPPen PenTablet drawing tablet GUI app with uinput and /var/lib/pentablet
+programs/xscreensaver/sonar.nix	1	no	N1 xscreensaver sonar plugin setcap/fakeroot wrapper
+programs/xscreensaver/xscreensaver.nix	0	no	N1 xscreensaver screensaver programs enabling sonar plugin
+programs/xss-lock.nix	5	no	N1 X11 screen locker daemon defaulting to i3lock under graphical-session.target
+programs/xtool.nix	0	yes	U1 U2 U18 H15
+programs/xwayland.nix	94	no	N1 X11-on-Wayland display server; S8 boxes use X11/TigerVNC directly
+programs/yazi.nix	318	no	N1 interactive terminal file manager with TOML config, Lua plugins and theme flavors
+programs/ydotool.nix	55	yes	U1 U2 U6 U9 U18
+programs/yubikey-manager.nix	17	yes	U1 U2 U18
+programs/yubikey-touch-detector.nix	36	no	N1 desktop notification daemon (libnotify, graphical-session.target) for YubiKey touches
+programs/zmap.nix	0	yes	U1 U4
+programs/zoom-us.nix	15	no	N1 Zoom video conferencing desktop application with desktop portal overrides
+programs/zoxide.nix	490	no	N1 Interactive directory jumping from shell history and shell init hooks.
+programs/zsh/oh-my-zsh.nix	34	no	N1 Interactive Zsh theme and plugin setup for the person at the prompt.
+programs/zsh/zsh-autoenv.nix	1	no	N5 H9: directory autoenv script in interactiveShellInit; H9 loads project env on cd
+programs/zsh/zsh-autosuggestions.nix	67	no	N1 interactive zsh typing autosuggestions plugin with highlight style
+programs/zsh/zsh-syntax-highlighting.nix	389	no	N1 interactive zsh command-line syntax highlighting plugin
+programs/zsh/zsh.nix	825	yes	U1 U4 H4
+rename.nix	0	no	N5 internal backwards-compatibility option rename and removal shims
+security/account-utils.nix	3	no	N5 security/pam.nix: alternative pam_unix_ng/pwaccessd implementation replacing shadow wrappers
+security/acme	265	yes	U2 U3 U6 U10 U30 U35
+security/agnos.nix	1	no	N5 security/acme: another ACME TLS certificate client with built-in DNS-01 server
+security/apparmor.nix	58	yes	U1 U2 U4 U19
+security/audit.nix	72	yes	U1 U2 U19
+security/auditd.nix	74	yes	U2 U4
+security/ca.nix	191	yes	U4 U16
+security/chromium-suid-sandbox.nix	6	yes	U1 U26 S8.3
+security/default.nix	37	yes	U19
+security/doas.nix	31	no	N5 security/sudo.nix: alternative to sudo for running commands as root
+security/duosec.nix	1	no	N4 S4.1: Duo Security interactive 2FA push for SSH/PAM; S4.1 requires key-only unattended SSH
+security/google_oslogin.nix	7	no	N3 Google Cloud IAM OS Login SSH/NSS/PAM integration (google-guest-oslogin)
+security/ipa.nix	1	yes	U1 U2 U4 U17 U30
+security/isolate.nix	2	no	N5 U11: separate sandbox daemon (isolate-cg-keeper); agOS uses Podman and S8 boxes
+security/krb5	11	yes	U1 U4
+security/lock-kernel-modules.nix	32	yes	U2 U7 U8
+security/misc.nix	76	yes	U7 U19
+security/oath.nix	2	no	N4 S4.1: OATH TOTP/HOTP one-time password PAM options; S4.1 uses key-only unattended SSH
+security/pam.nix	890	yes	U4 U26
+security/pam_mount.nix	0	no	N5 U20: mounts crypt/FUSE volumes on user login via PAM; U20 mounts disks declaratively
+security/please.nix	2	no	N5 security/sudo.nix: another sudo clone (please/pleaseedit) for running commands as root
+security/polkit.nix	566	yes	U1 U2 U4 U6 U26
+security/rtkit.nix	812	no	N1 RealtimeKit daemon for desktop audio (PulseAudio/PipeWire) and compositor realtime priority
+security/run0.nix	17	no	N5 security/sudo.nix: systemd run0 polkit rules and run0-sudo-shim alternative
+security/soteria.nix	23	no	N1 graphical Polkit authentication agent prompt for desktop environments
+security/sudo-rs.nix	100	no	N5 security/sudo.nix: memory-safe sudo-rs alternative to sudo
+security/sudo.nix	723	yes	U1 U4 U26 S4.1
+security/systemd-confinement.nix	1028	yes	U2
+security/tpm2.nix	96	yes	U1 U2 U4 U6 U9 U10 U18
+security/wrappers/default.nix	151	yes	U26
+services/accessibility/orca.nix	34	no	N1 Orca desktop screen reader enabling at-spi2-core and speechd
+services/accessibility/speechd.nix	89	no	N1 speech-dispatcher text-to-speech synthesis daemon
+services/admin/docuum.nix	1	yes	U2
+services/admin/komodo-periphery.nix	2	yes	U2 U4 U6 U10 U30
+services/admin/meshcentral.nix	5	no	N2 MeshCentral web-based remote computer management server
+services/admin/oxidized.nix	1	no	N2 network switch/router configuration backup server
+services/admin/pgadmin.nix	6	no	N2 pgAdmin 4 web application UI for PostgreSQL administration
+services/admin/salt/master.nix	3	no	N4 S3: SaltStack config management master; agOS configures machines in Blood
+services/admin/salt/minion.nix	2	no	N4 S3: SaltStack config management minion; agOS configures machines in Blood
+services/amqp/activemq/default.nix	0	yes	U2 U6
+services/amqp/rabbitmq.nix	5	yes	U1 U2 U4 U6 U30
+services/audio/alsa.nix	22	no	N1 ALSA user-space sound architecture (/etc/asound.conf, alsamixer, BlueALSA)
+services/audio/gmediarender.nix	0	no	N1 DLNA media audio renderer daemon
+services/audio/gonic.nix	3	no	N2 Gonic music and podcast streaming server
+services/audio/goxlr-utility.nix	2	no	N1 TC-Helicon GoXLR audio mixer hardware utility
+services/audio/hqplayerd.nix	0	no	N1 HQPlayer Embedded audio playback daemon with WebUI
+services/audio/icecast.nix	2	no	N2 Icecast network audio streaming server
+services/audio/jack.nix	4	no	N1 JACK Audio Connection Kit sound server and ALSA/loopback bridge
+services/audio/jmusicbot.nix	1	no	N2 Discord music bot service
+services/audio/lavalink.nix	1	no	N2 Lavalink audio streaming node for music bots
+services/audio/liquidsoap.nix	2	no	N2 Liquidsoap audio streaming generator services
+services/audio/marytts.nix	1	no	N5 services/audio/tts.nix: another TTS server (Java MaryTTS vs Coqui TTS)
+services/audio/mopidy.nix	9	no	N1 Mopidy music player daemon
+services/audio/mpd.nix	55	no	N1 Music Player Daemon (MPD) audio playback service
+services/audio/mpdscribble.nix	4	no	N2 MPD Last.fm/Libre.fm scrobbler client daemon
+services/audio/music-assistant.nix	18	no	N2 Music Assistant home audio streaming server
+services/audio/mympd.nix	2	no	N2 MyMPD web interface server for MPD
+services/audio/navidrome.nix	64	no	N2 Navidrome music streaming media server
+services/audio/networkaudiod.nix	0	no	N1 Network Audio Adapter (NAA) audio playback daemon
+services/audio/pulseaudio.nix	460	no	N1 PulseAudio desktop sound server and ALSA redirection
+services/audio/roon-bridge.nix	1	no	N1 Roon audio playback bridge daemon
+services/audio/roon-server.nix	3	no	N2 Roon music streaming server
+services/audio/slimserver.nix	3	no	N2 Logitech Squeezebox music streaming server
+services/audio/snapserver.nix	4	no	N2 Snapcast multi-room audio streaming server
+services/audio/soloist.nix	1	no	N2 Spotify Soloist headless Spotify Connect client
+services/audio/spotifyd.nix	9	no	N1 Spotify playback daemon
+services/audio/squeezelite.nix	1	no	N1 software Squeezebox audio player emulator
+services/audio/toothspin.nix	0	no	N1 Bluetooth audio input bridge for Music Assistant
+services/audio/tts.nix	0	yes	U2 U18
+services/audio/ympd.nix	1	no	N2 MPD Web GUI server
+services/autotierfs.nix	0	no	N5 U20: passthrough tiering FUSE filesystem service; mounts covered by U20
+services/backup/automysqlbackup.nix	1	no	N5 services/backup/mysql-backup.nix: mutually exclusive MySQL dump timer (line 104)
+services/backup/bacula.nix	0	no	N5 services/backup/restic.nix: enterprise backup suite (Director/SD/FD)
+services/backup/borgbackup.nix	36	yes	U1 U2 U3 U6 U10 U30 U31
+services/backup/borgmatic.nix	12	no	N5 services/backup/restic.nix: config wrapper and timer for borg backups
+services/backup/btrbk.nix	45	yes	U1 U2 U3 U4 U6 U10 U31
+services/backup/duplicati.nix	2	no	N2 Duplicati backup server with web UI on port 8200
+services/backup/duplicity.nix	2	no	N5 services/backup/restic.nix: another scheduled incremental backup job
+services/backup/libvirtd-autosnapshot.nix	0	yes	U2 U3 U31
+services/backup/mysql-backup.nix	9	yes	U1 U2 U3 U6 U10 U31
+services/backup/pgbackrest.nix	5	yes	U1 U2 U3 U4 U6 U10 U30 U31
+services/backup/postgresql-backup.nix	84	yes	U2 U3 U10 U31
+services/backup/postgresql-wal-receiver.nix	1	yes	U2 U6 U10 U31
+services/backup/restic-rest-server.nix	33	yes	U2 U6 U10 U31
+services/backup/restic.nix	223	yes	U1 U2 U3 U30 U31
+services/backup/rsnapshot.nix	1	no	N5 services/backup/restic.nix: cron-based rsync snapshot backup script
+services/backup/sanoid.nix	71	yes	U2 U3 U4 U31
+services/backup/snapraid.nix	10	yes	U1 U2 U3 U4 U31
+services/backup/syncoid.nix	29	yes	U2 U3 U6 U31
+services/backup/tarsnap.nix	1	no	N5 services/backup/restic.nix: commercial Tarsnap online backup service client
+services/backup/tsm.nix	0	no	N5 services/backup/restic.nix: IBM Storage Protect/TSM backup job timer
+services/backup/zfs-replication.nix	1	no	N5 services/backup/syncoid.nix also replicates ZFS datasets between hosts.
+services/backup/znapzend.nix	3	no	N5 services/backup/sanoid.nix and syncoid.nix cover ZFS snapshot scheduling and replication.
+services/backup/zrepl.nix	11	no	N5 services/backup/syncoid.nix and sanoid.nix cover ZFS replication and snapshot retention.
+services/blockchain/ethereum/erigon.nix	2	no	N2 Ethereum execution client blockchain node
+services/blockchain/ethereum/geth.nix	2	no	N2 Go Ethereum blockchain node
+services/blockchain/ethereum/lighthouse.nix	0	no	N2 Ethereum consensus beacon and validator node
+services/cluster/corosync/default.nix	1	yes	U1 U2 U4
+services/cluster/druid/default.nix	2	yes	U2 U5 U6 U10
+services/cluster/hadoop/default.nix	1	yes	U1 U4 U6 U9
+services/cluster/kubernetes/addon-manager.nix	3	yes	U2 U4
+services/cluster/kubernetes/addons/dns.nix	19	no	N5 services/cluster/kubernetes/default.nix: internal CoreDNS addon enabled by default (:343)
+services/cluster/kubernetes/apiserver.nix	13	yes	U2
+services/cluster/kubernetes/controller-manager.nix	5	yes	U2
+services/cluster/kubernetes/default.nix	14	yes	U2 U6 U10
+services/cluster/kubernetes/flannel.nix	5	yes	U2 U5
+services/cluster/kubernetes/kubelet.nix	13	yes	U2 U4 U7 U8
+services/cluster/kubernetes/pki.nix	4	yes	U1 U2 U4 U17 U30
+services/cluster/kubernetes/proxy.nix	14	yes	U2
+services/cluster/kubernetes/scheduler.nix	4	yes	U2
+services/cluster/pacemaker/default.nix	1	yes	U1 U2 U6 U10
+services/cluster/patroni/default.nix	2	yes	U1 U2 U4 U6 U8 U9 U18 U30
+services/cluster/rancher/default.nix	0	yes	U1 U2 U4 U10 U30
+services/cluster/spark/default.nix	1	yes	U1 U2 U6 U10
+services/cluster/temporal/default.nix	4	yes	U2 U4
+services/computing/boinc/client.nix	5	no	N2 volunteer distributed computing client donating idle CPU/GPU to external projects
+services/computing/foldingathome/client.nix	5	no	N2 Folding@home volunteer computing client for external ranking teams
+services/computing/slurm/slurm.nix	2	yes	U1 U2 U4 U6 U10
+services/computing/torque/mom.nix	0	no	N5 services/computing/slurm/slurm.nix: older Torque/PBS compute node daemon
+services/computing/torque/server.nix	1	no	N5 services/computing/slurm/slurm.nix: older Torque/PBS server and scheduler
+services/continuous-integration/buildbot/master.nix	3	yes	U2 U4 U6
+services/continuous-integration/buildbot/worker.nix	4	yes	U2 U4 U6 U30
+services/continuous-integration/buildkite-agents.nix	3	yes	U2 U6 U30
+services/continuous-integration/forgejo-runner.nix	27	yes	U2 U4 U30
+services/continuous-integration/garm.nix	2	yes	U1 U2 U4 U30
+services/continuous-integration/gitea-actions-runner.nix	22	yes	U2 U4 U30
+services/continuous-integration/github-runners.nix	55	yes	U2 U30
+services/continuous-integration/gitlab-runner/runner.nix	14	yes	U1 U2 U3 U4 U30
+services/continuous-integration/gocd-agent/default.nix	1	yes	U2 U4 U6
+services/continuous-integration/gocd-server/default.nix	1	yes	U2 U6
+services/continuous-integration/gradient/default.nix	3	yes	U2 U6 U10 U22 U30
+services/continuous-integration/gradient/worker.nix	3	yes	U2 U6 U10 U14 U30
+services/continuous-integration/hercules-ci-agent/default.nix	5	yes	U2 U6 U14 U30
+services/continuous-integration/hydra/builder.nix	8	yes	U2 U4 U6 U14 U30
+services/continuous-integration/hydra/default.nix	15	yes	U1 U2 U3 U4 U6 U9 U14 U22
+services/continuous-integration/jenkins/default.nix	4	yes	U1 U2 U6 U9
+services/continuous-integration/jenkins/job-builder.nix	2	yes	U2 U4 U30
+services/continuous-integration/jenkins/slave.nix	1	yes	U1 U6
+services/continuous-integration/radicle/adapters/native.nix	3	yes	U2 U10
+services/continuous-integration/radicle/ci-broker.nix	3	yes	U1 U2 U4 U10 U30
+services/continuous-integration/woodpecker/agents.nix	6	yes	U2 U30
+services/continuous-integration/woodpecker/server.nix	5	yes	U2 U30
+services/databases/aerospike.nix	0	yes	U2 U4 U6 U7 U10
+services/databases/cassandra.nix	1	yes	U2 U3 U4 U6
+services/databases/chromadb.nix	2	yes	U2 U5
+services/databases/clickhouse.nix	15	yes	U1 U2 U4 U6 U21
+services/databases/cockroachdb.nix	1	yes	U1 U2 U5 U6
+services/databases/couchdb.nix	14	yes	U1 U2 U4 U6 U10
+services/databases/dgraph.nix	2	yes	U2 U4
+services/databases/dragonflydb.nix	0	yes	U1 U2 U6
+services/databases/etcd.nix	7	yes	U1 U2 U5 U6 U10
+services/databases/ferretdb.nix	2	yes	U2
+services/databases/firebird.nix	0	yes	U1 U2 U4 U6 U10
+services/databases/foundationdb.nix	0	yes	U1 U2 U4 U5 U6 U10
+services/databases/hbase-standalone.nix	1	yes	U2 U4 U6 U10
+services/databases/influxdb.nix	8	yes	U2 U4 U6 U10
+services/databases/influxdb2.nix	16	yes	U2 U4 U6 U22
+services/databases/kvrocks.nix	1	yes	U2 U4 U5 U6 U10
+services/databases/lldap.nix	19	yes	U2 U4 U22 U30
+services/databases/memcached.nix	5	yes	U1 U2 U6
+services/databases/memgraph.nix	1	yes	U1 U2 U5 U30
+services/databases/monetdb.nix	1	yes	U1 U2 U6
+services/databases/mongodb.nix	17	yes	U2 U4 U6 U22
+services/databases/mysql.nix	53	yes	U1 U2 U4 U5 U6 U10 U22
+services/databases/neo4j.nix	3	yes	U1 U2 U4 U6
+services/databases/openldap.nix	5	yes	U1 U2 U4 U6
+services/databases/opentsdb.nix	0	yes	U2 U4 U6
+services/databases/pgbouncer.nix	4	yes	U2 U4 U5 U6
+services/databases/pgmanage.nix	1	no	N2 browser-based PostgreSQL admin web UI (web_root, port 8080, login screen)
+services/databases/postgres-websockets.nix	2	yes	U2 U30
+services/databases/postgresql.nix	300	yes	U1 U2 U4 U6 U22
+services/databases/postgrest.nix	3	yes	U2 U4 U30
+services/databases/redis.nix	90	yes	U1 U2 U4 U5 U6 U7 U22
+services/databases/rethinkdb.nix	0	yes	U1 U2 U6
+services/databases/surrealdb.nix	1	yes	U1 U2
+services/databases/tigerbeetle.nix	0	yes	U1 U2
+services/databases/victorialogs.nix	23	yes	U2 U30
+services/databases/victoriametrics.nix	42	yes	U2 U4 U30
+services/databases/victoriatraces.nix	4	yes	U2 U30
+services/desktops/accountsservice.nix	62	no	N1 D-Bus list of user accounts for login screens and desktop settings panels
+services/desktops/adw-bluetooth.nix	0	no	N1 Adwaita Bluetooth applet: a user D-Bus daemon for a desktop
+services/desktops/ayatana-indicators.nix	1	no	N1 panel indicator services started with the graphical session
+services/desktops/bamf.nix	0	no	N1 matches application windows to launchers for desktop docks
+services/desktops/blueman.nix	342	no	N1 graphical Bluetooth manager (blueman applet and its D-Bus helpers)
+services/desktops/bonsaid.nix	1	no	N1 state machine for button and gesture events of phone desktops, run as a user service
+services/desktops/cpupower-gui.nix	5	no	N1 graphical CPU frequency tool with its D-Bus helper
+services/desktops/crossmacro.nix	1	no	N1 records and replays a person's mouse and keyboard macros
+services/desktops/dleyna.nix	4	no	N2 D-Bus service for DLNA media servers and players
+services/desktops/dunst.nix	95	no	N1 pop-up notification daemon
+services/desktops/espanso.nix	13	no	N1 text expander that types into the windows of a person
+services/desktops/flatpak.nix	339	yes	U1 U2 U6 U9 U10 U13
+services/desktops/geoclue2.nix	102	no	N1 location service for desktop apps, with a consent agent
+services/desktops/gnome/at-spi2-core.nix	62	yes	U1 U2
+services/desktops/gnome/evolution-data-server.nix	51	no	N1 calendar and address book backend of the GNOME desktop
+services/desktops/gnome/gcr-ssh-agent.nix	153	no	N5 gnome-keyring.nix turns it on: the SSH agent of the desktop keyring
+services/desktops/gnome/glib-networking.nix	21	yes	U1 U9
+services/desktops/gnome/gnome-browser-connector.nix	19	no	N1 lets a web browser install GNOME Shell extensions
+services/desktops/gnome/gnome-initial-setup.nix	17	no	N1 first-login wizard of the GNOME desktop
+services/desktops/gnome/gnome-keyring.nix	492	yes	U1 U2 U26 U37
+services/desktops/gnome/gnome-online-accounts.nix	40	no	N1 account sign-in panel service of the GNOME desktop
+services/desktops/gnome/gnome-online-miners.nix	0	no	N5 removed module: only mkRemovedOptionModule
+services/desktops/gnome/gnome-remote-desktop.nix	32	no	N1 remote access to a GNOME desktop session; S8.2 gives watching a box
+services/desktops/gnome/gnome-settings-daemon.nix	14	no	N1 settings daemon of the GNOME session (XSettings, media keys)
+services/desktops/gnome/gnome-software.nix	4	no	N1 graphical software centre
+services/desktops/gnome/gnome-user-share.nix	13	no	N1 shares a desktop user's Public folder from GNOME
+services/desktops/gnome/localsearch.nix	23	no	N1 file indexer for desktop search
+services/desktops/gnome/rygel.nix	15	no	N2 UPnP media server
+services/desktops/gnome/sushi.nix	46	no	N1 file previewer of the Nautilus file manager
+services/desktops/gnome/tinysparql.nix	17	no	N1 metadata database of desktop search
+services/desktops/gvfs.nix	446	no	N1 virtual file system of desktop file managers (trash, MTP, shares); U20 mounts shares
+services/desktops/linyaps.nix	2	no	N1 cross-distribution store of desktop apps (Linglong) with a web installer
+services/desktops/malcontent.nix	4	no	N1 parental controls with their graphical program
+services/desktops/neard.nix	0	yes	U1 U2 U4
+services/desktops/oo7.nix	25	no	N5 gnome-keyring.nix: another Secret Service provider with a PAM unlock
+services/desktops/pipewire/pipewire.nix	918	no	N1 sound and video server of a desktop session
+services/desktops/pipewire/wireplumber.nix	438	no	N1 session manager of PipeWire sound devices
+services/desktops/playerctld.nix	68	no	N1 remembers the last media player for desktop media keys
+services/desktops/profile-sync-daemon.nix	10	no	N1 keeps a person's browser profile in memory to spare the disk
+services/desktops/seatd.nix	30	no	N1 gives a desktop compositor its screen and input devices; boxes use their own screen (S8.1)
+services/desktops/system-config-printer.nix	10	no	N1 D-Bus and udev helpers of the graphical printer setup
+services/desktops/system76-scheduler.nix	35	no	N4 S6.1: rewrites priorities by process name, and SPEC "Parts" rejects such schedulers
+services/desktops/telepathy.nix	2	no	N2 chat and call framework
+services/desktops/tumbler.nix	133	no	N1 thumbnail service of file managers
+services/desktops/wlock.nix	0	no	N1 screen locker (setuid wrapper)
+services/desktops/zeitgeist.nix	1	no	N1 logs a desktop user's activity
+services/development/athens.nix	0	yes	U1 U2 U4 U5
+services/development/blackfire.nix	1	yes	U1 U2 U4
+services/development/bloop.nix	1	yes	U1 H10
+services/development/corteza.nix	1	no	N2 low-code web application platform for business users
+services/development/distccd.nix	1	yes	U1 U2 U5
+services/development/gemstash.nix	1	yes	U1 U2 U4 U5
+services/development/hoogle.nix	3	yes	U1 U2
+services/development/jupyter/default.nix	2	yes	U1 U2 U4
+services/development/jupyterhub/default.nix	5	no	N2 multi-user notebook web app for people who log in, run as root
+services/development/labgrid/coordinator.nix	1	yes	U1 U2 U5
+services/development/livebook.nix	2	yes	U1 H10 S7.1
+services/development/lorri.nix	14	no	N5 H9: another daemon that loads a project's environment (nix-shell)
+services/development/nixseparatedebuginfod2.nix	10	yes	U1 U2 U9
+services/development/rstudio-server/default.nix	1	no	N2 web IDE where people log in through PAM
+services/development/turborepo-remote-cache.nix	1	yes	U1 U2 U5 U30
+services/development/vsmartcard-vpcd.nix	2	yes	U1 U2 U4
+services/development/zammad.nix	4	no	N2 help desk and ticket web application
+services/display-managers/airlock.nix	0	no	N1 graphical greeter of greetd
+services/display-managers/cosmic-greeter.nix	58	no	N1 login screen of the COSMIC desktop
+services/display-managers/default.nix	414	no	N1 shared settings of login screens: sessions, auto login; a box has its own screen (S8.1)
+services/display-managers/dux-greeter.nix	23	no	N1 graphical greeter
+services/display-managers/gdm.nix	244	no	N1 GNOME login screen
+services/display-managers/generic.nix	5	no	N5 display-managers/default.nix: the display-manager.service wrapper that login screens turn on
+services/display-managers/greetd.nix	367	no	N1 login manager that starts a session on a console
+services/display-managers/lemurs.nix	6	no	N1 text login screen
+services/display-managers/ly.nix	65	no	N1 text login screen
+services/display-managers/noctalia-greeter.nix	103	no	N1 graphical greeter
+services/display-managers/phrog.nix	1	no	N1 login screen for phones
+services/display-managers/plasma-login-manager.nix	29	no	N1 KDE Plasma login screen
+services/display-managers/regreet.nix	40	no	N1 GTK greeter for greetd
+services/display-managers/sddm.nix	302	no	N1 Qt login screen
+services/editors/emacs.nix	78	yes	U1 U2 H10
+services/editors/infinoted.nix	0	no	N2 server for people who edit one text together
+services/finance/libeufin/bank.nix	1	no	N2 bank server of a payment system
+services/finance/libeufin/module.nix	1	no	N2 shared settings of the libeufin bank services
+services/finance/libeufin/nexus.nix	1	no	N2 connects a payment system to a person's bank account
+services/finance/odoo.nix	1	no	N2 business web application
+services/finance/taler/exchange.nix	1	no	N2 payment service provider of GNU Taler
+services/finance/taler/merchant.nix	1	no	N2 shop backend of GNU Taler
+services/finance/taler/module.nix	1	no	N2 shared settings of the GNU Taler payment services
+services/games/archisteamfarm.nix	7	no	N1 bot that collects Steam trading cards
+services/games/armagetronad.nix	1	no	N2 game server
+services/games/crossfire-server.nix	0	no	N2 game server
+services/games/factorio.nix	10	no	N2 game server
+services/games/freeciv.nix	0	no	N2 game server
+services/games/mchprs.nix	0	no	N2 Minecraft game server
+services/games/minecraft-server.nix	17	no	N2 game server
+services/games/minetest-server.nix	3	no	N2 game server
+services/games/openarena.nix	1	no	N2 game server
+services/games/pumpkin.nix	2	no	N2 Minecraft game server
+services/games/quake3-server.nix	0	no	N2 game server
+services/games/teeworlds.nix	1	no	N2 game server
+services/games/terraria.nix	1	no	N2 game server
+services/games/xonotic.nix	1	no	N2 game server
+services/hardware/acpid.nix	51	yes	U2 U4
+services/hardware/actkbd.nix	8	no	N1 runs commands on a person's key presses
+services/hardware/amdgpu.nix	147	yes	U8 U19 U27
+services/hardware/argonone.nix	2	no	N3 Argon One case of a Raspberry Pi: device-tree overlays for bcm2711, an ARM board
+services/hardware/asusd.nix	46	yes	U1 U2 U4 U18
+services/hardware/auto-cpufreq.nix	69	no	N5 tlp.nix: another daemon that sets CPU frequency for power saving
+services/hardware/auto-epp.nix	1	no	N5 power-profiles-daemon.nix: another daemon that sets the CPU energy preference
+services/hardware/bitbox-bridge.nix	1	no	N2 bridge for a person's BitBox hardware wallet
+services/hardware/bluetooth.nix	820	yes	U1 U2 U4 U18
+services/hardware/bolt.nix	103	yes	U1 U2 U18
+services/hardware/brltty.nix	1	no	N1 braille display daemon for a blind person
+services/hardware/buffyboard.nix	0	no	N1 on-screen keyboard on the console
+services/hardware/cardwired.nix	3	no	N5 supergfxd.nix: another daemon that switches or blocks a hybrid GPU
+services/hardware/ddccontrol.nix	12	no	N1 changes a monitor's brightness and settings over DDC
+services/hardware/deepcool-digital-linux.nix	2	no	N1 shows readings on the display of a DeepCool cooler
+services/hardware/dell-bios-fan-control.nix	0	yes	U2 U8
+services/hardware/display.nix	18	yes	U8 U19
+services/hardware/fancontrol.nix	8	no	N5 thinkfan.nix: another closed-loop fan control daemon
+services/hardware/framework-control.nix	3	no	N1 local control panel of Framework laptops (fans, power) for their owner
+services/hardware/freefall.nix	0	yes	U1 U2 U18
+services/hardware/fwupd.nix	451	yes	U1 U2 U3 U4 U6 U10 U18
+services/hardware/g810-led.nix	1	no	N1 sets the key lights of a Logitech keyboard
+services/hardware/handheld-daemon.nix	3	no	N1 controls of gaming handhelds with a UI
+services/hardware/hddfancontrol.nix	3	no	N5 thinkfan.nix: another closed-loop fan control daemon, driven by disk temperature
+services/hardware/illum.nix	3	no	N1 changes screen backlight on a laptop's brightness keys
+services/hardware/inputplumber.nix	6	no	N1 remaps game controller input
+services/hardware/intel-lpmd.nix	2	no	N5 power-profiles-daemon.nix: another CPU power saving daemon
+services/hardware/interception-tools.nix	7	no	N1 remaps a person's keyboard events
+services/hardware/iptsd.nix	3	no	N1 touchscreen and pen daemon for Microsoft Surface
+services/hardware/irqbalance.nix	40	yes	U1 U2
+services/hardware/joycond.nix	10	no	N1 pairs Nintendo game controllers
+services/hardware/kanata-config-aekeynox.nix	0	no	N1 a keyboard layout preset for kanata
+services/hardware/kanata.nix	66	no	N1 keyboard remapper
+services/hardware/keyd.nix	135	no	N1 keyboard remapping daemon
+services/hardware/kmonad.nix	9	no	N1 keyboard remapper
+services/hardware/lact.nix	77	yes	U1 U2 U4
+services/hardware/lcd.nix	0	no	N1 drives a small LCD status panel for a person who looks at the computer
+services/hardware/libinput.nix	292	no	N1 pointer and touchpad settings for a graphical session
+services/hardware/lirc.nix	2	no	N1 infrared remote control daemon
+services/hardware/logiops.nix	3	no	N1 Logitech HID++ mouse/keyboard userspace daemon (logid, graphical.target)
+services/hardware/monado.nix	16	no	N1 OpenXR VR runtime service (monado-service, xr-hardware, monado-vulkan-layers)
+services/hardware/nvidia-container-toolkit	195	yes	U1 U2 U4 U18 U27 S10.4
+services/hardware/nvidia-optimus.nix	2	yes	U2 U8
+services/hardware/openrgb.nix	113	no	N1 OpenRGB RGB lighting SDK server (port 6742, i2c motherboard LEDs)
+services/hardware/pcscd.nix	242	yes	U1 U2 U4 U6 U18
+services/hardware/pdudaemon.nix	1	yes	U2 U4 U5
+services/hardware/pid-fan-controller.nix	0	no	N5 thinkfan.nix: another closed-loop fan control daemon (pid-fan-controller)
+services/hardware/pommed.nix	0	no	N1 Apple laptop keyboard hotkeys daemon (pommed_light)
+services/hardware/power-profiles-daemon.nix	395	yes	U1 U2 U18
+services/hardware/powerstation.nix	1	no	N1 OpenGamepadUI gaming-handheld daemon (powerstation, after graphical-session.target)
+services/hardware/rasdaemon.nix	15	yes	U1 U2 U4 U8 U10
+services/hardware/ratbagd.nix	53	no	N1 gaming mouse configuration daemon (libratbag/ratbagctl)
+services/hardware/rauc.nix	1	no	N4 S5.4: embedded A/B partition updater; agOS uses releases and boot counting (S5.4, S9.2)
+services/hardware/sane.nix	122	no	N1 SANE document scanner framework and saned daemon for office peripherals
+services/hardware/sane_extra_backends/brscan4.nix	14	no	N5 sane.nix: Brother brscan4 scanner backend plugin gated on hardware.sane.enable
+services/hardware/sane_extra_backends/brscan5.nix	9	no	N5 sane.nix: Brother brscan5 scanner backend plugin gated on hardware.sane.enable
+services/hardware/sane_extra_backends/dsseries.nix	3	no	N5 sane.nix: Brother DSmobile scanner backend plugin gated on hardware.sane.enable
+services/hardware/scanservjs.nix	3	no	N2 web UI for scanning documents via SANE (scanservjs on port 8080)
+services/hardware/spacenavd.nix	2	no	N1 3DConnexion SpaceMouse input daemon (graphical.target)
+services/hardware/supergfxd.nix	25	yes	U1 U2 U4 U18
+services/hardware/tcsd.nix	0	no	N5 legacy TPM 1.2 TrouSerS daemon (trousers, port 30003, firmware_pcrs)
+services/hardware/thermald.nix	183	yes	U2 U4
+services/hardware/thinkfan.nix	18	yes	U1 U2 U4 U8
+services/hardware/throttled.nix	15	yes	U2 U4 U8
+services/hardware/tlp.nix	226	yes	U1 U2 U4 U8 U18
+services/hardware/trezord.nix	12	no	N2 Trezor hardware Bitcoin wallet bridge daemon for a person's wallet
+services/hardware/triggerhappy.nix	1	no	N1 global input hotkey daemon (thd, PLAYPAUSE/evdev key bindings)
+services/hardware/tuned.nix	36	yes	U1 U2 U4 U10
+services/hardware/tuxedo-rs.nix	3	yes	U1 U2
+services/hardware/udev.nix	785	yes	U4 U7 U8 U18 U19
+services/hardware/udisks2.nix	374	yes	U1 U2 U4 U10 U18
+services/hardware/undervolt.nix	5	yes	U1 U2 U3 U8
+services/hardware/upower.nix	482	yes	U1 U2 U4 U18
+services/hardware/usbmuxd.nix	87	yes	U2 U6 U18
+services/hardware/usbrelayd.nix	1	yes	U2 U4 U6 U18
+services/hardware/vdr.nix	0	no	N2 Video Disk Recorder TV/media recording daemon
+services/hardware/watt.nix	6	no	N5 power-profiles-daemon.nix: conflicting CPU speed and power optimizer (watt.toml)
+services/home-automation/deye-dummycloud.nix	0	no	N2 stands in for the cloud of a home solar inverter
+services/home-automation/ebusd.nix	1	no	N2 bridge to the heating system of a house
+services/home-automation/esphome.nix	15	no	N2 web dashboard for the devices of a home
+services/home-automation/evcc.nix	1	no	N2 controls the charging of an electric car
+services/home-automation/govee2mqtt.nix	1	no	N2 bridge for the lights of a home
+services/home-automation/home-assistant-matter-hub.nix	0	no	N2 shows home devices to a voice assistant
+services/home-automation/home-assistant.nix	118	no	N2 home automation web application
+services/home-automation/homebridge.nix	9	no	N2 home automation bridge with a web UI
+services/home-automation/matter-server.nix	15	no	N2 controller of home automation devices
+services/home-automation/matterjs-server.nix	17	no	N2 controller of home automation devices
+services/home-automation/openthread-border-router.nix	17	no	N2 router for the Thread radio network of home devices
+services/home-automation/wyoming/faster-whisper.nix	19	yes	U1 U2 U27 S10.4
+services/home-automation/wyoming/openwakeword.nix	7	yes	U1 U2
+services/home-automation/wyoming/piper.nix	18	yes	U1 U2
+services/home-automation/wyoming/satellite.nix	3	no	N1 microphone and speaker for a person who talks to a voice assistant
+services/home-automation/zigbee2mqtt.nix	35	no	N2 bridge for the Zigbee devices of a home
+services/home-automation/zwave-js-ui.nix	5	no	N2 web UI for the Z-Wave devices of a home
+services/home-automation/zwave-js.nix	5	no	N2 server for the Z-Wave devices of a home
+services/logging/SystemdJournal2Gelf.nix	0	no	N5 vector.nix: another program that ships the journal to a log server
+services/logging/awstats.nix	0	no	N2 reports of web visitors for a site owner
+services/logging/filebeat.nix	2	yes	U1 U2 U4
+services/logging/fluentd.nix	1	yes	U1 U2 U4
+services/logging/graylog.nix	2	yes	U1 U2 U4 U10
+services/logging/heartbeat.nix	1	yes	U1 U2 U4
+services/logging/journalbeat.nix	1	no	N5 filebeat.nix: the older Elastic shipper for the journal
+services/logging/journaldriver.nix	0	no	N3 sends the journal to Google Cloud logging
+services/logging/journalwatch.nix	1	no	N2 mails unusual journal lines to a person on a timer
+services/logging/klogd.nix	0	no	N5 removed module: only mkRemovedOptionModule
+services/logging/logcheck.nix	2	no	N2 mails log reports to an administrator
+services/logging/logrotate.nix	107	yes	U3 U4
+services/logging/logstash.nix	2	yes	U1 U2 U4
+services/logging/rsyslogd.nix	15	no	N5 services/logging/vector.nix: another daemon that receives, stores and forwards syslog lines
+services/logging/syslog-ng.nix	7	no	N5 services/logging/vector.nix: another daemon that receives, stores and forwards syslog lines
+services/logging/syslogd.nix	3	no	N5 services/logging/vector.nix: another daemon that receives, stores and forwards syslog lines
+services/logging/udp514-journal.nix	2	yes	U1 U2 U5
+services/logging/ulogd.nix	4	yes	U1 U2 U4
+services/logging/vector.nix	15	yes	U1 U2 U4
+services/mail/automx2.nix	0	no	N2 mail client autoconfig/autodiscover web service (nginx ACME + flask)
+services/mail/cyrus-imap.nix	1	no	N2 email, contacts and calendar server (IMAP/POP3/CalDAV/CardDAV)
+services/mail/davmail.nix	1	no	N2 MS Exchange POP/IMAP/SMTP/CalDAV gateway for mail clients
+services/mail/dkimproxy-out.nix	0	no	N2 DKIM signing proxy for outgoing email
+services/mail/dovecot.nix	16	no	N2 POP3/IMAP mail server with Sieve filtering
+services/mail/exim.nix	0	no	N2 Exim mail transfer agent (MTA)
+services/mail/goeland.nix	1	no	N2 RSS-to-email feeder service (alternative to rss2email)
+services/mail/listmonk.nix	2	no	N2 newsletter and mailing list manager web app (PostgreSQL)
+services/mail/maddy.nix	5	no	N2 all-in-one SMTP/IMAP mail server
+services/mail/mail.nix	7	no	N5 postfix.nix: internal sendmailSetuidWrapper option used by mail modules
+services/mail/mailcatcher.nix	1	no	N5 mailpit.nix: local SMTP testing catcher covered by mailpit.nix
+services/mail/mailhog.nix	1	no	N5 mailpit.nix: web/API SMTP testing tool covered by mailpit.nix
+services/mail/mailman.nix	2	no	N2 GNU Mailman mailing list manager and Django web UI
+services/mail/mailpit.nix	4	yes	U2
+services/mail/mlmmj.nix	0	no	N2 mlmmj mailing list manager integrated with Postfix
+services/mail/nullmailer.nix	4	no	N2 relay-only mail transfer agent (MTA)
+services/mail/offlineimap.nix	2	no	N2 user mailbox synchronization timer for personal email
+services/mail/opendkim.nix	1	no	N2 OpenDKIM email signing and verification milter
+services/mail/opensmtpd.nix	3	no	N2 OpenSMTPD mail transfer agent (MTA)
+services/mail/postfix-tlspol.nix	2	no	N2 DANE/MTA-STS TLS policy socketmap helper for Postfix
+services/mail/postfix.nix	37	no	N2 Postfix mail transfer agent (MTA)
+services/mail/postgrey.nix	0	no	N2 greylisting policy daemon for Postfix
+services/mail/postsrsd.nix	0	no	N2 Sender Rewriting Scheme daemon for Postfix
+services/mail/protonmail-bridge.nix	14	no	N2 Proton Mail desktop bridge user service for mail clients
+services/mail/public-inbox.nix	1	no	N2 public mailing list archiver (IMAP/NNTP/HTTP)
+services/mail/roundcube.nix	16	no	N2 webmail client (nginx + PHP-FPM + PostgreSQL)
+services/mail/rspamd-trainer.nix	1	no	N2 IMAP spam/ham trainer timer for rspamd
+services/mail/rspamd.nix	16	no	N2 mail spam filtering system and Postfix milter
+services/mail/rss2email.nix	1	no	N2 RSS-to-email feeder timer
+services/mail/schleuder.nix	1	no	N2 GPG-encrypted mailing list remailer
+services/mail/spamassassin.nix	0	no	N2 SpamAssassin email spam filter daemon
+services/mail/stalwart.nix	17	no	N2 all-in-one mail and collaboration server (SMTP/IMAP/CalDAV/CardDAV)
+services/mail/sympa.nix	1	no	N2 Sympa mailing list manager and FastCGI web UI
+services/mail/tlsrpt.nix	1	no	N2 SMTP TLS reporting (TLSRPT) helper for Postfix
+services/mail/zeyple.nix	1	no	N2 GPG email encryption filter for Postfix
+services/matrix/appservice-irc.nix	2	no	N2 Matrix-IRC chat bridge appservice
+services/matrix/conduit.nix	8	no	N2 Conduit Matrix chat homeserver
+services/matrix/continuwuity.nix	12	no	N2 Continuwuity Matrix chat homeserver
+services/matrix/dendrite.nix	3	no	N2 Dendrite Matrix chat homeserver
+services/matrix/draupnir.nix	0	no	N2 Matrix chat moderation bot
+services/matrix/hebbot.nix	0	no	N2 Matrix newsletter/TWIM chat bot
+services/matrix/hookshot.nix	0	no	N2 Matrix bridge for chat notifications from project tools
+services/matrix/lk-jwt-service.nix	15	no	N2 LiveKit JWT issuer for MatrixRTC chat/voice calls
+services/matrix/matrix-alertmanager.nix	4	no	N2 bot forwarding Alertmanager webhooks to Matrix chat rooms
+services/matrix/matrix-authentication-service.nix	4	no	N2 OAuth2/OIDC auth service for Matrix chat homeservers
+services/matrix/maubot.nix	0	no	N2 plugin-based Matrix chat bot server
+services/matrix/mautrix-discord.nix	9	no	N2 Matrix-Discord chat bridge
+services/matrix/mautrix-meta.nix	9	no	N2 Matrix-Facebook/Instagram chat bridge
+services/matrix/mautrix-signal.nix	12	no	N2 Matrix-Signal chat bridge
+services/matrix/mautrix-telegram.nix	5	no	N2 Matrix-Telegram chat bridge
+services/matrix/mautrix-whatsapp.nix	16	no	N2 Matrix-WhatsApp chat bridge
+services/matrix/mjolnir.nix	1	no	N2 Matrix chat moderation bot
+services/matrix/pantalaimon.nix	1	no	N2 E2EE proxy daemon for Matrix chat clients
+services/matrix/policyserv-setup-bot.nix	0	no	N2 Matrix chat setup bot for policyserv
+services/matrix/policyserv.nix	1	no	N2 Matrix MSC4294 room policy server
+services/matrix/rust-federation-tester.nix	1	no	N2 web service testing Matrix chat federation
+services/matrix/synapse-auto-compressor.nix	3	no	N2 PostgreSQL state compressor timer for Matrix Synapse
+services/matrix/synapse.nix	38	no	N2 Matrix Synapse chat homeserver
+services/matrix/tuwunel.nix	23	no	N2 Tuwunel Matrix chat homeserver
+services/misc/airsonic.nix	2	no	N2 music streaming server
+services/misc/amazon-ssm-agent.nix	6	no	N3 the agent of the AWS Systems Manager cloud service
+services/misc/ananicy.nix	40	no	N4 S6.1: sets priorities by process name, and SPEC "Parts" rejects such schedulers
+services/misc/angrr.nix	14	yes	U2 U3 U4 S6.3
+services/misc/anki-sync-server.nix	20	no	N2 sync server for a person's flash cards
+services/misc/apache-kafka.nix	3	yes	U1 U2 U4 U10
+services/misc/atuin.nix	57	no	N2 server that syncs a person's shell history
+services/misc/aurral.nix	7	no	N2 music discovery and streaming web app
+services/misc/autobrr.nix	6	no	N2 torrent download automation web app
+services/misc/autofs.nix	7	no	N5 U20: another way to mount a share, on first access
+services/misc/autorandr.nix	17	no	N1 switches monitor layouts when a screen is plugged in
+services/misc/autosuspend.nix	4	no	N4 S4.3: suspends the machine when idle, and agOS never sleeps
+services/misc/bazarr.nix	63	no	N2 subtitle manager for a media library
+services/misc/bcg.nix	0	no	N2 gateway of BigClown home sensors
+services/misc/beanstalkd.nix	1	yes	U1 U2 U5
+services/misc/bees.nix	16	yes	U1 U2
+services/misc/bepasty.nix	0	no	N2 pastebin web app
+services/misc/bifrost.nix	5	yes	U1 U2 U4 U5 U30
+services/misc/blenderfarm.nix	0	no	N2 render farm manager with a UI for Blender artists
+services/misc/calibre-server.nix	6	no	N2 e-book server
+services/misc/canto-daemon.nix	0	no	N2 feed reader backend for a person
+services/misc/castsponsorskip.nix	1	no	N2 skips adverts on a Chromecast
+services/misc/cfdyndns.nix	0	no	N5 ddclient.nix: Cloudflare-only dynamic DNS client
+services/misc/cgminer.nix	0	no	N2 cryptocurrency miner
+services/misc/clipcat.nix	7	no	N1 clipboard manager
+services/misc/clipmenu.nix	3	no	N1 clipboard manager
+services/misc/cliproxyapi.nix	12	yes	U1 U2 U4 U5 U30
+services/misc/comfyui.nix	27	yes	U1 U2 U10 U27 S10.4
+services/misc/confd.nix	0	no	N5 U4: renders config files from a key-value store
+services/misc/conman.nix	0	yes	U1 U2 U4
+services/misc/cpuminer-cryptonight.nix	0	no	N2 cryptocurrency miner
+services/misc/db-rest.nix	0	no	N2 web API for German railway timetables
+services/misc/devmon.nix	44	no	N5 U18: an automount helper; U18 starts a service for a device and U20 mounts it
+services/misc/devpi-server.nix	1	yes	U1 U2 U5 U30
+services/misc/dictd.nix	3	no	N2 dictionary lookup server
+services/misc/disnix.nix	0	no	N4 S10.3: deploys Nix services to many machines, which agos does itself
+services/misc/docker-registry.nix	13	yes	U1 U2 U3 U4 U5
+services/misc/docling-serve.nix	4	yes	U1 U2 U5 U30
+services/misc/domoticz.nix	0	no	N2 home automation web app
+services/misc/duckdns.nix	3	no	N5 ddclient.nix: DuckDNS-only dynamic DNS client
+services/misc/duckling.nix	0	yes	U1 U2
+services/misc/dump1090-fa.nix	0	yes	U1 U2 U18
+services/misc/dwm-status.nix	1	no	N1 status bar of the dwm window manager
+services/misc/dysnomia.nix	1	no	N5 disnix.nix: activation scripts that Disnix turns on
+services/misc/elephant.nix	14	no	N1 backend of an application launcher
+services/misc/errbot.nix	0	no	N2 chat bot
+services/misc/ersatztv.nix	3	no	N2 makes live TV channels from a media library
+services/misc/etebase-server.nix	2	no	N2 sync server for a person's contacts and calendars
+services/misc/etesync-dav.nix	1	no	N2 calendar and contact bridge for a person
+services/misc/evdevremapkeys.nix	0	no	N1 keyboard remapper
+services/misc/evremap.nix	1	no	N1 keyboard remapper
+services/misc/felix.nix	0	yes	U1 U2
+services/misc/flaresolverr.nix	51	yes	U1 U2 U5
+services/misc/forgejo.nix	102	yes	U1 U2 U3 U4 U10 U22 U30
+services/misc/freeswitch.nix	1	no	N2 telephone exchange server
+services/misc/fstrim.nix	256	base	an SSD gets slower without TRIM; upstream turns it on weekly
+services/misc/gammu-smsd.nix	0	no	N2 sends and receives a person's SMS through a modem
+services/misc/geoipupdate.nix	12	yes	U1 U2 U3 U4 U30
+services/misc/gitea.nix	33	yes	U1 U2 U3 U4 U10 U22 U30
+services/misc/gitlab/container-registry.nix	2	yes	U1 U2 U3 U4
+services/misc/gitlab/default.nix	4	yes	U1 U2 U3 U4 U10 U22 U30
+services/misc/gitolite.nix	2	yes	U1 U2 U6
+services/misc/gitweb.nix	2	no	N2 web page to browse repositories
+services/misc/gollum.nix	2	no	N2 wiki web app
+services/misc/gophernicus.nix	1	no	N2 gopher document server
+services/misc/gotenberg.nix	10	yes	U1 U2 U30
+services/misc/gpsd.nix	3	yes	U2 U6
+services/misc/graphical-desktop.nix	14	no	N5 xserver.nix: internal graphical desktop defaults (internal = true), enables pipewire/speechd/xdg
+services/misc/greenclip.nix	1	no	N1 clipboard manager user daemon for graphical-session.target
+services/misc/guix	8	yes	U1 U2 U3 U4 U6 U9 U20
+services/misc/headphones.nix	1	no	N2 music download automation web app (headphones server on port 8181)
+services/misc/heisenbridge.nix	5	no	N2 Matrix-to-IRC chat bridge service (before matrix-synapse.service)
+services/misc/homepage-dashboard.nix	85	no	N2 self-hosted application dashboard web app (bookmarks, widgets, custom CSS/JS)
+services/misc/hyprwhspr-rs.nix	3	no	N1 speech-to-text voice dictation user service for Hyprland desktop
+services/misc/ihaskell.nix	0	no	N5 services/development/jupyter/default.nix: the same notebook server, which takes any kernel
+services/misc/iio-niri.nix	6	no	N1 display auto-rotation daemon bound to Niri Wayland compositor (niri.service)
+services/misc/input-remapper.nix	21	no	N1 desktop input button remapper daemon (wantedBy graphical.target)
+services/misc/inventree.nix	2	no	N2 inventory management web app (Gunicorn + nginx + DB, inventree-server)
+services/misc/invidious-router.nix	0	no	N2 reverse proxy for public Invidious YouTube frontend instances
+services/misc/irkerd.nix	0	no	N2 IRC notification relay daemon (irkerd on port 6659)
+services/misc/jackett.nix	10	no	N2 torrent tracker API proxy web app (Jackett on port 9117)
+services/misc/jellyfin.nix	197	no	N2 media streaming server with web UI and transcoding (Jellyfin)
+services/misc/jellystat.nix	2	no	N2 statistics web app for Jellyfin media server (PostgreSQL + Node backend)
+services/misc/kiwix-serve.nix	5	no	N2 offline ZIM/Wikipedia HTTP content server (kiwix-serve)
+services/misc/klipper.nix	5	no	N2 3D printer firmware control daemon (klippy, printer.cfg, MCU flashers)
+services/misc/languagetool.nix	9	yes	U2 U4
+services/misc/leaps.nix	1	no	N2 collaborative pair-programming web app (leaps HTTP server)
+services/misc/lifecycled.nix	0	no	N3 AWS AutoScaling Lifecycle Hook daemon (instanceId, snsTopic, awsRegion)
+services/misc/linux-enable-ir-emitter.nix	9	no	N1 IR emitter daemon for Howdy desktop facial authentication
+services/misc/litellm.nix	19	yes	U2 U4 U5 U10 U30
+services/misc/llama-cpp.nix	64	yes	U2 U5 U27 S10.4
+services/misc/local-content-share.nix	1	no	N2 LAN content/file sharing web server (local-content-share)
+services/misc/logkeys.nix	1	no	N1 keylogger daemon reading /dev/input/eventX keyboard events
+services/misc/mame.nix	0	no	N1 MAME game/arcade emulator with TUN/TAP setup and net caps
+services/misc/mbpfan.nix	6	yes	U1 U2 U4 U8
+services/misc/mediatomb.nix	1	no	N2 DLNA/UPnP media streaming server (Gerbera/Mediatomb, SSDP port 1900)
+services/misc/memos.nix	7	no	N2 self-hosted note-taking web app (Memos on port 5230)
+services/misc/mesh-llm.nix	3	yes	U2 U4 U5 U27 U30 S10.4
+services/misc/metabase.nix	1	no	N2 business intelligence and analytics web app (Metabase)
+services/misc/minuspod.nix	2	no	N2 podcast ad-removal media web server (MinusPod)
+services/misc/mollysocket.nix	1	no	N2 Signal push-notification relay daemon via UnifiedPush
+services/misc/moonraker.nix	5	no	N2 API web server for Klipper 3D printer firmware
+services/misc/mqtt2influxdb.nix	0	no	N2 BigClown IoT sensor MQTT-to-InfluxDB bridge (temperature/humidity/CO2)
+services/misc/n8n.nix	28	no	N2 workflow automation web app (n8n with task runners)
+services/misc/nitter.nix	3	no	N2 alternative Twitter web frontend (nitter)
+services/misc/nix-gc.nix	796	yes	U2 U3
+services/misc/nix-optimise.nix	472	yes	U2 U3
+services/misc/nix-ssh-serve.nix	36	yes	U4 U6 U14 U15
+services/misc/novacomd.nix	1	no	N5 legacy HP/Palm WebOS device daemon (pkgs.webos.novacomd)
+services/misc/ntfy-sh.nix	92	no	N2 push notification HTTP/WebSocket server (ntfy serve)
+services/misc/nzbget.nix	6	no	N2 Usenet download web service (NZBGet with web UI)
+services/misc/nzbhydra2.nix	2	no	N2 Usenet meta-search web app (NZBHydra2 on port 5076)
+services/misc/octoprint.nix	11	no	N2 web interface for 3D printers (OctoPrint on port 5000)
+services/misc/ollama.nix	261	yes	U1 U2 U5 U6 U27 S10.4
+services/misc/ollaya.nix	1	yes	U1 U2 U5 U6 U27 S10.4
+services/misc/ombi.nix	4	no	N2 media request web app for Plex/Emby users (Ombi)
+services/misc/omnom.nix	1	no	N2 webpage bookmarking and ActivityPub web app (Omnom)
+services/misc/open-webui.nix	89	no	N2 user-friendly WebUI for LLMs (open-webui serve)
+services/misc/orthanc.nix	1	yes	U2 U4 U30
+services/misc/osrm.nix	1	yes	U2 U6
+services/misc/owncast.nix	4	no	N2 live video streaming and web chat server (owncast, RTMP)
+services/misc/packagekit.nix	4	no	N5 broken stub: DefaultBackend is hardcoded to test_nop (Nix backend broken)
+services/misc/paisa.nix	1	no	N2 personal finance manager web app (Paisa)
+services/misc/paperless.nix	81	no	N2 document management web app (Paperless-ngx with OCR/Django/web UI)
+services/misc/pelican-panel.nix	2	no	N2 game-server management web panel (Pelican Panel, PHP-FPM/Caddy)
+services/misc/pelican-wings.nix	1	no	N2 game-server node daemon for Pelican Panel (Docker/Podman, SFTP 2022)
+services/misc/persistent-evdev.nix	0	no	N1 virtual input device proxy for physical keyboard/mouse hotplug
+services/misc/pinchflat.nix	5	no	N2 YouTube video downloader web app (Pinchflat/yt-dlp)
+services/misc/pinnwand.nix	1	no	N2 pastebin web app (Pinnwand)
+services/misc/plex.nix	43	no	N2 media streaming server (Plex Media Server, proprietary package)
+services/misc/plikd.nix	2	no	N2 temporary file upload web app (plikd)
+services/misc/polaris.nix	2	no	N2 music streaming server with REST API and web UI (Polaris)
+services/misc/portunus.nix	1	no	N2 user/group management web app with OpenLDAP and optional Dex OIDC
+services/misc/pufferpanel.nix	1	no	N2 game-server management web panel (PufferPanel)
+services/misc/pykms.nix	2	no	N2 Microsoft KMS license activation server (pykms on port 1688)
+services/misc/radicle.nix	13	yes	U1 U2 U4 U5 U6 U30
+services/misc/realmd.nix	1	no	N5 services/misc/sssd.nix: D-Bus helper for the join by hand; sssd.nix gives the users of the domain
+services/misc/rebuilderd.nix	1	yes	U2 U4
+services/misc/recyclarr.nix	19	no	N2 syncs TRaSH guides into Sonarr/Radarr media downloaders
+services/misc/redlib.nix	5	no	N2 private Reddit web frontend (redlib)
+services/misc/redmine.nix	1	no	N2 project management and issue-tracker web app (Redmine/Rails)
+services/misc/renovate.nix	11	yes	U2 U3 U4 U30
+services/misc/ringboard.nix	1	no	N1 X11/Wayland clipboard history manager for graphical-session.target
+services/misc/rkvm.nix	1	no	N1 virtual KVM switch sharing mouse and keyboard across machines
+services/misc/rmfakecloud.nix	2	no	N2 self-hosted cloud sync server for reMarkable tablets
+services/misc/rshim.nix	1	yes	U2 U4
+services/misc/rsync.nix	4	yes	U2 U3
+services/misc/rumno.nix	0	no	N1 visual pop-up notification manager for graphical-session.target (GTK)
+services/misc/safeeyes.nix	1	no	N1 eye-break reminder GUI user service for graphical-session.target
+services/misc/sdrplay.nix	1	yes	U2 U18
+services/misc/seerr.nix	54	no	N2 media request web app for Jellyfin (Seerr/Jellyseerr)
+services/misc/servarr/lidarr.nix	46	no	N2 Usenet/BitTorrent music downloader web app (Lidarr)
+services/misc/servarr/prowlarr.nix	98	no	N2 torrent/Usenet indexer proxy web app (Prowlarr)
+services/misc/servarr/radarr.nix	104	no	N2 Usenet/BitTorrent movie downloader web app (Radarr)
+services/misc/servarr/readarr.nix	10	no	N2 Usenet/BitTorrent ebook downloader web app (Readarr)
+services/misc/servarr/sonarr.nix	108	no	N2 TV show downloader web app (Sonarr)
+services/misc/servarr/whisparr.nix	2	no	N2 media downloader web app (Whisparr)
+services/misc/serviio.nix	0	no	N2 DLNA/UPnP media streaming server (Serviio, SSDP port 1900)
+services/misc/shelfmark.nix	14	no	N2 book/audiobook search and download web app (Shelfmark)
+services/misc/shoko.nix	4	no	N2 anime media server and web UI (Shoko)
+services/misc/snapper.nix	56	yes	U1 U2 U3 U4 U31
+services/misc/soft-serve.nix	2	yes	U2 U4
+services/misc/spice-autorandr.nix	7	no	N1 user daemon resizing display to match SPICE GUI viewer window
+services/misc/spice-vdagentd.nix	101	no	N1 SPICE guest desktop agent (wantedBy graphical.target)
+services/misc/spice-webdavd.nix	11	no	N1 SPICE guest desktop WebDAV folder-sharing proxy (phodav)
+services/misc/spoolman.nix	1	no	N2 3D printer filament spool inventory web app (Spoolman)
+services/misc/sssd.nix	6	yes	U2 U4 U6 U17 U30
+services/misc/stash-clipboard.nix	0	no	N1 Wayland clipboard manager user daemon (graphical-session.target)
+services/misc/subsonic.nix	0	no	N2 personal music/podcast media streamer (Subsonic)
+services/misc/sundtek.nix	0	no	N1 USB TV tuner driver daemon (Sundtek mediasrv)
+services/misc/svnserve.nix	1	yes	U2
+services/misc/synergy.nix	2	no	N1 network mouse/keyboard sharing for graphical-session.target
+services/misc/sysprof.nix	6	yes	U1 U2
+services/misc/tabby.nix	1	yes	U1 U2 U27 S10.4
+services/misc/tandoor-recipes.nix	9	no	N2 recipe management web app (Tandoor Recipes, Django)
+services/misc/taskchampion-sync-server.nix	8	no	N2 personal task-manager sync server (Taskwarrior 3)
+services/misc/taskserver	2	no	N2 personal task-manager sync server (Taskwarrior 2)
+services/misc/tautulli.nix	9	no	N2 Plex media server monitoring web app (Tautulli)
+services/misc/tdarr	2	no	N2 distributed media transcoding web app (Tdarr)
+services/misc/tee-supplicant	1	no	N3 OP-TEE ARM TrustZone userspace supplicant (optee_armtz)
+services/misc/tiddlywiki.nix	2	no	N2 personal wiki Node.js web server (TiddlyWiki)
+services/misc/tp-auto-kbbl.nix	1	no	N1 laptop keyboard backlight auto-toggle daemon
+services/misc/transfer-sh.nix	1	no	N2 temporary CLI file-sharing web server (transfer.sh)
+services/misc/turn-rs.nix	1	yes	U2 U4 U30
+services/misc/tuxclocker.nix	0	no	N1 GPU overclocking GUI/Xorg tool (Coolbits Xorg config)
+services/misc/tzupdate.nix	11	no	N5 U21: sets the zone from the IP address (time.timeZone = null); U21 sets it
+services/misc/uhub.nix	0	no	N2 ADC peer-to-peer chat and file-sharing hub (uhub)
+services/misc/unpackerr.nix	2	no	N2 archive extraction daemon for *arr media apps
+services/misc/wastebin.nix	8	no	N2 pastebin web app (Wastebin)
+services/misc/weechat.nix	2	no	N2 IRC chat client daemon (weechat in screen or headless)
+services/misc/workout-tracker.nix	1	no	N2 personal workout tracking web app
+services/misc/xmrig.nix	4	no	N2 cryptocurrency miner (XMRig)
+services/misc/yarr.nix	3	no	N2 RSS reader web app (yarr)
+services/misc/ytdl-sub.nix	4	no	N2 scheduled YouTube media downloader (ytdl-sub)
+services/misc/zoneminder.nix	1	no	N2 video surveillance/CCTV NVR web app (ZoneMinder)
+services/misc/zookeeper.nix	3	yes	U1 U2 U4 U6 U10
+services/monitoring/alerta.nix	1	no	N2 alert monitoring dashboard web app and API (alertad, MongoDB/PgSQL)
+services/monitoring/alloy.nix	92	yes	U2 U4 U6 U30
+services/monitoring/amazon-cloudwatch-agent.nix	1	no	N3 AWS CloudWatch monitoring agent (ec2/IMDS/ECS metadata)
+services/monitoring/apcupsd.nix	6	yes	U1 U2 U4
+services/monitoring/arbtt.nix	1	no	N1 desktop window time-tracker for graphical-session.target
+services/monitoring/below.nix	2	yes	U1 U2 U4
+services/monitoring/beszel-agent.nix	38	no	N2 reports only to the beszel-hub dashboard, like nezha-agent and zabbix-agent; exporters.nix gives the metrics
+services/monitoring/beszel-hub.nix	28	no	N2 server monitoring web app dashboard (beszel-hub serve)
+services/monitoring/cadvisor.nix	15	yes	U2 U30
+services/monitoring/certspotter.nix	1	no	N2 Certificate Transparency log monitor with email alerts (sendmail)
+services/monitoring/cockpit.nix	28	no	N2 web-based Linux admin console UI (PAM login, MOTD banner, port 9090)
+services/monitoring/collectd.nix	1	yes	U2 U4 U6 U10
+services/monitoring/das_watchdog.nix	0	no	N1 realtime audio watchdog ordered after sound.target
+services/monitoring/datadog-agent.nix	4	no	N3 proprietary Datadog SaaS cloud monitoring agent
+services/monitoring/do-agent.nix	5	no	N3 DigitalOcean droplet cloud metrics agent
+services/monitoring/flap-alerted.nix	1	no	N2 ISP/BGP route flap detection daemon (ASN, BGP port 1790)
+services/monitoring/fluent-bit.nix	11	yes	U2 U4 U6
+services/monitoring/fusion-inventory.nix	0	no	N2 OCS/GLPI enterprise IT asset inventory agent
+services/monitoring/gatus.nix	45	no	N2 developer-oriented status page web app (gatus)
+services/monitoring/gitwatch.nix	1	yes	U2
+services/monitoring/glances.nix	21	yes	U1 U2 U5
+services/monitoring/glpi-agent.nix	0	no	N2 GLPI enterprise IT asset inventory agent
+services/monitoring/go-csp-collector.nix	2	yes	U2
+services/monitoring/goss.nix	2	yes	U1 U2 U4
+services/monitoring/grafana-image-renderer.nix	7	no	N2 Grafana dashboard PNG renderer helper (headless Chromium)
+services/monitoring/grafana-reporter.nix	0	no	N2 PDF/LaTeX report generator for Grafana dashboards
+services/monitoring/grafana-to-ntfy.nix	2	no	N2 webhook bridge forwarding Grafana alerts to ntfy.sh
+services/monitoring/grafana.nix	201	no	N2 monitoring visualization web app dashboard (Grafana)
+services/monitoring/graphite.nix	1	yes	U1 U2 U4 U6
+services/monitoring/gs1200-exporter.nix	1	no	N2 Prometheus exporter for Zyxel GS1200 network switches
+services/monitoring/hdaps.nix	1	yes	U2 U8 U18
+services/monitoring/heapster.nix	0	no	N5 deprecated Kubernetes metrics collector (archived upstream)
+services/monitoring/incron.nix	2	yes	U1 U2 U4 U26
+services/monitoring/kapacitor.nix	0	yes	U1 U2 U4 U6 U10
+services/monitoring/karma.nix	2	no	N2 Prometheus Alertmanager web dashboard UI (Karma)
+services/monitoring/kener.nix	1	no	N2 status page web app (kener-server with Redis)
+services/monitoring/kthxbye.nix	1	no	N2 Alertmanager alert-silence acknowledgement daemon
+services/monitoring/librenms.nix	2	no	N2 network monitoring web app (PHP-FPM/nginx/MariaDB/cron)
+services/monitoring/loki.nix	105	yes	U1 U2 U4 U6
+services/monitoring/longview.nix	1	no	N3 Linode Longview cloud metrics agent
+services/monitoring/mackerel-agent.nix	2	no	N3 Mackerel.io SaaS cloud monitoring agent
+services/monitoring/metricbeat.nix	1	yes	U2 U4
+services/monitoring/mimir.nix	9	yes	U1 U2 U4
+services/monitoring/monit.nix	5	no	N5 U3: runs checks every few seconds and acts on them; a timer (U3) can run the same check
+services/monitoring/munin.nix	1	no	N2 legacy Munin node and static HTML graph generator
+services/monitoring/nagios.nix	1	no	N2 legacy Nagios monitoring daemon and Apache CGI web UI
+services/monitoring/netdata.nix	16	yes	U2 U4 U6 U10 U26 U30
+services/monitoring/nezha-agent.nix	3	no	N2 reports host status to the Nezha web dashboard (settings.server); not a project service
+services/monitoring/nezha.nix	2	no	N2 self-hosted Nezha monitoring web dashboard (listenport, themes, jwtSecretFile, sqlite.db)
+services/monitoring/ocsinventory-agent.nix	1	no	N2 IT asset inventory agent reporting to an OCS Inventory web server (settings.server)
+services/monitoring/opentelemetry-collector.nix	24	yes	U2 U4 U6
+services/monitoring/orbit.nix	3	no	N2 Fleet MDM agent with desktop tray app reporting to a Fleet server; agOS has own fleet (S10)
+services/monitoring/osquery.nix	6	yes	U1 U2 U4 U10
+services/monitoring/parsedmarc.nix	2	no	N2 DMARC email report parser watching IMAP/Postfix for OpenSearch and Grafana dashboards
+services/monitoring/perses.nix	4	no	N2 Perses web dashboard UI for observability data (Web interface port 8080)
+services/monitoring/pgscv.nix	0	no	N5 prometheus/exporters.nix: PostgreSQL metrics collector; exporters.nix covers postgres/pgbouncer
+services/monitoring/prometheus/alertmanager-gotify-bridge.nix	1	no	N2 pushes Alertmanager alerts to Gotify human notification server (GOTIFY_ENDPOINT)
+services/monitoring/prometheus/alertmanager-irc-relay.nix	0	no	N2 relays Alertmanager alerts to IRC chat channels (irc_host, irc_channels)
+services/monitoring/prometheus/alertmanager-ntfy.nix	10	no	N2 pushes Alertmanager alerts to ntfy.sh human notification service (settings.ntfy)
+services/monitoring/prometheus/alertmanager-webhook-logger.nix	1	yes	U2
+services/monitoring/prometheus/alertmanager.nix	72	yes	U2 U4 U5 U30
+services/monitoring/prometheus/default.nix	190	yes	U2 U4 U6
+services/monitoring/prometheus/exporters.nix	243	yes	U2 U5 U6 U18 U30
+services/monitoring/prometheus/pushgateway.nix	7	yes	U2
+services/monitoring/prometheus/sachet.nix	0	no	N2 SMS alerting webhook for Alertmanager (Twilio provider, phone numbers)
+services/monitoring/prometheus/xmpp-alerts.nix	0	no	N2 XMPP chat alerting webhook for Alertmanager
+services/monitoring/pyroscope.nix	3	yes	U1 U2 U4 U5
+services/monitoring/riemann-dash.nix	0	no	N2 web dashboard daemon for Riemann monitoring
+services/monitoring/riemann-tools.nix	0	no	N5 prometheus/exporters.nix: riemann-health host reporter for Riemann
+services/monitoring/riemann.nix	1	no	N5 prometheus/default.nix: older JVM monitoring/event-stream daemon
+services/monitoring/rustdesk-server.nix	25	no	N2 self-hosted RustDesk remote desktop signal/relay servers (hbbs/hbbr) for people
+services/monitoring/scollector.nix	0	no	N5 opentelemetry-collector.nix: Bosun metrics collector agent
+services/monitoring/scrutiny.nix	21	no	N2 web app for drive SMART monitoring (wraps smartd and influxdb2 for a dashboard)
+services/monitoring/smartd.nix	185	yes	U2 U4
+services/monitoring/snmpd.nix	3	yes	U2 U4 U5
+services/monitoring/sysstat.nix	10	yes	U2 U3
+services/monitoring/teamviewer.nix	14	no	N1 proprietary remote-control desktop daemon (teamviewerd) with dbus
+services/monitoring/telegraf.nix	15	yes	U2 U4 U6 U30
+services/monitoring/thanos.nix	4	yes	U2 U3 U4 U6
+services/monitoring/todesk.nix	1	no	N1 proprietary remote-control desktop daemon (wants display-manager.service)
+services/monitoring/traccar.nix	3	no	N2 GPS tracking web server (web.override, JDBC database)
+services/monitoring/tremor-rs.nix	0	yes	U1 U2 U4
+services/monitoring/tuptime.nix	5	yes	U1 U2 U3 U6
+services/monitoring/unpoller.nix	3	no	N2 polls Ubiquiti UniFi network controllers for home/office dashboards
+services/monitoring/ups.nix	42	yes	U1 U2 U4 U5 U6 U9 U10 U18 U30
+services/monitoring/uptime-kuma.nix	48	no	N2 self-hosted uptime monitoring web UI (uptime-kuma-server, sqlite/mariadb)
+services/monitoring/vlagent.nix	2	yes	U2 U5 U30
+services/monitoring/vmagent.nix	21	yes	U2 U4 U5 U30
+services/monitoring/vmalert.nix	21	yes	U2 U4
+services/monitoring/vnstat.nix	17	yes	U1 U2 U4 U6
+services/monitoring/watchdogd.nix	4	yes	U1 U2 U4 S5.5
+services/monitoring/zabbix-agent.nix	4	no	N2 Zabbix monitoring agent reporting to a central Zabbix server (server required)
+services/monitoring/zabbix-proxy.nix	1	no	N2 Zabbix proxy tied to Zabbix server (mysql/pgsql/sqlite, fping setuid)
+services/monitoring/zabbix-server.nix	4	no	N2 Zabbix enterprise monitoring server paired with zabbixWeb UI (mysql/pgsql)
+services/network-filesystems/a2boot.nix	0	no	N5 netatalk.nix: legacy AppleTalk boot daemon (a2boot) for retro Macs
+services/network-filesystems/cachefilesd.nix	7	yes	U2 U4 U8 U10
+services/network-filesystems/ceph.nix	4	yes	U2 U4 U6 U10
+services/network-filesystems/davfs2.nix	16	yes	U1 U4 U6 U20 U26
+services/network-filesystems/diod.nix	0	no	N5 U20: 9P file server daemon (diod); file sharing/mounts are covered by U20
+services/network-filesystems/drbd.nix	2	yes	U1 U2 U4 U8 U18
+services/network-filesystems/dufs.nix	6	no	N2 simple HTTP file server web app (dufs); serves files to people, run via U2
+services/network-filesystems/glusterfs.nix	1	no	N5 ceph.nix: another distributed clustered filesystem (glusterd)
+services/network-filesystems/ipfs-cluster.nix	0	yes	U1 U2 U5 U10 U30
+services/network-filesystems/kbfs.nix	19	no	N2 Keybase user FUSE filesystem (kbfsfuse, requires services.keybase)
+services/network-filesystems/kubo.nix	11	yes	U1 U2 U4 U6 U7 U9 U10 U20
+services/network-filesystems/litestream/default.nix	4	yes	U1 U2 U4 U6 U30 U31
+services/network-filesystems/moosefs.nix	1	no	N5 ceph.nix: another distributed filesystem (moosefs master/chunkserver)
+services/network-filesystems/netatalk.nix	6	no	N2 legacy AppleTalk AFP fileserver for Macintosh clients (netatalk)
+services/network-filesystems/nfsd.nix	116	yes	U2 U4 U20 U36
+services/network-filesystems/openafs/client.nix	1	no	N5 U20: legacy OpenAFS client kernel module (insmod libafs.ko.xz)
+services/network-filesystems/openafs/server.nix	1	no	N5 ceph.nix: legacy OpenAFS cell server requiring Kerberos 5 (bosserver)
+services/network-filesystems/orangefs/client.nix	1	no	N5 U20: HPC parallel filesystem client (pvfs2/orangefs); U20 covers mounts
+services/network-filesystems/orangefs/server.nix	1	no	N5 ceph.nix: HPC parallel filesystem server (pvfs2-server)
+services/network-filesystems/rsyncd.nix	5	yes	U2 U4 U36
+services/network-filesystems/samba-wsdd.nix	83	yes	U1 U2 U5 U36
+services/network-filesystems/samba.nix	177	yes	U1 U2 U4 U5 U6 U10 U17 U20 U26 U36
+services/network-filesystems/saunafs.nix	1	no	N5 ceph.nix: another distributed filesystem (SaunaFS/LizardFS fork)
+services/network-filesystems/tahoe.nix	0	no	N5 ceph.nix: Tahoe-LAFS decentralized storage grid daemon
+services/network-filesystems/u9fs.nix	0	no	N5 U20: legacy Unix 9P protocol server (u9fs via socket activation)
+services/network-filesystems/webdav-server-rs.nix	3	no	N5 services/web-apps/sftpgo.nix — WebDAV file endpoint.
+services/network-filesystems/webdav.nix	14	no	N5 services/web-apps/sftpgo.nix — WebDAV file endpoint.
+services/network-filesystems/yandex-disk.nix	0	no	N2 proprietary Yandex.Disk personal cloud client (plaintext password in store)
+services/networking/3proxy.nix	4	yes	U2 U4 U30
+services/networking/acme-dns.nix	1	yes	U2 U4
+services/networking/adguardhome.nix	72	no	N5 dnsmasq.nix: DNS/DHCP ad-blocker with web UI; DNS/DHCP covered by dnsmasq.nix and coredns.nix
+services/networking/alice-lg.nix	1	no	N2 BGP looking glass web UI for people
+services/networking/amuled.nix	1	no	N2 eMule/eD2k P2P file-sharing daemon with web UI
+services/networking/anubis.nix	14	no	N2 proof-of-work HTTP anti-bot/AI-crawler firewall serving web apps
+services/networking/aria2.nix	11	yes	U1 U2 U4 U5 U30
+services/networking/asterisk.nix	6	no	N2 Asterisk VoIP PBX telephony server
+services/networking/atalkd.nix	0	no	N5 netatalk.nix — legacy AppleTalk helper for Netatalk.
+services/networking/atftpd.nix	11	yes	U2
+services/networking/atticd.nix	57	yes	U1 U2 U4 U30
+services/networking/autossh-ng.nix	1	no	N5 autossh.nix: persistent SSH tunnel wrapper using ssh directly
+services/networking/autossh.nix	8	yes	U1 U2
+services/networking/avahi-daemon.nix	555	yes	U1 U2 U4 U5 U6 U10 U17
+services/networking/ax25/axlisten.nix	1	yes	U2
+services/networking/ax25/axports.nix	1	yes	U2 U4 U8
+services/networking/babeld.nix	2	yes	U2 U4 U7
+services/networking/bee.nix	1	no	N2 Ethereum Swarm crypto node requiring an Ethereum blockchain endpoint
+services/networking/biboumi.nix	0	no	N2 XMPP-to-IRC chat gateway
+services/networking/bind.nix	13	yes	U2 U4 U6 U10 U17
+services/networking/bird-lg.nix	2	no	N2 BIRD BGP looking glass web frontend and proxy
+services/networking/bird.nix	12	yes	U1 U2 U4 U6
+services/networking/birdwatcher.nix	1	no	N2 HTTP API helper for Alice Looking Glass BGP web UI
+services/networking/bitcoind.nix	5	no	N2 Bitcoin cryptocurrency daemon
+services/networking/bitlbee.nix	1	no	N2 IRC-to-chat-network gateway
+services/networking/blockbook-frontend.nix	1	no	N2 cryptocurrency blockchain explorer backend and web frontend
+services/networking/blocky.nix	56	no	N5 coredns.nix: DNS proxy/ad-blocker; DNS serving/proxying covered by coredns.nix and dnscrypt-proxy.nix
+services/networking/byedpi.nix	1	no	N5 3proxy.nix: DPI-bypass SOCKS proxy; SOCKS proxying covered by 3proxy.nix
+services/networking/cato-client.nix	1	no	N5 U24: proprietary Cato Networks VPN client; U24 covers Tailscale/WireGuard
+services/networking/centrifugo.nix	1	yes	U2 U4 U30
+services/networking/cgit.nix	12	no	N2 Git web viewer UI served via nginx and fcgiwrap
+services/networking/chisel-server.nix	0	yes	U2
+services/networking/cjdns.nix	1	no	N5 U24: encrypted IPv6 mesh routing daemon; U24 covers private networks
+services/networking/clatd.nix	1	yes	U2 U4
+services/networking/cloudflare-ddns.nix	11	no	N5 ddclient.nix: Cloudflare-specific dynamic DNS updater
+services/networking/cloudflare-dyndns.nix	17	no	N5 ddclient.nix: Cloudflare-specific dynamic DNS client
+services/networking/cloudflare-warp.nix	22	no	N5 U24: proprietary Cloudflare Zero Trust/WARP VPN client; U24 covers Tailscale/WireGuard
+services/networking/cloudflared.nix	80	yes	U2 U4 U30
+services/networking/cntlm.nix	0	yes	U2 U4 U6 U30
+services/networking/connman.nix	7	no	N5 U23: alternative network manager (conflicts with useDHCP and NetworkManager)
+services/networking/consul.nix	3	yes	U1 U2 U4 U6
+services/networking/coredns.nix	17	yes	U2 U4
+services/networking/corerad.nix	1	yes	U2 U4
+services/networking/coturn.nix	29	yes	U2 U4 U6 U30
+services/networking/crab-hole.nix	2	no	N5 coredns.nix: DNS filtering/proxy server; DNS covered by coredns.nix and dnscrypt-proxy.nix
+services/networking/create_ap.nix	4	no	N5 hostapd.nix — Wi-Fi access point.
+services/networking/croc.nix	1	no	N2 relay server for croc ad-hoc file transfer tool
+services/networking/dae.nix	13	yes	U1 U2 U4 U5 U30
+services/networking/dante.nix	2	no	N5 3proxy.nix: SOCKS v4/v5 proxy server covered by 3proxy.nix
+services/networking/ddclient.nix	21	yes	U2 U3 U4 U30
+services/networking/ddns-updater.nix	5	no	N5 ddclient.nix: DDNS updater daemon with WebUI
+services/networking/deconz.nix	1	yes	U2 U5 U18
+services/networking/dhcpcd.nix	157	yes	U1 U2 U4 U6 U17
+services/networking/dnscache.nix	1	no	N5 coredns.nix: legacy djbdns caching DNS server
+services/networking/dnscrypt-proxy.nix	39	yes	U2 U4 U17
+services/networking/dnsdist.nix	3	no	N5 coredns.nix: DNS load balancer/router
+services/networking/dnsmasq.nix	122	yes	U2 U4 U6 U17
+services/networking/dnsproxy.nix	4	no	N5 dnscrypt-proxy.nix: DoH/DoT/DoQ/DNSCrypt DNS proxy
+services/networking/doh-proxy-rust.nix	1	no	N5 dnscrypt-proxy.nix: DNS-over-HTTPS proxy
+services/networking/doh-server.nix	2	no	N5 coredns.nix: DNS-over-HTTPS server; DNS serving covered by coredns.nix
+services/networking/dsnet.nix	0	no	N5 U24: centralized WireGuard VPN manager; U24 covers WireGuard/Tailscale
+services/networking/easytier.nix	7	no	N5 U24: decentralized mesh VPN; U24 covers Tailscale/WireGuard
+services/networking/ejabberd.nix	1	no	N2 XMPP chat server for users (ejabberdctl foreground, image thumbnailing)
+services/networking/envoy.nix	2	yes	U1 U2 U4
+services/networking/epmd.nix	5	yes	U2
+services/networking/ergo.nix	2	no	N2 Ergo cryptocurrency node and wallet service (mainnet/testnet, keystore)
+services/networking/ergochat.nix	2	no	N2 Ergo IRC chat server for people (port 6667, channels, accounts)
+services/networking/eternal-terminal.nix	17	no	N5 S4.1: another remote shell daemon (etserver on port 2022); S4.1 uses SSH
+services/networking/expressvpn.nix	1	no	N2 commercial ExpressVPN consumer VPN daemon (expressvpnd)
+services/networking/fakeroute.nix	1	no	N2 traceroute spoofing daemon injecting fake hops (fakeroute, CAP_NET_RAW)
+services/networking/fastnetmon-advanced.nix	1	no	N2 commercial licensed DDoS detection daemon (license.lic, ferretdb, fnm-gobgpd)
+services/networking/fedimintd.nix	1	no	N2 Fedimint Bitcoin e-cash federation server with web UI and nginx proxy
+services/networking/ferm.nix	1	no	N5 U5: alternative firewall frontend (ferm); disables systemd firewall
+services/networking/firefox-syncserver.nix	8	no	N2 personal Firefox browser Sync storage server (syncstorage-rs)
+services/networking/fireqos.nix	0	yes	U2 U4
+services/networking/firewall-firewalld.nix	0	no	N5 firewall.nix: backend adapter turning networking.firewall into firewalld config
+services/networking/firewall-iptables.nix	261	yes	U1 U2 U5
+services/networking/firewall-nftables.nix	138	yes	U1 U5
+services/networking/firewall.nix	891	yes	U1 U5 U8
+services/networking/firewalld	2	no	N5 U5: alternative firewall daemon (firewalld); U5 covers rules via firewall.nix
+services/networking/firezone/gateway.nix	5	no	N5 U24: Firezone zero-trust VPN gateway; U24 covers private networks
+services/networking/firezone/gui-client.nix	0	no	N1 Firezone desktop GUI VPN client (enables gnome-keyring and deep links)
+services/networking/firezone/headless-client.nix	1	no	N5 U24: Firezone headless VPN client; U24 covers private networks
+services/networking/firezone/relay.nix	3	no	N5 coturn.nix — STUN and TURN relay.
+services/networking/firezone/server.nix	2	no	N5 headscale.nix — private network control service with an API.
+services/networking/flannel.nix	2	yes	U2 U4 U8 U30
+services/networking/freeradius.nix	4	no	N2 FreeRADIUS network authentication server (radiusd reading /etc/raddb)
+services/networking/frp.nix	8	yes	U2 U4 U30
+services/networking/frr.nix	7	yes	U1 U2 U4 U6 U10
+services/networking/g3proxy.nix	0	yes	U2 U4
+services/networking/gdomap.nix	0	no	N5 legacy GNUstep Distributed Objects name server (runs as root, gdomap -f)
+services/networking/geph.nix	0	no	N2 Geph consumer censorship-circumvention VPN client daemon
+services/networking/ghostunnel.nix	2	yes	U2 U30
+services/networking/git-daemon.nix	6	yes	U2 U6
+services/networking/gns3-server.nix	4	yes	U2 U4 U6 U26 U30
+services/networking/gnunet.nix	0	no	N2 GNUnet anonymous peer-to-peer file sharing and messaging framework
+services/networking/go-autoconfig.nix	2	no	N2 IMAP/SMTP autodiscover server for mail clients
+services/networking/go-camo.nix	1	yes	U2 U30
+services/networking/go-shadowsocks2.nix	0	no	N5 sing-box.nix — Shadowsocks proxy service.
+services/networking/gobgpd.nix	1	yes	U1 U2 U4
+services/networking/godns.nix	1	no	N5 ddclient.nix — dynamic DNS updater.
+services/networking/gokapi.nix	1	no	N2 self-hosted Firefox Send file-sharing web app
+services/networking/gvpe.nix	0	no	N5 U24: another VPN daemon (gvpe); U24 covers private networks
+services/networking/hans.nix	1	no	N5 U24: IP-over-ICMP tunnel (hans); U24 covers private networks
+services/networking/haproxy.nix	20	yes	U2 U4 U6
+services/networking/harmonia.nix	82	yes	U2 U3 U4 U30
+services/networking/headplane.nix	13	no	N2 web UI for managing Headscale (human admin dashboard)
+services/networking/headscale.nix	65	yes	U1 U2 U4 U6 U24 U30
+services/networking/hickory-dns.nix	1	yes	U2 U4
+services/networking/hostapd.nix	18	yes	U1 U2 U4 U23 U30
+services/networking/htpdate.nix	0	no	N5 systemd-timesyncd — network clock synchronization.
+services/networking/https-dns-proxy.nix	0	yes	U2
+services/networking/hylafax/default.nix	2	no	N2 fax server requiring telephony modems (uucp user, modems assertion)
+services/networking/hyphanet.nix	1	no	N2 Hyphanet (Freenet) anonymous P2P network daemon
+services/networking/i2p.nix	4	no	N2 I2P anonymous overlay network router with hidden-service admin UI
+services/networking/i2pd.nix	11	no	N2 C++ I2P anonymous overlay network router
+services/networking/icecream/daemon.nix	0	no	N5 U15: distributed C/C++ compiler daemon (iceccd); U15 covers remote builds
+services/networking/icecream/scheduler.nix	0	no	N5 U15: distributed C/C++ compiler scheduler; U15 covers remote builds
+services/networking/ifstate.nix	1	no	N5 U23: alternative network manager (ifstate); conflicts with NM/useDHCP
+services/networking/imaginary.nix	1	yes	U2
+services/networking/inadyn.nix	5	no	N5 ddclient.nix — scheduled dynamic DNS update.
+services/networking/inspircd.nix	1	no	N2 InspIRCd IRC chat server for people
+services/networking/iocaine.nix	2	no	N2 anti-scraper HTTP tarpit daemon serving decoy text to bots
+services/networking/iodine.nix	3	no	N5 U24: IP-over-DNS tunnel (iodine); U24 covers private networks
+services/networking/iperf3.nix	22	yes	U2 U5
+services/networking/ircd-hybrid/default.nix	0	no	N2 IRCD Hybrid IRC chat server for people
+services/networking/iscsi/initiator.nix	24	yes	U1 U2 U4 U8 U20
+services/networking/iscsi/target.nix	4	yes	U1 U2 U4 U8 U10
+services/networking/ivpn.nix	0	no	N2 commercial IVPN consumer VPN client daemon
+services/networking/iwd.nix	107	yes	U1 U2 U4 U23
+services/networking/jibri/default.nix	1	no	N2 Jitsi Meet conferencing recorder/streamer (Xorg, icewm, Chromium, snd-aloop)
+services/networking/jicofo.nix	2	no	N2 Jitsi Meet video conferencing focus component
+services/networking/jigasi.nix	1	no	N2 Jitsi Meet SIP telephony gateway component
+services/networking/jitsi-videobridge.nix	8	no	N2 Jitsi Meet WebRTC video conferencing router
+services/networking/jool.nix	2	yes	U1 U2 U8
+services/networking/jotta-cli.nix	1	no	N2 Jottacloud proprietary personal cloud backup client
+services/networking/kapla.nix	1	yes	U1 U2 U5 U6 U9
+services/networking/kea.nix	24	yes	U1 U2 U4 U6
+services/networking/keepalived/default.nix	19	yes	U2 U3 U4 U5 U30
+services/networking/keybase.nix	23	no	N2 Keybase user chat/social/identity client daemon
+services/networking/kismet.nix	1	no	N1 wireless sniffer/IDS daemon with web UI for human monitoring
+services/networking/knot-resolver.nix	4	yes	U1 U2 U4 U6 U17
+services/networking/knot.nix	8	yes	U1 U2 U4 U6 U30
+services/networking/kresd.nix	5	no	N5 knot-resolver.nix: older Knot Resolver 5; module directs users to v6
+services/networking/krill.nix	1	no	N2 RPKI CA and publication server for BGP/ISP operators
+services/networking/lambdabot.nix	0	no	N2 IRC chat bot (lambdabot)
+services/networking/legit.nix	1	no	N2 web frontend for browsing git repositories
+services/networking/liberaforms	1	no	N2 self-hosted web forms app (Flask + PostgreSQL)
+services/networking/libreqos.nix	1	no	N2 ISP traffic-shaping/QoE management platform with web UI
+services/networking/libreswan.nix	2	no	N5 U24: IPsec VPN daemon (libreswan); U24 covers private networks
+services/networking/livekit-ingress.nix	0	yes	U2 U4 U5 U30
+services/networking/livekit.nix	18	yes	U2 U4 U5 U22 U30
+services/networking/llama-swap.nix	33	yes	U2 U4 U5 U27 U30
+services/networking/lldpd.nix	5	yes	U1 U2 U6
+services/networking/logmein-hamachi.nix	2	no	N5 U24: proprietary Hamachi VPN daemon; U24 covers private networks
+services/networking/lokinet.nix	0	no	N2 Lokinet anonymous onion-routing overlay network daemon
+services/networking/lxd-image-server.nix	1	yes	U2 U4 U6 U10
+services/networking/lxmd.nix	1	no	N2 Reticulum LXMF decentralized mesh messaging daemon
+services/networking/magic-wormhole-mailbox-server.nix	2	no	N2 Magic Wormhole file-transfer relay server for people
+services/networking/matterbridge.nix	1	no	N2 chat platform bridge daemon (IRC/Mattermost/etc.)
+services/networking/meshtasticd.nix	1	yes	U2 U4 U6 U18
+services/networking/microsocks.nix	1	yes	U2 U6 U30
+services/networking/mihomo.nix	27	yes	U2 U4 U30
+services/networking/minidlna.nix	8	no	N2 DLNA/UPnP home media streaming server (audio/video/photos)
+services/networking/miniupnpd.nix	8	no	N2 UPnP/NAT-PMP router port-mapping daemon
+services/networking/miredo.nix	0	no	N5 legacy Teredo IPv6-over-UDP tunnel (miredo, teredo.remlab.net)
+services/networking/mjpg-streamer.nix	0	no	N1 webcam HTTP video streaming daemon (mjpg-streamer)
+services/networking/mmsd.nix	0	no	N2 cellular MMS multimedia messaging daemon (org.ofono.mms)
+services/networking/modemmanager.nix	40	yes	U1 U2 U4 U18
+services/networking/monero.nix	8	no	N2 Monero cryptocurrency node and miner daemon
+services/networking/moonshine.nix	9	no	N1 Moonlight/GameStream desktop and game streaming server
+services/networking/mosquitto.nix	68	yes	U2 U4 U6 U30
+services/networking/mozillavpn.nix	0	no	N2 commercial Mozilla VPN consumer daemon
+services/networking/mptcpd.nix	2	yes	U1 U2 U4
+services/networking/mstpd.nix	1	yes	U1 U2
+services/networking/mtprotoproxy.nix	0	no	N2 Telegram MTProto messaging proxy server
+services/networking/mtr-exporter.nix	1	yes	U2 U4
+services/networking/mullvad-vpn.nix	75	no	N2 commercial Mullvad VPN consumer daemon (optional GUI, mullvad-exclude)
+services/networking/multipath.nix	0	yes	U1 U2 U4 U8
+services/networking/murmur.nix	8	no	N2 Mumble voice chat server for people
+services/networking/mycelium.nix	2	no	N5 U24: another overlay VPN (mycelium); U24 covers private networks
+services/networking/namecoind.nix	1	no	N2 Namecoin cryptocurrency node and wallet daemon
+services/networking/nar-serve.nix	1	yes	U2
+services/networking/nat-iptables.nix	9	yes	U2 U5
+services/networking/nat-nftables.nix	0	yes	U5
+services/networking/nat.nix	164	yes	U1 U5 U7 U8
+services/networking/nats.nix	7	yes	U2 U4 U6
+services/networking/nbd.nix	3	yes	U2 U4 U8
+services/networking/ncdns.nix	1	no	N2 Namecoin blockchain .bit DNS bridge (requires namecoind)
+services/networking/ncps.nix	12	yes	U2 U4 U6 U10 U30
+services/networking/ndppd.nix	3	yes	U2 U4
+services/networking/nebula-lighthouse-service.nix	2	no	N5 U24: Nebula lighthouse web helper; U24 covers private networks
+services/networking/nebula.nix	12	no	N5 U24: another overlay VPN (nebula); U24 covers private networks
+services/networking/netbird.nix	71	no	N5 U24: another WireGuard mesh VPN (netbird); U24 covers private networks
+services/networking/netbird/netbird-relay.nix	4	no	N5 tailscale-derper.nix — private network relay.
+services/networking/netbird/server.nix	14	no	N5 headscale.nix — private network coordination server.
+services/networking/netclient.nix	0	no	N5 U24: another mesh VPN client (netclient); U24 covers private networks
+services/networking/netfoil.nix	1	yes	U2 U4 U17
+services/networking/netplan.nix	1	no	N5 U23: alternative network config layer (netplan); requires NM or networkd
+services/networking/networkd-dispatcher.nix	13	yes	U2 U4
+services/networking/networkmanager.nix	963	yes	U1 U2 U4 U6 U8 U10 U23 U30
+services/networking/newt.nix	10	no	N5 U24: Pangolin tunnel client (newt); U24 covers private networks
+services/networking/nextcloud-spreed-signaling.nix	1	no	N2 Nextcloud Talk video conferencing signaling server
+services/networking/nextdns.nix	12	yes	U2
+services/networking/nftables.nix	328	yes	U1 U2 U5 U8
+services/networking/nghttpx/default.nix	1	yes	U2 U4 U6
+services/networking/ngircd.nix	1	no	N2 ngIRCd IRC chat server for people
+services/networking/nix-serve.nix	36	yes	U2 U5 U30
+services/networking/nix-store-gcs-proxy.nix	0	yes	U2
+services/networking/nm-file-secret-agent.nix	5	yes	U2 U4 U23 U30
+services/networking/nmtrust.nix	1	yes	U1 U2 U4 U10 U23 H10
+services/networking/nncp.nix	0	no	N2 NNCP delay-tolerant store-and-forward messaging/sync daemon
+services/networking/nntp-proxy.nix	0	no	N2 NNTP Usenet news proxy server
+services/networking/nomad.nix	4	yes	U1 U2 U4 U30
+services/networking/nordvpn.nix	8	no	N2 commercial NordVPN consumer VPN daemon (bundles GUI)
+services/networking/nsd.nix	4	yes	U1 U2 U3 U4 U6 U30
+services/networking/ntopng.nix	10	yes	U1 U2 U4 U6 U10 U22
+services/networking/ntp/chrony.nix	65	yes	U1 U2 U4 U6 U10
+services/networking/ntp/ntpd-rs.nix	17	no	N5 systemd-timesyncd: alternative NTP daemon (ntpd-rs; disables timesyncd)
+services/networking/ntp/ntpd.nix	10	no	N5 systemd-timesyncd: alternative NTP daemon (ntpd; disables timesyncd)
+services/networking/ntp/openntpd.nix	2	no	N5 systemd-timesyncd: alternative NTP daemon (openntpd; disables timesyncd)
+services/networking/nullidentdmod.nix	0	no	N5 legacy RFC 1413 identd fake responder (socket port 113)
+services/networking/nylon.nix	0	no	N5 microsocks.nix: legacy internal SOCKS proxy (internal = true)
+services/networking/ocserv.nix	0	no	N5 U24: OpenConnect SSL VPN server (ocserv); U24 covers private networks
+services/networking/odhcpd.nix	1	yes	U2 U4 U5
+services/networking/ofono.nix	0	no	N5 modemmanager.nix: alternative cellular telephony stack (ofono)
+services/networking/oidentd.nix	1	no	N5 legacy RFC 1413 identd daemon
+services/networking/oink.nix	0	no	N5 ddclient.nix — dynamic DNS update for a changing address.
+services/networking/omada.nix	1	no	N2 TP-Link Omada hardware/WiFi controller web app (captive portal, MongoDB)
+services/networking/onedrive.nix	4	no	N2 Microsoft OneDrive personal cloud file sync daemon
+services/networking/openconnect.nix	2	no	N5 U24: corporate VPN client (openconnect); U24 covers private networks
+services/networking/openvpn.nix	26	yes	U1 U2 U4 U8 U17 U24 U30
+services/networking/opkssh/opkssh.nix	3	yes	U4 U6 S4.1
+services/networking/ostinato.nix	0	no	N1 packet generator backend (drone) for Ostinato GUI (100% CPU busy-wait)
+services/networking/owamp.nix	0	yes	U2 U6
+services/networking/p2pool.nix	2	no	N2 Monero P2Pool cryptocurrency mining pool daemon
+services/networking/pangolin.nix	9	yes	U2 U4 U5 U6 U10 U30
+services/networking/pdns-recursor.nix	2	yes	U2 U4 U6 U17
+services/networking/pdnsd.nix	0	no	N5 knot-resolver.nix: legacy caching DNS proxy (pdnsd)
+services/networking/picosnitch.nix	0	no	N1 interactive per-process network traffic monitor (picosnitch)
+services/networking/pihole-ftl.nix	24	no	N5 dnsmasq.nix — DNS filtering and DHCP backend.
+services/networking/pixiecore.nix	8	yes	U2 U5 U6
+services/networking/pleroma.nix	2	no	N2 Pleroma federated social network server (ActivityPub web app)
+services/networking/portmaster.nix	4	yes	U1 U2 U4 U5 U8 U10
+services/networking/porxie.nix	1	no	N2 ATProto (Bluesky) social-media blob proxy server
+services/networking/powerdns.nix	3	yes	U2 U4 U6 U30
+services/networking/pppd.nix	9	yes	U2 U4
+services/networking/pptpd.nix	0	no	N5 U24: legacy PPTP VPN server (pptpd); U24 covers private networks
+services/networking/privoxy.nix	4	yes	U2 U4 U6 U10
+services/networking/prosody.nix	8	no	N2 XMPP chat server for people (VirtualHost, MUC, http_file_share); can run as U2 or U11
+services/networking/quassel.nix	1	no	N2 IRC client daemon for people (quasselcore); can run as U2 or U11
+services/networking/quicktun.nix	1	no	N5 U24: another VPN tunnel daemon (quicktun); U24 covers Tailscale/WireGuard
+services/networking/r53-ddns.nix	1	no	N5 ddclient.nix — dynamic DNS update via Route 53 from a local machine.
+services/networking/radicale.nix	34	no	N2 CalDAV and CardDAV personal calendar/contacts server; can run as U2 or U11
+services/networking/radvd.nix	9	no	N5 corerad.nix — IPv6 router advertisement service.
+services/networking/rathole.nix	2	no	N5 U24: another NAT traversal reverse tunnel (rathole); U24 covers private networking
+services/networking/rdnssd.nix	0	no	N5 U17: legacy IPv6 RDNSS daemon requiring openresolv; DNS configuration is U17
+services/networking/realm.nix	1	no	N5 stunnel.nix: another TCP/UDP relay daemon; U2 covers custom relays
+services/networking/redsocks.nix	1	yes	U2 U4 U5 U6
+services/networking/reframe.nix	2	no	N1 DRM/KMS remote desktop VNC server (reframe); S8 owns box screens
+services/networking/resilio.nix	1	no	N2 proprietary P2P file sync daemon (resilio-sync); personal sync like Syncthing
+services/networking/rnsd.nix	2	no	N2 Reticulum mesh network stack daemon (rnsd) with LoRa RNode udev rules
+services/networking/robustirc-bridge.nix	1	no	N2 RobustIRC chat bridge daemon for people; can run as U2 or U11
+services/networking/rosenpass.nix	2	yes	U1 U2 U4 U24 U30
+services/networking/routedns.nix	1	no	N5 dnscrypt-proxy.nix — local DNS stub proxy.
+services/networking/routinator.nix	3	no	N2 RPKI Relying Party cache daemon for BGP routers (routinator server)
+services/networking/rpcbind.nix	52	yes	U1 U2 U6 U20
+services/networking/rxe.nix	1	yes	U2
+services/networking/sabnzbd	26	no	N2 Usenet binary downloader web app (sabnzbd); serves people, not a project
+services/networking/scion/scion-control.nix	1	yes	U2 U4
+services/networking/scion/scion-daemon.nix	1	yes	U2 U4
+services/networking/scion/scion-dispatcher.nix	1	yes	U2 U4 U6
+services/networking/scion/scion-ip-gateway.nix	1	yes	U2 U4
+services/networking/scion/scion-router.nix	1	yes	U2 U4
+services/networking/scion/scion.nix	1	yes	U1 U2
+services/networking/searx.nix	77	yes	U1 U2 U4 U5 U6 U22 U30
+services/networking/shadowsocks.nix	1	no	N5 sing-box.nix: another Shadowsocks proxy server (shadowsocks-libev/rust)
+services/networking/shairport-sync.nix	9	no	N1 AirPlay audio receiver daemon (audio group, pulseaudio/pipewire backend)
+services/networking/shellhub-agent.nix	2	no	N3 cloud SSH gateway agent (cloud.shellhub.io tenantId); S4.1/S5.2 use SSH and Tailscale
+services/networking/shorewall.nix	0	no	N5 U5: another IPv4 firewall manager (disables systemd.services.firewall)
+services/networking/shorewall6.nix	0	no	N5 U5: another IPv6 firewall manager (disables systemd.services.firewall)
+services/networking/sing-box.nix	23	yes	U1 U2 U4 U6 U30
+services/networking/sitespeed-io.nix	0	yes	U2 U3 U4 U6
+services/networking/skydns.nix	0	no	N5 coredns.nix — DNS service backed by etcd.
+services/networking/smartdns.nix	2	no	N5 dnsmasq.nix — caching DNS forwarder.
+services/networking/smokeping.nix	5	yes	U1 U2 U4 U6 U10
+services/networking/sniproxy.nix	1	yes	U2 U4
+services/networking/snowflake-proxy.nix	2	no	N2 Tor Snowflake volunteer relay serving external censored users, not a project
+services/networking/softether.nix	0	no	N5 U24: another VPN server/bridge/client suite; U24 covers Tailscale/WireGuard
+services/networking/soju.nix	11	no	N2 IRC bouncer daemon for people (soju); can run as U2 or U11
+services/networking/solanum.nix	1	no	N2 IRC server daemon for people (solanum); can run as U2 or U11
+services/networking/spacecookie.nix	1	no	N2 Gopher server daemon (/srv/gopher); serves people, not a project
+services/networking/speedify.nix	0	no	N5 U24: proprietary Speedify bonding VPN daemon; U24 covers private networking
+services/networking/spiped.nix	1	no	N5 stunnel.nix: another encrypted TCP pipe daemon (spiped); U2 covers custom tunnels
+services/networking/squid.nix	7	yes	U2 U4 U6 U10
+services/networking/ssh/sshd.nix	984	yes	U2 U4 U5 U6 U10 S4.1
+services/networking/sslh.nix	7	yes	U2 U4 U5 U7
+services/networking/strongswan-swanctl/module.nix	8	yes	U2 U4 U10 U24 U30
+services/networking/strongswan.nix	8	no	N5 strongswan-swanctl/module.nix: legacy ipsec.conf/stroke strongSwan (conflicts with swanctl)
+services/networking/stubby.nix	5	no	N5 unbound.nix — DNS forwarding over TLS.
+services/networking/stunnel.nix	9	yes	U1 U2 U4
+services/networking/sunshine.nix	184	no	N1 Moonlight game streaming host (graphical-session.target, uinput, DRM capture)
+services/networking/supplicant.nix	3	yes	U1 U2 U4 U18 U23
+services/networking/supybot.nix	0	no	N2 IRC bot (Supybot/Limnoria) for chat channels; not a project service
+services/networking/suricata/default.nix	8	yes	U2 U3 U4 U6 U8 U10
+services/networking/syncplay.nix	1	no	N2 synchronized media playback server with chat for people (syncplay-server)
+services/networking/syncthing-relay.nix	9	yes	U2 U30
+services/networking/syncthing.nix	295	yes	U1 U2 U4 U5 U6 U30
+services/networking/tailscale-auth.nix	8	yes	U2 U6 U24
+services/networking/tailscale-derper.nix	7	yes	U2 U5 U24
+services/networking/tailscale-serve.nix	16	yes	U2 U4 U24
+services/networking/tailscale.nix	731	yes	U1 U2 U4 U5 U7 U24 U30
+services/networking/tap.nix	0	no	N2 ATProtocol (Bluesky) firehose sync utility (tap run); serves social app data
+services/networking/tayga.nix	2	no	N5 jool.nix — stateless IPv4 and IPv6 translation.
+services/networking/tcpcrypt.nix	2	no	N5 U2: opportunistic TCP encryption daemon (tcpcryptd + NFQUEUE); TLS/WG cover it
+services/networking/teamspeak3.nix	4	no	N2 TeamSpeak3 voice communication server for people; can run as U2 or U11
+services/networking/technitium-dns-server.nix	11	no	N5 bind.nix — DNS service for network clients.
+services/networking/teleport.nix	2	no	N5 U24: another SSH/access proxy gateway (teleport); S4.1/S5.2 use SSH/Tailscale
+services/networking/tetrd.nix	0	no	N1 USB reverse-tethering daemon for Android devices (tetrd); overrides resolv.conf
+services/networking/tftpd.nix	0	no	N5 atftpd.nix — TFTP file service over UDP.
+services/networking/thelounge.nix	6	no	N2 The Lounge web IRC client for people; can run as U2 or U11
+services/networking/tinc.nix	3	yes	U1 U2 U4 U6 U24 U30
+services/networking/tinydns.nix	1	no	N5 knot.nix — authoritative DNS service.
+services/networking/tinyproxy.nix	10	yes	U2 U4 U6
+services/networking/tlsrouter.nix	1	no	N5 sniproxy.nix — TLS routing by SNI.
+services/networking/tmate-ssh-server.nix	2	no	N2 terminal-sharing server for people (tmate-ssh-server); S4.1 uses OpenSSH
+services/networking/tox-bootstrapd.nix	0	no	N2 Tox P2P chat DHT bootstrap daemon; serves chat network, not a project
+services/networking/tox-node.nix	0	no	N2 Tox P2P chat DHT node and relay daemon; serves chat network, not a project
+services/networking/toxvpn.nix	1	no	N5 U24: Tox-based VPN daemon (toxvpn); U24 covers Tailscale/WireGuard
+services/networking/trickster.nix	1	yes	U2 U4
+services/networking/twingate.nix	5	no	N5 U24: proprietary Twingate VPN client daemon; U24 covers Tailscale/WireGuard
+services/networking/ucarp.nix	1	no	N5 keepalived/default.nix — virtual IP failover.
+services/networking/udp-over-tcp.nix	1	yes	U2 U5
+services/networking/umurmur.nix	2	no	N2 uMurmur Mumble voice chat server for people; can run as U2 or U11
+services/networking/unbound.nix	66	yes	U1 U2 U4 U6 U17
+services/networking/unifi.nix	21	no	N2 UniFi network controller web app (Java + MongoDB); not a project service
+services/networking/uptermd.nix	3	no	N2 Upterm terminal-sharing SSH server for people; S4.1 uses OpenSSH
+services/networking/v2ray.nix	2	no	N5 sing-box.nix: another V2Ray proxy server; sing-box supports the same protocols
+services/networking/v2raya.nix	6	no	N5 sing-box.nix: web GUI wrapper over v2ray/xray proxy (runs as root)
+services/networking/vdirsyncer.nix	18	no	N2 CalDAV/CardDAV calendar and contacts sync timer; personal PIM
+services/networking/veilid.nix	1	no	N2 Veilid P2P overlay node (veilid-server); not standard project networking
+services/networking/vsftpd.nix	11	no	N5 services/web-apps/sftpgo.nix — FTP upload and download service.
+services/networking/vwifi.nix	1	yes	U2 U5 U8
+services/networking/webhook.nix	10	yes	U2 U4 U5 U6
+services/networking/websockify.nix	0	yes	U2 U30
+services/networking/wg-netmanager.nix	1	no	N5 wireguard.nix: another WireGuard manager daemon reading /etc/wg_netmanager/*.yaml
+services/networking/wg-quick.nix	89	yes	U1 U2 U4 U8 U24 U30
+services/networking/wgautomesh.nix	2	no	N5 wireguard.nix: WireGuard mesh gossip helper; U24 covers Tailscale/WireGuard
+services/networking/whoogle-search.nix	1	no	N5 searx.nix: another privacy metasearch proxy (whoogle-search)
+services/networking/wireguard-networkd.nix	10	yes	U2 U3 U4 U24 U30
+services/networking/wireguard.nix	134	yes	U1 U2 U8 U24 U30
+services/networking/wpa_supplicant.nix	168	yes	U1 U2 U4 U6 U18 U23 U30
+services/networking/wstunnel.nix	3	yes	U2 U30
+services/networking/wvdial.nix	0	yes	U4
+services/networking/x2goserver.nix	3	no	N1 X2Go X11 remote desktop server (x2gocleansessions); S8 owns box screens
+services/networking/xandikos.nix	2	no	N2 CalDAV/CardDAV personal calendar/contacts server (xandikos); U2/U11
+services/networking/xinetd.nix	1	no	N5 U2: legacy inetd super-server daemon; systemd socket activation (U2) replaces it
+services/networking/xl2tpd.nix	2	no	N5 U24: legacy L2TP/PPP VPN server daemon (xl2tpd); U24 covers Tailscale/WireGuard
+services/networking/xray.nix	16	no	N5 sing-box.nix: another Xray/V2Ray proxy server; sing-box covers same protocols
+services/networking/xrdp.nix	33	no	N1 RDP remote desktop server for interactive desktop sessions; S8 owns box screens
+services/networking/yggdrasil-jumper.nix	1	no	N5 U24: NAT traversal helper for Yggdrasil overlay (requires services.yggdrasil)
+services/networking/yggdrasil.nix	9	yes	U1 U2 U4 U5 U24 U30
+services/networking/zapret.nix	4	no	N5 zapret2.nix: older DPI bypass daemon (iptables-only NFQUEUE)
+services/networking/zapret2.nix	3	yes	U2 U4 U5 U7
+services/networking/zenohd.nix	1	yes	U2 U4 U6 U10
+services/networking/zerobin.nix	0	no	N2 0bin pastebin web app for people (zerobin); can run as U2 or U11
+services/networking/zeronet.nix	1	no	N2 ZeroNet decentralized P2P web UI server; serves people, not a project
+services/networking/zeronsd.nix	0	no	N5 zerotierone.nix — optional DNS helper requiring ZeroTier One.
+services/networking/zerotierone.nix	22	no	N5 U24: another mesh VPN (ZeroTierOne); U24 covers Tailscale and WireGuard
+services/networking/znc/default.nix	2	no	N2 ZNC IRC bouncer daemon for people; can run as U2 or U11
+services/printing/cups-pdf.nix	14	yes	U2 U4 U26
+services/printing/cupsd.nix	608	yes	U1 U2 U4 U5 U6 U8 U18
+services/printing/ipp-usb.nix	36	yes	U2 U18
+services/scheduling/atd.nix	16	no	N5 U3: legacy one-shot job daemon (atd/at); systemd timers/run cover U3
+services/scheduling/cron.nix	28	no	N5 U3: legacy Vixie cron daemon; scheduled jobs are systemd timers (U3)
+services/scheduling/fcron.nix	1	no	N5 U3: another cron daemon (fcron); scheduled jobs are systemd timers (U3)
+services/scheduling/gocron.nix	1	no	N5 U3: cron scheduler daemon with web UI (gocron); scheduled jobs are U3
+services/scheduling/prefect.nix	1	yes	U2 U30
+services/scheduling/scx-loader.nix	75	no	N4 Parts: sched_ext scheduler loader; SPEC.md Parts rejects other schedulers
+services/search/elasticsearch-curator.nix	1	no	N5 U3: periodic index-cleanup script for Elasticsearch; scheduled jobs are U3
+services/search/elasticsearch.nix	2	yes	U1 U2 U4 U6 U7 U10
+services/search/hound.nix	1	yes	U2 U4 U6
+services/search/manticore.nix	0	yes	U2 U4
+services/search/meilisearch.nix	16	yes	U1 U2 U4 U30
+services/search/nominatim.nix	1	yes	U1 U2 U4 U6 U22 U30
+services/search/opensearch-dashboards.nix	1	no	N2 OpenSearch web visualization dashboard UI for people; can run as U2 or U11
+services/search/opensearch.nix	2	yes	U1 U2 U4 U7
+services/search/qdrant.nix	7	yes	U2 U4
+services/search/quickwit.nix	1	yes	U1 U2 U4
+services/search/sonic-server.nix	2	yes	U2 U4
+services/search/tika.nix	8	yes	U2 U5
+services/search/typesense.nix	2	yes	U2 U4 U30
+services/security/aesmd.nix	2	yes	U2 U4 U6 U18
+services/security/authelia.nix	45	yes	U2 U4 U30
+services/security/bitwarden-directory-connector-cli.nix	0	no	N2 LDAP sync timer for Bitwarden/Vaultwarden human password manager
+services/security/canaille.nix	1	no	N2 web identity provider (Gunicorn/nginx/PostgreSQL) serving people
+services/security/certmgr.nix	2	yes	U2 U4 U10
+services/security/cfssl.nix	2	no	N5 step-ca.nix: another local TLS certificate authority API server
+services/security/clamav.nix	58	yes	U1 U2 U3 U4 U6 U30
+services/security/crowdsec	36	no	N5 fail2ban.nix: another log-scanning IDS/banning engine (adds LAPI/hub)
+services/security/crowdsec-firewall-bouncer.nix	30	no	N5 fail2ban.nix: firewall bouncer helper for crowdsec
+services/security/e-imzo.nix	0	no	N1 Uzbek state browser signing user service ordered after graphical.target
+services/security/endlessh-go.nix	6	no	N2 SSH tarpit stalling internet scanners on port 2222, not a project or agent service
+services/security/endlessh.nix	4	no	N5 endlessh-go.nix: older SSH tarpit without Prometheus metrics
+services/security/esdm.nix	0	no	N5 userspace /dev/random wrapper; Linux >= 5.6 CRNG provides kernel randomness directly
+services/security/fail2ban.nix	171	yes	U1 U2 U4 U5 U6
+services/security/falco.nix	3	yes	U1 U2 U4
+services/security/fprintd.nix	225	no	N1 fingerprint reader PAM auth for interactive human login (S4.1 uses SSH keys, no sudo pw)
+services/security/haveged.nix	2	no	N5 obsolete entropy daemon; ConditionKernelVersion=<5.6, does nothing on newer kernels
+services/security/hockeypuck.nix	1	no	N2 public OpenPGP HKP key server with web templates and PostgreSQL
+services/security/hologram-agent.nix	0	yes	U2 U4 U8 U23 U30
+services/security/hologram-server.nix	0	no	N4 SPEC.md Parts excludes secret servers. This one brokers AWS credentials from LDAP.
+services/security/howdy	12	no	N1 webcam face-recognition PAM unlock for interactive human login
+services/security/infnoise.nix	0	yes	U1 U2 U18
+services/security/intune.nix	3	no	N1 corporate desktop MDM portal (intune-portal) and identity broker for employee laptops
+services/security/jitterentropy-rngd.nix	3	no	N5 CPU jitter entropy daemon; Linux >= 5.6 kernel CRNG suffices on x86-64/KVM
+services/security/kanidm.nix	27	yes	U1 U2 U4 U6 U10 U17 U30 S4.1
+services/security/munge.nix	2	yes	U1 U2 U6 U30
+services/security/nginx-sso.nix	1	yes	U2 U4 U30
+services/security/oauth2-proxy-nginx.nix	14	yes	U4
+services/security/oauth2-proxy.nix	33	yes	U2 U4 U6 U30
+services/security/openbao.nix	10	no	N4 SPEC.md Parts rejects secret servers ("one more thing that must be up"); S7 uses sops+age
+services/security/opensnitch.nix	15	yes	U1 U2 U4 U5
+services/security/paretosecurity.nix	1	no	N1 desktop compliance checker with tray icon on graphical-session.target
+services/security/pass-secret-service.nix	19	yes	U1 U2 U37
+services/security/physlock.nix	3	no	N1 virtual terminal screen locker for suspend/hibernate (agOS never sleeps, S4.3)
+services/security/pocket-id.nix	39	yes	U2 U4 U6 U10 U30
+services/security/reaction.nix	6	no	N5 fail2ban.nix: another log-pattern banning daemon
+services/security/rosec.nix	3	no	N1 freedesktop.org Secret Service desktop keyring with xdg.portal and PAM unlock
+services/security/shibboleth-sp.nix	0	yes	U2 U4
+services/security/sks.nix	1	no	N2 OpenPGP HKP key server with built-in web server
+services/security/spire/agent.nix	7	yes	U1 U2 U4 U6
+services/security/spire/server.nix	3	yes	U1 U2 U4 U5
+services/security/ssh-agent-switcher.nix	0	yes	U1 H4 H5
+services/security/sshguard.nix	12	no	N5 fail2ban.nix: another brute-force log-banning daemon
+services/security/sslmate-agent.nix	0	no	N5 certmgr.nix: commercial SSLMate agent; another TLS certificate renewal daemon
+services/security/step-ca.nix	9	yes	U2 U4 U5 U6 U30
+services/security/tang.nix	9	yes	U1 U2 U5 U29
+services/security/timekpr.nix	2	no	N1 screen-time/parental control desktop daemon
+services/security/tinyauth.nix	10	yes	U2 U4 U6 U10 U30
+services/security/tor.nix	43	yes	U1 U2 U4 U5 U6 U30
+services/security/torify.nix	3	no	N5 torsocks.nix: legacy tsocks wrapper; source warns torsocks avoids DNS leaks
+services/security/torsocks.nix	11	yes	U1 U4
+services/security/tsidp.nix	3	no	N2 WIP Tailscale OIDC web identity provider (TAILSCALE_USE_WIP_CODE=1)
+services/security/usbguard.nix	33	yes	U1 U2 U4
+services/security/vault-agent.nix	3	no	N4 SPEC.md Parts rejects secret servers; runs vault-agent/openbao-agent/consul-template
+services/security/vault.nix	9	no	N4 SPEC.md Parts rejects secret servers ("one more thing that must be up"); S7 uses sops+age
+services/security/vaultwarden/default.nix	109	no	N2 Bitwarden password manager web server for people
+services/security/vouch-proxy.nix	0	yes	U2 U4 U30
+services/security/warpgate.nix	1	no	N2 bastion host web portal (SSO, RDP/VNC/SSH/DB) for human admins
+services/security/yubikey-agent.nix	15	no	N1 interactive YubiKey SSH agent using pinentry and physical touch
+services/system/automatic-timezoned.nix	61	no	N5 U21: sets the zone from the geoclue location (time.timeZone = null); U21 sets it
+services/system/bootvine.nix	56	no	N1 draws a tree of systemd jobs on tty12 for a person watching the boot
+services/system/bpftune.nix	16	no	N5 U7: BPF daemon that tunes sysctls by itself; U7 sets them
+services/system/cachix-agent/default.nix	5	no	N4 S10.3: agent of the Cachix Deploy cloud that activates systems; S10.3 spreads a change
+services/system/cachix-watch-store.nix	3	yes	U2 U30
+services/system/cloud-init.nix	25	no	N4 S10.2: takes users, keys and network from a data source at first boot; here the config gives them
+services/system/dbus.nix	316	yes	U2
+services/system/earlyoom.nix	142	no	N4 S4.4: kills processes early; SPEC "Parts" rejects earlyoom because it ends agents
+services/system/kerberos/default.nix	3	yes	U1 U2 U4 U9
+services/system/localtimed.nix	8	no	N5 U21: sets the zone from the geoclue location (time.timeZone = null); U21 sets it
+services/system/nix-daemon-firewall.nix	1	yes	U5
+services/system/nix-daemon.nix	173	yes	U2 U10 U14 U16
+services/system/nohang.nix	4	no	N4 S4.4: daemon that kills processes when memory is low; SPEC "Parts" rejects those that end agents
+services/system/nscd.nix	23	base	user and host lookups of programs go through it (nsncd is on by default)
+services/system/nvme-rs.nix	1	no	N5 services/monitoring/smartd.nix: NVMe health monitor with mail alerts
+services/system/saslauthd.nix	2	no	N2 checks passwords for mail and LDAP servers (Cyrus SASL, through PAM)
+services/system/self-deploy.nix	0	no	N4 S2.4: runs nix-build on a Git repository, then switch-to-configuration
+services/system/swapspace.nix	5	no	N5 U28: daemon that adds and removes swap files by itself; U28 gives swap
+services/system/systembus-notify.nix	18	no	N1 shows system-bus messages as desktop notifications in a graphical session
+services/system/systemd-lock-handler.nix	8	no	N1 runs user units when the screen session locks or sleeps
+services/system/uptimed.nix	2	no	N1 keeps uptime records for a person to view (uprecords)
+services/system/userborn.nix	64	no	N5 U6: another program that creates the users and groups
+services/system/zram-generator.nix	11	no	N5 config/zram.nix: the generator that zramSwap turns on; U28
+services/torrent/bitmagnet.nix	5	no	N2 BitTorrent DHT crawler with a web search of media torrents
+services/torrent/cross-seed.nix	3	no	N2 seeds the same torrents on more trackers
+services/torrent/deluge.nix	15	no	N2 BitTorrent download daemon and web UI
+services/torrent/flexget.nix	0	no	N2 downloads media from feeds, by default for Deluge
+services/torrent/flood.nix	6	no	N2 web UI for torrent clients
+services/torrent/magnetico.nix	1	no	N2 BitTorrent DHT crawler with a web search
+services/torrent/opentracker.nix	2	no	N2 BitTorrent tracker for peers to find each other
+services/torrent/peerflix.nix	1	no	N2 streams torrent video (peerflix-server)
+services/torrent/qbit-manage.nix	2	no	N2 keeps the torrents of qBittorrent tidy
+services/torrent/qbittorrent.nix	81	no	N2 BitTorrent download client with a web UI
+services/torrent/qui.nix	11	no	N2 web UI for qBittorrent
+services/torrent/rqbit.nix	5	no	N2 BitTorrent download daemon
+services/torrent/rtorrent.nix	4	no	N2 BitTorrent download daemon
+services/torrent/torrentstream.nix	0	no	N2 web app that streams torrents
+services/torrent/transmission.nix	65	no	N2 BitTorrent download daemon with a web UI
+services/tracing/tempo.nix	19	yes	U1 U2 U4
+services/ttys/getty.nix	178	base	without it there is no login on the console or serial port
+services/ttys/gpm.nix	7	no	N1 mouse in the text console for a person
+services/ttys/kmscon.nix	48	no	N1 another terminal on the screen, with fonts and keyboard layout
+services/video/broadcast-box.nix	2	no	N2 WebRTC server to broadcast video to viewers
+services/video/epgstation/default.nix	2	no	N2 records TV programmes, with a web UI
+services/video/frigate.nix	20	no	N2 network video recorder for security cameras
+services/video/go2rtc/default.nix	15	no	N2 relays camera streams to viewers
+services/video/mediamtx.nix	5	no	N2 media server and relay for live video and audio
+services/video/mirakurun.nix	2	no	N2 TV tuner server for recording
+services/video/motioneye.nix	1	no	N2 web app for camera surveillance
+services/video/photonvision.nix	1	no	N2 web app for the vision cameras of competition robots
+services/video/ustreamer.nix	3	no	N2 streams a camera to viewers over HTTP as MJPEG
+services/video/v4l2-relayd.nix	6	yes	U2 U8
+services/video/wivrn.nix	45	no	N1 streams VR games and apps to a headset
+services/wayland/cage.nix	20	no	N1 kiosk that shows one program on the screen (tty1)
+services/wayland/hypridle.nix	173	no	N1 idle daemon of the Hyprland desktop: lock and screen off
+services/wayland/vellum.nix	0	no	N1 draws annotations over a Wayland screen
+services/web-apps/actual.nix	26	no	N2 personal finance web app (actual-server)
+services/web-apps/agorakit.nix	1	no	N2 group collaboration web app (PHP/Laravel/MySQL)
+services/web-apps/akkoma.nix	2	no	N2 federated social network web app (Akkoma)
+services/web-apps/alps.nix	3	no	N2 webmail client (migadu/alps)
+services/web-apps/anuko-time-tracker.nix	1	no	N2 time tracking web app (PHP/MySQL)
+services/web-apps/artalk.nix	1	no	N2 blog comment system web app (artalk)
+services/web-apps/atlantis.nix	1	yes	U2 U4 U5 U6 U30
+services/web-apps/audiobookshelf.nix	47	no	N2 audiobook and podcast server web app
+services/web-apps/baikal.nix	1	no	N2 CalDAV/CardDAV server web app (PHP/php-fpm)
+services/web-apps/bentopdf.nix	12	no	N2 PDF toolkit static web app served via nginx
+services/web-apps/bluemap.nix	1	no	N2 Minecraft 3D map renderer and web app
+services/web-apps/bluesky-pds.nix	9	no	N2 Bluesky ATProto personal data server web app
+services/web-apps/bookorbit.nix	12	no	N2 ebook/reading library web app (PostgreSQL)
+services/web-apps/bookstack.nix	2	no	N2 wiki/documentation web app (PHP/Laravel/MySQL)
+services/web-apps/bulwark.nix	5	no	N2 webmail client for Stalwart Mail Server
+services/web-apps/c2fmzq-server.nix	1	no	N2 encrypted photo/file storage web app (c2FmZQ)
+services/web-apps/calibre-web.nix	39	no	N2 ebook library web app (Calibre-Web)
+services/web-apps/changedetection-io.nix	12	no	N2 web page change monitor app; can run via U2/U11
+services/web-apps/chhoto-url.nix	2	no	N2 URL shortener web app (SQLite)
+services/web-apps/cloudlog.nix	1	no	N2 amateur radio QSO logbook web app (PHP/MySQL)
+services/web-apps/cocoon.nix	1	no	N2 ATProto personal data server web app (cocoon)
+services/web-apps/code-server.nix	4	no	N1 browser-based VS Code IDE for a person; boxes have screens (S8)
+services/web-apps/coder.nix	2	no	N2 remote developer workspace web app for people; can run via U2/U11
+services/web-apps/collabora-online.nix	15	no	N2 collaborative office suite web app (coolwsd)
+services/web-apps/commafeed.nix	3	no	N2 RSS reader web app (CommaFeed)
+services/web-apps/convos.nix	1	no	N2 IRC chat client web app (Convos)
+services/web-apps/cook-cli.nix	0	no	N2 recipe server web app (cook-cli)
+services/web-apps/cryptpad.nix	2	no	N2 collaborative encrypted office web app (CryptPad)
+services/web-apps/dashy.nix	4	no	N2 personal dashboard web app (Dashy)
+services/web-apps/davis.nix	4	no	N2 CalDAV and CardDAV server web app (Davis)
+services/web-apps/dawarich.nix	19	no	N2 location history web app (Google Timeline alt)
+services/web-apps/dependency-track.nix	1	no	N2 OWASP SBOM vulnerability web app; can run via U2/U11
+services/web-apps/dex.nix	9	yes	U2 U4 U30
+services/web-apps/discourse.nix	3	no	N2 discussion forum web app (Discourse)
+services/web-apps/documize.nix	1	no	N2 team wiki web app (Documize)
+services/web-apps/docuseal.nix	3	no	N2 document signing web app (DocuSeal)
+services/web-apps/dokuwiki.nix	2	no	N2 wiki web app (PHP/DokuWiki)
+services/web-apps/dolibarr.nix	1	no	N2 ERP/CRM business web app (PHP/Dolibarr)
+services/web-apps/drasl.nix	0	no	N2 Minecraft auth server web app (unmojang/drasl)
+services/web-apps/drupal.nix	1	no	N2 CMS web app (PHP/Drupal)
+services/web-apps/echoip.nix	1	no	N2 public IP address lookup web app (mpolden/echoip)
+services/web-apps/elk.nix	1	no	N2 Mastodon web client app (Elk)
+services/web-apps/engelsystem.nix	1	no	N2 event volunteer shift web app (engelsystem)
+services/web-apps/ente.nix	4	no	N2 encrypted photo storage web app (Ente)
+services/web-apps/fediwall.nix	0	no	N2 fediverse social media wall web app
+services/web-apps/feishin.nix	2	no	N2 music player web client (Feishin)
+services/web-apps/fider.nix	1	no	N2 feedback voting web app (Fider)
+services/web-apps/filebrowser.nix	14	no	N2 web file manager app (FileBrowser)
+services/web-apps/filesender.nix	1	no	N2 large file transfer web app (PHP/FileSender)
+services/web-apps/firefly-iii-data-importer.nix	4	no	N2 personal finance data importer web app
+services/web-apps/firefly-iii.nix	11	no	N2 personal finance manager web app (Firefly III)
+services/web-apps/flame.nix	1	no	N2 self-hosted startpage web app (Flame)
+services/web-apps/flarum.nix	1	no	N2 discussion forum web app (PHP/Flarum)
+services/web-apps/fluidd.nix	2	no	N2 3D printer Klipper web UI (Fluidd)
+services/web-apps/freescout.nix	1	no	N2 helpdesk ticketing web app (PHP/FreeScout)
+services/web-apps/freshrss.nix	28	no	N2 RSS reader web app (PHP/FreshRSS)
+services/web-apps/froide-govplan.nix	1	no	N2 government planner web app (froide-govplan)
+services/web-apps/galene-stt.nix	1	no	N2 speech-to-text bot for Galene meeting rooms
+services/web-apps/galene.nix	2	no	N2 videoconferencing server web app (Galene)
+services/web-apps/gancio.nix	1	no	N2 community event calendar web app (Gancio)
+services/web-apps/geoserver.nix	1	no	N2 geospatial GIS data web app (GeoServer/Jetty)
+services/web-apps/gerrit.nix	6	yes	U1 U2 U4
+services/web-apps/ghostfolio.nix	1	no	N2 personal wealth management web app (Ghostfolio)
+services/web-apps/glance.nix	28	no	N2 self-hosted dashboard web app (Glance)
+services/web-apps/glitchtip.nix	2	no	N2 Sentry-compatible error tracking web app; can run via U2/U11
+services/web-apps/go-httpbin.nix	1	yes	U2
+services/web-apps/goatcounter.nix	3	no	N2 web analytics dashboard app (GoatCounter)
+services/web-apps/gotify-server.nix	11	no	N2 push notification server web app (Gotify)
+services/web-apps/gotosocial.nix	4	no	N2 ActivityPub social network server web app (GoToSocial)
+services/web-apps/goupile.nix	1	no	N2 electronic case report form (eCRF) web app (Goupile)
+services/web-apps/grav.nix	1	no	N2 flat-file CMS web app (PHP/Grav)
+services/web-apps/greenlight.nix	1	no	N2 BigBlueButton videoconferencing web frontend
+services/web-apps/grimmory.nix	7	no	N2 ebook library management web app (Grimmory/Booklore)
+services/web-apps/grist.nix	3	no	N2 relational spreadsheet web app (Grist)
+services/web-apps/grocy.nix	7	no	N2 household groceries ERP web app (PHP/Grocy)
+services/web-apps/guacamole-client.nix	4	no	N1 browser remote desktop web client (Guacamole/Tomcat)
+services/web-apps/guacamole-server.nix	5	no	N1 remote desktop proxy daemon (guacd); boxes have screens (S8)
+services/web-apps/hatsu.nix	0	no	N2 ActivityPub bridge web app for static sites (Hatsu)
+services/web-apps/haven.nix	0	no	N2 personal Nostr relay web app (bitvora/haven)
+services/web-apps/healthchecks.nix	5	no	N2 cron job monitoring web app; can run via U2/U11
+services/web-apps/hedgedoc.nix	9	no	N2 collaborative markdown editor web app (HedgeDoc)
+services/web-apps/hister.nix	3	no	N2 personal web history search web app (Hister)
+services/web-apps/hledger-web.nix	2	no	N2 plain-text accounting web app (hledger-web)
+services/web-apps/homebox.nix	10	no	N2 home inventory web app (Homebox)
+services/web-apps/homer.nix	2	no	N2 static startpage dashboard web app (Homer)
+services/web-apps/icingaweb2/icingaweb2.nix	1	no	N2 monitoring web interface (PHP/Icinga Web 2)
+services/web-apps/icingaweb2/module-monitoring.nix	0	no	N5 icingaweb2/icingaweb2.nix: monitoring submodule of N2 web UI
+services/web-apps/ifm.nix	1	no	N2 web-based file manager app (PHP/IFM)
+services/web-apps/immich-kiosk.nix	1	no	N2 photo slideshow kiosk web app for Immich
+services/web-apps/immich-public-proxy.nix	14	no	N2 public album sharing proxy web app for Immich
+services/web-apps/immich.nix	166	no	N2 self-hosted photo/video management web app (Immich)
+services/web-apps/immichframe.nix	1	no	N2 digital photo frame client web app for Immich
+services/web-apps/invidious.nix	8	no	N2 alternative YouTube frontend web app (Invidious)
+services/web-apps/invoiceplane.nix	1	no	N2 invoicing web app (PHP/InvoicePlane)
+services/web-apps/isso.nix	1	no	N2 blog commenting server web app (Isso)
+services/web-apps/jirafeau.nix	1	no	N2 temporary file upload web app (PHP/Jirafeau)
+services/web-apps/jitsi-meet.nix	9	no	N2 video conferencing web app (Jitsi Meet)
+services/web-apps/kanboard.nix	1	no	N2 Kanban project board web app (PHP/Kanboard)
+services/web-apps/karakeep.nix	24	no	N2 bookmark and read-later web app (Karakeep)
+services/web-apps/kasmweb/default.nix	3	no	N1 browser-streamed container desktop platform; boxes have screens (S8)
+services/web-apps/kavita.nix	11	no	N2 ebook/comic reading server web app (Kavita)
+services/web-apps/keycloak.nix	10	yes	U1 U2 U4 U10 U22 U30
+services/web-apps/kimai.nix	2	no	N2 time tracking web app (PHP/Kimai)
+services/web-apps/koito.nix	4	no	N2 music scrobbler web app (Koito)
+services/web-apps/komga.nix	8	no	N2 comic/manga media server web app (Komga)
+services/web-apps/lanraragi.nix	1	no	N2 comic/manga archive reader web app (LANraragi)
+services/web-apps/lasuite-docs.nix	2	no	N2 collaborative docs web app (SuiteNumérique Docs)
+services/web-apps/lasuite-drive.nix	1	no	N2 cloud drive web app (SuiteNumérique Drive)
+services/web-apps/lasuite-meet.nix	1	no	N2 video meeting web app (SuiteNumérique Meet)
+services/web-apps/lauti.nix	1	no	N2 community event calendar web app (Lauti)
+services/web-apps/lemmy.nix	3	no	N2 federated link aggregator forum web app (Lemmy)
+services/web-apps/librechat.nix	5	no	N2 LLM chat web UI for people; can run via U2/U11
+services/web-apps/librespeed.nix	6	no	N2 browser internet speed test web app (librespeed-rust)
+services/web-apps/libretranslate.nix	4	yes	U1 U2 U6 U10
+services/web-apps/limesurvey.nix	1	no	N2 online survey web app (PHP/LimeSurvey)
+services/web-apps/linkding.nix	11	no	N2 bookmark manager web app (linkding)
+services/web-apps/linkwarden.nix	14	no	N2 bookmark manager web app with worker and optional PostgreSQL (Linkwarden)
+services/web-apps/loops-server.nix	1	no	N2 federated short-video social network web app (Loops; PHP, MySQL, Redis, nginx)
+services/web-apps/lubelogger.nix	4	no	N2 vehicle maintenance and fuel log web app (LubeLogger)
+services/web-apps/mainsail.nix	3	no	N2 web interface for Klipper 3D printers, served by nginx
+services/web-apps/mastodon.nix	7	no	N2 federated social network server (Mastodon)
+services/web-apps/matomo.nix	4	no	N2 web analytics web app (Matomo)
+services/web-apps/mattermost.nix	2	no	N2 team chat server (Mattermost)
+services/web-apps/mealie.nix	31	no	N2 recipe manager and meal planner web app
+services/web-apps/mediagoblin.nix	1	no	N2 media publishing web app (MediaGoblin)
+services/web-apps/mediawiki.nix	2	no	N2 wiki web app (MediaWiki)
+services/web-apps/meme-bingo-web.nix	0	no	N2 meme bingo game web app
+services/web-apps/microbin.nix	9	no	N2 paste bin web app (MicroBin)
+services/web-apps/miniflux.nix	53	no	N2 RSS feed reader web app (Miniflux)
+services/web-apps/misskey.nix	2	no	N2 federated social network web app (Misskey)
+services/web-apps/mobilizon.nix	1	no	N2 federated event and group organisation platform (Mobilizon)
+services/web-apps/monica.nix	2	no	N2 personal relationship manager web app (Monica; PHP, MySQL)
+services/web-apps/moodle.nix	2	no	N2 learning management web app (Moodle)
+services/web-apps/movim.nix	1	no	N2 XMPP social and chat web client (Movim)
+services/web-apps/netbox.nix	4	no	N2 data-center inventory and IP address web app (NetBox DCIM/IPAM) for operators
+services/web-apps/nextcloud-notify_push.nix	6	no	N2 push daemon for Nextcloud clients
+services/web-apps/nextcloud-whiteboard-server.nix	5	no	N2 backend for the Nextcloud Whiteboard app
+services/web-apps/nextcloud.nix	70	no	N2 file sync and collaboration suite for people (Nextcloud)
+services/web-apps/nextjs-ollama-llm-ui.nix	12	no	N2 browser chat UI for Ollama; the model server is ollama.nix
+services/web-apps/nexus.nix	1	yes	U2 U4 U6
+services/web-apps/nifi.nix	1	no	N2 web dataflow automation app (Apache NiFi), like services/misc/n8n.nix
+services/web-apps/nipap.nix	1	yes	U1 U2 U4 U6 U10 U22 U30
+services/web-apps/node-red.nix	2	no	N2 flow automation web app (Node-RED), like services/misc/n8n.nix
+services/web-apps/nostr-rs-relay.nix	0	no	N2 relay for the Nostr social protocol
+services/web-apps/ocis.nix	1	no	N2 file sync and share platform (ownCloud Infinite Scale)
+services/web-apps/olivetin.nix	2	no	N2 web page with buttons on which people run preset shell commands (OliveTin)
+services/web-apps/omniroute.nix	5	yes	U2 U30
+services/web-apps/oncall.nix	2	no	N2 on-call shift calendar web app for teams (Oncall)
+services/web-apps/onlyoffice.nix	10	no	N2 office document server for people (OnlyOffice)
+services/web-apps/open-web-calendar.nix	2	no	N2 web calendar viewer (OpenWebCalendar)
+services/web-apps/opencloud.nix	16	no	N2 file sync and share platform (OpenCloud)
+services/web-apps/openvscode-server.nix	7	no	N1 browser-based VS Code IDE for a person
+services/web-apps/openwebrx.nix	0	no	N2 web interface for software-defined radio receivers
+services/web-apps/outline.nix	8	no	N2 team wiki web app (Outline; PostgreSQL, Redis)
+services/web-apps/pairdrop.nix	3	no	N2 file transfer web app between people's devices (PairDrop)
+services/web-apps/papra.nix	4	no	N2 document archive web app (Papra)
+services/web-apps/part-db.nix	3	no	N2 electronic parts inventory web app (PartDB)
+services/web-apps/pdfding.nix	1	no	N2 PDF library and viewer web app (PdfDing)
+services/web-apps/peering-manager.nix	1	no	N2 BGP peering session management web app for network operators
+services/web-apps/peertube-runner.nix	1	no	N2 video transcoding and transcription worker for a PeerTube instance
+services/web-apps/peertube.nix	2	no	N2 federated video platform (PeerTube)
+services/web-apps/pgpkeyserver-lite.nix	0	no	N2 web front end for a public PGP keyserver
+services/web-apps/photoprism.nix	11	no	N2 photo library web app (PhotoPrism)
+services/web-apps/photoview.nix	0	no	N2 photo gallery web app (Photoview)
+services/web-apps/phylactery.nix	1	no	N2 comic book (CBZ library) web server
+services/web-apps/pict-rs.nix	2	no	N2 image hosting server (pict-rs) for web apps
+services/web-apps/pihole-web.nix	24	no	N2 Pi-hole web dashboard; the resolver is a separate module
+services/web-apps/pixelfed.nix	1	no	N2 federated photo-sharing social network (Pixelfed)
+services/web-apps/plantuml-server.nix	1	yes	U2 U30
+services/web-apps/plausible.nix	10	no	N2 web analytics web app (Plausible)
+services/web-apps/porn-vault/default.nix	0	no	N2 adult media library web server
+services/web-apps/powerdns-admin.nix	1	no	N2 web interface to administer PowerDNS
+services/web-apps/pretalx.nix	1	no	N2 conference talk submission and scheduling web app
+services/web-apps/pretix.nix	1	no	N2 ticket shop web app
+services/web-apps/privatebin.nix	3	no	N2 paste bin web app (PrivateBin)
+services/web-apps/readeck.nix	8	no	N2 read-later bookmark web app (Readeck)
+services/web-apps/remark42.nix	1	no	N2 comment server for web sites (Remark42)
+services/web-apps/reposilite.nix	2	yes	U1 U2 U4 U5 U6 U30
+services/web-apps/rimgo.nix	0	no	N2 alternative web front end for Imgur
+services/web-apps/romm.nix	9	no	N2 game ROM library web app
+services/web-apps/rss-bridge.nix	4	no	N2 web app that makes RSS feeds from web sites
+services/web-apps/rsshub.nix	7	no	N2 web app that makes RSS feeds from web sites (RSSHub)
+services/web-apps/rundeck.nix	1	no	N2 web job scheduler and runbook console for operators (Rundeck)
+services/web-apps/rustical.nix	4	no	N2 CalDAV/CardDAV calendar and contact server
+services/web-apps/rutorrent.nix	1	no	N2 web front end for the rTorrent download client
+services/web-apps/screego.nix	1	no	N2 screen sharing server between people (Screego)
+services/web-apps/selfoss.nix	1	no	N2 RSS reader web app (selfoss)
+services/web-apps/sftpgo.nix	10	yes	U2 U4 U6
+services/web-apps/shiori.nix	3	no	N2 bookmark manager web app (Shiori)
+services/web-apps/sillytavern.nix	6	no	N2 browser chat front end for LLM role play (SillyTavern)
+services/web-apps/silverbullet.nix	7	no	N2 personal notes web app (SilverBullet)
+services/web-apps/slskd.nix	34	no	N2 Soulseek file sharing client with web UI
+services/web-apps/snipe-it.nix	2	no	N2 IT asset and license management web app
+services/web-apps/snips-sh.nix	1	no	N2 snippet paste service over SSH and HTTP
+services/web-apps/sogo.nix	2	no	N2 groupware: web mail, calendars and contacts (SOGo)
+services/web-apps/speedtest-tracker.nix	6	no	N2 internet speed history web app
+services/web-apps/sshwifty.nix	2	no	N2 web SSH and Telnet client for a person in a browser
+services/web-apps/sstorytime.nix	1	yes	U1 U2 U4 U5 U6 U22 U30
+services/web-apps/stash.nix	6	no	N2 media library organiser web app (Stash)
+services/web-apps/stirling-pdf.nix	18	no	N2 PDF tool web app (Stirling-PDF)
+services/web-apps/strfry.nix	1	no	N2 relay for the Nostr social protocol (strfry)
+services/web-apps/strichliste.nix	1	no	N2 tally sheet web app for shared purchases
+services/web-apps/stump.nix	5	no	N2 comic and ebook server (Stump)
+services/web-apps/suwayomi-server.nix	11	no	N2 manga reader server
+services/web-apps/szurubooru.nix	1	no	N2 image board web app
+services/web-apps/tabbyapi.nix	0	yes	U2 U4 U5 U27
+services/web-apps/tranquil-pds.nix	4	no	N2 AT Protocol personal data server for social accounts
+services/web-apps/trilium.nix	9	no	N2 note taking web app (Trilium)
+services/web-apps/tt-rss.nix	3	no	N2 RSS reader web app (Tiny Tiny RSS)
+services/web-apps/tuliprox.nix	1	no	N2 IPTV playlist processor and proxy
+services/web-apps/twenty.nix	1	no	N2 CRM web app (Twenty)
+services/web-apps/umami.nix	12	no	N2 web analytics web app (Umami)
+services/web-apps/vikunja.nix	19	no	N2 to-do and project task web app (Vikunja)
+services/web-apps/wakapi.nix	11	no	N2 coding time statistics web app (Wakapi)
+services/web-apps/wanderer.nix	1	no	N2 hiking trail database web app
+services/web-apps/wealthfolio.nix	1	no	N2 personal investment tracker web app
+services/web-apps/weblate.nix	1	no	N2 web translation platform for translators (Weblate)
+services/web-apps/websurfx.nix	1	no	N5 services/networking/searx.nix: another metasearch engine
+services/web-apps/whitebophir.nix	1	no	N2 collaborative whiteboard web app
+services/web-apps/whoami.nix	8	yes	U2
+services/web-apps/wiki-js.nix	2	no	N2 wiki web app (Wiki.js)
+services/web-apps/windmill.nix	2	yes	U2 U22 U30
+services/web-apps/wordpress.nix	9	no	N2 blog and CMS web app (WordPress)
+services/web-apps/writefreely.nix	1	no	N2 blog web app (WriteFreely)
+services/web-apps/yopass.nix	1	no	N2 web app to share secrets between people (Yopass)
+services/web-apps/your_spotify.nix	3	no	N2 Spotify listening statistics web app
+services/web-apps/youtrack.nix	1	no	N2 issue tracker web app (YouTrack)
+services/web-apps/zabbix.nix	4	no	N2 web interface of the Zabbix server, like zabbix-server.nix
+services/web-apps/zerobyte.nix	3	no	N2 restic backup web app for self-hosters; scheduled jobs are U3
+services/web-apps/zipline.nix	8	no	N2 file and screenshot upload server with web UI (Zipline)
+services/web-apps/zitadel.nix	3	yes	U2 U4 U5 U6 U30
+services/web-servers/agate.nix	1	no	N2 serves Gemini pages to readers
+services/web-servers/apache-httpd/default.nix	11	yes	U2 U3 U4 U6 U10 U35
+services/web-servers/caddy/default.nix	226	yes	U2 U4 U5 U6 U7 U30 U35
+services/web-servers/darkhttpd.nix	0	no	N5 services/web-servers/nginx/default.nix: another static file server
+services/web-servers/fcgiwrap.nix	8	yes	U2
+services/web-servers/garage.nix	41	yes	U1 U2 U4 U30
+services/web-servers/h2o/default.nix	1	no	N5 services/web-servers/nginx/default.nix: another web server and reverse proxy
+services/web-servers/hitch/default.nix	1	no	N5 services/networking/stunnel.nix: another proxy that ends TLS in front of a server
+services/web-servers/jboss/default.nix	0	no	N5 services/web-servers/tomcat.nix: old Java application server, built by its own builder.sh
+services/web-servers/keter	1	no	N5 U2: a deployment manager that runs one bundled web app; U2 runs it
+services/web-servers/lighttpd/cgit.nix	1	no	N2 web pages to browse Git repositories (cgit under lighttpd)
+services/web-servers/lighttpd/collectd.nix	0	no	N2 web graphs of collectd data for people
+services/web-servers/lighttpd/default.nix	4	no	N5 services/web-servers/nginx/default.nix: another web server
+services/web-servers/lighttpd/gitweb.nix	0	no	N2 web pages to browse Git repositories (gitweb under lighttpd)
+services/web-servers/merecat.nix	1	no	N5 services/web-servers/nginx/default.nix: another small web server
+services/web-servers/mighttpd2.nix	0	no	N5 services/web-servers/nginx/default.nix: another web server (Haskell)
+services/web-servers/molly-brown.nix	2	no	N2 serves Gemini pages to readers
+services/web-servers/nginx/default.nix	326	yes	U2 U3 U4 U6 U8 U35
+services/web-servers/nginx/tailscale-auth.nix	3	no	N2 logs people in to nginx sites with their Tailscale identity
+services/web-servers/phpfpm/default.nix	33	yes	U2 U4
+services/web-servers/pomerium.nix	2	no	N2 reverse proxy that makes people log in before they reach a web app
+services/web-servers/rustfs.nix	15	yes	U2 U6 U10 U30
+services/web-servers/rustus.nix	0	no	N5 services/web-servers/tusd.nix: another server for the tus upload protocol
+services/web-servers/send.nix	4	no	N2 file sharing web app for people (Send)
+services/web-servers/stargazer.nix	2	no	N2 serves Gemini pages to readers
+services/web-servers/static-web-server.nix	10	no	N5 services/web-servers/nginx/default.nix: another static file server
+services/web-servers/tomcat.nix	2	yes	U2 U4 U6 U10
+services/web-servers/traefik.nix	48	yes	U2 U4 U6 U10 U30 U35
+services/web-servers/trafficserver/default.nix	1	no	N5 services/networking/squid.nix: another caching proxy
+services/web-servers/ttyd.nix	13	no	N1 gives a person a terminal in a web browser; agents use SSH (S4.1)
+services/web-servers/tusd.nix	1	yes	U2 U5 U6 U10
+services/web-servers/uwsgi.nix	3	yes	U2 U4 U6 U10
+services/web-servers/vinyl-cache/default.nix	1	yes	U2 U4
+services/x11/clight.nix	3	no	N1 screen brightness, gamma and backlight daemon (clight/clightd) using webcam ambient light
+services/x11/colord.nix	27	no	N1 color management daemon for displays and printers (colord)
+services/x11/desktop-managers/default.nix	125	no	N1 desktop environment aggregator and ~/.background-image wallpaper setter (feh); S8 uses Xvnc+openbox
+services/x11/display-managers/default.nix	74	no	N1 X11 login session wrapper (xsession-wrapper, xrdb, ~/.xprofile) for graphical desktop logins
+services/x11/display-managers/lightdm.nix	117	no	N1 X11 graphical login display manager and greeter (lightdm)
+services/x11/display-managers/slim.nix	0	no	N5 removed module; SLIM is abandoned since 2013 (mkRemovedOptionModule)
+services/x11/display-managers/startx.nix	31	no	N1 manual VT launcher for a user X11 desktop session (startx, xinitrc)
+services/x11/display-managers/sx.nix	2	no	N1 manual VT launcher for a user X11 desktop session (sx)
+services/x11/display-managers/xpra.nix	2	no	N4 S8: remote Xdummy display server; S8 boxes use TigerVNC (Xvnc) and openbox
+services/x11/extra-layouts.nix	23	no	N1 custom XKB keyboard layouts (xkeyboard-config_custom, XKB_CONFIG_ROOT) for physical keyboards
+services/x11/fractalart.nix	0	no	N1 generates colorful desktop wallpapers on X login (FractalArt)
+services/x11/hardware/digimend.nix	2	no	N1 drawing tablet drivers (Huion/XP-Pen) and X11 config (50-digimend.conf)
+services/x11/hardware/synaptics.nix	4	no	N1 deprecated X11 touchpad driver (xf86-input-synaptics)
+services/x11/hardware/wacom.nix	12	no	N1 Wacom touchscreen/digitizer/tablet X11 driver (xf86-input-wacom)
+services/x11/imwheel.nix	0	no	N1 X11 mouse wheel button remapper daemon (imwheel)
+services/x11/picom.nix	45	no	N1 X11 compositor for window fading, shadows and opacity (picom)
+services/x11/redshift.nix	21	no	N1 screen colour temperature adjuster by time of day (redshift)
+services/x11/touchegg.nix	8	no	N1 multi-touch gesture recognizer daemon (touchegg)
+services/x11/unclutter-xfixes.nix	2	no	N1 hides inactive mouse cursor on X11 (unclutter-xfixes)
+services/x11/unclutter.nix	6	no	N1 hides inactive mouse cursor on X11 (unclutter)
+services/x11/urserver.nix	1	no	N1 Unified Remote server for controlling a desktop from a phone (ports 9510-9512)
+services/x11/urxvtd.nix	1	no	N1 urxvt terminal emulator daemon (urxvtd) for a graphical session
+services/x11/window-managers/awesome.nix	9	no	N1 Awesome X11 window manager for a desktop session; S8 boxes use openbox
+services/x11/window-managers/bspwm.nix	8	no	N1 bspwm X11 window manager and sxhkd hotkey daemon; S8 boxes use openbox
+services/x11/window-managers/clfswm.nix	0	no	N1 clfswm X11 window manager; S8 boxes use openbox
+services/x11/window-managers/default.nix	74	no	N1 X11 window manager aggregator (windowManager.session); S8 boxes use openbox
+services/x11/window-managers/fluxbox.nix	0	no	N1 fluxbox X11 window manager; S8 boxes use openbox
+services/x11/window-managers/icewm.nix	7	no	N1 icewm X11 window manager; S8 boxes use openbox
+services/x11/window-managers/katriawm.nix	0	no	N1 katriawm X11 window manager; S8 boxes use openbox
+services/x11/window-managers/metacity.nix	0	no	N1 metacity X11 window manager; S8 boxes use openbox
+services/x11/window-managers/nimdow.nix	1	no	N1 nimdow X11 window manager; S8 boxes use openbox
+services/x11/window-managers/none.nix	0	no	N5 window-managers/default.nix: internal placeholder WM session entry named "none"
+services/x11/window-managers/oxwm.nix	1	no	N1 oxwm X11 window manager; S8 boxes use openbox
+services/x11/window-managers/twm.nix	1	no	N1 twm X11 window manager; S8 boxes use openbox
+services/x11/window-managers/vxwm.nix	0	no	N1 vxwm X11 window manager; S8 boxes use openbox
+services/x11/window-managers/windowlab.nix	0	no	N1 windowlab X11 window manager; S8 boxes use openbox
+services/x11/window-managers/wmii.nix	0	no	N1 wmii X11 window manager; S8 boxes use openbox
+services/x11/window-managers/xmonad.nix	13	no	N1 xmonad X11 window manager built with GHC; S8 boxes use openbox
+services/x11/xautolock.nix	6	no	N1 X11 idle screen locker and optional killer command (xautolock)
+services/x11/xbanish.nix	0	no	N1 hides mouse pointer while typing on X11 (xbanish)
+services/x11/xfs.nix	0	no	N5 legacy X Font Server (xfs); xserver.nix:275 removed useXFS in favor of fontPath/fontconfig
+services/x11/xscreensaver.nix	6	no	N1 X11 screensaver and screen locker with setuid xscreensaver-auth
+services/x11/xserver.nix	847	no	N1 X11 display server and xorg.conf; S8 uses TigerVNC Xvnc; videoDrivers only gates nvidia.nix (S10.4)
+system/activation/activatable-system.nix	5	no	N4 S2.4: builds NixOS shell activate/dry-activate scripts; Blood composes and switches systems without Nix
+system/activation/activation-script.nix	640	base	/usr/bin/env (S4.2), /var/empty, gcroots/current-system and specialfs early mounts break without it
+system/activation/bootspec.nix	12	no	N5 top-level.nix: internal RFC-0125 boot.json metadata writer (jq/cue); agOS boot menu uses profile link
+system/activation/nixos-init.nix	19	no	N5 activation-script.nix: optional Rust bashless init replacing activationScripts; requires etc.overlay
+system/activation/pre-switch-check.nix	37	yes	U33 S1.3 S3.9
+system/activation/specialisation.nix	188	no	N4 S2.4: extendModules builds alternate NixOS closures; S2.4 forbids Nix evaluation on the machine
+system/activation/switchable-system.nix	51	no	N4 S3.1: wraps switch-to-configuration-ng for nixos-rebuild; agOS switches via agos apply/undo (S3.1, S3.3)
+system/activation/top-level.nix	213	no	N4 S2.4: Nix derivation builder for system.build.toplevel; CI builds base, Blood composes changes (S2.4)
+system/boot/binfmt.nix	292	yes	U4 U10 U13
+system/boot/clevis-luks-askpass.nix	2	no	N5 clevis.nix: alternate systemd askpass unit for Clevis/Tang LUKS unlock in initrd
+system/boot/clevis.nix	17	yes	U29
+system/boot/emergency-mode.nix	43	no	N4 S5.4: sulogin console shell waits for a person on boot failure; S5.4 rolls back to last good system
+system/boot/extra-initrd.nix	1	no	N5 system/activation/bootspec.nix merges this extension listing extra initrd paths on the ESP.
+system/boot/grow-partition.nix	59	yes	U2
+system/boot/initrd-network.nix	84	yes	U8 U23 U29
+system/boot/initrd-openvpn.nix	1	yes	U2 U8 U24 U30
+system/boot/initrd-ssh.nix	88	yes	U2 U4 U29 S4.1
+system/boot/kernel.nix	1059	yes	U4 U7 U8 U19
+system/boot/kexec.nix	6	no	N4 S5.6: SPEC.md S5.6 explicitly forbids kexec ("We do not use kexec")
+system/boot/loader/efi.nix	1008	yes	S5.4
+system/boot/loader/external/external.nix	13	no	N5 systemd-boot.nix: custom external bootloader install hook; agOS uses systemd-boot or GRUB (S5.4)
+system/boot/loader/generations-dir/generations-dir.nix	16	no	N5 S5.4 and the default-system boot menu decision cover the stable kernel and initrd links.
+system/boot/loader/generic-extlinux-compatible	108	no	N5 S5.4 covers the boot target with GRUB and systemd-boot. This writes an alternative extlinux menu.
+system/boot/loader/grub/grub.nix	601	yes	S5.4
+system/boot/loader/grub/ipxe.nix	1	no	N5 grub.nix extraEntries and extraFiles supply the iPXE kernel, menu commands and scripts.
+system/boot/loader/grub/memtest.nix	31	no	N1 interactive RAM-testing boot menu entry (Memtest86+) for a person at the console
+system/boot/loader/init-script/init-script.nix	4	no	N3 hosting/UML /sbin/init script loader; not an x86-64 owned machine or KVM guest
+system/boot/loader/limine/limine.nix	69	no	N5 systemd-boot.nix: another bootloader (Limine); agOS uses systemd-boot and GRUB (S5.4)
+system/boot/loader/loader.nix	380	base	boot loader menu timeout before booting the default system
+system/boot/loader/refind/refind.nix	0	no	N5 systemd-boot.nix: another UEFI bootloader (rEFInd); agOS uses systemd-boot (S5.4)
+system/boot/loader/systemd-boot/systemd-boot.nix	943	yes	S5.4
+system/boot/luksroot.nix	323	yes	U4 U8 U29
+system/boot/modprobe.nix	556	yes	U4 U8
+system/boot/networkd.nix	390	yes	U2 U4 U23
+system/boot/nix-store-veritysetup.nix	1	yes	U4 U20
+system/boot/plymouth-tpm2-totp.nix	1	no	N1 displays a TOTP code on the Plymouth boot splash screen for a person at the monitor
+system/boot/plymouth.nix	316	no	N1 graphical boot splash screen (Plymouth themes, logo, fonts) for a person at a screen
+system/boot/resolved.nix	490	yes	U2 U4 U5 U17
+system/boot/shutdown.nix	0	base	sets kernel.poweroff_cmd sysctl to systemd poweroff so shutdown works
+system/boot/stage-1.nix	1023	yes	U8 U20
+system/boot/stage-2.nix	34	base	starts systemd stage 2 and mounts /nix/store with nixStoreMountOpts
+system/boot/stratisroot.nix	0	no	N5 stage-1.nix: initrd helper activated only when fileSystems has stratis.poolUuid
+system/boot/systemd.nix	810	yes	U2 U3 U4 U7 U9 U17 U20 S4.3 S5.5 S6.1 S6.2
+system/boot/systemd/coredump.nix	87	yes	U4 U6 U7
+system/boot/systemd/dm-verity.nix	1	yes	U8 U20
+system/boot/systemd/fido2.nix	6	yes	U18 U29
+system/boot/systemd/homed.nix	5	yes	U2 U4 U6 U20 U29 S4.1
+system/boot/systemd/initrd-secrets.nix	0	no	N5 initrd.nix: internal service copying boot.initrd.secrets into initrd
+system/boot/systemd/initrd.nix	292	yes	U2 U4 U8 U19 U20
+system/boot/systemd/journald-gateway.nix	1	yes	U2 U6
+system/boot/systemd/journald-remote.nix	7	yes	U2 U4 U6 U32
+system/boot/systemd/journald-upload.nix	19	yes	U2 U4 U30 U32
+system/boot/systemd/journald.nix	260	yes	U4
+system/boot/systemd/logind.nix	436	base	manages sessions, user runtime dirs, lid/power keys and KillUserProcesses=false (S4.3, S5.3)
+system/boot/systemd/nspawn.nix	7	yes	U2 U4 U11
+system/boot/systemd/oomd.nix	174	no	N4 SPEC.md Parts: explicitly listed under Not used ("earlyoom, systemd-oomd and other schedulers")
+system/boot/systemd/repart.nix	6	yes	U2 U4 U8
+system/boot/systemd/shutdown.nix	8	base	pivots to shutdown ramfs for clean unmount and poweroff (enabled by default)
+system/boot/systemd/sysupdate.nix	2	no	N4 S9.2: systemd-sysupdate image updater; agOS updates via agos-update timer (S9.2)
+system/boot/systemd/sysusers.nix	2	no	N5 users-groups.nix: alternate systemd-sysusers backend; agOS uses userborn (U6)
+system/boot/systemd/tmpfiles.nix	812	yes	U3 U4 U10
+system/boot/systemd/tpm2.nix	78	yes	U2 U8 U29
+system/boot/systemd/user.nix	911	yes	U4 U10 H10
+system/boot/systemd/userdbd.nix	6	yes	U2 S4.1
+system/boot/timesyncd.nix	105	yes	U2 U4
+system/boot/tmp.nix	331	base	keeps /tmp on disk and cleans it on boot (S4.3, nix/machine.nix:238-239)
+system/boot/tzpfms.nix	1	no	N5 zfs.nix: TPM-backed ZFS dataset key loader; agOS root uses XFS (nix/machine.nix:150)
+system/boot/uki.nix	4	no	N5 systemd-boot.nix: builds Unified Kernel Images via ukify; agOS uses systemd-boot/GRUB (S5.4)
+system/boot/unl0kr.nix	4	no	N1 on-screen touch keyboard in initrd to type a LUKS passphrase interactively
+system/boot/uvesafb.nix	0	no	N5 kernel.nix: legacy userspace VESA framebuffer (v86d) superseded by DRM/KMS modesetting
+system/boot/zram-as-tmp.nix	3	no	N4 S4.3: mounts zram on /tmp; S4.3 requires /tmp on disk
+system/boot/zswap.nix	49	yes	U7 U8 U19 U28
+system/etc/etc-activation.nix	891	yes	U4
+system/service/systemd/system.nix	18	no	N4 S2.4: NixOS modular services framework evaluating Nix modules; agOS runs services in Blood (U2)
+system/service/systemd/user.nix	0	no	N5 system/boot/systemd/user.nix: empty placeholder module ("# TBD")
+tasks/auto-upgrade.nix	183	no	N4 S9.2: runs nixos-rebuild switch --upgrade on a timer; agOS uses agos-update timer (S9.2)
+tasks/bcache.nix	14	yes	U1 U18 U20
+tasks/cpu-freq.nix	271	base	sets CPU frequency governor to performance (nix/machine.nix:221)
+tasks/encrypted-devices.nix	0	no	N5 luksroot.nix: translates fileSystems/swapDevices.encrypted into boot.initrd.luks.devices
+tasks/filesystems.nix	477	yes	U4 U10 U20 U28
+tasks/filesystems/apfs.nix	0	no	N5 filesystems.nix: adds apfsprogs and apfs module when supportedFilesystems enables apfs
+tasks/filesystems/bcachefs.nix	9	yes	U1 U2 U3 U8 U20
+tasks/filesystems/bindfs.nix	0	no	N5 filesystems.nix: adds bindfs package when supportedFilesystems enables fuse.bindfs
+tasks/filesystems/btrfs.nix	189	yes	U2 U3 U20
+tasks/filesystems/cifs.nix	0	no	N5 filesystems.nix: adds cifs-utils and kernel modules when supportedFilesystems enables cifs
+tasks/filesystems/envfs.nix	84	yes	U1 U20 S4.2
+tasks/filesystems/erofs.nix	0	no	N5 etc-activation.nix: adds erofs-utils and initrd module when supportedFilesystems enables erofs
+tasks/filesystems/exfat.nix	0	no	N5 filesystems.nix: adds exfatprogs when supportedFilesystems enables exfat
+tasks/filesystems/ext.nix	0	no	N5 filesystems.nix: adds e2fsprogs and ext2/ext4 modules when supportedFilesystems enables ext*
+tasks/filesystems/f2fs.nix	0	no	N5 filesystems.nix: adds f2fs-tools and initrd modules when supportedFilesystems enables f2fs
+tasks/filesystems/jfs.nix	0	no	N5 filesystems.nix: adds jfsutils and initrd module when supportedFilesystems enables jfs
+tasks/filesystems/nfs.nix	26	yes	U1 U2 U4 U8 U20
+tasks/filesystems/ntfs.nix	0	no	N5 filesystems.nix: adds ntfs3g/ntfsprogs-plus when supportedFilesystems enables ntfs
+tasks/filesystems/overlayfs.nix	0	no	N5 filesystems.nix: extends fileSystems with overlay lowerdir/upperdir/workdir options (U20)
+tasks/filesystems/squashfs.nix	0	no	N5 filesystems.nix: adds squashfs initrd module when initrd.supportedFilesystems enables squashfs
+tasks/filesystems/sshfs.nix	0	no	N5 filesystems.nix: enables FUSE and adds sshfs when supportedFilesystems enables sshfs
+tasks/filesystems/unionfs-fuse.nix	0	no	N5 filesystems.nix: adds unionfs-fuse when supportedFilesystems enables unionfs-fuse
+tasks/filesystems/vboxsf.nix	0	no	N3 VirtualBox shared folder mount helper (mount.vboxsf); not a KVM guest
+tasks/filesystems/vfat.nix	0	no	N5 tasks/filesystems.nix selects VFAT tools and modules through supportedFilesystems for U20.
+tasks/filesystems/xfs.nix	0	base	xfsprogs and xfs initrd modules for the agos-root XFS filesystem (nix/machine.nix:149-151)
+tasks/filesystems/zfs.nix	249	yes	U1 U2 U3 U8 U20
+tasks/lvm.nix	36	yes	U1 U2 U4 U8 U20
+tasks/network-interfaces-scripted.nix	0	no	N5 network-interfaces-systemd.nix: legacy scripted networking; agOS uses systemd-networkd
+tasks/network-interfaces-systemd.nix	0	no	N5 networkd.nix: internal translator from networking.* to systemd.network.* when useNetworkd=true
+tasks/network-interfaces.nix	1110	yes	U2 U4 U7 U8 U17 U23
+tasks/powertop.nix	112	yes	U2
+tasks/scsi-link-power-management.nix	8	yes	U7
+tasks/stratis.nix	1	no	N5 filesystems.nix: Stratis local storage daemon (stratisd); agOS root uses XFS
+tasks/swraid.nix	65	yes	U1 U4 U8 U18 U20
+tasks/trackpoint.nix	23	no	N1 ThinkPad TrackPoint sensitivity, scroll wheel emulation and X11 InputClass settings
+testing/service-runner.nix	0	no	N5 systemd.nix: internal NixOS test helper running services with Perl outside systemd
+virtualisation/amazon-options.nix	8	no	N3 AWS EC2 image options (ec2.efi, ec2.zfs); EC2 is a cloud, not an owned x86-64 or KVM guest
+virtualisation/appvm.nix	1	no	N5 U12: single-user wrapper over libvirtd.nix with pkgs.appvm and qemu.verbatimConfig
+virtualisation/build-vm.nix	92	no	N4 S2.4: extendModules build-vm evaluates NixOS to build system.build.vm; S2.4 forbids Nix evaluation
+virtualisation/container-config.nix	0	no	N5 nixos-containers.nix: internal guest defaults gated on boot.isContainer
+virtualisation/containerd.nix	27	yes	U1 U2 U4
+virtualisation/containers.nix	208	yes	U4
+virtualisation/cri-o.nix	4	no	N5 containerd.nix: another CRI container runtime (cri-o vs containerd)
+virtualisation/docker-rootless.nix	141	yes	U1 U4 U6 U25 U26 H5 H10
+virtualisation/docker.nix	657	yes	U1 U2 U3 U4 U6 U7 U8 U25
+virtualisation/ecs-agent.nix	0	no	N3 Amazon ECS cloud agent starts Docker locally to run tasks for Amazon ECS.
+virtualisation/hyperv-guest.nix	19	no	N3 Hyper-V VM guest drivers and daemons (hv_vmbus, hyperv-daemons); not an owned x86-64 or KVM guest
+virtualisation/incus-agent.nix	8	yes	U2 U18
+virtualisation/incus.nix	49	yes	U1 U2 U4 U6 U7 U8 U10 U12
+virtualisation/kvmgt.nix	7	yes	U2 U7 U8 U12 U18 U19
+virtualisation/libvirtd.nix	429	yes	U1 U2 U4 U6 U8 U12 U17 U26
+virtualisation/lxc.nix	3	yes	U1 U2 U4 U6 U10 U26
+virtualisation/lxcfs.nix	2	no	N5 incus.nix: FUSE filesystem for LXC turned on automatically by incus.nix:583
+virtualisation/nixos-containers.nix	77	yes	U1 U2 U4 U8 U11 U17
+virtualisation/oci-containers.nix	317	yes	U11 U30
+virtualisation/oci-options.nix	125	no	N5 disk-size-option.nix: internal oci.efi (line 25) and rename; 124/125 homes set virtualisation.diskSize
+virtualisation/openstack-options.nix	1	no	N3 OpenStack cloud image options (openstack.efi, openstack.zfs); not an owned x86-64 or KVM guest
+virtualisation/openvswitch.nix	4	yes	U1 U2 U8
+virtualisation/parallels-guest.nix	10	no	N3 Parallels Desktop VM guest tools (prl-tools, /mnt/psf); not an owned x86-64 or KVM guest
+virtualisation/podman/default.nix	462	yes	U1 U2 U3 U4 U5 U6 U25
+virtualisation/qemu-firmware.nix	1	yes	U4 U12
+virtualisation/qemu-guest-agent.nix	169	yes	U2 U18
+virtualisation/rosetta.nix	5	no	N3 asserts isAarch64 and mounts Apple Rosetta VirtioFS runtime; not an x86-64 machine or KVM guest
+virtualisation/spice-usb-redirection.nix	207	yes	U1 U18 U26
+virtualisation/virtualbox-guest.nix	27	no	N3 VirtualBox VM guest additions (ConditionVirtualization = "oracle", vboxguest/vboxsf); not a KVM guest
+virtualisation/virtualbox-host.nix	70	no	N5 U12: another hypervisor (out-of-tree vboxdrv or experimental enableKvm); U12 uses KVM
+virtualisation/vmware-guest.nix	26	no	N3 VMware VM guest tools (ConditionVirtualization = "vmware", vmw_pvscsi); not a KVM guest
+virtualisation/vmware-host.nix	13	no	N5 U12: another hypervisor (proprietary vmware-workstation, out-of-tree vmmon/vmnet); U12 uses KVM
+virtualisation/waagent.nix	5	no	N3 Azure cloud VM agent (waagent, Hyper-V ACPI OEM0 entropy); Azure is a cloud, not an owned x86-64/KVM guest
+virtualisation/waydroid.nix	106	yes	U1 U2 U4 U5 U10 U19
+virtualisation/xe-guest-utilities.nix	5	no	N3 XenServer/XCP-ng guest agent (/proc/xen xenfs, xe-daemon); not an owned x86-64 or KVM guest
+virtualisation/xen-dom0.nix	3	no	N5 U12: another hypervisor (Type-1 Xen Domain 0, XEN_DOM0, oxenstored); U12 uses KVM
