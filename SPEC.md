@@ -35,7 +35,7 @@ script can check are in `dev/rules`, not in text.
 | Check the machine | none | 1.2 s | 0.5 s |
 | **Edit to live** | **10.2 s, unchecked** | **4.3 s** | **2 s** |
 
-✅ has a passing test · ⬜ not built yet
+✅ has a passing test · ✋ passes a test that is too long for a pull request, so somebody runs it by hand · ⬜ not built yet
 
 ## Milestones
 
@@ -209,6 +209,7 @@ outside of it is root.
 | S10.4 | On the GTX 1060 machine, `nvidia-smi` works outside and inside a box | ⬜ |
 | S10.5 | **Without a stick:** one command, `installer/remote USER@HOST`, puts agOS over SSH on a machine that runs another Linux, with nobody there. A person confirms the disk, and nothing else. It loads and checks all that it needs before it erases the disk. Until then, every failure, hang or lost connection brings the old Linux back. After that it needs no connection, and an agOS that nobody can reach gives way to the installer, which answers SSH | ⬜ |
 | S10.6 | That machine is away for 15 minutes or less, and the time that the copy of the files takes. It comes back with its name, SSH host key, tailnet login, and GOAT with its threads and logins. No agent picks files: a rule does, and all that it leaves behind is in a list before the disk is erased. Work that is not in Git on a server is never on that list | ⬜ |
+| S10.7 | The stick that installed one machine installs the next one with no question, or with one key when its disk has data. It never erases a machine that runs agOS by itself | ⬜ |
 
 ## Decisions
 
@@ -231,6 +232,8 @@ outside of it is root.
 | Each machine downloads Claude Code from its maker | Its license does not let us give it away. Nix on the machine takes only the file that CI has tested |
 | Podman stays stock | We only need our own box. We fork it when we have a patch that it needs |
 | Agents work on the machine, and only try things in a box | GOAT starts them there, in worktrees that must outlive a box |
+| The stick is the configuration of the installer | Another computer, a server or an account would have to exist first. The first install writes the answers on the stick, and you can edit them on any computer |
+| The installer never evaluates Nix, and its page is a web page in Chromium | The stick has a finished system, so an install needs a copy and one small config. Chromium also draws without a graphics driver, and an agent can test the page |
 | Agents are root | Questions stop the work. The cost: an agent can read every key on its machine |
 | A machine without a stick starts the installer once from its old boot menu, in memory | The old Linux stays the default until the disk is erased, so a restart is the way back. t3os was put on a machine this way in December 2026. There, an image was made for the disk of each machine and tried in a VM, which took hours, and an agent chose what to restore. Here the installer is the same for all machines, and rules choose |
 | The files of the user go to the computer that runs the command, and small ones stay in memory too | A power cut after the erase loses nothing, and GOAT is back without a connection |

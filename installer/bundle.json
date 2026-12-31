@@ -6,9 +6,9 @@
     {"id": "mosh", "title": "Mosh", "why": "Keep a remote shell through network changes.", "default": false, "packages": ["mosh"], "service": null}
   ]},
   {"title": "Control it", "items": [
-    {"id": "goat2", "title": "GOAT 2", "why": "Run agents from GOAT on another device.", "default": true, "packages": [], "service": "goat2"},
-    {"id": "t3code", "title": "T3 Code", "why": "Use the web interface to run agents.", "default": true, "packages": [], "service": "t3code"},
-    {"id": "orca", "title": "Orca", "why": "Work on several branches from the Orca app.", "default": true, "packages": [], "service": "orca"}
+    {"id": "goat2", "title": "GOAT 2", "why": "Run agents from GOAT on another device.", "default": true, "packages": [], "service": "goat2", "first_start_mb": 164},
+    {"id": "t3code", "title": "T3 Code", "why": "Use the web interface to run agents.", "default": true, "packages": [], "service": "t3code", "first_start_mb": 198},
+    {"id": "orca", "title": "Orca", "why": "Work on several branches from the Orca app.", "default": true, "packages": [], "service": "orca", "first_start_mb": 75}
   ]},
   {"title": "Agents", "items": [
     {"id": "claude-code", "title": "Claude Code", "why": "Run Anthropic’s coding agent.", "default": true, "packages": ["claude-code"], "service": null},

@@ -24,6 +24,7 @@ dev/vm                # switch the running VM to your code and check it
 dev/vm test           # everything, in a new VM. Before a pull request
 dev/merge             # this branch into main, when ci is green. Never merge in another way
 dev/try               # keep the last commit only if it is faster. For a search through many ideas
+dev/stick test        # install VMs from the USB stick, 30 minutes. By hand, after a change in installer/
 dev/goals             # does SPEC.md tell the truth? Reads the results of dev/check and dev/vm test
 ```
 
@@ -40,6 +41,7 @@ between runs, and run `dev/vm down` when you finish.
 | `compose/` | Makes the system from the base, the config and the package index |
 | `core/` | Our fork of the NixOS core, in the layout of nixpkgs. It only shrinks, as areas move to Blood |
 | `boxes/` | `agos box`: a place with a screen for each worktree, where agents try things |
+| `installer/` | The USB stick that installs agOS: what it offers, its page, the disk rules, and `agos-install-system` |
 | `nix/` | Builds the base system: the core, the list of packages that a config can name (`nix/index.json`, and `nix/downloads.json` for what only its maker may give away), and the `agos-*` commands (`nix/agos/`) |
 | `dev/` | The loop, the goals and the rules. CI runs these scripts, so put checks here |
 | `setup/` | Blood, the updates from upstream, and the settings of the GitHub repository |

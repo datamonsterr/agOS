@@ -23,15 +23,15 @@ for (const line of spec.split('\n')) {
     milestones.push({ id, title, date, scope });
   }
   if (!/^\| S\d+\./.test(line)) continue;
-  const match = line.match(/^\| (S\d+\.\d+) \| (.+) \| (✅|⬜) \|$/);
+  const match = line.match(/^\| (S\d+\.\d+) \| (.+) \| (✅|✋|⬜) \|$/);
   if (!match) throw Error('Malformed criterion in SPEC.md: ' + line);
   const [, id, text, mark] = match;
   const section = sections.at(-1);
   if (section.id !== id.split('.')[0]) throw Error('Wrong section for ' + id);
-  const done = mark === '✅';
+  const done = mark !== '⬜';
   section.total++;
   if (done) section.done++;
-  criteria.push({ id, section: section.id, sectionTitle: section.title, text: plain(text), done, anchor: id.toLowerCase().replace('.', '-') });
+  criteria.push({ id, section: section.id, sectionTitle: section.title, text: plain(text), done, mark, anchor: id.toLowerCase().replace('.', '-') });
 }
 
 // Use the same inclusive ranges and whole sections as dev/goals.

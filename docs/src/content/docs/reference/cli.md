@@ -26,6 +26,9 @@ sidebar: { order: 1 }
 | `dev/vm edit` | Time one change to the guest tools in milliseconds |
 | `dev/vm metric [N]` | Report the 95th percentile over N edits (default 20) |
 | `dev/vm test [PART]` | Run all parts in fresh VMs or select one file from `dev/tests/` by basename without the extension |
+| `dev/stick` | Build the image of the USB stick that installs agOS: `.agos/agos-stick.iso` |
+| `dev/stick write DEVICE` | Erase a USB stick and write the image on it. Refuses any other disk |
+| `dev/stick test [PART...]` | Install virtual machines from the image: `first`, `again`, `second`, `data`. Takes 30 minutes, so CI does not run it |
 | `dev/compare` | Alternate edits against the baseline prepared with `dev/compare prepare REF` |
 | `dev/try [HOST]` | Test the latest commit and take it back unless it passes and improves speed |
 | `dev/goals` | Compare specification marks with recorded test results |

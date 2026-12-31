@@ -77,6 +77,16 @@ function download(ids) {
   return [...names].reduce((sum, name) => sum + sizes.sizes[name], 0);
 }
 
+// The servers come from their makers when the machine starts for the first time.
+function downloadText(ids) {
+  const now = download(ids);
+  if (now === null) return 'Counting the download';
+  const later = state.bundle.flatMap(g => g.items).filter(i => ids.includes(i.id)).reduce((sum, i) => sum + (i.first_start_mb || 0), 0);
+  return (now ? `${amount(now)} to download` : 'All of it is on the stick') + (later ? `, and about ${amount(later * 1e6)} at the first start` : '');
+}
+
+const chosenText = () => `${form.bundle.size} of ${state.bundle.flatMap(g => g.items).length} chosen`;
+
 function secretField(label, value, change, help) {
   const input = $('input', { type: 'password', value, spellcheck: false, autocomplete: 'off' });
   input.addEventListener('input', () => change(input.value));
@@ -226,10 +236,7 @@ function machineView() {
 function bundleView() {
   const total = $('span');
   const boxes = new Map();
-  const count = () => {
-    const bytes = download([...form.bundle]);
-    return `${form.bundle.size} chosen. ` + (bytes === null ? 'Counting the download' : bytes ? `${amount(bytes)} to download` : 'All of it is on the stick');
-  };
+  const count = () => `${chosenText()}. ${downloadText([...form.bundle])}`;
   const groups = state.bundle.map(group => {
     const set = on => { for (const item of group.items) { boxes.get(item.id).checked = on; form.bundle[on ? 'add' : 'delete'](item.id); } total.textContent = count(); };
     const all = $('button', { type: 'button', class: 'small' }, 'All'), none = $('button', { type: 'button', class: 'small' }, 'None');
@@ -311,18 +318,20 @@ function summaryView() {
   if (!disk) { step = 1; return STEPS[1].view(); }
   const keys = form.bundle.has('ssh') ? [...form.keys.values()].filter(k => k.on) : [];
   const titles = state.bundle.flatMap(g => g.items).filter(i => form.bundle.has(i.id)).map(i => i.title);
-  const bytes = download([...form.bundle]);
-  return page('Ready to install', '', [
+  const software = $('small');
+  const node = page('Ready to install', '', [
     disk.content ? $('p', { class: 'notice' }, $('b', {}, `${disk.model} has ${disk.content}.`), ' All of it is lost.') : null,
     $('dl', {},
       $('dt', {}, 'Disk'), $('dd', {}, `${disk.model}, ${disk.size}`, $('small', {}, [disk.device, disk.serial].filter(Boolean).join(', '))),
       $('dt', {}, 'Name'), $('dd', {}, form.name, $('small', {}, form.zone.replaceAll('_', ' '))),
-      $('dt', {}, 'Software'), $('dd', {}, `${titles.length} parts`, $('small', {}, titles.join(', '), bytes ? `. ${amount(bytes)} to download` : '')),
+      $('dt', {}, 'Software'), $('dd', {}, chosenText(), software),
       $('dt', {}, 'Log in'), $('dd', {}, keys.length ? `SSH with ${keys.length} key${keys.length > 1 ? 's' : ''}` : 'Only at its own keyboard', $('small', {}, keys.map(k => k.comment || k.type).join(', ')))),
   ], [back(() => move(-1)), erase(`Erase ${disk.model} and install`, () => api('install', {
     name: form.name, disk: form.disk, timezone: form.zone, bundle: [...form.bundle], ssh_keys: keys.map(k => k.key),
     ...(form.bundle.has('tailscale') ? { tailscale_key: form.tailscale } : {}),
   }))]);
+  node.update = () => { software.textContent = `${titles.join(', ')}. ${downloadText([...form.bundle])}`; };
+  return node;
 }
 
 // A stick that knows what to install.
@@ -351,7 +360,7 @@ function askView() {
   return page('Erase this computer and install agOS?', '', [
     $('p', {}, 'It gets the name ', name, ' and the software that is saved on the stick.'),
     $('div', { class: 'list' }, diskRows(d => { form.disk = d.path; label(); start.focus(); }))],
-  [Object.assign(button('Change the configuration', change), { back: true }), start]);
+  [Object.assign(button('Change the configuration', change), { back: true }), start], usable.length === 1 ? 'Enter starts it.' : '');
 }
 
 async function change() {
@@ -438,7 +447,7 @@ function doneView() {
   node.querySelector('.note').append(wait);
   node.update = () => {
     wait.textContent = state.seconds === null ? 'Pull out the stick, and it restarts by itself.' : `Pull out the stick. It restarts by itself in ${state.seconds} s.`;
-    saved.textContent = state.kept.error ? `The stick could not save this configuration: ${state.kept.error}` : 'It has saved this configuration. Another computer that starts from it gets the same software and the next name, with no question.';
+    saved.textContent = state.kept.error ? `The stick could not save this configuration: ${state.kept.error}` : 'Your configuration is saved on the stick now. Start another computer from it: with one empty disk it installs by itself, and with data on its disk it wants one key.';
   };
   return node;
 }
@@ -484,7 +493,7 @@ async function loop() {
 document.addEventListener('keydown', event => {
   if (state?.screen === 'done') api('stay', {}).catch(() => {});
   const field = event.target.matches?.('input, select');
-  if (event.key === 'Enter' && field) { event.preventDefault(); document.getElementById('go')?.click(); }
+  if (event.key === 'Enter' && (field || event.target === document.body)) { event.preventDefault(); document.getElementById('go')?.click(); }
   if (event.key === 'Escape' && state?.screen === 'form' && step > 0) move(-1);
   if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.target.matches('input[type=radio], select')) {
     const all = [...main.querySelectorAll('input, button, select')].filter(node => !node.disabled && node.offsetParent);
