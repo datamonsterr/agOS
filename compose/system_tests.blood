@@ -180,6 +180,26 @@ test "a service is a unit that starts at boot, with the programs of its packages
     }
 }
 
+test "a service finds a package that is one file, and a new version of it changes the unit" {
+    provide { std.sys.MemFs } {
+        store()?
+        let units: Vec<str> = []
+        for version in ["1", "2"] {
+            let name = "00000000000000000000000000000003-claude-$version"
+            std.sys.write_text("/nix/store/$name", "program")?
+            let more = Index { text: "claude-code\t/nix/store/$name\tclaude\n${index().text}" }
+            let m = machine([])
+            m.services = [fleet.Service { name: "app", run: "claude", packages: ["claude-code"] }]
+            let t = tree(BASE, m, more)?
+            let unit = text_of(t, "units/app.service")?
+            assert unit.contains("PATH=/run/current-system/programs/$name:/run/current-system/sw/bin")
+            assert leaf_of(t, "programs/$name/claude")? == .Link { to: "/nix/store/$name" }
+            units.push(unit)
+        }
+        assert units[0] != units[1]
+    }
+}
+
 test "a service with a time has a timer, and only that starts at boot" {
     provide { std.sys.MemFs } {
         store()?

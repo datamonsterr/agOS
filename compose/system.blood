@@ -150,7 +150,7 @@ pub fn tree(base: str, m: fleet.Machine, index: Index) -> Tree needs { std.sys.F
         }
     }
     t.put_text("agos/tools", programs)
-    add_services(mut t, m, index)
+    add_services(mut t, m, index)?
     t
 }
 
