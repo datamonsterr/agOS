@@ -376,6 +376,7 @@ def first():
         if CHOICE == "default":
             # The last page says it when something important is missing.
             turn(machine, "git")
+            machine.picture("software-changed", f"{len(chosen) - 1} of {sum(len(g['items']) for g in BUNDLE)} chosen", "to download")
             machine.key("ret")
             machine.picture("access-first", "Who can reach it?", "laptop")
             machine.key("ret")

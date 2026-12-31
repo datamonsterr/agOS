@@ -44,7 +44,7 @@ function page(title, text, body, buttons, note = '') {
   new ResizeObserver(more).observe(scroller);
   for (const child of scroller.children) new ResizeObserver(more).observe(child);
   // An answer makes what was wrong old.
-  for (const change of ['input', 'change']) node.addEventListener(change, () => node.say(''));
+  for (const change of ['input', 'change']) node.addEventListener(change, () => { if (noteLine.classList.contains('wrong')) node.say(''); });
   node.say = (message, wrong = true) => { noteLine.textContent = message.slice(0, 1).toUpperCase() + message.slice(1); noteLine.classList.toggle('wrong', wrong && !!message); };
   return node;
 }
