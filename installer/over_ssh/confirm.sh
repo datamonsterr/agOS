@@ -9,10 +9,21 @@ entries=/boot/loader/entries
 reachable() {
   local banner
   # shellcheck disable=SC2016 # the other shell reads it
-  banner=$(timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/22 && head -c 4 <&3' 2>/dev/null) || return 1
-  [[ $banner == SSH- && -s /etc/ssh/authorized_keys.d/agent ]] || return 1
-  ip route show default | grep -q . || return 1
-  [[ ! -e $way/tailnet ]] || [[ $(timeout 10 tailscale status --json --peers=false | jq -r .BackendState) == Running ]]
+  banner=$(timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/22 && head -c 4 <&3' 2>/dev/null) || true
+  if [[ $banner != SSH- ]]; then
+    missing="SSH does not answer"
+  elif [[ ! -s /etc/ssh/authorized_keys.d/agent ]]; then
+    missing="agent has no SSH key"
+  elif ! ip route show default | grep -q .; then
+    missing="there is no network"
+  elif [[ -e $way/tailnet && $(timeout 10 tailscale status --json --peers=false | jq -r .BackendState) != Running ]]; then
+    missing="Tailscale is not signed in"
+  else
+    return 0
+  fi
+  if [[ $missing != "$said" ]]; then echo "Nobody can reach this machine: $missing"; fi
+  said=$missing
+  return 1
 }
 count_again() {
   if [[ -e /boot/grub/agos-starts ]]; then grub-editenv /boot/grub/agos-starts set agos_starts=2; fi
@@ -34,7 +45,7 @@ finish() {
   sync -f /
 }
 
-seen=
+seen='' said=''
 while read -r up _ </proc/uptime && ((${up%.*} < 300)); do
   if reachable; then
     seen=1
@@ -53,5 +64,5 @@ if [[ -n $seen ]]; then
   echo "agos-check fails. The installer stays on the disk until it passes"
   exit 1
 fi
-echo "Nobody can reach this machine. Restarting"
+echo "Restarting, because $said"
 systemctl reboot
