@@ -18,7 +18,7 @@ refused() { # WORDS SED-COMMAND
   if agos-install-system --check /tmp/wrong/config >/tmp/refused 2>&1; then echo "not refused: $1"; exit 1; fi
   grep -F "$1" /tmp/refused
 }
-refused 'no package "gti"' 's/"git"/"gti"/'
+refused 'no package "git-no-such"' 's/"git"/"git-no-such"/'
 refused 'no such time zone "Asia/Nowhere"' 's|Asia/Ho_Chi_Minh|Asia/Nowhere|'
 refused 'type_mismatch' 's/ssh: true/ssh: 1/'
 refused 'add a key to ssh_keys' 's/ssh_keys: .*/ssh_keys: []/'
