@@ -33,7 +33,7 @@ A new GOAT 2 of this version has `directMode` off. Changing it in GOAT opens the
 
 ## Start work
 
-The machine downloads the selected servers from their publishers on first start, 440 MB for all three. It starts only the files that this version of agOS was tested with. `agos hello` and `agos-check` show how each one is:
+The machine downloads the selected servers from their publishers on first start, 440 MB for all three. It starts only the files that this version of agOS was tested with. `agos hello` and `agos-check` show how each one is. The console shows it once, when it logs in, so run `agos hello` again to see how they are now:
 
 | State | Meaning |
 | --- | --- |
