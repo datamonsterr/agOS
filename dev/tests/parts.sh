@@ -1,0 +1,154 @@
+# shellcheck shell=bash disable=SC2154
+# Parts of a machine: a part goes live and away, undo brings it back, duplicate ports are refused,
+# tools-only switches run no live step, idle timer jobs stay idle, and unchanged services keep their PID.
+try=$state/try
+steady='Service { name: "steady", run: "sleep infinity" }'
+part_file='File { path: "/etc/part-test/note.conf", text: "from-part\n" }'
+idle_job() { echo "Service { name: \"idle-job\", run: \"echo $1 >>runs\", when: .At { calendar: \"2099-01-01 00:00:00\" } }"; }
+page() { echo "web_page(8082, \"$1\")"; }
+
+config_parts() { # PARTS [PACKAGES]
+  rm -rf "$try"
+  mkdir "$try"
+  cp -r workspace.blood config schema compose "$try"
+  cat >"$try/config/mine.blood" <<EOF
+namespace fleet
+pub fn my_parts() -> Vec<Part> { [$1] }
+EOF
+  sed -i '0,/open_ports: .*/s//&, parts: my_parts()/' "$try/config/machines.blood"
+  if [[ -n ${2:-} ]]; then
+    sed -i "0,/packages: .*/s//packages: $2/" "$try/config/machines.blood"
+  fi
+  apply "$try"
+}
+
+stage_config() { # PARTS PACKAGES
+  rm -rf "$try"
+  mkdir "$try"
+  cp -r workspace.blood config schema compose "$try"
+  cat >"$try/config/mine.blood" <<EOF
+namespace fleet
+pub fn my_parts() -> Vec<Part> { [$1] }
+EOF
+  sed -i "0,/open_ports: .*/s//&, parts: my_parts()/; 0,/packages: .*/s//packages: $2/" "$try/config/machines.blood"
+  tar -C "$try" -c workspace.blood config schema compose |
+    in_vm 'set -euo pipefail
+      rm -rf agos && mkdir agos && tar -C agos -xm
+      fleet=$(agos-evaluate --with-source agos/config)
+      now=$(realpath /run/current-system)
+      from=$(readlink "$now/base" || echo "$now")
+      work=$(mktemp -d -p /run parts-stage.XXXXXX)
+      trap '\''rm -rf "$work"'\'' EXIT
+      "$from/agos/compose" "$from" "$(</proc/sys/kernel/hostname)" <<<"$fleet" |
+        xargs --no-run-if-empty sudo nix-store --add-root "$work/root" --realise >/dev/null
+      new=$("$from/agos/compose" "$from" "$(</proc/sys/kernel/hostname)" "$work/system" <<<"$fleet")
+      sudo nix-store --option fsync-store-paths true --import <"$work/system" >/dev/null
+      echo "$new"'
+}
+
+# Counts execve calls between updating /run/current-system and invoking agos-check.
+count_switch_execs() { # SYSTEM
+  in_vm "sudo bash -c 'set -euo pipefail
+    log=/run/parts-exec.log
+    rm -f \"\$log\"
+    trap \"rm -f \$log\" EXIT
+    strace -f -e trace=execve -o \"\$log\" agos-activate \"$1\" >/dev/null
+    awk '\''
+      /execve\\(/ && /\"\\/run\\/current-system\\.new\"/ && /\"\\/run\\/current-system\"/ { mv = 1; next }
+      mv && /execve\\(/ && /agos-check/ { check = 1; exit }
+      mv && /execve\\(/ { count++ }
+      END { if (!mv || !check) exit 2; print count + 0 }
+    '\'' \"\$log\"'"
+}
+
+make_outside() {
+  in_vm 'sudo sh -c "ip netns add out && ip link add in0 type veth peer name out0 netns out &&
+    ip addr add 192.0.2.1/24 dev in0 && ip link set in0 up &&
+    ip -n out addr add 192.0.2.2/24 dev out0 && ip -n out link set out0 up"'
+}
+outside() { in_vm "sudo ip netns exec out curl -s --max-time 2 --retry 3 --retry-connrefused --retry-delay 1 http://192.0.2.1:$1"; }
+closed() { in_vm "sudo ip netns exec out curl -s --max-time 1 http://192.0.2.1:$1; [[ \$? == 28 ]]"; }
+system() { in_vm readlink /run/current-system; }
+
+tools_only_change_starts_no_live_step() {
+  local base_part='Part { files: [File { path: "/etc/part-test/note.conf", text: "from-part\n" }], open_ports: [8092] }'
+  local port_part='Part { files: [File { path: "/etc/part-test/note.conf", text: "from-part\n" }], open_ports: [8092, 8094] }'
+  local tools_new port_new tools_count port_count
+  config_parts "$base_part" '["strace", "hello"]' >/dev/null || return
+  tools_new=$(stage_config "$base_part" '["strace", "hello", "jq"]') || return
+  tools_count=$(count_switch_execs "$tools_new") || return
+  port_new=$(stage_config "$port_part" '["strace", "hello", "jq"]') || return
+  port_count=$(count_switch_execs "$port_new") || return
+  echo "switch execve count: tools-only=$tools_count port-change=$port_count"
+  ((port_count > 0 && tools_count == 0))
+}
+
+part_goes_live_and_away_and_undo() {
+  local part
+  part="Part { services: [$(page one), $steady], files: [$part_file], open_ports: [8092] }"
+  in_vm 'systemd-run --quiet --user python3 -m http.server 8092 --directory /etc/agos'
+  closed 8092 && closed 8093 || return
+  config_parts "$part" || return
+  [[ $(outside 8082) == one ]] && outside 8092/version >/dev/null && closed 8093 || return
+  in_vm 'cat /etc/part-test/note.conf' | grep -Fx 'from-part' && in_vm systemctl is-active steady || return
+  config_parts "" || return
+  closed 8082 && closed 8092 || return
+  ! in_vm 'test -e /etc/part-test/note.conf' || return
+  in_vm 'systemctl list-units --plain --no-legend --all "web-8082*" steady' | wc -c | grep -x 0 || return
+  undo_within 1 || return
+  [[ $(outside 8082) == one ]] && outside 8092/version >/dev/null || return
+  in_vm 'cat /etc/part-test/note.conf' | grep -Fx 'from-part' && in_vm systemctl is-active steady
+}
+
+duplicate_port_is_refused() {
+  local before
+  before=$(system)
+  ! config_parts 'Part { open_ports: [8092] }, Part { open_ports: [8092] }' >"$state/refused" 2>&1 || return
+  cat "$state/refused"
+  grep -q '8092' "$state/refused" && grep -qE '0.*1' "$state/refused" || return
+  [[ $(system) == "$before" && $(outside 8082) == one ]] && in_vm systemctl is-active steady
+}
+
+unchanged_service_keeps_pid() {
+  local before now part
+  before=$(in_vm systemctl show -P MainPID steady)
+  part="Part { services: [$(page two), $steady, $(idle_job one)], files: [$part_file], open_ports: [8092] }"
+  config_parts "$part" || return
+  now=$(in_vm systemctl show -P MainPID steady)
+  echo "steady PID was $before and is $now"
+  [[ -n $before && $before != 0 && $now == "$before" && $(outside 8082) == two ]] || return
+  in_vm 'systemctl is-active idle-job.timer && [[ $(systemctl show -P NInvocations idle-job.service) == 0 ]]'
+}
+
+idle_timer_service_not_started() {
+  local before_steady before_timer part
+  before_steady=$(in_vm systemctl show -P MainPID steady)
+  before_timer=$(in_vm systemctl show -P ActiveEnterTimestampMonotonic idle-job.timer)
+  part="Part { services: [$(page two), $steady, $(idle_job two)], files: [$part_file], open_ports: [8092] }"
+  config_parts "$part" || return
+  [[ $(in_vm systemctl show -P MainPID steady) == "$before_steady" ]] || return
+  [[ $(in_vm systemctl show -P ActiveEnterTimestampMonotonic idle-job.timer) == "$before_timer" ]] || return
+  in_vm 'systemctl is-active idle-job.timer && [[ $(systemctl show -P ActiveState idle-job.service) == inactive ]] &&
+    [[ $(systemctl show -P NInvocations idle-job.service) == 0 ]] && ! sudo test -e /var/lib/idle-job/runs'
+}
+
+survives_restart() {
+  halt
+  up "$(<"$state/vm")" && make_outside || return
+  [[ $(outside 8082) == two ]] || return
+  in_vm 'agos-check && cat /etc/part-test/note.conf | grep -Fx from-part &&
+    systemctl is-active steady idle-job.timer &&
+    [[ $(systemctl show -P NInvocations idle-job.service) == 0 ]] && ! sudo test -e /var/lib/idle-job/runs &&
+    systemd-run --quiet --user python3 -m http.server 8092 --directory /etc/agos' || return
+  outside 8092/version >/dev/null && closed 8093
+}
+
+tests() {
+  make_outside
+  expect - "a tools-only change starts no step of a live folder" tools_only_change_starts_no_live_step
+  expect - "a part with a service, a file and a port goes live, away, and undo brings it back" part_goes_live_and_away_and_undo
+  expect - "a second part with the same port is refused before anything changes" duplicate_port_is_refused
+  expect - "the process ID of a service that did not change stays" unchanged_service_keeps_pid
+  expect - "a service whose timer did not change is not started while it is idle" idle_timer_service_not_started
+  expect - "the part is still there after a restart" survives_restart
+}

@@ -1,0 +1,57 @@
+namespace compose
+
+priv fn fleet_index() -> Index {
+    let lines: Vec<str> = [
+        "bun\t/nix/store/00000000000000000000000000000p01-bun\tbun",
+        "chromium\t/nix/store/00000000000000000000000000000p02-chromium\tchromium",
+        "claude-code\t/nix/store/00000000000000000000000000000p03-claude-code\tclaude",
+        "codex\t/nix/store/00000000000000000000000000000p04-codex\tcodex",
+        "curl\t/nix/store/00000000000000000000000000000p05-curl\tcurl",
+        "fd\t/nix/store/00000000000000000000000000000p06-fd\tfd",
+        "file\t/nix/store/00000000000000000000000000000p07-file\tfile",
+        "gcc\t/nix/store/00000000000000000000000000000p08-gcc\tgcc",
+        "gh\t/nix/store/00000000000000000000000000000p09-gh\tgh",
+        "git\t/nix/store/00000000000000000000000000000p10-git\tgit",
+        "gnumake\t/nix/store/00000000000000000000000000000p11-gnumake\tmake",
+        "jq\t/nix/store/00000000000000000000000000000p12-jq\tjq",
+        "nodejs\t/nix/store/00000000000000000000000000000p13-nodejs\tnode",
+        "python3\t/nix/store/00000000000000000000000000000p14-python3\tpython3",
+        "ripgrep\t/nix/store/00000000000000000000000000000p15-ripgrep\trg",
+        "tmux\t/nix/store/00000000000000000000000000000p16-tmux\ttmux",
+        "unzip\t/nix/store/00000000000000000000000000000p17-unzip\tunzip",
+        "uv\t/nix/store/00000000000000000000000000000p18-uv\tuv",
+    ]
+    Index { text: "${std.text.join(lines, "\n")}\n" }
+}
+
+priv fn fleet_store(idx: Index) needs { std.sys.Fs } fails { std.sys.IoError } {
+    store()?
+    for line in idx.text.lines() {
+        let cols = line.split("\t")
+        if cols.len() == 3 {
+            let dir = cols[1]
+            let prog = cols[2]
+            std.sys.Fs.make_dir_all("$dir/bin")?
+            std.sys.write_text("$dir/bin/$prog", prog)?
+        }
+    }
+}
+
+test "generated fleet json gives the same system as origin/main" {
+    let text = provide { std.sys.Host } {
+        std.sys.Fs.read_text("generated/fleet.json") catch {
+            std.sys.IoError { .. } => std.sys.Fs.read_text("../generated/fleet.json")?
+            _ => ?
+        }
+    }
+    let machines = std.json.decode<Vec<fleet.Machine>>(text)?
+    assert machines.len() == 1
+    let idx = fleet_index()
+    provide { std.sys.MemFs } {
+        fleet_store(idx)?
+        let t = tree(BASE, machines[0], idx, [])?
+        let _ = t.leaves.remove("agos/live")
+        let hash = std.enc.hex_str(std.crypto.sha256(nar(t).view_of()))
+        assert hash == "3759584577570cbf0dde62916ffc3f4cd8a438010db78eb3a68f5b4116464f57"
+    }
+}

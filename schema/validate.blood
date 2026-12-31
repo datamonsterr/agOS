@@ -226,5 +226,6 @@ pub fn explain(problem: Invalid) -> str {
         .NulInGit { name, path } => "machine \"$name\": remove the NUL byte from the Git text for \"$path\""
         .NoSigningKey { name } => "machine \"$name\": git.signing needs a non-empty key, or set it to .Off"
         .NoGitLfs { name } => "machine \"$name\": git.lfs is on, so add \"git-lfs\" to packages"
+        .Area { text } => text.clone()
     }
 }

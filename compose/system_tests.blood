@@ -154,7 +154,7 @@ test "a setting of the base system is refused, and not ignored" {
 test "every setting is either ours or one of the base" {
     // A new field in Machine must be handled here, or a change of it would be lost without a word.
     let fields = std.json.Value.parse(std.json.encode(machine([])))?
-    let ours = ["packages", "services", "files", "open_ports", "home"]
+    let ours = ["packages", "services", "files", "open_ports", "home", "parts"]
     assert base_settings(machine([])).len() + ours.len() == fields.len()
     for name in ours { assert fields.get_view(name) is .Some(_) }
 }

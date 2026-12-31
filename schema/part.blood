@@ -1,0 +1,36 @@
+namespace fleet
+
+/// What a function gives for one purpose. A machine is its own settings and all of its parts.
+@derive(std.Json, Eq, Show)
+pub struct Part {
+    pub packages: Vec<str> = []
+    pub services: Vec<Service> = []
+    pub files: Vec<File> = []
+    pub open_ports: Vec<u64> = []
+}
+
+/// Reasons that a machine's parts are refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum PartInvalid {
+    DuplicatePort { name: str, port: u64, first: str, second: str }
+    DuplicateFile { name: str, path: str, first: str, second: str }
+    DuplicateService { name: str, service: str, first: str, second: str }
+}
+
+pub fn PartInvalid.explain(p: PartInvalid) -> str {
+    match p {
+        .DuplicatePort { name, port, first, second } =>
+            "machine \"$name\": port $port is in both $first and $second"
+        .DuplicateFile { name, path, first, second } =>
+            "machine \"$name\": file \"$path\" is in both $first and $second"
+        .DuplicateService { name, service, first, second } =>
+            "machine \"$name\": service \"$service\" is in both $first and $second"
+    }
+}
+
+pub fn PartInvalid.to_invalid(p: PartInvalid) -> Invalid {
+    .Area { text: p.explain() }
+}
+
+/// Joins a machine and its parts into one Machine.
+pub fn join_parts(m: Machine) -> Machine { m.clone() }

@@ -1,0 +1,165 @@
+namespace compose
+
+priv fn live_line(t: Tree, name: str) -> Option<str> fails { NotFound, std.Malformed } {
+    if !t.leaves.contains("agos/live") { return .None }
+    let text = text_of(t, "agos/live")?
+    for line in text.lines() {
+        if line.starts_with("$name ") || line.starts_with("$name\t") {
+            return .Some(line[name.len() + 1..].trim())
+        }
+    }
+    .None
+}
+
+test "a part with a package, service, file and port gives the same system as the machine" {
+    provide { std.sys.MemFs } {
+        store()?
+        let svc = fleet.Service {
+            name: "app"
+            run: "rg x"
+            packages: ["fd"]
+            open_ports: [9000]
+            files: [fleet.File { path: "/etc/svc/app.conf", text: "svc" }]
+        }
+        let file = fleet.File { path: "/etc/part/a.conf", text: "hi" }
+        let flat = machine(["ripgrep"])
+        flat.services = [svc.clone()]
+        flat.files = [file.clone()]
+        flat.open_ports = [8081]
+
+        let with_part = machine([])
+        with_part.parts = [fleet.Part {
+            packages: ["ripgrep"]
+            services: [svc]
+            files: [file]
+            open_ports: [8081]
+        }]
+
+        assert package_paths(with_part, index()) == package_paths(flat, index())
+        assert nar(tree(BASE, with_part, index(), [])?).view_of() == nar(tree(BASE, flat, index(), [])?).view_of()
+    }
+}
+
+test "compose checks packages, services and files inside parts" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.parts = [fleet.Part {
+            packages: ["ripgrap"]
+            services: [fleet.Service { name: "sshd", run: "x" }]
+            files: [fleet.File { path: "/etc/hosts", text: "" }]
+        }]
+        assert problems(BASE, m, machine([]), index())? == [
+            .UnknownPackage { machine: "box", name: "ripgrap", closest: ["ripgrep"] },
+            .ServiceOfBase { machine: "box", name: "sshd" },
+            .FileOfBase { machine: "box", path: "/etc/hosts", base: "/etc/hosts" },
+        ]
+    }
+}
+
+test "the same package twice across machine and parts is kept once" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine(["ripgrep"])
+        m.parts = [fleet.Part { packages: ["ripgrep"] }, fleet.Part { packages: ["ripgrep", "fd"] }]
+        assert problems(BASE, m, machine([]), index())? == []
+        assert package_paths(m, index()) == [RG, FD]
+        assert text_of(tree(BASE, m, index(), [])?, "agos/tools")? == "rg\nfd\n"
+    }
+}
+
+test "an empty part changes nothing in the composed system" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine(["ripgrep"])
+        let with_empty = m.clone()
+        with_empty.parts = [fleet.Part {}]
+        assert problems(BASE, with_empty, m, index())? == []
+        assert nar(tree(BASE, with_empty, index(), [])?).view_of() == nar(tree(BASE, m, index(), [])?).view_of()
+    }
+}
+
+test "each field of Part leaves base settings alone and each base field of Machine changes them" {
+    let base = machine([])
+    let base_vals = base_settings(base)
+
+    let changed_parts: Vec<fleet.Part> = [
+        fleet.Part { packages: ["ripgrep"] },
+        fleet.Part { services: [fleet.Service { name: "app", run: "true" }] },
+        fleet.Part { files: [fleet.File { path: "/etc/app/x", text: "hi" }] },
+        fleet.Part { open_ports: [8081] },
+    ]
+    for p in changed_parts {
+        let m = base.clone()
+        m.parts = [p.clone()]
+        assert base_settings(m) == base_vals
+        provide { std.sys.MemFs } {
+            store()?
+            for problem in problems(BASE, m, base, index())? {
+                assert !(problem is .NeedsNewBase { .. })
+            }
+        }
+    }
+
+    let other_fields: Vec<(str, fleet.Machine)> = []
+    let n = base.clone()
+    n.name = "other"
+    other_fields.push(("name", n))
+    let r = base.clone()
+    r.role = .Agent
+    other_fields.push(("role", r))
+    let b = base.clone()
+    b.boot = .Bios { disk: "/dev/vda" }
+    other_fields.push(("boot", b))
+    let sv = base.clone()
+    sv.state_version = "26.05"
+    other_fields.push(("state_version", sv))
+    let sk = base.clone()
+    sk.ssh_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOnlyForThisTestOnlyForThisTestOnlyForThisTes test"]
+    other_fields.push(("ssh_keys", sk))
+    let w = base.clone()
+    w.watchdog_secs = 30
+    other_fields.push(("watchdog_secs", w))
+    let au = base.clone()
+    au.auto_update = true
+    other_fields.push(("auto_update", au))
+    let mem = base.clone()
+    mem.agent_memory_percent = 50
+    other_fields.push(("agent_memory_percent", mem))
+
+    for (field, m) in other_fields {
+        assert base_settings(m) != base_vals
+        provide { std.sys.MemFs } {
+            store()?
+            assert problems(BASE, m, base, index())?.contains(.NeedsNewBase { machine: m.name.clone(), setting: field.clone() })
+        }
+    }
+}
+
+test "agos/live tracks no file, one file, a changed file, and a file that is gone" {
+    provide { std.sys.MemFs } {
+        store()?
+        let empty = machine([])
+        let t_none = tree(BASE, empty, index(), [])?
+        assert !t_none.leaves.contains("agos/live")
+
+        let one = machine([])
+        one.open_ports = [8080]
+        let t_one = tree(BASE, one, index(), [])?
+        let .Some(h1) = live_line(t_one, "ports")? else { assert false; return }
+        assert h1.len() > 0
+        assert text_of(t_one, "agos/live")?.lines().filter { l => !l.is_empty() }.len() == 1
+
+        let same_with_tool = one.clone()
+        same_with_tool.packages = ["ripgrep"]
+        assert live_line(tree(BASE, same_with_tool, index(), [])?, "ports")? == .Some(h1.clone())
+
+        let changed = machine([])
+        changed.open_ports = [8081]
+        let .Some(h2) = live_line(tree(BASE, changed, index(), [])?, "ports")? else { assert false; return }
+        assert h2.len() > 0 && h2 != h1
+
+        let gone = machine([])
+        assert !tree(BASE, gone, index(), [])?.leaves.contains("agos/live")
+    }
+}
