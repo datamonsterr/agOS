@@ -7,6 +7,7 @@
   ...
 }:
 let
+  downloads = import ./downloads.nix { inherit lib; };
   keys = import "${nixpkgsPath}/nixos/tests/ssh-keys.nix" pkgs;
 in
 {
@@ -23,7 +24,11 @@ in
     # Ready in the VM, so that the tests measure agOS and not the network: the tools of the config, and
     # what dev/tests/compose.sh adds. Not "figlet", because a test downloads it.
     additionalPaths = lib.concatMap (
-      name: map (o: pkgs.${name}.${o}) pkgs.${name}.meta.outputsToInstall
+      name:
+      if downloads ? ${name} then
+        [ downloads.${name} ]
+      else
+        map (o: pkgs.${name}.${o}) pkgs.${name}.meta.outputsToInstall
     ) ([ "hello" ] ++ lib.concatMap (m: m.packages) (lib.importJSON ../generated/fleet.json));
   };
   # A public test key. It is safe here: dev/vm opens the SSH port only to the host itself.

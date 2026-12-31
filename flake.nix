@@ -11,7 +11,6 @@
       system = "x86_64-linux";
       pkgs = import nixpkgs {
         inherit system;
-        config.allowUnfreePredicate = p: lib.getName p == "claude-code";
         overlays = [ (final: _: { blood = final.callPackage ./nix/blood.nix { }; }) ];
       };
       machine =

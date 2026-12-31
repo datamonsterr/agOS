@@ -8,7 +8,6 @@
   ...
 }:
 let
-  package = name: lib.getAttrFromPath (lib.splitString "." name) pkgs;
   bios = machine.boot.Bios or null;
   memory = {
     MemoryMax = "${toString machine.agent_memory_percent}%";
@@ -16,24 +15,26 @@ let
   };
   agos = pkgs.callPackage ./agos { };
   box = pkgs.callPackage ../boxes { podman = config.virtualisation.podman.package; };
-  # What a config can name: every package that the official cache has, and the few in ./packages that it
-  # does not have. setup/index.sh makes the big list, and compose/index.blood has the format.
-  extra = lib.genAttrs (lib.splitString "\n" (lib.trim (builtins.readFile ./packages))) package;
+  downloads = import ./downloads.nix { inherit lib; };
+  # What a config can name: every package that the official cache has, and our downloads. setup/index.sh
+  # makes the big list, and compose/index.blood has the format.
   index = pkgs.runCommand "agos-packages" {
     __structuredAttrs = true;
     # The names are no reason to have a package. "agos apply" downloads what a config asks for.
     unsafeDiscardReferences.out = true;
     src = pkgs.fetchurl { inherit (lib.importJSON ./index.json) url hash; };
-    extra = lib.concatStrings (
-      lib.mapAttrsToList (
-        name: p:
-        "${name}\t${
-          lib.concatMapStringsSep " " (o: p.${o}) p.meta.outputsToInstall
-        }\t${baseNameOf (lib.getExe p)}\n"
-      ) extra
+    ours = builtins.unsafeDiscardStringContext (
+      lib.concatStrings (lib.mapAttrsToList (name: d: "${name}\t${d}\t${d.program}\n") downloads)
     );
     nativeBuildInputs = [ pkgs.zstd ];
-  } "{ printf %s \"$extra\"; zstd -dc \"$src\"; } | LC_ALL=C sort -s -u -t $'\\t' -k 1,1 >\"$out\"";
+  } "{ printf %s \"$ours\"; zstd -dc \"$src\"; } | LC_ALL=C sort -s -u -t $'\\t' -k 1,1 >\"$out\"";
+  # How to get each download, by the name that it has in the store. Not the download itself.
+  recipes = pkgs.linkFarm "agos-downloads" (
+    lib.mapAttrsToList (_: d: {
+      name = builtins.unsafeDiscardStringContext (baseNameOf d);
+      path = builtins.unsafeDiscardOutputDependency d.drvPath;
+    }) downloads
+  );
   # The default entry of the boot menu names the profile and not one system, so a change of the config
   # never writes the menu. Only when the profile has this system: see "keep" in agos/activate.sh.
   startProfile = entry: ''
@@ -54,7 +55,7 @@ in
   system.systemBuilderCommands = ''
     mkdir $out/agos
     ln -s ${index} $out/agos/packages
-    ln -s ${pkgs.linkFarm "agos-extra" extra} $out/agos/extra
+    ln -s ${recipes} $out/agos/downloads
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
   '';
@@ -187,6 +188,15 @@ in
       "flakes"
     ];
     trusted-users = [ "agent" ];
+  };
+
+  # The system updates Claude Code. By itself it would put a second one in the home folder.
+  environment.etc."claude-code/managed-settings.json".text = builtins.toJSON {
+    env = {
+      DISABLE_UPDATES = "1";
+      DISABLE_INSTALLATION_CHECKS = "1";
+      FORCE_AUTOUPDATE_PLUGINS = "1";
+    };
   };
 
   # Programs that are not from nixpkgs, such as npm and pip downloads, find a loader.

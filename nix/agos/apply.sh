@@ -24,7 +24,9 @@ get_packages() {
   now=$(realpath /run/current-system)
   from=${base:-$(readlink "$now/base" || echo "$now")}
   compose >"$work/packages"
-  xargs --no-run-if-empty nix-store --add-root "$work/root" --realise <"$work/packages" >/dev/null
+  # What the cache may not have, such as Claude Code, has a recipe here: a download from its maker.
+  while read -r path; do readlink -e "$from/agos/downloads/${path##*/}" || echo "$path"; done <"$work/packages" |
+    xargs --no-run-if-empty nix-store --add-root "$work/root" --realise >/dev/null
 }
 get_packages
 got=$from

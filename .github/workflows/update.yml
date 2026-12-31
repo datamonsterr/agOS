@@ -1,4 +1,4 @@
-# Once a week: one pull request for a new nixpkgs and one for a new Blood, each fully tested.
+# Once a week: one pull request for a new nixpkgs, one for a new Blood and one for a new Claude Code, each fully tested.
 name: Update
 on:
   schedule:
@@ -17,13 +17,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        input: [nixpkgs, blood]
+        input: [nixpkgs, blood, claude-code]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-        if: matrix.input == 'nixpkgs'
+        if: matrix.input != 'blood'
       - id: update
         # On two lines: a conflict must stop this job.
         run: |

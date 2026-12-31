@@ -3,6 +3,12 @@
 builds=(dev-good dev-lockout)
 
 activate() { in_vm sudo systemd-run --quiet --wait --collect --pipe agos-activate "$1"; }
+base_is_small() {
+  in_vm 'base=$(readlink /run/current-system/base)
+    size=$(($(nix path-info -S "$base" | awk "{ print \$2 }") / 1000000)); echo "$size MB. The biggest parts, in MB:"
+    nix path-info -rs "$base" | awk "{ printf \"%5d %s\n\", \$2 / 1000000, substr(\$1, 45) }" | sort -rn | sed 15q
+    ((size > 500 && size <= 1800))'
+}
 good_system_stays() { activate "${built[0]}" && in_vm test -e /etc/agos/good; }
 undo_works() { undo_within 5 && ! in_vm test -e /etc/agos/good; }
 lockout_goes_back() {
@@ -40,6 +46,7 @@ tests() {
   base=$(in_vm readlink /run/current-system)
   know "${built[@]}"
   expect - "agos-check passes many times in a row" many_checks_in_a_row
+  expect S2.6 "the base system takes 1.8 GB or less" base_is_small
   expect - "agos search finds a package by its program" package_is_found
   # Parts of criteria that are not complete yet. dev/goals counts only an ID.
   expect - "a good system stays (S5.1)" good_system_stays

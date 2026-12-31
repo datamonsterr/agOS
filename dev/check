@@ -27,9 +27,9 @@ packages_are_ready() {
   sed -n '/will be built/,/will be fetched/p' <<<"$plan" | grep -oE '/nix/store/[^ ]+\.drv' | xargs nix derivation show |
     jq -r '(.derivations // .)[] | (.structuredAttrs // .env) | select(.pname and (.preferLocalBuild | tostring | IN("1", "true") | not)).pname' |
     sort -u >"$out/compiled"
-  # Both are downloads from their makers. When they are not in the plan, this test looked at nothing.
-  [[ $(grep -cxE 'claude-code|blood' "$out/compiled") == 2 ]] || { echo "The plan is not complete: $plan" | head -n 40; return 1; }
-  if grep -vxE 'claude-code|blood' "$out/compiled"; then echo "These packages are not in the official cache"; return 1; fi
+  # Blood is a download from its maker. When it is not in the plan, this test looked at nothing.
+  grep -qx blood "$out/compiled" || { echo "The plan is not complete: $plan" | head -n 40; return 1; }
+  if grep -vx blood "$out/compiled"; then echo "These packages are not in the official cache"; return 1; fi
 }
 slower_fails() {
   printf '100 109\n100 90\n100 300\n' | dev/compare judge && ! printf '100 111\n100 90\n100 300\n' | dev/compare judge

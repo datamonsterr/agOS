@@ -17,6 +17,13 @@ tool_is_live() { packages '["hello", "git"]' && in_vm 'hello && git --version &&
 new_package_is_downloaded() {
   in_vm '! type -P figlet' && packages '["hello", "git", "figlet"]' && in_vm 'figlet agOS'
 }
+# Only its maker may give it away, so it is not in the cache. The VM has it already, so Nix gets it once
+# more with the recipe that "agos apply" uses, and compares.
+claude_comes_from_its_maker() {
+  in_vm 'file=$(awk -F "\t" "\$1 == \"claude-code\" { print \$2 }" /run/current-system/agos/packages)
+    recipe=$(readlink -e "/run/current-system/agos/downloads/${file##*/}") && echo "$recipe" &&
+    sudo nix-store --realise --check "$recipe" && "$file" --version && [[ ! -e ~/.local/bin/claude ]]'
+}
 same_config_does_nothing() { packages '["hello", "git"]' | grep "live already"; }
 undo_is_fast() {
   packages '["hello", "git", "jq"]' || return
@@ -72,6 +79,7 @@ tests() {
   expect - "the same config again does nothing (S3.1)" same_config_does_nothing
   expect - "agos apply leaves no file of root in the folder" folder_stays_mine
   expect - "a package that the machine does not have is downloaded (S3.8)" new_package_is_downloaded
+  expect S2.2 "Claude Code is downloaded from its maker" claude_comes_from_its_maker
   expect S3.3 "undo takes 1 s or less" undo_is_fast
   expect S3.3 "undo goes back step by step" undo_goes_back_in_steps
   expect S3.2 "a package that does not exist is refused, with the closest names" unknown_tool_is_refused
