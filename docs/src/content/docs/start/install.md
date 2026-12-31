@@ -34,7 +34,7 @@ The installer first looks at the disks, and reads places on each one that looks 
 
 ## Answer the questions
 
-Use the arrow keys, Space and Enter, or a mouse. There are five pages.
+Use the arrow keys, Space and Enter, or a mouse. There are six pages.
 
 1. **Is this computer ready?** It checks memory, network and clock. Without a cable, choose a Wi-Fi here.
 2. **Machine.** Its name and the time zone.
