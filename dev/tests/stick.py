@@ -193,6 +193,11 @@ class Vm:
             time.sleep(1)
         raise AssertionError(f"no login after {seconds} s: {self.ssh('true').stderr}")
 
+    def switch_off(self):
+        """As a person does. A power cut right after the first start would lose what a server has just written."""
+        self.ssh("sudo systemctl poweroff")
+        self.process.wait(90)
+
     def pull_out(self):
         self.ask("device_del", id="stick")
 
@@ -416,6 +421,7 @@ def first():
         works(machine, "lab-1", chosen)
         (WORK / "identity").write_text("\n".join(identity(machine)))
         machine.picture("first-start", *FIRST_START)
+        machine.switch_off()
     answers = saved("answers.json")
     assert (answers["name"], sorted(answers["bundle"]), len(answers["ssh_keys"])) == ("lab-1", sorted(chosen), 1), answers
     assert [m["name"] for m in saved("machines.json")["machines"]] == ["lab-1"]
