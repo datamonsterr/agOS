@@ -39,6 +39,11 @@ case $next in
 esac
 CURL
 chmod +x "$HOME/.local/bin/curl"
+cat >"$HOME/.local/bin/sync" <<'SYNC'
+#!/usr/bin/env bash
+if [[ -e $HOME/.local/share/t3code-v0.1.18 ]]; then echo after; else echo before; fi >>"$HOME/synced"
+SYNC
+chmod +x "$HOME/.local/bin/sync"
 export PORT=$port
 hash=$(sha256sum <"$work/good")
 sed -e "/t3-0/,/args=/s/hash=.*/hash=${hash%% *}/" -e "s/3773/$port/" -e 's/sleep 20/sleep 1/' nix/server.sh >"$work/server.sh"
@@ -69,6 +74,8 @@ start
 want "it runs after a restart in the middle of the download" running
 grep -qxF "rest $(($(stat -c %s "$work/good") / 2))" "$HOME/asked" || { echo "FAIL it began the download again"; cat "$HOME/asked"; exit 1; }
 echo "ok   the download went on where it stopped"
+[[ $(head -n 1 "$HOME/synced") == before ]] || { echo "FAIL its files were not on the disk before their folder had its name"; exit 1; }
+echo "ok   its files are on the disk before their folder has its name"
 pkill -P "$pid"
 want "a server that ends says how" "failed: t3 ended with code * after * s"
 wait "$pid" || true
@@ -76,3 +83,13 @@ touch "$HOME/broken"
 start
 wait "$pid" || true
 want "one that ends again and again keeps its reason" "failed: t3 ended with code 7 after * s"
+rm "$HOME/broken"
+# As a power cut leaves it: the file has its name and its rights, and nothing in it.
+program=$HOME/.local/share/t3code-v0.1.18/t3
+truncate -s 0 "$program"
+echo rest >"$HOME/next"
+start
+wait "$pid" || true
+want "a damaged file is found" "failed: a file of t3 is damaged*"
+start
+want "it is downloaded again, and runs" running
