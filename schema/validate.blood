@@ -17,6 +17,63 @@ priv fn is_ssh_key(key: str) -> bool {
     known && key.contains(" AAAA") && key.len() >= 80
 }
 
+priv fn only_has(text: str, more: str) -> bool {
+    let allowed: [u8] = more
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || std.bytes.find_byte(allowed, 0, allowed.len(), b) < allowed.len()
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn is_etc_path(path: str) -> bool {
+    if !path.starts_with("/etc/") || !only_has(path, "/._-+@:") { return false }
+    let parts = path.split("/")
+    for i in 1..parts.len() { if parts[i] == "" || parts[i] == "." || parts[i] == ".." { return false } }
+    true
+}
+
+/// The system writes these itself while it runs.
+priv fn is_of_system(path: str) -> bool {
+    for own in [
+        "passwd", "group", "shadow", "gshadow", "subuid", "subgid", "machine-id", "resolv.conf", "hostname", "static",
+        "adjtime", ".clean", "NIXOS",
+    ] { if path == "/etc/$own" || path.starts_with("/etc/$own/") { return true } }
+    false
+}
+
+priv fn service_problems(m: Machine, mut found: Vec<Invalid>) {
+    for i in 0..m.services.len() {
+        let s = m.services[i].clone()
+        let name = m.name.clone()
+        let service = s.name.clone()
+        // A user has at most 31 characters, and that of a service is "agos-NAME".
+        if !is_host_name(s.name) || s.name.len() > 26 { found.push(.BadServiceName { name, service }) }
+        else if m.services.find_index({ o => o.name == s.name }) != .Some(i) { found.push(.DuplicateService { name, service }) }
+        else if s.run.trim() == "" { found.push(.NothingToRun { name, service }) }
+        if s.when is .At { calendar } && (calendar.trim() == "" || !only_has(calendar, " *:-/.,~")) {
+            found.push(.BadCalendar { name: m.name.clone(), service: s.name.clone(), calendar: calendar.clone() })
+        }
+    }
+    let files = m.all_files()
+    for i in 0..files.len() {
+        let path = files[i].path.clone()
+        let name = m.name.clone()
+        if !is_etc_path(path) { found.push(.BadFilePath { name, path }) }
+        else if is_of_system(path) { found.push(.FileOfSystem { name, path }) }
+        else {
+            for j in 0..files.len() {
+                // Also when one of them would have to be a folder.
+                if (j < i && files[j].path == path) || files[j].path.starts_with("$path/") {
+                    found.push(.DuplicateFile { name: name.clone(), path: path.clone() })
+                    break
+                }
+            }
+        }
+    }
+}
+
 /// Everything about one machine that would lock you out or never start.
 pub fn problems(m: Machine) -> Vec<Invalid> {
     let found: Vec<Invalid> = []
@@ -25,13 +82,15 @@ pub fn problems(m: Machine) -> Vec<Invalid> {
     for i in 0..m.ssh_keys.len() {
         if !is_ssh_key(m.ssh_keys[i]) { found.push(.BadSshKey { name: m.name.clone(), key: m.ssh_keys[i].clone() }) }
     }
-    for i in 0..m.open_ports.len() {
-        let port = m.open_ports[i]
+    let ports = m.all_ports()
+    for i in 0..ports.len() {
+        let port = ports[i]
         if port == 0 || port == 22 || port > 65535 { found.push(.BadPort { name: m.name.clone(), port }) }
         for j in 0..i {
-            if m.open_ports[j] == port { found.push(.DuplicatePort { name: m.name.clone(), port }) }
+            if ports[j] == port { found.push(.DuplicatePort { name: m.name.clone(), port }) }
         }
     }
+    service_problems(m, mut found)
     if m.watchdog_secs > 0 && m.watchdog_secs < 10 {
         found.push(.WatchdogTooShort { name: m.name.clone(), secs: m.watchdog_secs })
     }
@@ -62,6 +121,13 @@ pub fn explain(problem: Invalid) -> str {
         .BadSshKey { name, key } => "machine \"$name\": \"$key\" is not an SSH public key, such as the line in id_ed25519.pub"
         .BadPort { name, port } => "machine \"$name\": port $port must be 1 to 65535, and not 22, which is always open"
         .DuplicatePort { name, port } => "machine \"$name\": port $port is listed twice"
+        .BadServiceName { name, service } => "machine \"$name\": service \"$service\": use 1 to 26 of a-z, 0-9 and -, with no - at the start or end"
+        .DuplicateService { name, service } => "machine \"$name\": two services have the name \"$service\""
+        .NothingToRun { name, service } => "machine \"$name\": service \"$service\": run is empty"
+        .BadCalendar { name, service, calendar } => "machine \"$name\": service \"$service\": \"$calendar\" is not a time, such as \"daily\" or \"Mon 03:00\""
+        .BadFilePath { name, path } => "machine \"$name\": file \"$path\": use a path in /etc, such as \"/etc/app/app.conf\""
+        .FileOfSystem { name, path } => "machine \"$name\": file \"$path\": the system writes this file itself"
+        .DuplicateFile { name, path } => "machine \"$name\": file \"$path\" is there twice, or also as a folder"
         .WatchdogTooShort { name, secs } => "machine \"$name\": watchdog_secs is $secs, use 10 or more, or 0 for off"
         .BadMemoryPercent { name, percent } => "machine \"$name\": agent_memory_percent is $percent, use 10 to 95"
     }

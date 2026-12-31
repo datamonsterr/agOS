@@ -43,6 +43,48 @@ no_failed_service() {
   echo "$failed"
   [[ -z $failed ]]
 }
+# A service of the config runs when it listens on its ports, or did not end for half a second. systemd
+# starts one that ends again and again, and never calls it failed.
+service_runs() { # UNIT PORTS...
+  local unit=$1 port uptime value mine start=$SECONDS
+  local ActiveState='' ActiveEnterTimestampMonotonic='' NRestarts=''
+  shift
+  while ((SECONDS - start < 10)); do
+    for value in $(systemctl show -p ActiveState -p ActiveEnterTimestampMonotonic -p NRestarts "$unit"); do declare "$value"; done
+    [[ $unit != *.timer ]] || { [[ $ActiveState == active ]]; return; }
+    if [[ $ActiveState == active ]]; then
+      mine=$# port=
+      for port in "$@"; do
+        ss -Hltn --cgroup "sport = :$port" >"$out/$unit.port"
+        [[ -s $out/$unit.port ]] || break
+        # When another program has the port, this one is about to end.
+        ! grep -q "/$unit" "$out/$unit.port" || mine=$((mine - 1))
+        port=
+      done
+      read -r uptime _ </proc/uptime
+      if [[ -z $port ]] && { (($# > 0 && mine == 0)) || ((${uptime/./} - ActiveEnterTimestampMonotonic / 10000 >= 50)); }; then return 0; fi
+    elif ((NRestarts > 1)); then
+      break
+    fi
+    sleep 0.05
+  done
+  echo "$unit does not run${port:+: nothing listens on port $port}. Its last lines:"
+  journalctl --unit "$unit" --lines 10 --output cat --no-pager
+  return 1
+}
+services_run() {
+  local list=/run/current-system/agos/services unit ports pid pids=() failed=0
+  [[ -e $list ]] || return 0
+  while read -r unit ports; do
+    # As for no_failed_service
+    ! grep -qxF "$unit" <<<"${AGOS_KNOWN_FAILED:-none}" || continue
+    # shellcheck disable=SC2086
+    service_runs "$unit" $ports &
+    pids+=($!)
+  done <"$list"
+  for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+  return "$failed"
+}
 container_without_root() {
   as_agent "tar -C $SHELL_ROOT -c bin | podman import - agos-probe && podman run --rm agos-probe /bin/sh -c 'echo container-ok'; podman rmi agos-probe" |
     grep -x container-ok
@@ -74,8 +116,8 @@ run() {
   wait $! || status=FAIL
   printf '%-4s %-5s %s (%d ms)\n' "$status" "$id" "$name" $(((${EPOCHREALTIME/./} - start) / 1000)) >"$out/$name.result"
 }
-started=8
-[[ ${1:-} != --all ]] || started=10
+started=9
+[[ ${1:-} != --all ]] || started=11
 run S4.1 ssh_refuses_passwords &
 run S4.1 sudo_without_password &
 run S4.2 tools_start &
@@ -84,18 +126,21 @@ run S4.3 stays_awake &
 run S4.3 file_watchers &
 run S4.3 tmp_on_disk &
 run - no_failed_service &
+run - services_run &
 [[ ${1:-} != --all ]] || run S4.5 container_without_root &
 wait
 # Alone, because it takes the memory of the others.
 [[ ${1:-} != --all ]] || run S4.4 runaway_program_dies
 
 failed=0
-[[ $(cat "$out"/*.result | wc -l) == "$started" ]] || { echo "FAIL -     some checks gave no result"; failed=1; }
 for result in "$out"/*.result; do
-  cat "$result"
-  if grep -q '^FAIL' "$result"; then
+  read -r line <"$result"
+  echo "$line"
+  started=$((started - 1))
+  if [[ $line == FAIL* ]]; then
     failed=1
     sed 's/^/      /' "${result%.result}.log" | tail -n 20
   fi
 done
+((started == 0)) || { echo "FAIL -     some checks gave no result"; failed=1; }
 exit "$failed"

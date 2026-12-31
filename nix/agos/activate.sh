@@ -31,17 +31,59 @@ else
   new=$(realpath "$what")
 fi
 
-base_of() { readlink "$1/base" || echo "$1"; }
-same_base() { [[ $(base_of "$1") == "$(base_of "$2")" ]]; }
-# When only the tools differ, one link is the whole switch.
-only_tools=
-if same_base "$old" "$new" && [[ $(realpath "$old/etc") == "$(realpath "$new/etc")" ]]; then only_tools=1; fi
+same_base() {
+  local one=$1/base two=$2/base
+  [[ -e $one ]] || one=$1
+  [[ -e $two ]] || two=$2
+  [[ $one -ef $two ]]
+}
+# The system that runs. While a switch works, also the one it goes to: when it fails or is cut off, parts
+# of both can run, and the next switch looks at the differences to both.
+live=/run/agos-live
+[[ -e $live ]] || realpath /run/booted-system >"$live"
+shopt -s nullglob
+# Goes on when a step fails: on the way back, the other steps are still right. It compares with bash alone
+# where it can: a change of the tools comes here too, and 45 processes made it 10% slower.
 switch() {
-  if [[ -n $only_tools ]]; then
-    ln -sfn "$1" /run/current-system.new && mv -T /run/current-system.new /run/current-system
+  local new=$1 from unit systems base=same etc=same ports=same units=same jobs=() job failed=0
+  local start=("$1"/units/*.wants/*) loaded=()
+  local -A gone=() restart=()
+  start=("${start[@]##*/}")
+  mapfile -t systems <"$live"
+  for from in "${systems[@]}"; do
+    for unit in "$from"/units/{*.service,*.timer,*.wants/*}; do
+      [[ -e $new/units/${unit#"$from/units/"} ]] || gone[${unit##*/}]=1
+    done
+    for unit in "${start[@]}"; do cmp -s "$from/units/$unit" "$new/units/$unit" || restart[$unit]=1; done
+    [[ ! -e $from/units && ! -e $new/units ]] || diff -rq "$from/units" "$new/units" >/dev/null 2>&1 || units=
+    same_base "$from" "$new" || base=
+    [[ $from/etc -ef $new/etc ]] || etc=
+    [[ $from/agos/ports -ef $new/agos/ports ]] || cmp -s "$from/agos/ports" "$new/agos/ports" || ports=
+  done
+  echo "$new" >>"$live"
+  # Only what systemd has: it refuses the whole list when it does not know one of them.
+  ((${#gone[@]} == 0)) || mapfile -t loaded < <(systemctl list-units --all --full --plain --no-legend "${!gone[@]}" |
+    while read -r unit state _; do [[ $state != loaded ]] || echo "$unit"; done)
+  ((${#loaded[@]} == 0)) || timeout 60 systemctl stop "${loaded[@]}" || failed=1
+  # A job that a timer started counts as failed when we stop it, and agos-check would refuse the new system.
+  ((${#loaded[@]} == 0)) || systemctl reset-failed "${loaded[@]}" 2>/dev/null || true
+  if [[ -n $base ]]; then
+    # Only what we made can differ, so NixOS has nothing to look for.
+    ln -sfn "$new" /run/current-system.new && mv -T /run/current-system.new /run/current-system || failed=1
   else
-    timeout 60 "$1/bin/switch-to-configuration" test
+    timeout 60 "$new/bin/switch-to-configuration" test || failed=1
+    etc=same
   fi
+  # At once, because they do not need each other. This is half of the time of a switch.
+  [[ -n $etc ]] || { "$new/agos/setup-etc" "$new/etc" & jobs+=($!); }
+  [[ -n $units ]] || { systemctl daemon-reload & jobs+=($!); }
+  [[ -n $ports ]] || { iptables-restore --noflush <"$new/agos/ports" && ip6tables-restore --noflush <"$new/agos/ports" & jobs+=($!); }
+  for job in "${jobs[@]}"; do wait "$job" || failed=1; done
+  ((${#restart[@]} == 0)) || timeout 60 systemctl restart "${!restart[@]}" || failed=1
+  # Does nothing for what runs already.
+  ((${#start[@]} == 0)) || timeout 60 systemctl start "${start[@]}" || failed=1
+  ((failed == 0)) || return
+  echo "$new" >"$live"
 }
 # Makes a system the default. The boot menu names the profile, so it changes only with the base. Then it
 # first gets the new system by its own path: at no moment does it start the kernel of one system with
@@ -71,6 +113,11 @@ if [[ $what == --undo ]]; then
 fi
 
 known=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1)
+# Also a service that did not run before and stays the same: it must not stop another change.
+for unit in "$new"/units/*.wants/*; do
+  unit=${unit##*/}
+  ! cmp -s "$old/units/$unit" "$new/units/$unit" || systemctl is-active --quiet "$unit" || known+=$'\n'$unit
+done
 # The new system brings its own check, because it knows its own tools.
 try() {
   local undone
@@ -87,9 +134,10 @@ if try >>"$log" 2>&1; then
   # agOS never changes a running kernel.
   [[ $(realpath /run/booted-system/kernel) == $(realpath "$new/kernel") ]] || say "restart needed for the new kernel"
 else
-  switch "$old" >>"$log" 2>&1 || true
+  back="so this machine is back on $old"
+  switch "$old" >>"$log" 2>&1 || back="and going back to $old failed too. A restart starts $default"
   if [[ $(realpath "$profile") != "$default" ]]; then keep "$default" --set "$default" >>"$log" 2>&1 || true; fi
   cat "$log" 2>/dev/null || true
-  say "$new failed, so this machine is back on $old"
+  say "$new failed, $back"
   exit 1
 fi

@@ -20,6 +20,8 @@ pub struct Machine {
     pub open_ports: Vec<u64>
     /// nixpkgs attribute names, such as "ripgrep" or "python3Packages.requests".
     pub packages: Vec<str>
+    pub services: Vec<Service> = []
+    pub files: Vec<File> = []
     /// Restart when the system hangs this long. 0 turns the hardware watchdog off.
     pub watchdog_secs: u64
     /// Install each new release of this repository by itself.
@@ -36,6 +38,13 @@ pub enum Invalid {
     BadSshKey { name: str, key: str }
     BadPort { name: str, port: u64 }
     DuplicatePort { name: str, port: u64 }
+    BadServiceName { name: str, service: str }
+    DuplicateService { name: str, service: str }
+    NothingToRun { name: str, service: str }
+    BadCalendar { name: str, service: str, calendar: str }
+    BadFilePath { name: str, path: str }
+    FileOfSystem { name: str, path: str }
+    DuplicateFile { name: str, path: str }
     WatchdogTooShort { name: str, secs: u64 }
     BadMemoryPercent { name: str, percent: u64 }
 }

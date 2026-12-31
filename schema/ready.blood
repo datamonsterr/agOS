@@ -1,0 +1,16 @@
+namespace fleet
+
+// Ready-made services. Each one is a function that returns a `Service`, or a list of them, with all that it
+// needs: its packages, files and ports. Your own can be in `config/`.
+
+/// One page on a port, for example to say what this machine is for.
+pub fn web_page(port: u64, html: str) -> Service {
+    Service {
+        name: "web-$port"
+        run: "python3 -m http.server $port --directory /etc/web-$port"
+        packages: ["python3"]
+        user: .Own
+        open_ports: [port]
+        files: [File { path: "/etc/web-$port/index.html", text: html.clone() }]
+    }
+}
