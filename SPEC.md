@@ -184,7 +184,7 @@ a screenshot in 0.2 s, thrown away in 0.5 s with nothing left. With Chromium: 20
 | S8.3 | An agent installs a graphical app from nixpkgs, npm, pip and an AppImage, starts it and sees its window. Chromium keeps its sandbox. The machine is the same as before | ✅ |
 | S8.4 | Two boxes of one project both use port 3000, and each moves only its own mouse. Files in the worktree belong to the agent, and `git commit` works | ✅ |
 | S8.5 | After a box is thrown away, its agent is killed, its start fails or the power is cut, no process, mount, port, container or file of it is left | ✅ |
-| S8.6 | A restart of GOAT, a cleanup, or `podman rm -af` by another agent ends no box. A box without memory ends alone | ⬜ |
+| S8.6 | A restart of GOAT, an update, a cleanup, or `podman system reset` by another agent ends no box. When a box has no memory left, only its biggest program ends, and the agent hears why | ✅ |
 | S8.7 | CI publishes the box as an image, for computers that keep their own Linux. Stock Podman runs it without root, and `agos-check` passes in it, except for what needs a whole machine. It has no Claude Code, whose license does not allow that: the box gets it from its maker | ⬜ |
 
 A box keeps agents apart and the machine clean. It is not a wall against an attacker: the agent

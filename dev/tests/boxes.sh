@@ -23,7 +23,7 @@ starts_fast() {
   return "$result"
 }
 uses_little_memory() {
-  as_agent 'agos box run -- true; agos box list; mb=$(agos box list | grep -oE "[0-9]+ MB" | cut -d" " -f1); ((mb > 0 && mb <= 80))'
+  as_agent 'agos box run -- true; agos box list; mb=$(agos box list | cut -f2 | cut -d" " -f1); ((mb > 0 && mb <= 80))'
 }
 runs_without_root() {
   # Every process of the box, as the machine sees it.
@@ -48,6 +48,13 @@ raise SystemExit(found < 50000)" && break
     rm /tmp/screen.ppm'
 }
 tools_of_the_config() { as_agent 'agos box run -- rg --version && agos box run -- git --version'; }
+
+says_that_it_ended() {
+  as_agent 'agos box run -- sleep 100 2>/tmp/message & sleep 1; agos box rm
+    if wait $!; then exit 1; fi
+    cat /tmp/message; grep -q "the box ended before the command did" /tmp/message; rm /tmp/message
+    agos box list | grep "no boxes"; ! ls /run/user/1000/agos-box/*.lock'
+}
 
 # --- S8.5
 
@@ -99,6 +106,52 @@ power_cut() {
     as_agent 'agos box run -- true && agos box rm'
 }
 
+# --- S8.6
+
+# For the scripts below: puts something in the box, and looks if it is still the same box.
+marks='mark() { agos box run -- touch /tmp/mark; agos box run --detach -- xterm; }
+still_there() { agos box run -- sh -c "ls /tmp/mark && pgrep -l xterm"; }
+'
+starter_restarts() {
+  as_agent "$marks"'mkdir -p ~/.config/systemd/user
+    printf "[Service]\nExecStart=/run/current-system/sw/bin/bash -lc \"cd ~/dev/app && agos box run -- true && exec sleep 1000\"\n" >~/.config/systemd/user/test-goat.service
+    systemctl --user daemon-reload; systemctl --user start test-goat
+    for i in $(seq 100); do agos box list | grep -q MB && break; sleep 0.1; done
+    mark
+    systemctl --user restart test-goat; systemctl --user daemon-reexec; sleep 1; systemctl --user stop test-goat
+    rm -r ~/.config/systemd; systemctl --user daemon-reload
+    still_there'
+}
+other_agent_cleans_up() {
+  as_agent "$marks"'mark
+    podman create --rootfs "$(mktemp -d)" true; podman ps -aq | grep -q .
+    podman rm -af; podman system prune -af; podman system reset -f
+    [[ -z $(podman ps -aq) ]]; still_there'
+}
+machine_changes() {
+  local old
+  as_agent "$marks"mark || return
+  old=$(in_vm realpath /run/current-system)
+  edit_to_live || { echo "the edit failed"; return 1; }
+  # As a cleanup does: first the old systems, and then what nobody needs. Without the box, the same
+  # command deletes it.
+  as_agent "$marks"'[[ $(realpath /run/current-system) != '"$old"' ]]
+    sudo nix-env -p /nix/var/nix/profiles/system --delete-generations old
+    if nix-store --delete '"$old"'; then echo "the cleanup deleted the system of the box"; exit 1; fi
+    still_there; agos box run -- rg --version
+    agos box rm; nix-store --delete '"$old"
+}
+out_of_memory() {
+  as_agent "$marks"'mark
+    git worktree add -q ../app-two; cd ../app-two; agos box run --memory 300M -- true; agos box run --detach -- xterm
+    agos box run -- python3 -c "all = []
+while True: all.append(bytearray(b\"x\" * 10**7))" 2>/tmp/message </dev/null && exit 1
+    cat /tmp/message; grep -q "agos box run --memory" /tmp/message; rm /tmp/message
+    agos box list
+    # Its other programs go on, and the box next to it too.
+    agos box run -- pgrep -l xterm; agos box rm; cd ../app; git worktree remove ../app-two; git branch -q -D app-two; still_there'
+}
+
 tests() {
   make_project
   expect S8.1 "a box starts in 2 s, without a download" starts_fast
@@ -106,8 +159,15 @@ tests() {
   expect S8.1 "it runs without root" runs_without_root
   expect S8.1 "it has a screen" screen_shows_a_window
   expect - "it has the tools of the config" tools_of_the_config
+  expect - "a command says when its box ended" says_that_it_ended
   in_vm 'cd ~/dev/app && agos box rm'
   timed "start"
+  expect S8.6 "a restart of what started a box does not end it" starter_restarts
+  expect S8.6 "\"podman system reset\" by another agent does not end it" other_agent_cleans_up
+  expect S8.6 "an update of the machine and a cleanup do not end it" machine_changes
+  expect S8.6 "without memory, only the biggest program of the box ends" out_of_memory
+  in_vm 'cd ~/dev/app && agos box rm'
+  timed "stay"
   trace "$state/before"
   expect S8.5 "nothing is left of a box that was thrown away" removed
   expect S8.5 "nothing is left when its worktree is gone" worktree_gone
