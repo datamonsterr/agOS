@@ -116,7 +116,10 @@ known=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1)
 # Also a service that did not run before and stays the same: it must not stop another change.
 for unit in "$new"/units/*.wants/*; do
   unit=${unit##*/}
-  ! cmp -s "$old/units/$unit" "$new/units/$unit" || systemctl is-active --quiet "$unit" || known+=$'\n'$unit
+  cmp -s "$old/units/$unit" "$new/units/$unit" || continue
+  # Some say how they are, see nix/server.sh. Between two tries to download, that changes each second.
+  state=/var/lib/${unit%.service}/agos-state
+  if [[ -e $state && $(<"$state") != running ]] || ! systemctl is-active --quiet "$unit"; then known+=$'\n'$unit; fi
 done
 # The new system brings its own check, because it knows its own tools.
 try() {

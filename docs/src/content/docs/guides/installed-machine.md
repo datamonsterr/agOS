@@ -6,7 +6,7 @@ tags: [installer, ssh, services, blood]
 sidebar: { order: 5 }
 ---
 
-The first local console logs in as `agent` on boot. Anyone with the keyboard can become root. Use this on a machine you control physically. There is no password. Run `agos hello` to see the addresses and the sign-ins to check.
+The local consoles log in as `agent` on boot, and again after `exit`. Anyone with the keyboard can become root. Use this on a machine you control physically. There is no password. Run `agos hello` to see the addresses and the sign-ins to check.
 
 ## Connect
 
@@ -16,7 +16,16 @@ If there is no address, connect Ethernet or use `iwctl` to join Wi-Fi. With Tail
 
 ## Start work
 
-The machine downloads the selected servers from their publishers on first start. It checks the downloads before installing them in `~/.local`. If the network is down, it tries again. Run `systemctl status goat2 t3code orca` for the services you selected.
+The machine downloads the selected servers from their publishers on first start, 440 MB for all three. It starts only the files that this version of agOS was tested with. `agos hello` and `agos-check` show how each one is:
+
+| State | Meaning |
+| --- | --- |
+| `downloading, 43 of 198 MB` | A download goes on where it stopped, also after a restart |
+| `failed: REASON` | It tries again after 20 seconds. `agos-check` fails until it works |
+| `starting` | The program runs and does not answer yet |
+| `running` | It answers |
+
+For more, run `systemctl status goat2 t3code orca`.
 
 | Service | What to use |
 | --- | --- |

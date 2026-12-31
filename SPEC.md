@@ -227,6 +227,9 @@ outside of it is root.
 | Keep the Nix store and its daemon | They give undo, cleanup and signed downloads. They are not the slow part |
 | systemd stays | Services, limits, queues and logs that agents already know |
 | The files of a config are in the system that it made | An update applies them to the next base system, and an agent that repairs a machine reads what it should be |
+| Two bases that name no machine, for UEFI and for BIOS | The installer copies a finished system, and the new machine evaluates nothing. Its name, SSH keys and time zone come from its config, like its tools |
+| The console logs in by itself on a machine from the installer | There is no password that somebody could type. Who has the keyboard could start another system anyway |
+| Each machine downloads GOAT 2, T3 Code and Orca from their makers, into the home of the agent | They change more often than agOS, and their names and licenses belong to others. The machine takes only the files that agOS was tested with |
 | Each machine downloads Claude Code from its maker | Its license does not let us give it away. Nix on the machine takes only the file that CI has tested |
 | Podman stays stock | We only need our own box. We fork it when we have a patch that it needs |
 | Agents work on the machine, and only try things in a box | GOAT starts them there, in worktrees that must outlive a box |
