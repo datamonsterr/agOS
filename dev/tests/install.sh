@@ -97,14 +97,20 @@ installed() {
     test -w ~/agos/config/machines.blood
     test "$(sudo -n id -u)" = 0
     console() { loginctl list-sessions --no-legend | awk "/agent .*tty1/ { print \$1 }"; }
-    for _ in {1..10}; do [[ -z $(console) ]] || break; sleep 1; done
+    # The time does not matter here, and a computer of CI can be slow. A console that stays away says why.
+    until_console() {
+      for _ in {1..120}; do ! "$@" || return 0; sleep 0.5; done
+      loginctl list-sessions; systemctl list-jobs; systemctl status --no-pager getty@tty1
+      sudo journalctl --no-pager -b -n 60 -u getty@tty1 -u systemd-logind
+      return 1
+    }
+    logged_in() { [[ -n $(console) ]]; }
+    until_console logged_in
     first=$(console)
-    test -n "$first"
     # After "exit" it logs in again: nobody has a password.
     sudo loginctl terminate-session "$first"
-    for _ in {1..20}; do [[ -z $(console) || $(console) == "$first" ]] || break; sleep 0.5; done
-    echo "console session $first, then $(console)"
-    [[ -n $(console) && $(console) != "$first" ]]
+    again() { [[ -n $(console) && $(console) != "$first" ]]; }
+    until_console again
     test -z "$(find ~/agos ! -user agent -print -quit)"
     systemctl is-active systemd-timesyncd iwd
     test -e /dev/disk/by-label/agos-root
