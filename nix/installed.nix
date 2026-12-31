@@ -4,8 +4,8 @@
   system.systemBuilderCommands = lib.mkAfter ''
     echo ${if machine.boot ? Bios then "bios" else "uefi"} >$out/agos/installed
   '';
+  imports = [ ./firmware.nix ];
   hardware = {
-    enableRedistributableFirmware = true;
     cpu.intel.updateMicrocode = true;
     cpu.amd.updateMicrocode = true;
   };

@@ -37,8 +37,8 @@ let
       ''
         mkdir agos
         sed 's/$/\r/' ${./README.txt} >agos/README.txt
-        truncate -s 64M $out
-        mkfs.vfat --invariant -n AGOS-STICK $out
+        truncate -s 16M $out
+        mkfs.vfat --invariant -F 16 -n AGOS-STICK $out
         mcopy -s -m -i $out agos ::
       '';
   # The paths that these need, in the format of "nix-store --load-db". Not closureInfo of nixpkgs: for a
@@ -97,6 +97,7 @@ let
 in
 {
   imports = [
+    ../../nix/firmware.nix
     (modulesPath + "/installer/cd-dvd/iso-image.nix")
     # iso-image.nix asks for this option, and our core does not have its module.
     { options.boot.loader.grub.memtest86.enable = lib.mkEnableOption "Memtest86+"; }
@@ -121,7 +122,7 @@ in
   };
   system.build.stick = config.system.build.isoImage.overrideAttrs (old: {
     # The program that makes the image has no setting for this partition, but it takes what is here.
-    isohybridMbrImage = "${old.isohybridMbrImage} -append_partition 3 0x0c ${settings}";
+    isohybridMbrImage = "${old.isohybridMbrImage} -append_partition 3 0x0e ${settings}";
     squashfsCommand = ''
       cp ${all}/registration nix-path-registration
       comm -23 <(sort ${all}/store-paths) <(sort ${heavy}/store-paths) >light
@@ -171,7 +172,6 @@ in
   boot.loader.timeout = lib.mkForce 3;
   boot.kernelParams = [ "quiet" ];
   hardware.enableAllHardware = true;
-  hardware.enableRedistributableFirmware = true;
   # The disks of this computer are only looked at: nothing on them is opened or put together.
   services.lvm.enable = false;
   # What the installer makes, and what it can find on a disk.
