@@ -13,7 +13,7 @@ case $1 in
   goat2)
     repo=goat-si/goat2-releases tag=goat2-v0.1.5 file=install-goat2-server.sh
     hash=76477c93a3bfe36a5c248ad377ce5744b7d5b15d52a6f1126e12024b923de28e
-    program=goat2-host
+    program=goat2-host path=goat2-host
     args=(serve)
     ;;
   t3code)
@@ -32,6 +32,7 @@ case $1 in
 esac
 url=https://github.com/$repo/releases/download
 dest=$HOME/.local/share/$1-$tag
+if [[ $1 == goat2 ]]; then dest=$HOME/.local/share/goat2-host/versions/$tag; fi
 bin=$HOME/.local/bin/$program
 
 fetch() { curl --proto '=https' -fsSL --connect-timeout 15 --max-time 600 -o "$1" "$url/$tag/$1"; }
@@ -53,16 +54,19 @@ install_server() (
       echo "$hash  $file" | sha256sum --check -
       mkdir tree
       tar -xzf "$file" --strip-components=1 -C tree
-      test -x "tree/$path"
+      "tree/$path" --version </dev/null >/dev/null
       mv -T tree "$dest"
     fi
-    if [[ -e $bin && ! -L $bin ]]; then echo "Will not replace $bin" >&2; exit 1; fi
+    if [[ -e $bin || -L $bin ]]; then
+      [[ -L $bin && $(readlink "$bin") == "$HOME/.local/share/$1-"*/"$path" ]] ||
+        { echo "Will not replace $bin" >&2; exit 1; }
+    fi
     ln -s "$dest/$path" launcher
     mv -T launcher "$bin"
   fi
 )
 # The machine may start with the network still down. A failed attempt leaves no partial program.
-while [[ ! -x $bin ]]; do
+while [[ ! -x $bin || ! $bin -ef $dest/$path ]]; do
   install_server "$1" &
   if ! wait "$!"; then echo "Could not install $1. Trying again in a minute." >&2; sleep 60; fi
 done
