@@ -8,6 +8,8 @@
     put NAME SHA256     an archive from standard input, for a machine whose disk is erased already
     accept SHA256...    the other side has the same archives
     install SERIAL      erase that disk and install. It goes on without any connection
+    newer               what somebody has made in agOS since the install, when this installer is back
+    start-agos          start that agOS again
 """
 
 import collections
@@ -35,6 +37,7 @@ SERVERS = ("goat2", "t3code", "orca")
 AGENT = (1000, 100)
 ARCHIVES = ("first", "home", "kept")
 BLOCK = 1 << 20
+KERNEL = "/proc/sys/kernel"
 
 
 class Failed(Exception):
@@ -102,21 +105,59 @@ def enough_memory(what):
 # The old disk. Only to read, and also a journal is not written back.
 
 
-def mount_old():
-    if os.path.ismount(OLD):
-        return
+def old_filesystems():
+    """{where it is here: what the plan says about it}. A folder comes before what is mounted in it."""
     machine = facts()
+    every = [dict(uuid=machine["root_uuid"], fs=machine["root_fs"], at="/"), *sorted(machine["filesystems"], key=lambda f: len(f["at"]))]
+    return {OLD + one["at"].rstrip("/"): one for one in every}
+
+
+def on_the_disk(device):
+    """Two disks can have a file system with the same UUID, when one is a copy of the other. Only the disk that is erased counts."""
+    found, left = set(), json.loads(run("lsblk", "--json", "--inverse", "--output", "PATH,TYPE,SERIAL", device))["blockdevices"]
+    while left:
+        one = left.pop()
+        left += one.get("children") or []
+        if one["type"] == "disk":
+            found.add((one["serial"] or "").strip())
+    if found != {facts()["serial"]}:
+        raise Failed(f"{device} is not on the disk {facts()['serial']}, but on {', '.join(sorted(found)) or 'none'}")
+
+
+def mount_old(clean=True):
+    """All of it, or nothing. Without `clean`, also when the old Linux has not written all of its journal: then the
+    last changes are missing, so that is good for the keys of the machine, and not for a copy."""
+    places = old_filesystems()
+    if all(os.path.ismount(place) for place in places):
+        return
+    leave_old()
     run("vgchange", "-ay")
     run("udevadm", "settle")
     os.makedirs(OLD, exist_ok=True)
-    quiet = {"xfs": "ro,norecovery", "vfat": "ro", "ext2": "ro"}
-    for one in [dict(uuid=machine["root_uuid"], fs=machine["root_fs"], at="/"), *sorted(machine["filesystems"], key=lambda f: len(f["at"]))]:
-        run("mount", "-t", one["fs"], "-o", quiet.get(one["fs"], "ro,noload"), f"/dev/disk/by-uuid/{one['uuid']}", OLD + one["at"].rstrip("/"))
+    quiet = {} if clean or RECOVERY else {"xfs": "ro,norecovery", "ext3": "ro,noload", "ext4": "ro,noload"}
+    try:
+        for place, one in places.items():
+            device = os.path.realpath(f"/dev/disk/by-uuid/{one['uuid']}")
+            on_the_disk(device)
+            # Then the kernel cannot write a journal back, and refuses when it has to. The disk of agOS is ours, and its
+            # journal can have the mark that somebody has worked there.
+            if not RECOVERY:
+                run("blockdev", "--setro", device)
+            try:
+                run("mount", "-t", one["fs"], "-o", quiet.get(one["fs"], "ro"), device, place)
+            except Failed as error:
+                raise Failed(f"{one['at']} of the old Linux cannot be read, or it was not shut down cleanly. That Linux repairs it when it starts ({error})") from error
+    except BaseException:
+        leave_old()
+        raise
 
 
 def leave_old():
     if os.path.ismount(OLD):
         run("umount", "--recursive", OLD)
+    for one in old_filesystems().values():
+        if os.path.exists(f"/dev/disk/by-uuid/{one['uuid']}"):
+            run("blockdev", "--setrw", f"/dev/disk/by-uuid/{one['uuid']}")
     # An active volume holds the disk.
     run("vgchange", "-an")
     run("udevadm", "settle")
@@ -130,8 +171,9 @@ def adopt():
         machine.update(root_uuid=next(w[10:] for w in open("/proc/cmdline").read().split() if w.startswith("agos.root=")), root_fs="xfs", filesystems=[])
         with open(f"{WORK}/facts.json", "w") as file:
             json.dump(machine, file)
-        state(phase="recovery")
-    mount_old()
+    mount_old(clean=False)
+    # From here on, the file is there for everybody who asks what this machine does.
+    state(**dict(phase="recovery", used=os.path.exists(f"{OLD}/.agos-remote/reached")) if RECOVERY else {}, step="")
     names = [n for n in os.listdir(f"{OLD}/etc/ssh") if n.startswith("ssh_host_")]
     for name in names:
         shutil.copy2(f"{OLD}/etc/ssh/{name}", f"{ADOPTED}/{name}")
@@ -229,6 +271,11 @@ def use_early():
 
 def get():
     machine = facts()
+    if not RECOVERY:
+        # Before the downloads and the copy, which take minutes.
+        step("Check the old disk")
+        mount_old()
+        leave_old()
     step("Check the network and the clock")
     wait_for_network()
     if machine["tailnet"]:
@@ -315,7 +362,12 @@ def lists():
         rules = files.Rules(files.parse(file.read()), machine["home"])
     devices = {os.lstat(OLD + at).st_dev for at in ["", *(f["at"] for f in machine["filesystems"])]}
     found = {name: collections.OrderedDict() for name in ARCHIVES}
-    for action, path, _ in files.walk(OLD, rules, devices):
+    said = time.monotonic()
+    for number, (action, path, _) in enumerate(files.walk(OLD, rules, devices)):
+        # The other side stops waiting for a disk that gives no more answers.
+        if time.monotonic() - said > 10:
+            said = time.monotonic()
+            state(looked_at=number)
         if action == "gone":
             continue
         top = machine["home"] if action in ("first", "home") else ""
@@ -333,11 +385,13 @@ def pack(name):
         raise Failed(f"there is no archive {name}")
     machine = facts()
     mount_old()
-    if not os.path.exists(f"{WORK}/{name}.list"):
+    if not all(os.path.exists(f"{WORK}/{each}.list") for each in ARCHIVES):
         step("Look at all files")
         for each, paths in lists().items():
-            with open(f"{WORK}/{each}.list", "wb") as file:
+            with open(f"{WORK}/{each}.new", "wb") as file:
                 file.write(b"".join(os.fsencode(p) + b"\0" for p in paths))
+            # A list that is not complete would be a copy that is not complete, with the right checksums.
+            os.replace(f"{WORK}/{each}.new", f"{WORK}/{each}.list")
     step(f"Copy the files: {name}")
     # The folder first: tar opens the names of the list in the folder that it knows by then.
     where = OLD if name == "kept" else OLD + machine["home"]
@@ -419,7 +473,7 @@ def chosen_disk(serial):
 
     found = [d for d in disks.internal(disks.scan()) if d["serial"] == serial]
     if len(found) != 1 or serial != facts()["serial"]:
-        raise Failed(f"{len(found)} disks in this machine have the serial number {serial}. Nothing was erased")
+        raise Failed(f"{len(found)} disks in this machine have the serial number {serial}")
     return found[0]
 
 
@@ -446,9 +500,11 @@ def ready_to_erase(serial):
     import install
 
     try:
+        # What a failed install has left there.
+        install.unmount()
         install.look_once_more(chosen_disk(serial))
     except install.Failed as error:
-        raise Failed(str(error)) from error
+        raise Failed(str(error).removesuffix(". Nothing was erased") if now["phase"] != "ready" else str(error)) from error
 
 
 def begin(serial):
@@ -472,32 +528,48 @@ def ended():
         state(phase=phase, error="the install has ended without a reason. Maybe memory was full")
 
 
+def never_restart():
+    """Before the erase, a kernel with a problem restarts into the old Linux. After it, that would be an empty disk."""
+    for name in ("panic_on_oops", "softlockup_panic", "hardlockup_panic", "panic"):
+        with contextlib.suppress(FileNotFoundError), open(f"{KERNEL}/{name}", "w") as file:
+            file.write("0")
+    subprocess.run(["busctl", "set-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
+                    "RuntimeWatchdogUSec", "t", "0"], capture_output=True)  # fmt: skip
+
+
+def take_the_disk():
+    """The last thing before the first write. See prepare() in install.py."""
+    never_restart()
+    if not claim("erase"):
+        raise Failed("the old Linux is coming back already")
+    state(phase="erasing", error="", started=time.time())
+
+
 def erase(serial):
     """In a unit of its own. Once it has claimed the disk, nothing may restart the machine before the end."""
     try:
         ready_to_erase(serial)
         step("Check the configuration")
         run("agos-install-system", "--check", f"{WORK}/config/config")
-        if not claim("erase"):
-            raise Failed("the old Linux is coming back already")
     except Exception as error:  # noqa: BLE001 - whatever it was, nothing is erased
         state(error=str(error))
         raise
     os.umask(0o022)
     import install
 
-    state(phase="erasing", error="", started=time.time())
-    # A restart by the watchdog would find an empty disk.
-    subprocess.run(["busctl", "set-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
-                    "RuntimeWatchdogUSec", "t", "0"], capture_output=True)  # fmt: skip
     note = lambda line: print(line, flush=True)  # noqa: E731
     for left in (1, 0):
         try:
-            install.install(None, {}, chosen_disk(serial), step, lambda percent, text: note(f"{percent}% {text}"), note, config=f"{WORK}/config/config", more=more)
+            install.install(None, {}, chosen_disk(serial), step, lambda percent, text: note(f"{percent}% {text}"), note, config=f"{WORK}/config/config", more=more,
+                            before_erase=take_the_disk)  # fmt: skip
             break
         except Exception as error:  # noqa: BLE001 - whatever it was, a second try costs nothing now
             traceback.print_exc()
             note(f"FAILED: {error}")
+            if decided() != "erase":
+                # Nothing is written, so the old Linux can come back.
+                state(error=str(error))
+                raise
             if not left:
                 state(phase="failed", error=str(error))
                 raise
@@ -519,7 +591,7 @@ def extract(name, home, root):
         env=dict(os.environ, LC_ALL="C"), capture_output=True, text=True, errors="replace")  # fmt: skip
     if done.returncode:
         raise Failed(f"tar: {' / '.join(done.stderr.strip().splitlines()[-4:])}")
-    names = [line[5:-23] for line in done.stderr.splitlines() if line.startswith("tar: ") and line.endswith(": skipping existing file")]
+    names = [line[5:-24] for line in done.stderr.splitlines() if line.startswith("tar: ") and line.endswith(": skipping existing file")]
     with open(f"{root}/var/lib/agos/not-put-back", "a") as file:
         file.writelines(name + "\n" for name in names if not os.path.isdir(os.path.join(os.fsencode(home), unescape(name))))
 
@@ -556,6 +628,9 @@ def more():
         json.dump(dict(id=machine["id"], old_user=machine["user"], everything=everything), file)
     step("Keep the installer as the way back")
     way_back(root, machine)
+    # What is newer than this was made in agOS. See newer().
+    with open(f"{root}/var/lib/agos/restored", "w"):
+        pass
 
 
 GRUB = """
@@ -573,7 +648,7 @@ if [ "$agos_starts" = 2 ]; then
 elif [ "$agos_starts" = 1 ]; then
   set agos_starts=0
   save_env --file $prefix/agos-starts agos_starts
-else
+elif [ "$agos_starts" != ok ]; then
   set default=agos-installer
 fi
 # agOS installer: end
@@ -588,7 +663,7 @@ sort-key zz-agos-installer
 
 
 def way_back(root, machine):
-    """After two starts of an agOS that did not confirm itself, the boot loader takes this installer again. See confirm.sh."""
+    """After two starts of an agOS that nobody has reached, the boot loader takes this installer again. See confirm.sh."""
     os.makedirs(f"{root}/.agos-remote", mode=0o700, exist_ok=True)
     os.makedirs(f"{root}/boot/agos-remote", mode=0o700, exist_ok=True)
     for name in ("store.squashfs", "state.tar"):
@@ -623,6 +698,63 @@ def way_back(root, machine):
         pass
 
 
+def newer():
+    """After the way back: the folders with files that are newer than what came back from the old Linux, and how many."""
+    mount_old()
+    try:
+        since = done = os.stat(f"{OLD}/var/lib/agos/restored").st_mtime
+        with contextlib.suppress(FileNotFoundError):
+            # The rest of the home folder came later, with the times of its files.
+            done = os.stat(f"{OLD}/var/lib/agos/put-back").st_mtime
+        found = collections.Counter()
+        for top in ("home/agent", "srv", "root", "opt", "var/lib/docker/volumes", "var/lib/containers"):
+            for folder, inside, names in os.walk(f"{OLD}/{top}"):
+                if folder == f"{OLD}/home/agent" and ".cache" in inside:
+                    inside.remove(".cache")
+                for name in names:
+                    info = os.lstat(f"{folder}/{name}")
+                    if info.st_ctime > done or info.st_mtime > since:
+                        parts = os.path.relpath(f"{folder}/{name}", f"{OLD}/{top}").split("/")
+                        found["/".join(["~" if top == "home/agent" else f"/{top}", *parts[:2]])] += 1
+    finally:
+        leave_old()
+    print(json.dumps(found.most_common()))
+
+
+def start_agos():
+    """The disk has a good agOS, and only this installer is in its way."""
+    now = state()
+    if now["phase"] != "recovery":
+        raise Failed("there is no agOS that could start")
+    leave_old()
+    found = json.loads(run("lsblk", "--json", "--list", "--output", "PATH,LABEL", chosen_disk(facts()["serial"])["path"]))["blockdevices"]
+    labels = {one["label"]: one["path"] for one in found}
+    with mounted(labels["agos-root"]) as root:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(f"{root}/.agos-remote/unreached")
+    # As in confirm.sh. An agOS that nobody has reached gets its two starts again.
+    with mounted(labels.get("agos-boot") or labels["AGOS-BOOT"]) as boot:
+        if os.path.exists(f"{boot}/grub/agos-starts"):
+            run("grub-editenv", f"{boot}/grub/agos-starts", "set", f"agos_starts={'ok' if now['used'] else 2}")
+        else:
+            for name in os.listdir(f"{boot}/loader/entries"):
+                if name.startswith("nixos-") and "+" in name:
+                    os.rename(f"{boot}/loader/entries/{name}", f"{boot}/loader/entries/{name.rpartition('+')[0]}{'' if now['used'] else '+2'}.conf")
+    step("Start agOS again")
+    run("systemd-run", "--on-active=2", "systemctl", "reboot")
+
+
+@contextlib.contextmanager
+def mounted(device):
+    place = "/run/agos-disk"
+    os.makedirs(place, exist_ok=True)
+    run("mount", device, place)
+    try:
+        yield place
+    finally:
+        run("umount", place)
+
+
 def watch():
     last = None
     while True:
@@ -639,7 +771,8 @@ def watch():
 
 
 def main():
-    commands = dict(early=early, adopt=adopt, watch=watch, get=get, pack=pack, put=put, accept=accept, leave=leave, install=begin, erase=erase, ended=ended)
+    commands = dict(early=early, adopt=adopt, watch=watch, get=get, pack=pack, put=put, accept=accept, leave=leave, install=begin, erase=erase, ended=ended,
+                    newer=newer, **{"start-agos": start_agos})  # fmt: skip
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
     try:

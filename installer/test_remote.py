@@ -1,15 +1,20 @@
 """What an install over SSH decides: which files go where, when it refuses, and which config it takes.
 No SSH and no disks. The VMs are in dev/tests/remote.py."""
 
+import argparse
 import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
+import shutil
+import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import threading
 import time
 import unittest
 from unittest import mock
@@ -44,7 +49,7 @@ def ready():
         user="user", name="studio", timezone="Etc/UTC", arch="x86_64", firmware="bios", system="Debian", model="Disk", home="/home/user", home_is_folder=True,
         root_fs="ext4", root_uuid="abcd-123", boot_type="part", boot_fs="ext4", boot_free=1024**3, root_free=9 * 1024**3, grub=True, resets=True, serial="test1",
         disk="/dev/disk/by-id/virtio-test1", size=40 * 1024**3, internal=True, arrays=[], root_disks=1, sector=512, unique=True, encrypted=False, secure_boot=False,
-        nic="eth0", wifi=False, virtual=False, dhcp=True, mem=7600, filesystems=[], problems=[], others=[], also_agos=[], containers=[], host_key="ssh-ed25519 test", keys=[KEY],
+        nic="eth0", wifi=False, virtual=False, dhcp=True, mem=7600, filesystems=[], problems=[], others=[], elsewhere=[], also_agos=[], containers=[], host_key="ssh-ed25519 test", keys=[KEY],
         restricted_keys=0, tailscale=False, tailnet=False, goat2=False, files={a: [] for a in files.ACTIONS},
     )  # fmt: skip
 
@@ -126,6 +131,10 @@ class Plan(unittest.TestCase):
                 self.assertEqual(len(plan.wrong_config(dict(facts, **change), [machine])), 1)
 
 
+def asks(**given):
+    return argparse.Namespace(**dict(dict(erase=None, config=None, discard_agos=False, start_agos=False), **given))
+
+
 def answer(code=0, out=b"", err=b""):
     return subprocess.CompletedProcess([], code, out, err)
 
@@ -203,7 +212,7 @@ class Steps(unittest.TestCase):
         for record in (machine.record, dict(machine.record, erased=1), dict(machine.record, asked=1)):
             machine = Fake(self.folder, record, "linux", ["user"])
             with mock.patch.object(remote, "make_plan", return_value=ready()) as looked:
-                remote.work(machine, mock.Mock(erase=None))
+                remote.work(machine, asks())
             self.assertTrue(looked.called)
             self.assertNotIn("erased", machine.record)
 
@@ -218,8 +227,8 @@ class Steps(unittest.TestCase):
                 with mock.patch.multiple(remote, make_plan=mock.Mock(return_value=ready()), get_system=mock.Mock(return_value=(None, None)), pin=mock.DEFAULT,
                                          start_installer=mock.DEFAULT, in_memory=mock.DEFAULT, wait_for_agos=mock.DEFAULT, on_agos=mock.DEFAULT):  # fmt: skip
                     # Also after a run that only looks at the plan.
-                    remote.work(machine, mock.Mock(erase=None))
-                    remote.work(machine, mock.Mock(erase="test1"))
+                    remote.work(machine, asks())
+                    remote.work(machine, asks(erase="test1"))
                 self.assertEqual(copy.exists(), stays)
                 self.assertTrue(older.exists())
 
@@ -233,6 +242,97 @@ class Steps(unittest.TestCase):
                 self.assertEqual("not erased" in str(stop.exception), "asked" in record)
                 self.assertNotIn("erased", machine.record)
 
+    def test_nobody_restarts_a_machine_that_is_erased(self):
+        # The same machine by its address, so without the notes of the name that began it.
+        begun = self.folder / "studio"
+        begun.mkdir()
+        (begun / "machine.json").write_text(json.dumps(dict(id="1", facts=ready())))
+        other = self.folder / "address"
+        other.mkdir()
+        for phase in ("ready", "erasing", "failed", "done", "recovery"):
+            for record in ({}, dict(id="2", facts=ready())):
+                with self.subTest(phase=phase, record=record):
+                    state = dict(id="1", phase=phase, step="", error="", used=False)
+                    machine = Fake(other, record, "memory", ["root"], state)
+                    watch = mock.Mock(now=state)
+                    watch.state.return_value = state
+                    with mock.patch.object(remote, "Watch", return_value=watch), self.assertRaises(remote.Stop) as stop:
+                        remote.work(machine, asks(erase="test1"))
+                    self.assertIn("Do not restart it", str(stop.exception))
+                    self.assertNotIn("or restart", str(stop.exception))
+                    self.assertIn("studio", str(stop.exception))
+
+    def test_new_work_in_agos_is_not_erased(self):
+        state = dict(id="1", phase="recovery", step="", error="", used=True, got=True, accepted=False)
+        watch = mock.Mock(now=state)
+        watch.state.return_value = state
+        watch.silent.return_value = 99
+        for given, begins in (({}, False), (dict(erase="test1"), False), (dict(erase="test1", discard_agos=True), True), (dict(start_agos=True), False)):
+            for used in (True, False):
+                with self.subTest(given=given, used=used):
+                    state["used"] = used
+                    machine = Fake(self.folder, dict(id="1", facts=ready(), erased=1, files="x"), "memory", ["root"], state)
+                    machine.run = mock.Mock(side_effect=lambda who, what, *_, **__: answer(out=b'[["~/code/new", 3]]' if "newer" in what else json.dumps(state).encode()))
+                    said = ""
+                    with mock.patch.object(remote, "Watch", return_value=watch), mock.patch.object(remote, "prepare"), \
+                            mock.patch.object(remote, "begin_install") as install, mock.patch.multiple(remote, wait_for_agos=mock.DEFAULT, on_agos=mock.DEFAULT):  # fmt: skip
+                        try:
+                            remote.work(machine, asks(**given))
+                        except remote.Stop as stop:
+                            said = str(stop)
+                    self.assertEqual(install.called, begins or bool(given.get("erase")) and not used)
+                    if used and not begins and not given.get("start_agos"):
+                        self.assertIn("~/code/new", said)
+                        self.assertIn("--start-agos", said)
+                    asked = [call.args[1] for call in machine.run.call_args_list]
+                    self.assertEqual(any("start-agos" in a for a in asked), bool(given.get("start_agos")))
+        # Also when this command has waited for agOS all the time.
+        state["used"] = True
+        with self.assertRaisesRegex(remote.Stop, "--start-agos"):
+            remote.wait_for_agos(machine)
+
+    def test_agos_can_have_another_address(self):
+        now = dict(phase="done", step="", error="", next_address="192.0.2.77")
+        machine = self.in_memory(dict(phase="ready", step="", error=""), now, 0)
+        self.assertIn("192.0.2.77", machine.addresses())
+
+    def test_a_failed_install_is_called_that(self):
+        state = dict(phase="failed", step="", error="no space")
+        machine = Fake(self.folder, dict(id="1", facts=ready(), files="x"), "memory", ["root"], state)
+        with self.assertRaisesRegex(remote.Stop, "the install failed: no space"):
+            remote.wait_for_agos(machine)
+
+    def test_the_other_machine_runs_nothing_here(self):
+        machine = remote.Machine("user", "studio", self.folder)
+        for bad in ("$(touch x)", "192.0.2.1;id", "fe80::1%;id", "-oProxyCommand=id", "", None):
+            machine.record = dict(facts=dict(address=bad, tailnet_address=bad), next_address=bad)
+            self.assertEqual(machine.addresses(), [None])
+        machine.record = dict(facts=dict(address="192.0.2.5"))
+        self.assertEqual(machine.addresses(), [None, "192.0.2.5"])
+
+    def test_a_name_with_any_bytes(self):
+        facts = dict(ready(), address="", files=dict(ready()["files"], kept=[["/srv/\udcff\udcfe", 5, 1]]))
+        machine = remote.Machine("user", "studio", self.folder)
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        with mock.patch.object(remote, "probe", return_value=facts), contextlib.redirect_stdout(out):
+            remote.make_plan(machine, None)
+        out.flush()
+        self.assertIn(b"/srv/", out.buffer.getvalue())
+
+    def test_a_disk_that_gives_nothing_more(self):
+        machine = remote.Machine("user", "studio", self.folder)
+        machine.watch = mock.Mock(now=dict(step="Copy"))
+        with mock.patch.object(machine, "command", return_value=["sh", "-c", "echo some; exec sleep 60"]), mock.patch.object(remote, "STUCK", 1, create=True):
+            began = time.monotonic()
+            found = []
+            thread = threading.Thread(target=lambda: found.append(remote.fetch(machine, "home", self.folder)), daemon=True)
+            thread.start()
+            thread.join(10)
+        self.assertTrue(found, "it waits for ever")
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertIsNone(found[0][0])
+        self.assertIn("has given nothing", found[0][1])
+
     def test_another_host_key_deletes_no_copy(self):
         (self.folder / "files-1").mkdir()
         machine = remote.Machine("user", "studio", self.folder)
@@ -242,6 +342,349 @@ class Steps(unittest.TestCase):
         self.assertIn("files-1", str(stop.exception))
         self.assertIn("move", str(stop.exception))
         self.assertNotIn("right, delete", str(stop.exception))
+
+
+def device(name, kind="part", fs=None, uuid=None, children=(), **more):
+    return dict({"name": f"/dev/{name}", "maj:min": name, "type": kind, "size": 10**10, "rm": False, "ro": False, "tran": None, "fstype": fs, "uuid": uuid, "parttype": None,
+                 "serial": None, "model": None, "log-sec": 512, "label": None, "children": list(children)}, **more)  # fmt: skip
+
+
+class Disks(unittest.TestCase):
+    """What the probe finds on made-up disks."""
+
+    def look(self, *disks, volumes=(), groups=None):
+        """`disks` as lsblk shows them. `volumes` are (group, name, active)."""
+        members = [p["name"] for d in disks for p in probe.family(d) if p["fstype"] == "LVM2_member"]
+        groups = {m: "vg" for m in members} if groups is None else groups
+
+        def output(command, *_, **__):
+            if command == "lsblk":
+                return json.dumps(dict(blockdevices=disks))
+            if command == "pvs":
+                return json.dumps(dict(report=[dict(pv=[dict(pv_name=n, vg_name=g) for n, g in groups.items()])]))
+            return json.dumps(dict(report=[dict(lv=[dict(vg_name=g, lv_name=n, lv_active=a) for g, n, a in volumes])]))
+
+        problems = []
+        at = {"root": [("/", "")], "home": [("/home", "")], "sda2": [("/boot", "")]}
+        with mock.patch.object(probe, "output", output), mock.patch.object(probe, "mounts", return_value=at):
+            return probe.look_at_disks(problems), problems
+
+    def disk(self, *more, volumes=(), name="sda", root="root"):
+        lvm = device(f"{name}3", fs="LVM2_member", uuid="pv", children=[device(root, "lvm", "ext4", "u-root"), device(root.replace("root", "home"), "lvm", "xfs", "u-home"), *volumes])
+        return device(name, "disk", serial="test1", children=[device(f"{name}1", parttype=probe.GRUB_ONLY), device(f"{name}2", fs="ext4", uuid="u-boot"), lvm, *more])
+
+    ACTIVE = (("vg", "root", "active"), ("vg", "home", "active"))
+
+    def test_a_usual_server(self):
+        zram = device("zram0", "disk", "swap", "u-swap")
+        found, problems = self.look(self.disk(), zram, volumes=self.ACTIVE)
+        self.assertEqual(problems, [])
+        self.assertEqual([(f["at"], f["fs"]) for f in found["filesystems"]], [("/boot", "ext4"), ("/home", "xfs")])
+        # The frame around the logical partitions of an old table has nothing in it.
+        self.assertEqual(self.look(self.disk(device("sda4", parttype="0x5")), volumes=self.ACTIVE)[1], [])
+
+    def test_what_has_no_name_is_not_erased(self):
+        inside = device("guest1", "part", "ext4", "u-guest")
+        for disk, volumes, groups, phrase in (
+            (self.disk(volumes=[device("guest", "lvm", children=[inside])]), self.ACTIVE, None, "/dev/guest "),
+            (self.disk(device("sda4")), self.ACTIVE, None, "/dev/sda4 "),
+            (self.disk(volumes=[device("guest", "lvm", "LVM2_member", "u-pv")]), self.ACTIVE, {"/dev/sda3": "vg"}, "/dev/guest has volumes"),
+            (self.disk(), (*self.ACTIVE, ("vg", "old", "")), None, "vg/old is not active"),
+            (self.disk(), self.ACTIVE, {"/dev/sda3": "vg", "/dev/sdb1": "vg"}, "/dev/sdb1"),
+        ):
+            with self.subTest(phrase):
+                problems = self.look(disk, volumes=volumes, groups=groups)[1]
+                self.assertTrue(any(phrase in p for p in problems), problems)
+        with mock.patch.object(probe, "output", side_effect=OSError):
+            problems = []
+            probe.look_at_volumes([device("sda3", fs="LVM2_member")], problems)
+            self.assertEqual(len(problems), 1)
+
+    def test_a_copy_of_the_disk_beside_it(self):
+        twin = device("sdb", "disk", serial="other", children=[device("sdb2", fs="ext4", uuid="u-boot")])
+        problems = self.look(self.disk(), twin, volumes=self.ACTIVE)[1]
+        self.assertTrue(any("same UUID" in p and "/dev/sdb2" in p for p in problems), problems)
+
+    def test_a_home_folder_from_somewhere_else(self):
+        with TemporaryDirectory() as home:
+            problems = []
+            probe.look_at_home(home, {os.lstat(home).st_dev}, problems)
+            self.assertEqual(problems, [])
+            probe.look_at_home(home, {1}, problems)
+            self.assertEqual(len(problems), 1)
+
+
+class Live(unittest.TestCase):
+    """live.py, with programs that do nothing."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.commands, self.mounted, self.serial, self.broken = [], [], "test1", None
+        two = [dict(uuid="u-home", fs="xfs", at="/home"), dict(uuid="u-boot", fs="ext4", at="/boot")]
+        (self.folder / "facts.json").write_text(json.dumps(dict(ready(), id="1", uid=1, gid=1, filesystems=two)))
+        for patch in (
+            mock.patch.multiple(live, WORK=str(self.folder), OLD="/old", run=self.run_, RECOVERY=False),
+            mock.patch.object(live, "KERNEL", str(self.folder), create=True),
+            mock.patch.object(live.os.path, "ismount", lambda path: path in self.mounted),
+            mock.patch.object(live.os, "makedirs"),
+            mock.patch.object(live.subprocess, "run", side_effect=lambda *_, **__: answer()),
+            mock.patch.object(live.time, "sleep"), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
+        ):  # fmt: skip
+            patch.__enter__()
+            self.addCleanup(patch.__exit__, None, None, None)
+
+    def run_(self, *command, **_):
+        self.commands.append(command)
+        if command[0] == "lsblk":
+            return json.dumps(dict(blockdevices=[dict(path=command[-1], type="lvm", serial=None, children=[dict(path="/dev/sdx", type="disk", serial=self.serial)])]))
+        if command[0] == "mount":
+            if command[-1] == self.broken:
+                raise live.Failed("mount: it is broken")
+            self.mounted.append(command[-1])
+        if command[0] == "umount":
+            self.mounted.clear()
+        return ""
+
+    def test_all_file_systems_or_none(self):
+        self.broken = "/old/home"
+        for _ in range(2):
+            with self.assertRaises(live.Failed):
+                live.mount_old()
+            self.assertEqual(self.mounted, [])
+        self.broken = None
+        live.mount_old()
+        self.assertEqual(self.mounted, ["/old", "/old/home", "/old/boot"])
+        before = len(self.commands)
+        live.mount_old()
+        self.assertEqual(len(self.commands), before)
+        # Somebody has taken one away.
+        self.mounted.remove("/old/home")
+        live.mount_old()
+        self.assertEqual(self.mounted, ["/old", "/old/home", "/old/boot"])
+
+    def test_an_unclean_journal_stops_the_copy(self):
+        live.mount_old()
+        mounts = [c for c in self.commands if c[0] == "mount"]
+        self.assertEqual({c[c.index("-o") + 1] for c in mounts}, {"ro"})
+        for c in mounts:
+            self.assertIn(("blockdev", "--setro", c[-2]), self.commands[: self.commands.index(c)])
+
+    def test_the_files_come_from_the_disk_that_is_erased(self):
+        self.serial = "copy-of-it"
+        with self.assertRaisesRegex(live.Failed, "not on the disk test1"):
+            live.mount_old()
+        self.assertEqual(self.mounted, [])
+
+    def test_half_a_list_is_no_list(self):
+        def lists():
+            return {"first": [], "home": ["code"], "kept": BrokenList()}
+
+        class BrokenList(list):
+            def __iter__(self):
+                raise OSError("no space")
+
+        (self.folder / "program").mkdir()
+        live.mount_old()
+        with mock.patch.object(live, "lists", side_effect=lists) as looked, mock.patch.object(live.subprocess, "Popen", side_effect=AssertionError("it copies")):
+            for _ in range(2):
+                with self.assertRaises(OSError):
+                    live.pack("first")
+            self.assertEqual(looked.call_count, 2)
+
+    def erase(self, install):
+        """How the install ends, with what `install` does in place of the real one."""
+        import install as stick
+
+        with mock.patch.object(live, "ready_to_erase"), mock.patch.object(live, "chosen_disk", return_value={}), mock.patch.object(stick, "install", side_effect=install):
+            with contextlib.suppress(Exception):
+                live.erase("test1")
+        return live.state(), live.decided()
+
+    def test_nothing_is_written_yet(self):
+        # The disk is in use, or has changed. Then the old Linux is still there.
+        def fails(*_, **__):
+            raise live.Failed("the disk is in use")
+
+        now, decided = self.erase(fails)
+        self.assertEqual((now["phase"], now["error"], decided), ("ready", "the disk is in use", None))
+
+    def test_a_kernel_with_a_problem_does_not_restart_after_the_erase(self):
+        names = ("panic_on_oops", "softlockup_panic", "hardlockup_panic", "panic")
+        for name in names:
+            (self.folder / name).write_text("1")
+        seen = []
+
+        def install(*_, before_erase=lambda: None, **__):
+            before_erase()
+            seen.append([(self.folder / name).read_text() for name in names])
+
+        now, decided = self.erase(install)
+        self.assertEqual((seen, now["phase"], decided), ([["0"] * 4], "done", "erase"))
+
+    def test_a_failed_install_can_be_tried_again(self):
+        import install as stick
+
+        uses = [True]
+        live.state(phase="failed", got=True, archives=dict(first=dict(in_memory=True)))
+        with mock.patch.object(stick, "unmount", side_effect=uses.clear), mock.patch.object(live, "chosen_disk"), \
+                mock.patch.object(stick, "look_once_more", side_effect=lambda *_: uses and self.fail("in use at /mnt/agos/boot")), \
+                mock.patch.object(live, "enough_memory"):  # fmt: skip
+            live.ready_to_erase("test1")
+
+    def test_the_names_of_files_that_were_there(self):
+        line = "tar: code/a b: skipping existing file\ntar: .config: skipping existing file\n"
+        home, root = self.folder / "home", self.folder / "root"
+        (home / ".config").mkdir(parents=True)
+        (root / "var/lib/agos").mkdir(parents=True)
+        with mock.patch.object(live.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", line)):
+            live.extract("first", str(home), str(root))
+        self.assertEqual((root / "var/lib/agos/not-put-back").read_text(), "code/a b\n")
+
+
+class Scripts(unittest.TestCase):
+    """The scripts that run without this computer."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        (self.folder / "bin").mkdir()
+
+    def program(self, name, text):
+        path = self.folder / "bin" / name
+        path.write_text(f"#!/bin/sh\n{text}\n")
+        path.chmod(0o755)
+
+    def bash(self, script, *changes, **more):
+        for old, new in changes:
+            self.assertIn(old, script)
+            script = script.replace(old, new)
+        environment = dict(os.environ, PATH=f"{self.folder}/bin:{os.environ['PATH']}")
+        return subprocess.run(["bash", "-e", "-c", script], env=environment, capture_output=True, text=True, timeout=30, **more)
+
+    def test_grub_never_waits_for_a_person(self):
+        text = (HERE / "over_ssh/start.sh").read_text()
+        entry = text.partition("--id agos-remote {\n")[2].partition("\n}\n")[0].replace("$(findmnt -no UUID -T /boot)", "id")
+        # The language of GRUB is this part of the one of the shell.
+        for fails, last in (("linux", "reboot"), ("initrd", "reboot"), ("boot", "reboot"), ("", "boot")):
+            words = "".join(f"{w}() {{ echo {w}; {'exit' if w == 'reboot' or w == 'boot' and fails != w else 'return'} {int(w == fails)}; }}\n"
+                            for w in ("search", "linux", "initrd", "boot", "reboot"))  # fmt: skip
+            done = subprocess.run(["bash", "-c", f"{words}{entry}\nwait", "x", *"1234567"], capture_output=True, text=True)
+            self.assertEqual(done.stdout.split()[-1:], [last], f"{fails}: {done.stdout}{done.stderr}")
+
+    def confirm(self, up, check=0, route=True, tailnet=None, login=False, firmware="bios"):
+        """One start of agOS. Gives the files that it leaves, and whether it restarts."""
+        root = self.folder
+        for folder in ("way", "boot/grub", "boot/loader/entries", "ssh"):
+            (root / folder).mkdir(parents=True, exist_ok=True)
+        (root / "ssh/agent").write_text("key")
+        (root / "uptime").write_text(f"{up}.5 1.0\n")
+        (root / "restarted").unlink(missing_ok=True)
+        if tailnet is not None:
+            (root / "way/tailnet").touch()
+        self.program("ip", "echo default via here" if route else ":")
+        self.program("tailscale", f"echo '{json.dumps(dict(BackendState='Running' if tailnet else 'Starting'))}'")
+        self.program("jq", 'grep -oE "Running|Starting"')
+        self.program("agos-check", f"exit {check}")
+        self.program("journalctl", "echo Accepted publickey" if login else ":")
+        self.program("systemctl", f"touch {root}/restarted")
+        self.program("grub-editenv", 'echo "$3" >"$1"')
+        self.program("sync", ":")
+        self.program("sleep", f"echo 300.0 1.0 >{root}/uptime")
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+
+        def banner():
+            with contextlib.suppress(OSError):
+                while True:
+                    with server.accept()[0] as connection:
+                        connection.sendall(b"SSH-2.0-test\r\n")
+
+        threading.Thread(target=banner, daemon=True).start()
+        done = self.bash((HERE / "over_ssh/confirm.sh").read_text(), ("/proc/uptime", f"{root}/uptime"), ("/.agos-remote", f"{root}/way"), ("/boot", f"{root}/boot"),
+                         ("127.0.0.1/22", f"127.0.0.1/{server.getsockname()[1]}"), ("/etc/ssh/authorized_keys.d", f"{root}/ssh"),
+                         ("/run/agos-confirm.log", f"{root}/log"))  # fmt: skip
+        return (root / "restarted").exists(), done.stdout + done.stderr
+
+    def left(self):
+        starts = self.folder / "boot/grub/agos-starts"
+        return starts.read_text().strip() if starts.exists() else None, sorted(p.name for p in (self.folder / "boot/loader/entries").iterdir())
+
+    def new_boot(self):
+        for folder in ("way", "boot"):
+            shutil.rmtree(self.folder / folder, ignore_errors=True)
+        (self.folder / "boot/grub").mkdir(parents=True)
+        (self.folder / "boot/loader/entries").mkdir(parents=True)
+        (self.folder / "way").mkdir()
+        (self.folder / "boot/grub/agos-starts").write_text("agos_starts=1\n")
+        for name in ("nixos-a+1-1.conf", "nixos-agos-installer.conf"):
+            (self.folder / "boot/loader/entries" / name).touch()
+
+    def test_an_agos_that_works_takes_the_installer_away(self):
+        self.new_boot()
+        self.assertFalse(self.confirm(20)[0])
+        self.assertFalse((self.folder / "way").exists())
+        self.assertNotIn("nixos-agos-installer.conf", self.left()[1])
+
+    def test_short_starts_do_not_bring_the_installer(self):
+        self.new_boot()
+        # The power goes away while agos-check runs. By then, the boot loader counts no more.
+        with mock.patch.object(self, "program", side_effect=lambda name, text, real=self.program: real(name, "kill -9 $PPID" if name == "agos-check" else text)):
+            self.confirm(20)
+        self.assertEqual(self.left(), ("agos_starts=ok", ["nixos-a.conf", "nixos-agos-installer.conf"]))
+        self.assertTrue((self.folder / "way/reached").exists())
+        # One bad check, for days.
+        self.assertFalse(self.confirm(20, check=1)[0])
+        self.assertEqual(self.left()[0], "agos_starts=ok")
+
+    def test_nobody_reaches_it_any_more(self):
+        self.new_boot()
+        self.confirm(20, check=1)
+        # Once is a cable, or a router that restarts.
+        self.assertTrue(self.confirm(20, route=False)[0])
+        self.assertEqual(self.left()[0], "agos_starts=ok")
+        self.confirm(20, check=1)
+        self.assertTrue(self.confirm(20, route=False)[0])
+        self.assertEqual(self.left()[0], "agos_starts=ok")
+        self.assertTrue(self.confirm(20, route=False)[0])
+        self.assertEqual(self.left(), ("agos_starts=0", ["nixos-a+0-2.conf", "nixos-agos-installer.conf"]))
+        self.assertTrue((self.folder / "way/reached").exists())
+
+    def test_nobody_has_ever_reached_it(self):
+        self.new_boot()
+        self.assertTrue(self.confirm(20, route=False)[0])
+        # The boot loader goes on with its count.
+        self.assertEqual(self.left(), ("agos_starts=1", ["nixos-a+1-1.conf", "nixos-agos-installer.conf"]))
+        self.assertFalse((self.folder / "way/reached").exists())
+
+    def test_somebody_who_logs_in_reaches_it(self):
+        self.new_boot()
+        restarts, said = self.confirm(20, tailnet=False, login=True)
+        self.assertFalse(restarts, said)
+        self.assertIn("Tailscale is not signed in", said)
+        # Not all is well, so the way back stays.
+        self.assertTrue((self.folder / "way/reached").exists())
+        self.assertTrue(self.confirm(20, tailnet=False)[0])
+
+    def test_two_names_of_one_old_file(self):
+        home, new = self.folder / "home", self.folder / "source"
+        home.mkdir()
+        new.mkdir()
+        (new / "one").write_text("old")
+        os.link(new / "one", new / "two")
+        (new / "three").write_text("three")
+        (home / "one").write_text("new")
+        (home / "two").write_text("new")
+        archive = subprocess.run(["tar", "-c", "--zstd", "-C", new, "."], capture_output=True, check=True).stdout
+        script = (HERE / "over_ssh/put-back.sh").read_text()
+        for old, there in (("/var/lib/agos", str(self.folder)), ("/home/.agos-files", f"{self.folder}/files"), ("/home/agent", str(home))):
+            script = script.replace(old, there)
+        done = subprocess.run(["bash", "-c", script], input=archive, capture_output=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.folder / "not-put-back").read_text().split(), ["one", "two"])
+        self.assertEqual((home / "three").read_text(), "three")
 
 
 class Return(unittest.TestCase):

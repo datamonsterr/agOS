@@ -72,12 +72,13 @@ def look_once_more(shown, seen=None):
     return raw
 
 
-def prepare(shown, kind, step, seen=None):
-    """`shown` is one of disks.internal(), as somebody has seen it. Nothing but this disk is ever written."""
+def prepare(shown, kind, step, seen=None, before_erase=lambda: None):
+    """`shown` is one of disks.internal(), as somebody has seen it. Nothing but this disk is ever written, and nothing before `before_erase`."""
     step("Erase the disk")
     unmount()
     disk = look_once_more(shown, seen)
     device = os.path.realpath(disk["path"])
+    before_erase()
     # The partitions first: a new file system at the same place would find the old one.
     for path in [*(p["path"] for p in disk.get("children") or []), device]:
         run("wipefs", "--all", "--force", path)
@@ -132,7 +133,7 @@ def boot_from_disk_next(device, old_parts):
     return True
 
 
-def install(answers, secrets, shown, step, progress, log, seen=None, check_downloads=lambda ids: None, config=None, more=None):
+def install(answers, secrets, shown, step, progress, log, seen=None, check_downloads=lambda ids: None, config=None, more=None, before_erase=lambda: None):
     """All of it, on the disk that the page has shown, see prepare(). `step` gets the name of each step, `progress` a percentage and a text, `log` each line.
     An install over SSH has a `config` that is checked already, and no answers. `more` adds its files at the end."""
     kind = firmware()
@@ -149,7 +150,7 @@ def install(answers, secrets, shown, step, progress, log, seen=None, check_downl
                 net.psk_file(wifi["ssid"], wifi.get("password", ""))
             step("Look for the downloads")
             check_downloads(answers["bundle"])
-        device = prepare(shown, kind, step, seen)
+        device = prepare(shown, kind, step, seen, before_erase)
         write_secrets(secrets, answers["bundle"] if answers else [])
         with subprocess.Popen(
             ["agos-install-system", ROOT, config],
