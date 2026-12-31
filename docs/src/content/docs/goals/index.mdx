@@ -1,0 +1,18 @@
+---
+title: Goals
+description: Eight goals that agOS must reach, and how far each one is.
+section: goals
+kind: overview
+tags: [goals, speed]
+tableOfContents: false
+sidebar: { order: 0, label: All goals }
+---
+
+import GoalBoard from '../../../components/GoalBoard.astro';
+
+<GoalBoard />
+
+A goal is **Met** when all its metrics are at or below their targets, and **Close** when the worst one is at most 25% above. **Measure again** means that all are met, but not by the same commit and the same measurement. Less is better for every number.
+**Lost** means that at least one metric was met before, with the same measurement, and now it is not. **Old** means that at least one metric was last measured more than 14 days ago.
+
+Only results of the reference computer count: an Intel i3-4160 with 8 GB of memory and an SSD.

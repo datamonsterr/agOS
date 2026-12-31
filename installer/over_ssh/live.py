@@ -12,6 +12,7 @@
 
 import collections
 import concurrent.futures
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -235,26 +236,43 @@ def download():
     """What a config needs beside the image. What is here already comes from no server."""
     machine = facts()
     step("Check the config")
-    config = json.loads(run("agos-evaluate", f"{WORK}/config/config"))
-    wrong = plan.wrong_config(machine, config)
+    config = run("agos-evaluate", "--with-source", f"{WORK}/config/config")
+    fleet = json.loads(config)["machines"]
+    wrong = plan.wrong_config(machine, fleet)
     if wrong:
         raise Failed("this config does not fit the machine: " + "; ".join(wrong))
-    servers = [n for n in SERVERS if any(s["name"] == n for s in config[0]["services"])]
+    servers = [n for n in SERVERS if any(s["name"] == n for s in fleet[0]["services"])]
     step(" and ".join(["Get the packages of the config", *servers]))
     system = base()
-    paths = run(f"{system}/agos/compose", system, machine["name"], input=json.dumps(config)).split()
+    paths = run(f"{system}/agos/compose", system, machine["name"], input=config).split()
     wanted = []
     for path in paths:
         recipe = f"{system}/agos/downloads/{os.path.basename(path)}"
         wanted.append(os.path.realpath(recipe) if os.path.exists(recipe) else path)
     # All at once: the machine may be away while they come.
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        each = [pool.submit(again, lambda name=name: run("setpriv", "--reuid=1000", "--regid=100", "--clear-groups", "env", "HOME=/home/agent", "timeout", "3600",
-                                                         "bash", f"{system}/etc/agos/server", name, "--only-get")) for name in servers]  # fmt: skip
+        each = [pool.submit(get_server, system, name) for name in servers]
         if wanted:
             each.append(pool.submit(again, lambda: run("xargs", "nix-store", "--realise", input="\n".join(wanted))))
+        said = time.monotonic()
+        while concurrent.futures.wait(each, timeout=1).not_done:
+            if time.monotonic() - said > 20:
+                said = time.monotonic()
+                for name in servers:
+                    with contextlib.suppress(OSError), open(f"/tmp/{name}/agos-state") as file:
+                        step(f"{name}: {file.read().strip()}")
         for one in each:
             one.result()
+
+
+def get_server(system, name):
+    """nix/server.sh tries again by itself, and says how it is in this folder."""
+    folder = f"/tmp/{name}"
+    os.makedirs(folder, exist_ok=True)
+    os.chown(folder, *AGENT)
+    run("setpriv", "--reuid=1000", "--regid=100", "--clear-groups", "env", "HOME=/home/agent", f"STATE_DIRECTORY={folder}",
+        "timeout", "3600", "bash", f"{system}/etc/agos/server", name, "--only-get")  # fmt: skip
+    shutil.rmtree(folder)
 
 
 def again(function, tries=3):
@@ -403,7 +421,12 @@ def ready_to_erase(serial):
         raise Failed("nobody has said that the copy of the files is good")
     enough_memory("the copy of the files")
     leave_old()
-    return chosen_disk(serial)
+    import install
+
+    try:
+        install.look_once_more(chosen_disk(serial))
+    except install.Failed as error:
+        raise Failed(str(error)) from error
 
 
 def begin(serial):
@@ -424,7 +447,7 @@ def ended():
 def erase(serial):
     """In a unit of its own. From its first line on, nothing may restart the machine before the end."""
     try:
-        shown = ready_to_erase(serial)
+        ready_to_erase(serial)
     except Failed as error:
         state(error=str(error))
         raise
@@ -440,7 +463,7 @@ def erase(serial):
     note = lambda line: print(line, flush=True)  # noqa: E731
     for left in (1, 0):
         try:
-            install.install(None, {}, shown, step, lambda percent, text: note(f"{percent}% {text}"), note, config=f"{WORK}/config/config", more=more)
+            install.install(None, {}, chosen_disk(serial), step, lambda percent, text: note(f"{percent}% {text}"), note, config=f"{WORK}/config/config", more=more)
             break
         except Exception as error:  # noqa: BLE001 - whatever it was, a second try costs nothing now
             traceback.print_exc()

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# These run as agent. Only the machine downloads them, into the agent's home.
+# Runs one of the servers that only their makers give away, as agent: downloads it into the home of agent,
+# checks it, starts it. "agos hello" and agos-check read how it is in /var/lib/NAME/agos-state.
 set -euo pipefail
 XDG_RUNTIME_DIR=/run/user/$(id -u)
 export XDG_RUNTIME_DIR
@@ -7,69 +8,112 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 export NIX_LD=/run/current-system/sw/share/nix-ld/lib/ld.so
 export NIX_LD_LIBRARY_PATH=/run/current-system/sw/share/nix-ld/lib
 export PATH="$HOME/.local/bin:/run/current-system/tools/bin:$PATH:/run/wrappers/bin"
-cd "$HOME"
-mkdir -p .local/bin .local/share
 case $1 in
   goat2)
-    repo=goat-si/goat2-releases tag=goat2-v0.1.5 file=install-goat2-server.sh
-    hash=76477c93a3bfe36a5c248ad377ce5744b7d5b15d52a6f1126e12024b923de28e
-    program=goat2-host path=goat2-host
+    url=https://github.com/goat-si/goat2-releases/releases/download/goat2-v0.1.5
+    file=goat2-host-linux-x64.tar.gz mb=164
+    hash=6a94c9c297ea436bbae67f0330a5915ac5589b014089b0825d010dd2339c8921
+    installer=install-goat2-server.sh
+    installer_hash=76477c93a3bfe36a5c248ad377ce5744b7d5b15d52a6f1126e12024b923de28e
+    folder=$HOME/.local/share/goat2-host/versions/${url##*/}
+    program=$folder/goat2-host
     args=(serve)
+    answers() { timeout 5 "$program" status | jq -e .running; }
     ;;
   t3code)
-    repo=pingdotgg/t3code tag=v0.1.18 file=t3-0.1.18-linux-x64.tar.gz sums=SHA256SUMS
+    url=https://github.com/pingdotgg/t3code/releases/download/v0.1.18
+    file=t3-0.1.18-linux-x64.tar.gz mb=198
     hash=f0e117ca1fd9319a6161db432f99db7f51ef26d59e1efdb5dd3001eab97f75b2
-    program=t3 path=t3
+    folder=$HOME/.local/share/t3code-${url##*/}
+    program=$folder/t3
     args=(serve --host 127.0.0.1 --port 3773)
+    answers() { curl -fsS --max-time 5 http://127.0.0.1:3773/; }
     ;;
   orca)
-    repo=stablyai/orca tag=v1.4.329 file=orca-server-linux-x64.tar.gz sums=orca-server-sha256sums.txt
+    url=https://github.com/stablyai/orca/releases/download/v1.4.329
+    file=orca-server-linux-x64.tar.gz mb=75
     hash=89c52084f26cd86fb73d9b83814c097b2831b7fbbf7f77461690c52ff1f2f9b9
-    program=orca-ide path=bin/orca-ide
+    folder=$HOME/.local/share/orca-${url##*/}
+    program=$folder/bin/orca-ide
     args=(serve --bind 127.0.0.1 --port 6768 --no-pairing)
+    answers() { : <>/dev/tcp/127.0.0.1/6768; }
     ;;
   *) exit 2 ;;
 esac
-url=https://github.com/$repo/releases/download
-dest=$HOME/.local/share/$1-$tag
-if [[ $1 == goat2 ]]; then dest=$HOME/.local/share/goat2-host/versions/$tag; fi
-bin=$HOME/.local/bin/$program
+name=$1
+link=$HOME/.local/bin/${program##*/}
+downloads=$STATE_DIRECTORY/download
+state() { echo "$*" >"$STATE_DIRECTORY/agos-state.new" && mv "$STATE_DIRECTORY/agos-state.new" "$STATE_DIRECTORY/agos-state"; }
+matches() { echo "$2  $1" | sha256sum --check --status 2>/dev/null; }
 
-fetch() { curl --proto '=https' -fsSL --connect-timeout 15 --max-time 600 -o "$1" "$url/$tag/$1"; }
+# Goes on where the last try stopped, also after a restart. There is no limit for the whole download: a slow
+# line gets there. It stops only when nothing comes for a minute.
+fetch() { curl --proto '=https' -fsSL --connect-timeout 15 --speed-limit 1 --speed-time 60 -C - -o "$1" "$url/$1"; }
+get() { # FILE HASH
+  matches "$1" "$2" && return
+  fetch "$1" || return
+  matches "$1" "$2" && return
+  # Nothing can be added to a file that is wrong.
+  rm "$1"
+  echo "$1 is not the file that agOS has checked" >&2
+  return 1
+}
 install_server() (
   set -e
-  work=$(mktemp -d "$HOME/.local/share/.$1.XXXXXXXX")
-  trap 'rm -rf "$work"' EXIT
-  cd "$work"
-  if [[ $1 == goat2 ]]; then
-    fetch "$file"
-    echo "$hash  $file" | sha256sum --check -
-    # The pinned installer verifies the signed manifest and archive before switching launchers.
-    sh "$file" --base-url "$url" --version "$tag" --no-service
-  else
-    if [[ ! -x $dest/$path ]]; then
-      fetch "$sums"
-      grep -Fx "$hash  $file" "$sums"
-      fetch "$file"
-      echo "$hash  $file" | sha256sum --check -
+  mkdir -p "$downloads" "$HOME/.local/bin" "$HOME/.local/share"
+  cd "$downloads"
+  if [[ ! -x $program ]]; then
+    get "$file" "$hash"
+    if [[ $name == goat2 ]]; then
+      get "$installer" "$installer_hash"
+      sh "$installer" --archive "$file" --sha256 "$hash" --version "${url##*/}" --no-service
+    else
+      rm -rf tree
       mkdir tree
       tar -xzf "$file" --strip-components=1 -C tree
-      "tree/$path" --version </dev/null >/dev/null
-      mv -T tree "$dest"
+      "tree/${program#"$folder/"}" --version </dev/null >/dev/null
+      # Something without its program can only be broken.
+      rm -rf "$folder"
+      mv -T tree "$folder"
     fi
-    if [[ -e $bin || -L $bin ]]; then
-      [[ -L $bin && $(readlink "$bin") == "$HOME/.local/share/$1-"*/"$path" ]] ||
-        { echo "Will not replace $bin" >&2; exit 1; }
-    fi
-    ln -s "$dest/$path" launcher
-    mv -T launcher "$bin"
   fi
+  if [[ ! $link -ef $program ]]; then
+    if [[ -e $link && $(readlink "$link") != "${folder%"${url##*/}"}"* ]]; then echo "$link is there already, and agOS did not make it" >&2; exit 1; fi
+    ln -sfn "$program" "$link"
+  fi
+  rm -rf "$downloads"
 )
-# The machine may start with the network still down. A failed attempt leaves no partial program.
-while [[ ! -x $bin || ! $bin -ef $dest/$path ]]; do
-  install_server "$1" &
-  if ! wait "$!"; then echo "Could not install $1. Trying again in a minute." >&2; sleep 60; fi
+reason=
+while [[ ! -x $program || ! $link -ef $program ]]; do
+  install_server >"$STATE_DIRECTORY/log" 2>&1 &
+  while kill -0 "$!" 2>/dev/null; do
+    size=$(stat -c %s "$downloads/$file" 2>/dev/null || echo 0)
+    state "downloading, $((size / 1000000)) of $mb MB${reason:+. The last try: $reason}"
+    sleep 1
+  done
+  if wait "$!"; then break; fi
+  # The machine can start before its network does.
+  reason=$(tail -n 1 "$STATE_DIRECTORY/log")
+  state "failed: $reason"
+  echo "$reason" >&2
+  sleep 20
 done
+
+# For an installer, which has nothing to start.
 [[ ${2:-} != --only-get ]] || exit 0
-# Some servers print one-time pairing links on startup. Keep them out of the journal.
-exec "$bin" "${args[@]}" >/dev/null 2>&1
+# A server that ends again and again keeps its reason until it answers.
+grep -qs ^failed "$STATE_DIRECTORY/agos-state" || state starting
+cd "$HOME"
+started=$SECONDS
+# Some print links that let anybody in. The journal does not get them.
+"$program" "${args[@]}" >/dev/null 2>&1 &
+server=$!
+until answers >/dev/null 2>&1; do
+  kill -0 "$server" 2>/dev/null || break
+  sleep 1
+done
+if kill -0 "$server" 2>/dev/null; then state running; fi
+code=0
+wait "$server" || code=$?
+state "failed: ${program##*/} ended with code $code after $((SECONDS - started)) s"
+exit 1

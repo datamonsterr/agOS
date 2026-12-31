@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import subprocess
 
 
 def catalogue():
@@ -15,12 +16,21 @@ def quote(value):
     return json.dumps(value, ensure_ascii=False).replace("$", "$$")
 
 
+def check_key(key):
+    # A key that is cut off looks right, and then nobody can log in.
+    run = subprocess.run(["ssh-keygen", "-lf", "-"], input=key + "\n", capture_output=True, text=True)
+    if run.returncode:
+        raise ValueError(f"this SSH public key is not complete: {key[:40]}...")
+
+
 def machine(answers, firmware):
     if type(answers["version"]) is not int or answers["version"] != 1:
         raise ValueError("expected answers version 1")
     name, zone, disk = (answers[k] for k in ("name", "timezone", "disk"))
     if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name):
         raise ValueError("use a short host name with lower-case letters, digits and hyphens")
+    if name == "vm":
+        raise ValueError('take another name: "vm" is the test machine of agOS')
     if not re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", zone):
         raise ValueError("use a time zone such as Asia/Ho_Chi_Minh")
     if (not disk.startswith("/dev/") or not disk.isprintable()
@@ -30,6 +40,8 @@ def machine(answers, firmware):
     keys = answers["ssh_keys"]
     if not isinstance(keys, list) or any(not key.isprintable() or not key.strip() for key in keys):
         raise ValueError("use one line for each SSH public key")
+    for key in keys:
+        check_key(key)
     items = {i["id"]: i for group in catalogue() for i in group["items"]}
     wanted = answers["bundle"]
     if not isinstance(wanted, list) or set(wanted) - items.keys():

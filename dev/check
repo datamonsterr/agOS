@@ -66,6 +66,7 @@ if [[ $what != nix && $what != docs ]]; then
   start - evaluate-config setup/test-evaluate.sh
   start - installer-config python3 -B installer/test_config.py
   start - remote-install python3 -B installer/test_remote.py
+  start - downloaded-server setup/test-server.sh
   start S1.6 keep-only-faster-commits setup/test-try.sh
   start - stick-write-refuses setup/test-stick.sh
   start - installer-stick bash -c 'cd installer/stick && python3 -B -m unittest'

@@ -25,8 +25,9 @@ SKELETON = "@skeleton@"
 HOME = "/home/box"
 # The caches of the machine. So a second box downloads nothing again.
 CACHES = [".npm", ".cache/electron", ".cache/ms-playwright", ".cache/nix", ".cache/pip", ".cache/uv"]
-# A storage of its own: "podman rm -af" and "podman system reset" of an agent do not find the boxes.
-PODMAN = ["@podman@", "--root", f"{BASE}/storage", "--runroot", f"{LOCKS}/podman", "--tmpdir", f"{LOCKS}/tmp"]
+# All of its files are in folders of our own. So "podman rm -af" and "podman system reset" of an agent do
+# not find the boxes, and do not delete what a running box needs.
+PODMAN = ["@coreutils@/env", f"XDG_RUNTIME_DIR={LOCKS}/podman", "@podman@", "--root", f"{BASE}/storage"]
 
 
 def quiet(*command):
@@ -61,7 +62,7 @@ def prepare():
     ready = f"{LOCKS}/ready"
     if os.path.exists(ready):
         return
-    os.makedirs(LOCKS, mode=0o700, exist_ok=True)
+    os.makedirs(f"{LOCKS}/podman", mode=0o700, exist_ok=True)
     with locked(f"{LOCKS}/prepare"):
         if os.path.exists(ready):
             return
@@ -175,6 +176,8 @@ class Box:
             *PODMAN, "run", "--detach", "--replace", "--name", self.name, "--hostname", "box",
             "--log-driver=passthrough", "--sdnotify=container", "--cgroups=split", "--init", "--shm-size=256m",
             "--userns=keep-id:uid=1000,gid=100", "--env-file=@environment@",
+            # Nix keeps what the environment of a running program names. So an update and a cleanup of the
+            # machine do not delete the system that this box started from.
             "--env", f"AGOS_SYSTEM={os.path.realpath('/run/current-system')}", "--env", f"NIX_STATE_HOME={self.dir}/nix",
             *(arg for mount in mounts for arg in ("--volume", mount)),
             "--rootfs", f"{root_folder()}:O", "/start")
@@ -183,6 +186,8 @@ class Box:
                 started.stderr += "".join(line for line in file.readlines()[-20:] if line.strip() != self.name)
             self.stop()
             raise Failed(f"the box did not start:\n{started.stderr.strip()}")
+        with open(f"{self.dir}/group", "w") as file:
+            file.write(systemctl("show", "--value", "--property=ControlGroup", self.unit).stdout.strip())
 
     def git_folders(self):
         """What Git needs: the worktree, the .git of the main one if this is another, and who you are."""
@@ -206,10 +211,14 @@ class Box:
             quiet(*PODMAN, "rm", "--force", "--ignore", "--time", "0", self.name)
         shutil.rmtree(self.dir, ignore_errors=True)
 
+    def end(self):
+        """The same, and no start follows, so its lock goes too."""
+        self.stop()
+        os.remove(f"{LOCKS}/{self.name}.lock")
+
     def remove(self):
         with self.lock():
-            self.stop()
-            os.remove(f"{LOCKS}/{self.name}.lock")
+            self.end()
 
     def finished(self):
         """Nobody needs it any more: its worktree is gone, or the last use was long ago."""
@@ -236,10 +245,30 @@ class Box:
         return [*PODMAN, "exec", "--interactive", "--workdir", here if inside else HOME,
                 *(["--user", "0:0", "--env", "HOME=/root"] if root else []), *(["--tty"] if tty else []), self.name]
 
+    def memory(self):
+        """How many MB it uses, how many it may use, and how many programs ended because that was not enough."""
+        def read(name):
+            with open(f"{self.dir}/group") as group, open(f"/sys/fs/cgroup{group.read()}/memory.{name}") as file:
+                return file.read()
+
+        killed = re.search(r"^oom_kill (\d+)", read("events"), re.MULTILINE)
+        return int(read("current")) >> 20, int(read("max")) >> 20, int(killed[1])
+
     def run(self, command, root=False):
         """Runs a command in the box and gives its exit code."""
         sys.stdout.flush()
-        return subprocess.run([*self.exec(root, sys.stdin.isatty() and sys.stdout.isatty()), *command]).returncode
+        before = self.memory()[2]
+        code = subprocess.run([*self.exec(root, sys.stdin.isatty() and sys.stdout.isatty()), *command]).returncode
+        if code != 0:
+            with self.lock():  # who ends the box has it, so now that is done
+                if not self.alive():
+                    self.end()
+                    raise Failed("the box ended before the command did. The next command starts a new box")
+                _, most, killed = self.memory()
+            if killed > before:
+                print(f"agos box: a program ended because the box has only {most} MB of memory. "
+                      f"For more: agos box run --memory {most // 512 + 1}G -- COMMAND", file=sys.stderr)
+        return code
 
     def launch(self, command, name=None, root=False):
         """Starts a command in the box and does not wait for it. Its output goes to a file outside."""
@@ -289,5 +318,4 @@ def clean():
     for box in boxes():
         with box.lock(wait=False) as free:
             if free and box.finished():
-                box.stop()
-                os.remove(f"{LOCKS}/{box.name}.lock")
+                box.end()

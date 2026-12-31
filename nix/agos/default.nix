@@ -22,6 +22,7 @@
   podman,
   systemd,
   util-linux,
+  zstd,
   blood,
 }:
 let
@@ -94,6 +95,11 @@ rec {
       jq
       util-linux
     ];
+    # Without its tests: Blood would compile them at each change of a config.
+    runtimeEnv.SCHEMA = lib.cleanSourceWith {
+      src = ../../schema;
+      filter = path: _: lib.hasSuffix ".blood" path && !lib.hasSuffix "_tests.blood" path;
+    };
     text = builtins.readFile ./evaluate.sh;
   };
   undo = writeShellApplication {
@@ -128,11 +134,11 @@ rec {
   update = writeShellApplication {
     name = "agos-update";
     runtimeInputs = [
-      apply
       coreutils
       curl
-      jq
+      gnutar
       nix
+      zstd
     ];
     text = builtins.readFile ./update.sh;
   };

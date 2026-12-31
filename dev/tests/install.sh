@@ -1,12 +1,33 @@
 # shellcheck shell=bash disable=SC2034,SC2154
-# A second disk in the development VM becomes the only disk of a new machine.
-builds=(install-tools boot-test)
+# A second disk in the development VM becomes the only disk of a new machine, which starts with BIOS here.
+# install-uefi.sh does the same with UEFI. With AGOS_SERVERS=1, it gets all that the installer turns on, with
+# the real downloads from their makers.
+mode=${mode:-bios}
+# shellcheck source=dev/tests/update.sh
+. dev/tests/update.sh
+builds=(install-tools boot-test "dev-next-$mode" dev-release-key)
 
 fill_disk() {
   local mode=$1
   in_vm "sudo env PATH=$tools/bin:\$PATH bash -es -- $mode" <<'GUEST'
 disk=/dev/disk/by-id/virtio-agos-target
 [[ -b $disk && $(lsblk -ndo SERIAL "$disk") == agos-target ]]
+config=/home/agent/target/config
+# Everything that is wrong is found before the disk is touched.
+refused() { # WORDS SED-COMMAND
+  rm -rf /tmp/wrong
+  cp -r /home/agent/target /tmp/wrong
+  sed -i "$2" /tmp/wrong/config/machines.blood
+  if agos-install-system --check /tmp/wrong/config >/tmp/refused 2>&1; then echo "not refused: $1"; exit 1; fi
+  grep -F "$1" /tmp/refused
+}
+refused 'no package "git-no-such"' 's/"git"/"git-no-such"/'
+refused 'no such time zone "Asia/Nowhere"' 's|Asia/Ho_Chi_Minh|Asia/Nowhere|'
+refused 'type_mismatch' 's/ssh: true/ssh: 1/'
+refused 'add a key to ssh_keys' 's/ssh_keys: .*/ssh_keys: []/'
+if [[ $1 == bios ]]; then refused 'there is no disk' 's/virtio-agos-target/virtio-other/'; fi
+agos-install-system --check "$config"
+cmp -n 1048576 "$disk" /dev/zero
 if [[ $1 == bios ]]; then
   sgdisk -n 1:0:+1M -t 1:ef02 -n 2:0:+1G -t 2:8300 -n 3:0:0 -t 3:8300 "$disk"
   udevadm settle
@@ -21,7 +42,6 @@ fi
 mkfs.xfs -q -L agos-root "$root"
 udevadm settle
 mount --mkdir -t xfs "$root" /mnt
-config=/home/agent/target/config
 if agos-install-system /mnt "$config" >/tmp/no-boot 2>&1; then exit 1; fi
 grep -F "/mnt/boot is not mounted" /tmp/no-boot
 test ! -e /mnt/nix
@@ -42,6 +62,8 @@ boot_disk() {
   local start=$SECONDS efi=() as=()
   if [[ $1 == uefi ]]; then
     efi=(-drive "if=pflash,format=raw,readonly=on,file=$boot_test/firmware" -drive "if=pflash,format=raw,file=$state/vars")
+    # The boot menu adds this to its entry, so the serial port shows why a start hangs.
+    efi+=(-smbios "type=11,value=io.systemd.boot.kernel-cmdline-extra=console=ttyS0 systemd.journald.forward_to_console=1")
   fi
   if [[ $EUID == 0 ]]; then
     as=(setpriv --reuid=1000 --regid="$(stat -c %g /dev/kvm)" --clear-groups env HOME="$state")
@@ -55,7 +77,7 @@ boot_disk() {
     running || ((SECONDS - start < 5)) || break
     sleep 1
   done
-  tail -n 30 "$state/qemu.log" "$state/serial"
+  tail -n 700 "$state/qemu.log" "$state/serial"
   return 1
 }
 
@@ -69,9 +91,15 @@ installed() {
     test "$(stat -c %a:%u:%g /etc/ssh/authorized_keys.d/agent)" = 444:0:0
     test -w ~/agos/config/machines.blood
     test "$(sudo -n id -u)" = 0
-    for _ in {1..10}; do loginctl list-sessions --no-legend | grep -q "agent .*tty1" && break; sleep 1; done
-    test -e /run/agetty.autologged
-    loginctl list-sessions --no-legend | grep "agent .*tty1"
+    console() { loginctl list-sessions --no-legend | awk "/agent .*tty1/ { print \$1 }"; }
+    for _ in {1..10}; do [[ -z $(console) ]] || break; sleep 1; done
+    first=$(console)
+    test -n "$first"
+    # After "exit" it logs in again: nobody has a password.
+    sudo loginctl terminate-session "$first"
+    for _ in {1..20}; do [[ -z $(console) || $(console) == "$first" ]] || break; sleep 0.5; done
+    echo "console session $first, then $(console)"
+    [[ -n $(console) && $(console) != "$first" ]]
     test -z "$(find ~/agos ! -user agent -print -quit)"
     systemctl is-active systemd-timesyncd iwd
     test -e /dev/disk/by-label/agos-root
@@ -83,17 +111,24 @@ installed() {
     sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT'
 }
 
-update_target() {
-  in_vm "bash -es -- $1" <<'GUEST'
-api=$(mktemp -d)
-trap 'rm -rf "$api"' EXIT
-mkdir -p "$api/repos/datamonsterr/agOS/releases"
-printf '{"tag_name":"v%s"}\n' "$(cat /etc/agos/version)" >"$api/repos/datamonsterr/agOS/releases/latest"
-result=$(AGOS_API=file://"$api" agos-update)
-grep -F "base-$1 with /home/agent/agos/config" <<<"$result"
-grep -F "is the newest" <<<"$result"
-! systemctl is-active --quiet agos-update.timer
-GUEST
+# The next release has a base for each way to start. This machine takes its own, and keeps its edited config.
+# With BIOS it has the firmware already, and works without that file. With UEFI the next firmware is another one.
+updates() { # MODE NEXT_BASE RELEASE_KEY
+  local web=$state/web/download/v$next firmware news
+  in_vm '! systemctl is-active agos-update.timer' && pack "$3/secret" "base-$1=$2" || return
+  firmware=$(nix-store --query --requisites "$2" | grep -e -linux-firmware-for-pcs) || return
+  firmware=${firmware#/nix/store/}
+  if zstd -dqc "$web/agos.tar.zst" | tar -t | grep -F "${firmware%%-*}"; then echo "the large file has the firmware too"; return 1; fi
+  if [[ $1 == bios ]]; then rm "$web/firmware.tar.zst" || return; fi
+  send || return
+  # The machine knows only the real key, which no test has.
+  in_vm 'cat >key && sudo mount --bind key /etc/agos/release.pub && sudo AGOS_RELEASES="file://$HOME/web" agos-update' <"$3/public" >"$state/updated" || { cat "$state/updated"; return 1; }
+  cat "$state/updated"
+  news=$(grep -c "has new firmware" "$state/updated")
+  [[ $1 == bios && $news == 0 || $1 == uefi && $news == 1 ]] &&
+    [[ $(in_vm readlink /run/current-system/base) == "$2" ]] &&
+    in_vm "test \$(cat /etc/agos/version) = $next && test \$(hostname) = desk && agos-check &&
+      sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos apply ~/agos/config | grep 'live already'"
 }
 
 # An established session survives closing the port. Verify both firewall families before reopening.
@@ -117,20 +152,32 @@ rotate_key() {
   install -m 600 "$work/other" "$state/key" && in_vm true
 }
 
-# Optional live run, since the publishers distribute these only to the end machine.
+# With AGOS_SERVERS=1 only: these are the real downloads, from their makers.
+downloads_go_on() {
+  in_vm 'set -eo pipefail
+    file=/var/lib/t3code/download/t3-0.1.18-linux-x64.tar.gz
+    for _ in {1..240}; do (($(stat -c %s "$file" 2>/dev/null || echo 0) < 20000000)) || break; sleep 0.5; done
+    agos hello | tee /dev/stderr | grep "^t3code  *downloading, [0-9]* of 198 MB"
+    agos-check | tee /dev/stderr | grep "t3code: downloading"
+    before=$(stat -c %s "$file")
+    sudo systemctl restart t3code
+    sleep 2
+    after=$(stat -c %s "$file")
+    echo "$before bytes before a restart, and $after after it"
+    ((after >= before))'
+}
 servers_answer() {
   in_vm 'set -eo pipefail
-    for _ in {1..120}; do
-      if timeout 5 goat2-host status 2>/dev/null | jq -e ".running" >/dev/null &&
-         curl -fsS --max-time 2 http://127.0.0.1:3773/ >/dev/null 2>&1 &&
-         timeout 5 orca-ide status --json >/dev/null 2>&1 &&
-         ss -Hln "sport = :6768" | grep -q "127.0.0.1:6768"; then
+    states() { sort -u /var/lib/{goat2,t3code,orca}/agos-state; }
+    for _ in {1..400}; do
+      if [[ $(states) == running ]]; then
         read -r uptime _ </proc/uptime
         echo "--    GOAT 2, T3 Code and Orca answered after $uptime s of uptime"
         break
       fi
-      sleep 4
+      sleep 2
     done
+    states
     sleep 15
     for service in goat2 t3code orca tailscale; do
       systemctl show -p ActiveState -p NRestarts -p MainPID "$service"
@@ -143,10 +190,13 @@ servers_answer() {
     timeout 5 goat2-host status | jq -e ".running"
     curl -fsS --max-time 5 http://127.0.0.1:3773/ >/dev/null
     timeout 5 orca-ide status --json >/dev/null
+    test "$(agos hello | grep -cE "^(goat2|t3code|orca)  *running$")" = 3
+    test "$(agos-check | grep -cE "^ *(goat2|t3code|orca): running$")" = 3
     for port in 3773 6768; do ss -Hltn "sport = :$port" | grep "127.0.0.1:$port"; done
     for service in goat2 t3code orca; do
-      pid=$(systemctl show -P MainPID "$service")
-      test "$pid" -gt 1
+      # The server is the only child of the script that starts it.
+      main=$(systemctl show -P MainPID "$service")
+      read -r pid _ <"/proc/$main/task/$main/children"
       if ss -Hltn --cgroup | grep -F "/$service.service" | grep -vE "127\.0\.0\.1:|\[::1\]:"; then exit 1; fi
       # Check the three values that a child of the server gets. Do not log the environment.
       (
@@ -203,42 +253,42 @@ GUEST
 }
 
 disk_tests() (
-  local vm=$1 key=$2 tools=$4 boot_test=$5 mode extra_qemu image work
+  local vm=$1 key=$2 tools=$4 boot_test=$5 next_base=$6 release_key=$7 extra_qemu image work
   timed "download and build"
   work=$(mktemp -d "$PWD/.agos/disk.XXXXXXXX")
   image=$work/target.raw
   trap 'halt; rm -rf "$work"' EXIT
-  case ${AGOS_FIRMWARE:-} in bios|uefi|"") ;; *) echo "Unknown firmware"; exit 2 ;; esac
-  for mode in bios uefi; do
-    [[ -z ${AGOS_FIRMWARE:-} || $mode == "$AGOS_FIRMWARE" ]] || continue
-    truncate -s 24G "$image"
-    if [[ $EUID == 0 ]]; then chown -R 1000 "$work"; fi
-    extra_qemu="-drive file=$image,format=raw,if=none,id=target -device virtio-blk-pci,drive=target,serial=agos-target"
-    up "$vm" "$key"
-    know "$tools"
-    ssh-keygen -q -t ed25519 -C install-test -N '' -f "$work/test"
-    jq -n --slurpfile groups installer/bundle.json --arg full "${AGOS_SERVERS:-}" --rawfile key "$work/test.pub" '{name:"desk", version:1, disk:"/dev/disk/by-id/virtio-agos-target",
-      timezone:"Asia/Ho_Chi_Minh", ssh_keys:[$key|rtrimstr("\n")], bundle:(if $full == "1" then [$groups[0][].items[] | select(.default).id] else ["ssh","git"] end)}' >"$work/answers"
-    python3 installer/config.py "$work/answers" "$mode" "$work/target"
-    tar -C "$work" -c target | in_vm 'tar -xm'
-    if ! fill_disk "$mode"; then echo "FAIL -     install $mode"; exit 1; fi
-    timed "install $mode"
-    halt
-    install -m 600 "$work/test" "$state/key"
-    cp -L "$boot_test/variables" "$state/vars"
-    if [[ $EUID == 0 ]]; then chown 1000 "$state/vars"; fi
-    chmod u+w "$state/vars"
-    if ! boot_disk "$mode"; then echo "FAIL -     boot $mode"; exit 1; fi
-    if [[ ${AGOS_SERVERS:-} == 1 ]]; then expect - "the downloaded servers answer" servers_answer; fi
-    expect - "the $mode installation has its config and takes an edit" installed
-    expect - "the updater selects the $mode base and local config" update_target "$mode"
-    expect - "change SSH keys and access without a new base" rotate_key
-    halt
-    if ! boot_disk "$mode"; then echo "FAIL -     restart $mode"; exit 1; fi
-    expect - "the $mode installation keeps an edit across a restart" in_vm 'sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos-check'
-    if [[ ${AGOS_SERVERS:-} == 1 ]]; then expect - "keep an offline key and offer login after refusal" refused_key; fi
-    halt
-    rm "$image" "$work/test" "$work/test.pub" "$work/other" "$work/other.pub"
-  done
+  truncate -s 24G "$image"
+  if [[ $EUID == 0 ]]; then chown -R 1000 "$work"; fi
+  extra_qemu="-drive file=$image,format=raw,if=none,id=target -device virtio-blk-pci,drive=target,serial=agos-target"
+  up "$vm" "$key"
+  know "$tools"
+  ssh-keygen -q -t ed25519 -C install-test -N '' -f "$work/test"
+  jq -n --slurpfile groups installer/bundle.json --arg full "${AGOS_SERVERS:-}" --rawfile key "$work/test.pub" '{name:"desk", version:1, disk:"/dev/disk/by-id/virtio-agos-target",
+    timezone:"Asia/Ho_Chi_Minh", ssh_keys:[$key|rtrimstr("\n")], bundle:(if $full == "1" then [$groups[0][].items[] | select(.default).id] else ["ssh","git"] end)}' >"$work/answers"
+  python3 installer/config.py "$work/answers" "$mode" "$work/target"
+  tar -C "$work" -c target | in_vm 'tar -xm'
+  if ! fill_disk "$mode"; then echo "FAIL -     install $mode"; exit 1; fi
+  timed "install $mode"
+  halt
+  install -m 600 "$work/test" "$state/key"
+  cp -L "$boot_test/variables" "$state/vars"
+  if [[ $EUID == 0 ]]; then chown 1000 "$state/vars"; fi
+  chmod u+w "$state/vars"
+  if ! boot_disk "$mode"; then echo "FAIL -     boot $mode"; exit 1; fi
+  if [[ ${AGOS_SERVERS:-} == 1 ]]; then
+    expect - "a download says how far it is, and goes on after a restart" downloads_go_on
+    expect - "the downloaded servers answer" servers_answer
+  fi
+  expect - "the $mode installation has its config and takes an edit" installed
+  expect - "a new release brings its $mode base, and the config stays" updates "$mode" "$next_base" "$release_key"
+  expect - "change SSH keys and access without a new base" rotate_key
+  halt
+  if ! boot_disk "$mode"; then echo "FAIL -     restart $mode"; exit 1; fi
+  expect - "the $mode installation keeps an edit across a restart" in_vm 'sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos-check &&
+    test "$(cat /etc/agos/version)" = 9.9.9 && echo "--    $(systemd-analyze time | head -n 1)" &&
+    { journalctl -b -u sshd -u dhcpcd -o short-monotonic --no-pager | sed "s/^/--    /" || true; }'
+  if [[ ${AGOS_SERVERS:-} == 1 ]]; then expect - "keep an offline key and offer login after refusal" refused_key; fi
+  halt
   exit "$failed"
 )

@@ -30,13 +30,15 @@ The stick then has a small drive with the name AGOS-STICK, which every system ca
 
 Turn Secure Boot off in the firmware settings. Then start the computer from the stick, with its boot menu key: often F12, F11, F9 or Esc. If the screen stays black, start again and choose **safe graphics**.
 
+The installer first looks at the disks, and reads places on each one that looks empty. With a slow disk this takes a minute, and the page says so.
+
 ## Answer the questions
 
 Use the arrow keys, Space and Enter, or a mouse. There are five pages.
 
 1. **Is this computer ready?** It checks memory, network and clock. Without a cable, choose a Wi-Fi here.
 2. **Machine.** Its name, its disk and the time zone.
-3. **Software.** Each part says why you want it. The size is what the machine downloads now.
+3. **Software.** Each part says why you want it. Most of the default choice is on the stick. The page counts what the machine still downloads.
 4. **Access.** Your SSH keys: from GitHub by user name, from the stick, or typed. A Tailscale key is optional. Compare the fingerprints with `ssh-keygen -lf KEY.pub`.
 5. **Erase and install.** Nothing on a disk changes before you press this button.
 
@@ -56,13 +58,17 @@ The stick keeps your answers. Start the next computer from it:
 | A disk with data, or several disks | It shows the disks. One key erases the chosen one and installs |
 | agOS already | Nothing. It asks you to pull the stick out |
 
+When a disk changes, or another one appears, while the installer waits, it asks again. With two agOS sticks in one computer, it stops until you pull one out.
+
+Only one disk in a computer can have agOS, because the system finds its partitions by name. The installer refuses to use a second one, and says which disk to take out.
+
 ![The ten seconds before an install without a question](../../../assets/install/countdown.png)
 
 The next machine gets the next free name: after `agos-1` comes `agos-2`. Choose **Change the configuration** to see the questions again.
 
 On the last page there are two choices, and both are off:
 
-- **Keep the Wi-Fi password and the Tailscale key on the stick.** Who finds the stick can then read them. Without this, you type them on each machine.
+- **Keep the Wi-Fi password and the Tailscale key on the stick.** Who finds the stick can then read them. Without this, you type them on each machine. If you change your mind, make a new Tailscale key: the memory of a stick can hold an old copy.
 - **Erase the disk of other machines without asking.** A machine with one disk is then erased after 30 seconds, also when it has data. Use this only for a stick that stays with you.
 
 ## Files on the stick
@@ -83,6 +89,6 @@ The installer asks `cloudflare.com` for the country of your address, to suggest 
 
 ## When it fails
 
-The page shows the reason and the log. **Try again** starts over on the same disk. Ctrl+Alt+F2 opens a shell for root, and Ctrl+Alt+F1 goes back.
+The page shows the reason and the log. **Try again** starts over on the same disk. When the installer itself stops, the page says that too, and goes on by itself when it is back. Ctrl+Alt+F2 opens a shell for root, and Ctrl+Alt+F1 goes back.
 
 `dev/stick test` installs four virtual machines from the real image, with UEFI and BIOS. It takes too long for a pull request, so somebody runs it by hand after a change of the installer. It has not been tried on many real computers.

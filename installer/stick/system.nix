@@ -1,4 +1,4 @@
-# The system on the USB stick: it starts one full screen page, which installs a machine. See server.py.
+# The system on the USB stick: it starts one full screen page, which installs a machine. See __main__.py.
 {
   config,
   lib,
@@ -13,15 +13,39 @@
 let
   version = lib.fileContents ../../version.txt;
   label = "AGOS-INSTALL";
-  # One color, so that the letters of the menu are easy to read.
-  background = pkgs.runCommand "background.png" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-    python3 - <<'PY'
-    import os, struct, zlib
-    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    line = b"\0" + bytes([16, 32, 30]) * 1024
-    open(os.environ["out"], "wb").write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 1024, 768, 8, 2, 0, 0, 0))
-        + part(b"IDAT", zlib.compress(line * 768)) + part(b"IEND", b""))
-    PY
+  # A picture of one color, for the two boot menus. They have the look of the page.
+  picture =
+    name: width: height: color:
+    pkgs.runCommand name { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      python3 - <<'PY'
+      import os, struct, zlib
+      part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+      line = b"\0" + bytes.fromhex("${color}") * ${toString width}
+      open(os.environ["out"], "wb").write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", ${toString width}, ${toString height}, 8, 2, 0, 0, 0))
+          + part(b"IDAT", zlib.compress(line * ${toString height})) + part(b"IEND", b""))
+      PY
+    '';
+  background = picture "background.png" 1024 768 "10201e";
+  menuTheme = pkgs.writeText "theme.txt" ''
+    title-text: ""
+    desktop-color: "#10201e"
+    + label { left = 12% top = 14% text = "agOS" font = "agOS Bold 44" color = "#ffffff" }
+    + boot_menu {
+      left = 12% top = 32% width = 76% height = 48%
+      item_font = "agOS Regular 26" item_color = "#cfdcd6" selected_item_color = "#ffffff"
+      selected_item_pixmap_style = "selected_*.png"
+      item_height = 46 item_padding = 16 item_spacing = 6 item_icon_space = 0 icon_width = 0 icon_height = 0
+      scrollbar = false
+    }
+    + label { left = 12% top = 86% width = 76% id = "__timeout__" text = "It starts by itself in %d s" font = "agOS Regular 26" color = "#cfdcd6" }
+  '';
+  grubTheme = pkgs.runCommand "agos-grub-theme" { nativeBuildInputs = [ pkgs.grub2_efi ]; } ''
+    fonts=${pkgs.atkinson-hyperlegible-next}/share/fonts/opentype/AtkinsonHyperlegibleNext
+    mkdir $out
+    grub-mkfont --name agOS --size 26 --output $out/regular.pf2 $fonts-Regular.otf
+    grub-mkfont --name agOS --size 44 --output $out/bold.pf2 $fonts-Bold.otf
+    cp ${menuTheme} $out/theme.txt
+    cp ${picture "selected.png" 8 8 "0a5a47"} $out/selected_c.png
   '';
   # A folder for the choices of the owner. Mac and Windows open it too.
   settings =
@@ -35,8 +59,8 @@ let
       ''
         mkdir agos
         sed 's/$/\r/' ${./README.txt} >agos/README.txt
-        truncate -s 64M $out
-        mkfs.vfat --invariant -n AGOS-STICK $out
+        truncate -s 16M $out
+        mkfs.vfat --invariant -F 16 -n AGOS-STICK $out
         mcopy -s -m -i $out agos ::
       '';
   closure = import ../closure.nix { inherit pkgs; };
@@ -77,6 +101,8 @@ let
 in
 {
   imports = [
+    # The same drivers as in the machines that it installs.
+    ../../nix/installer-hardware.nix
     (modulesPath + "/installer/cd-dvd/iso-image.nix")
     # iso-image.nix asks for this option, and our core does not have its module.
     { options.boot.loader.grub.memtest86.enable = lib.mkEnableOption "Memtest86+"; }
@@ -87,7 +113,30 @@ in
     volumeID = label;
     makeEfiBootable = true;
     makeUsbBootable = true;
-    grubTheme = null;
+    inherit grubTheme;
+    syslinuxTheme = ''
+      MENU TITLE agOS
+      MENU RESOLUTION 800 600
+      MENU CLEAR
+      MENU ROWS 6
+      MENU MARGIN 8
+      MENU VSHIFT 4
+      MENU TIMEOUTROW 18
+      MENU CMDLINEROW 18
+      MENU TABMSGROW 20
+      MENU HELPMSGROW 22
+      MENU HELPMSGENDROW -1
+      MENU COLOR BORDER      30;44   #00000000 #00000000 none
+      MENU COLOR SCREEN      37;40   #ffcfdcd6 #00000000 none
+      MENU COLOR TITLE       1;36;44 #ffffffff #00000000 none
+      MENU COLOR UNSEL       37;44   #ffcfdcd6 #00000000 none
+      MENU COLOR SEL         7;37;40 #ffffffff #ff0a5a47 none
+      MENU COLOR TABMSG      31;40   #ffcfdcd6 #00000000 none
+      MENU COLOR TIMEOUT     1;37;40 #ffffffff #00000000 none
+      MENU COLOR TIMEOUT_MSG 37;40   #ffcfdcd6 #00000000 none
+      MENU COLOR CMDMARK     1;36;40 #ffcfdcd6 #00000000 none
+      MENU COLOR CMDLINE     37;40   #ffffffff #00000000 none
+    '';
     splashImage = background;
     efiSplashImage = background;
     appendToMenuLabel = "";
@@ -101,8 +150,7 @@ in
   };
   system.build.stick = config.system.build.isoImage.overrideAttrs (old: {
     # The program that makes the image has no setting for this partition, but it takes what is here.
-    isohybridMbrImage = "${old.isohybridMbrImage} -append_partition 3 0x0c ${settings}";
-    closureInfo = all;
+    isohybridMbrImage = "${old.isohybridMbrImage} -append_partition 3 0x0e ${settings}";
     squashfsCommand = ''
       cp ${all}/registration nix-path-registration
       comm -23 <(sort ${all}/store-paths) <(sort ${heavy}/store-paths) >light
@@ -151,8 +199,8 @@ in
   system.stateVersion = "26.11";
   boot.loader.timeout = lib.mkForce 3;
   boot.kernelParams = [ "quiet" ];
-  hardware.enableAllHardware = true;
-  hardware.enableRedistributableFirmware = true;
+  # The disks of this computer are only looked at: nothing on them is opened or put together.
+  services.lvm.enable = false;
   # What the installer makes, and what it can find on a disk.
   boot.supportedFilesystems = [
     "vfat"
@@ -189,7 +237,14 @@ in
       "systemd-udev-settle.service"
     ];
     wants = [ "systemd-udev-settle.service" ];
+    unitConfig = {
+      StartLimitIntervalSec = 60;
+      StartLimitBurst = 5;
+      OnFailure = "agos-no-installer.service";
+    };
     serviceConfig = {
+      # The page starts when this can answer it.
+      Type = "notify";
       ExecStart = lib.getExe installer;
       Restart = "always";
       RestartSec = 1;
@@ -246,6 +301,7 @@ in
       # -m last: one screen when there are two. -s: Ctrl+Alt+F2 opens a console.
       ExecStart = ''
         ${lib.getExe pkgs.cage} -s -m last -- ${lib.getExe pkgs.chromium} --kiosk --ozone-platform=wayland \
+          --enable-logging=stderr \
           --disable-gpu --no-first-run --no-default-browser-check --noerrdialogs --disable-infobars \
           --disable-session-crashed-bubble --password-store=basic --disable-pinch --disable-sync \
           --disable-background-networking --disable-component-update --disable-features=Translate,MediaRouter \
@@ -266,6 +322,21 @@ in
       Restart = "always";
       RestartSec = 1;
     };
+  };
+  systemd.services.agos-no-installer = {
+    description = "Say that the installer does not start";
+    conflicts = [ "agos-screen.service" ];
+    after = [ "agos-screen.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      StandardOutput = "tty";
+      TTYPath = "/dev/tty1";
+    };
+    script = ''
+      printf '\n\n  The installer does not start, so nothing more happens on this machine.\n\n'
+      printf '  Restart to try it again. For the cause, press Ctrl+Alt+F2 and type:\n'
+      printf '  journalctl -b -u agos-installer\n\n'
+    '';
   };
   systemd.services.agos-no-screen = {
     description = "Say that there is no picture";

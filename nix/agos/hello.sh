@@ -44,17 +44,15 @@ if selected tailscale; then
     fi
   fi
 fi
-server() {
-  selected "$1" || return 0
-  if [[ ! -x $HOME/.local/bin/$2 ]]; then
-    echo "$1  waiting for the download"
-  else
-    echo "$1  $(systemctl is-active "$1" || true)"
-  fi
-}
-server goat2 goat2-host
-server t3code t3
-server orca orca-ide
+# These say themselves how they are, see nix/server.sh.
+for server in goat2 t3code orca; do
+  selected "$server" || continue
+  case $(systemctl is-active "$server" || true) in
+    active | activating) state=$(cat "/var/lib/$server/agos-state" 2>/dev/null || echo starting) ;;
+    *) state="stopped. Start it with sudo systemctl start $server" ;;
+  esac
+  printf '%-7s %s\n' "$server" "$state"
+done
 login() {
   local command=$1
   shift

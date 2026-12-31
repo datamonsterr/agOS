@@ -14,7 +14,7 @@ const $ = (tag, props = {}, ...children) => {
 };
 
 async function api(path, body) {
-  const options = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  const options = body === undefined ? { signal: AbortSignal.timeout(15000) } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   const answer = await fetch('/api/' + path, options);
   const value = path === 'log' ? await answer.text() : await answer.json();
   if (!answer.ok) throw Error(value.error);
@@ -152,6 +152,8 @@ function noDisk() {
       ? 'The firmware hides the disks behind a RAID controller. Restart, open its settings, and change the mode of the disks from RAID, RST or Optane to AHCI.'
       : 'It needs an internal disk with 20 GB or more. USB disks and cards are not offered.'));
 }
+// What the owner agrees to is the disks as this page has shown them.
+const marks = () => state.disks.map(d => d.mark);
 const diskOf = path => state.disks.find(d => d.path === path);
 
 // The questions of the first machine.
@@ -319,6 +321,7 @@ function summaryView() {
   const keys = form.bundle.has('ssh') ? [...form.keys.values()].filter(k => k.on) : [];
   const titles = state.bundle.flatMap(g => g.items).filter(i => form.bundle.has(i.id)).map(i => i.title);
   const software = $('small');
+  const seen = marks();
   const node = page('Ready to install', '', [
     disk.content ? $('p', { class: 'notice' }, $('b', {}, `${disk.model} has ${disk.content}.`), ' All of it is lost.') : null,
     $('dl', {},
@@ -327,7 +330,7 @@ function summaryView() {
       $('dt', {}, 'Software'), $('dd', {}, chosenText(), software),
       $('dt', {}, 'Log in'), $('dd', {}, keys.length ? `SSH with ${keys.length} key${keys.length > 1 ? 's' : ''}` : 'Only at its own keyboard', $('small', {}, keys.map(k => k.comment || k.type).join(', ')))),
   ], [back(() => move(-1)), erase(`Erase ${disk.model} and install`, () => api('install', {
-    name: form.name, disk: form.disk, timezone: form.zone, bundle: [...form.bundle], ssh_keys: keys.map(k => k.key),
+    seen, name: form.name, disk: form.disk, timezone: form.zone, bundle: [...form.bundle], ssh_keys: keys.map(k => k.key),
     ...(form.bundle.has('tailscale') ? { tailscale_key: form.tailscale } : {}),
   }))]);
   node.update = () => { software.textContent = `${titles.join(', ')}. ${downloadText([...form.bundle])}`; };
@@ -349,7 +352,7 @@ function countdownView() {
 function askView() {
   const usable = state.disks.filter(d => !d.too_small);
   form.disk = usable.length === 1 ? usable[0].path : null;
-  const start = erase('', () => { if (!form.disk) throw Error('Choose a disk'); return api('install', { disk: form.disk }); });
+  const start = erase('', () => { if (!form.disk) throw Error('Choose a disk'); return api('install', { disk: form.disk, seen }); });
   const name = $('b');
   const label = () => {
     const disk = diskOf(form.disk);
@@ -357,10 +360,13 @@ function askView() {
     name.textContent = disk ? disk.name : state.name;
   };
   label();
+  const seen = marks();
   return page('Erase this computer and install agOS?', '', [
-    $('p', {}, 'It gets the name ', name, ' and the software that is saved on the stick.'),
-    $('div', { class: 'list' }, diskRows(d => { form.disk = d.path; label(); start.focus(); }))],
-  [Object.assign(button('Change the configuration', change), { back: true }), start], usable.length === 1 ? 'Enter starts it.' : '');
+    state.notice && $('p', { class: 'notice' }, state.notice, '.'),
+    $('p', {}, 'It gets the name ', name, ' and the software that you chose for this stick.'),
+    $('div', { class: 'list' }, diskRows(d => { form.disk = d.path; label(); start.focus(); })),
+    usable.length === 1 && $('p', { class: 'help' }, 'Press Enter to erase it and install.')],
+  [Object.assign(button('Change the configuration', change), { back: true }), start]);
 }
 
 async function change() {
@@ -376,6 +382,12 @@ function networkView() {
 
 function noDiskView() {
   return page('Nothing to install on', '', [noDisk()], [Object.assign(button('Change the configuration', change), { back: true }), go('Look again', () => api('disks', {}))]);
+}
+
+function sticksView() {
+  return page('Two sticks with agOS', 'Nothing was changed.', [
+    $('p', { class: 'hero' }, 'Pull out one of them. The computer restarts by itself.'),
+    $('p', {}, 'Each stick has its own configuration, and this computer cannot know which one you want.')], []);
 }
 
 function agosView() {
@@ -427,11 +439,24 @@ function failedView() {
 
 function doneView() {
   const { done } = state;
+  const boxes = {};
   const wait = $('span');
   const has = id => done.bundle.includes(id);
   const saved = $('p', { role: 'status' });
-  const choices = { secrets: state.kept.secrets, erase: state.kept.erase };
-  const keep = async () => { await api('keep', choices).catch(error => node.say(error.message)); };
+  let writing = 0;
+  const box = (name, title, why) => {
+    const node = row('checkbox', name, state.kept[name], [$('b', {}, title), $('small', {}, why)], '', keep);
+    boxes[name] = node.firstChild;
+    return node;
+  };
+  const keep = async () => {
+    writing++;
+    await api('keep', { secrets: !!boxes.secrets?.checked, erase: boxes.erase.checked }).catch(error => node.say(error.message));
+    state = await api('state').catch(() => state);
+    writing--;
+    node.update();
+  };
+  const old = $('p', { class: 'help' });
   const signIn = has('tailscale') && !done.tailscale_key;
   const node = page(`${done.name} is ready`, '', [
     $('dl', {},
@@ -440,24 +465,50 @@ function doneView() {
     ...(state.unattended ? [] : [
       $('h2', {}, 'Use this stick for your other machines'),
       saved,
-      row('checkbox', 'secrets', choices.secrets, [$('b', {}, 'Keep the Wi-Fi password and the Tailscale key on the stick'), $('small', {}, 'Whoever finds the stick can then join your Wi-Fi and your Tailscale network.')], '', on => { choices.secrets = on; keep(); }),
-      row('checkbox', 'erase', choices.erase, [$('b', {}, 'Erase the disk of other machines without asking'), $('small', {}, 'A computer with one disk is erased 30 seconds after it starts from this stick, whatever is on it.')], '', on => { choices.erase = on; keep(); }),
+      done.has_secrets && box('secrets', 'Keep the Wi-Fi password and the Tailscale key on the stick', 'Whoever finds the stick can then join your Wi-Fi and your Tailscale network.'),
+      old,
+      box('erase', 'Erase the disk of other machines without asking', 'A computer with one disk is erased 30 seconds after it starts from this stick, whatever is on it.'),
     ]),
   ], [go('Restart now', () => api('restart', {}))]);
   node.querySelector('.note').append(wait);
   node.update = () => {
     wait.textContent = state.seconds === null ? 'Pull out the stick, and it restarts by itself.' : `Pull out the stick. It restarts by itself in ${state.seconds} s.`;
+    // The boxes show what is on the stick, and not only what somebody wanted.
+    if (!writing) for (const [name, input] of Object.entries(boxes)) input.checked = state.kept[name];
+    old.textContent = state.kept.ever && !state.kept.secrets ? 'This stick had a password or a key before. Its memory can still hold a copy, so make a new Tailscale key and take back the old one.' : '';
+    old.hidden = !old.textContent;
     saved.textContent = state.kept.error ? `The stick could not save this configuration: ${state.kept.error}` : 'Your configuration is saved on the stick now. Start another computer from it: with one empty disk it installs by itself, and with data on its disk it wants one key.';
   };
   return node;
 }
 
 function startingView() {
-  return page('One moment', 'Looking at this computer and its network.', [], []);
+  const now = $('p', { class: 'hero', role: 'status' });
+  const node = page('Looking at this computer', 'Nothing is changed on it.', [now], []);
+  node.update = () => { now.textContent = `${state.text}.`; };
+  return node;
+}
+
+function troubleView() {
+  return page('The installer had an error', '', [
+    $('p', { class: 'notice' }, state.error.text), wayOut()], [go('Look again', () => api('disks', {}))]);
+}
+
+const wayOut = () => $('p', {}, 'If this stays, restart the computer. For the cause, press Ctrl+Alt+F2 and type ', $('code', {}, 'journalctl -b -u agos-installer -u agos-screen'), '.');
+
+// The page is never empty: this needs no answer of the installer, and no other part of the page.
+function noView(title, error) {
+  console.error(error?.stack || error);
+  const text = error?.message === 'Failed to fetch' ? 'The program behind this page has stopped.' : String(error?.message || error);
+  if (shown === null && main.dataset.trouble === title + text) return;
+  shown = null;
+  main.dataset.trouble = title + text;
+  main.replaceChildren($('form', {}, $('header', {}, $('h1', {}, title), $('p', {}, 'It tries again by itself.')),
+    $('div', { class: 'body' }, $('p', { class: 'notice' }, text), wayOut())));
 }
 
 const VIEWS = {
-  starting: startingView, countdown: countdownView, ask: askView, network: networkView, 'no-disk': noDiskView,
+  starting: startingView, trouble: troubleView, countdown: countdownView, ask: askView, network: networkView, 'no-disk': noDiskView, 'two-sticks': sticksView,
   agos: agosView, working: workingView, failed: failedView, done: doneView,
 };
 
@@ -468,25 +519,37 @@ function show() {
     form.bundle ??= new Set(state.chosen || state.bundle.flatMap(g => g.items).filter(i => i.default).map(i => i.id));
   }
   const node = state.screen === 'form' ? STEPS[step].view() : VIEWS[state.screen]();
+  node.update?.(); // before it is on the screen: with an error in it, the page would be half empty
   main.replaceChildren(node);
-  shown = { screen: state.screen, node };
+  delete main.dataset.trouble;
+  shown = { view: state.view, node };
   const now = { form: step, working: 4, failed: 4, done: 5, ask: 4, countdown: 4 }[state.screen] ?? -1;
   document.getElementById('rail').replaceChildren(...[...(state.unattended ? [STEPS[4]] : STEPS), { name: 'Restart' }].map((s, i, all) => {
     const at = i === all.length - 1 ? 5 : state.unattended ? 4 : i;
     return $('li', { class: at === now ? 'now' : at < now ? 'past' : '', ...(at === now ? { 'aria-current': 'step' } : {}) }, s.name);
   }));
   document.getElementById('hint').textContent = state.screen === 'form' ? 'Tab moves, Space selects, Enter goes on, Esc goes back' : '';
-  node.update?.();
   // With one disk, Enter goes on. With more, somebody has to choose first.
   const open = node.querySelector('input[name=disk]') && !node.querySelector('input[name=disk]:checked');
   (open ? node.querySelector('input[name=disk]') : node.querySelector('#go:enabled') || node.querySelector('button:enabled'))?.focus();
 }
 
+let answered = performance.now();
 async function loop() {
+  let now = null;
   try {
-    state = await api('state');
-    if (shown?.screen !== state.screen) show(); else shown.node.update?.();
-  } catch (error) { console.error(error); }
+    now = await api('state');
+    answered = performance.now();
+  } catch (error) {
+    // It starts again by itself when it ends, and that takes a moment.
+    if (performance.now() - answered > 4000) noView(error.name === 'Error' ? 'The installer has a problem' : 'The installer does not answer', error);
+  }
+  if (now) {
+    state = now;
+    try {
+      if (shown?.view !== state.view) show(); else shown.node.update?.();
+    } catch (error) { noView('This page has an error', error); }
+  }
   setTimeout(loop, 400);
 }
 
@@ -509,6 +572,10 @@ async function counted() {
   sizes = await api('sizes').catch(() => sizes);
   if (!sizes.ready) setTimeout(counted, 2000);
 }
-api('zones').then(found => { zones = found; });
+async function named() {
+  zones = await api('zones').catch(() => zones);
+  if (!zones.length) setTimeout(named, 1000);
+}
+named();
 counted();
 loop();

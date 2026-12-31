@@ -19,7 +19,7 @@ import time
 
 import mcp
 from apps import add
-from box import UID, Box, boxes, clean, prepare, systemctl
+from box import UID, Box, boxes, clean, prepare
 from screen import ACTIONS, Failed
 
 COMMANDS = {"add": add, **ACTIONS}
@@ -41,8 +41,11 @@ def show():
     for box in found:
         with contextlib.suppress(OSError):
             minutes = int(time.time() - os.stat(f"{box.dir}/used").st_mtime) // 60
-            memory = systemctl("show", "--value", "--property=MemoryCurrent", box.unit).stdout.strip()
-            memory = f"{int(memory) // 2**20} MB" if memory.isdigit() else "ended"
+            try:
+                used, most, killed = box.memory()
+                memory = f"{used} MB of {most} MB" + (f", {killed} programs ended for lack of memory" if killed else "")
+            except OSError:
+                memory = "ended"
             print(f"{box.name}\t{memory}\tused {minutes} min ago\t{box.folder or '-'}")
 
 

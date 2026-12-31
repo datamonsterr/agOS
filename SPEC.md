@@ -64,7 +64,7 @@ script can check are in `dev/rules`, not in text.
 | S2.1 | The NixOS core is in this repository, with only the modules that agOS uses. Removing the rest changed no byte of the finished systems | ✅ |
 | S2.2 | No machine compiles a package. They come from the official cache, and Claude Code and Blood as ready-made downloads | ✅ |
 | S2.3 | A weekly update merges upstream into our fork and keeps our changes. A conflict stops it | ✅ |
-| S2.4 | CI builds one signed **base system** for each release: kernel, drivers, services. A machine gets it with one download, without an account, and never evaluates Nix | ⬜ |
+| S2.4 | CI builds one signed **base system** for each release: kernel, drivers, services. A machine downloads it without an account, checks who signed it, keeps its config, and never evaluates Nix | ✅ |
 | S2.5 | Tools, services, users, network and SSH are in Blood. The number of Nix modules in `core/` never goes up | ⬜ |
 | S2.6 | The base system takes 1.8 GB or less on the disk, with everything for boxes and Blood. A new part has to be worth its size | ✅ |
 
@@ -184,7 +184,7 @@ a screenshot in 0.2 s, thrown away in 0.5 s with nothing left. With Chromium: 20
 | S8.3 | An agent installs a graphical app from nixpkgs, npm, pip and an AppImage, starts it and sees its window. Chromium keeps its sandbox. The machine is the same as before | ✅ |
 | S8.4 | Two boxes of one project both use port 3000, and each moves only its own mouse. Files in the worktree belong to the agent, and `git commit` works | ✅ |
 | S8.5 | After a box is thrown away, its agent is killed, its start fails or the power is cut, no process, mount, port, container or file of it is left | ✅ |
-| S8.6 | A restart of GOAT, a cleanup, or `podman rm -af` by another agent ends no box. A box without memory ends alone | ⬜ |
+| S8.6 | A restart of GOAT, an update, a cleanup, or `podman system reset` by another agent ends no box. When a box has no memory left, only its biggest program ends, and the agent hears why | ✅ |
 | S8.7 | CI publishes the box as an image, for computers that keep their own Linux. Stock Podman runs it without root, and `agos-check` passes in it, except for what needs a whole machine. It has no Claude Code, whose license does not allow that: the box gets it from its maker | ⬜ |
 
 A box keeps agents apart and the machine clean. It is not a wall against an attacker: the agent
@@ -229,6 +229,11 @@ outside of it is root.
 | Two repositories | This public one has the system. A private one has your machines and encrypted keys, and names the agOS release that they run |
 | Keep the Nix store and its daemon | They give undo, cleanup and signed downloads. They are not the slow part |
 | systemd stays | Services, limits, queues and logs that agents already know |
+| The files of a config are in the system that it made | An update applies them to the next base system, and an agent that repairs a machine reads what it should be |
+| Two bases that name no machine, for UEFI and for BIOS | The installer copies a finished system, and the new machine evaluates nothing. Its name, SSH keys and time zone come from its config, like its tools |
+| Machines from the installer have the firmware for the parts of a PC only, and a release has it in a file of its own | All of `linux-firmware` takes 785 MB, and this takes 426 MB. The official cache does not have our smaller one, and few releases change it, so a machine downloads that file only when it has another firmware |
+| The console logs in by itself on a machine from the installer | There is no password that somebody could type. Who has the keyboard could start another system anyway |
+| Each machine downloads GOAT 2, T3 Code and Orca from their makers, into the home of the agent | They change more often than agOS, and their names and licenses belong to others. The machine takes only the files that agOS was tested with |
 | Each machine downloads Claude Code from its maker | Its license does not let us give it away. Nix on the machine takes only the file that CI has tested |
 | Podman stays stock | We only need our own box. We fork it when we have a patch that it needs |
 | Agents work on the machine, and only try things in a box | GOAT starts them there, in worktrees that must outlive a box |

@@ -1,5 +1,6 @@
 # After a merge: keeps a release pull request ready.
-# Merging the release pull request makes the release, and machines with auto_update install it.
+# Merging the release pull request makes a draft of the release. It is public when the finished base systems
+# are in it, because nothing can change after that. Then machines with auto_update install it.
 name: Release
 on:
   push:
@@ -17,6 +18,8 @@ jobs:
       issues: write
       pull-requests: write
       actions: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag_name }}
     steps:
       - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         id: release
@@ -28,3 +31,36 @@ jobs:
           BRANCH: ${{ fromJSON(steps.release.outputs.pr || '{}').headBranchName }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+
+  base:
+    needs: release
+    if: needs.release.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release # has the key, and only main can use it
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Build, sign and publish
+        run: |
+          mapfile -t names < <(jq -r '.[].name' generated/fleet.json)
+          mapfile -t wanted < <(jq -r '.[].name | ".#nixosConfigurations.\(.).config.system.build.toplevel"' generated/fleet.json)
+          # For the machines that the installer made. No list has those.
+          names+=(base-uefi base-bios) wanted+=(.#base-uefi .#base-bios)
+          mapfile -t systems < <(nix build --no-link --print-out-paths "${wanted[@]}")
+          bases=()
+          for i in "${!names[@]}"; do bases+=("${names[i]}=${systems[i]}"); done
+          (umask 077 && printf %s "$KEY" >"$RUNNER_TEMP/key")
+          nix shell --inputs-from . nixpkgs#zstd -c setup/pack.sh "$RUNNER_TEMP/key" agos.tar.zst "${bases[@]}"
+          rm "$RUNNER_TEMP/key"
+          gh release upload "$TAG" agos.tar.zst firmware.tar.zst version.txt
+          gh release edit "$TAG" --draft=false --latest
+        env:
+          KEY: ${{ secrets.AGOS_RELEASE_KEY }}
+          TAG: ${{ needs.release.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}

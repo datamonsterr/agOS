@@ -334,8 +334,10 @@ def make_old(firmware, base):
         wait_for("dat", 300)
         ssh("dat", "bash -s", FIXTURE)
         # The real GOAT server, so that it is a host with an identity of its own.
-        ssh("dat", "timeout 60 bash -s goat2", (ROOT / "nix/server.sh").read_text(), check=False)
-        ssh("dat", "test -s ~/.goat2/environment-id")
+        server = "mkdir -p /tmp/goat2 && STATE_DIRECTORY=/tmp/goat2 timeout {} bash -s goat2 {}"
+        ssh("dat", server.format(1800, "--only-get"), (ROOT / "nix/server.sh").read_text(), seconds=1900)
+        ssh("dat", server.format(60, ""), (ROOT / "nix/server.sh").read_text(), check=False)
+        ssh("dat", "test -s ~/.goat2/environment-id || { cat /tmp/goat2/agos-state; exit 1; }")
         ssh("dat", "sudo systemctl poweroff", check=False)
         machine.process.wait(120)
     if firmware == "uefi":

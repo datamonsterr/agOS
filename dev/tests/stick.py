@@ -1,5 +1,5 @@
 """Installs virtual machines from the real image, on a USB stick that QEMU makes. It uses the page as a
-person does: with the keyboard, and by looking at the screen. "dev/stick test" runs it.
+person does: with the keyboard, and by reading the screen. "dev/stick test" runs it.
 
     first    UEFI, an empty disk, all answers by keyboard. It restarts by itself, with the stick still in
     again    the same machine, started from the stick once more: nothing is erased
@@ -14,6 +14,7 @@ import contextlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import socket
 import subprocess
@@ -23,7 +24,7 @@ import time
 IMAGE = pathlib.Path(sys.argv[1])
 SHARED = pathlib.Path("/agos")
 # Not in .agos/: dev/remote would copy the disks back.
-WORK = pathlib.Path(os.environ.get("AGOS_IMAGES") or (SHARED if SHARED.is_dir() else pathlib.Path("/tmp")) / f"stick-test-{pathlib.Path.cwd().name}")
+WORK = pathlib.Path(os.environ.get("AGOS_IMAGES") or (SHARED if SHARED.is_dir() else pathlib.Path("/tmp"))) / f"agos-stick-test-{pathlib.Path.cwd().name}"
 SCREENS = pathlib.Path(".agos/screens")
 FIRMWARE = os.environ["AGOS_OVMF"]
 STICK = WORK / "stick.img"
@@ -32,6 +33,7 @@ MEMORY = 3400
 BUNDLE = json.loads(pathlib.Path("installer/bundle.json").read_text())
 # "ssh" installs almost nothing, for a quick look. The default is what an owner gets.
 CHOICE = os.environ.get("AGOS_BUNDLE", "default")
+FIRST_START = ("Connect with your SSH key", "Run agos hello to see this again")
 failed = False
 results = []
 
@@ -47,8 +49,19 @@ UNITS = {
 KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "+": "shift-equal", "=": "equal", "@": "shift-2", "_": "shift-minus", ":": "shift-semicolon"}
 
 
+def read(picture):
+    """What a person can read on it."""
+    out = subprocess.run(["tesseract", picture, "-", "--psm", "11"], capture_output=True, text=True, check=True, env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+    return " ".join(out.stdout.split())
+
+
+def plain(text):
+    """Without the differences that are hard to see on a picture."""
+    return re.sub(r"[^a-z0-9]", "", text.lower().translate(str.maketrans("01|i", "olll")))
+
+
 class Vm:
-    def __init__(self, name, firmware, stick_first=False, stick=True, port=2222):
+    def __init__(self, name, firmware, stick_first=False, stick=True, port=2222, screen=(1024, 768)):
         self.name, self.port, self.number = name, port, 0
         self.console = WORK / f"{name}.log"
         self.console.unlink(missing_ok=True)
@@ -57,12 +70,12 @@ class Vm:
         disk = WORK / f"{name}.qcow2"
         command = [
             "qemu-system-x86_64", "-name", name, "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "4", "-m", str(MEMORY),
-            "-display", "none", "-vga", "std", "-global", "VGA.xres=1024", "-global", "VGA.yres=768",
+            "-display", "none", "-vga", "std", "-global", f"VGA.xres={screen[0]}", "-global", f"VGA.yres={screen[1]}",
             "-qmp", f"unix:{WORK}/{name}.qmp,server,nowait",
             "-serial", f"file:{self.console}", "-serial", f"unix:{WORK}/{name}.shell,server,nowait",
             "-netdev", f"user,id=net,hostfwd=tcp:127.0.0.1:{port}-:22", "-device", "virtio-net-pci,netdev=net,romfile=",
             "-drive", f"file={disk},if=none,id=disk,discard=unmap,cache=unsafe",
-            "-device", "ahci,id=sata", "-device", f"ide-hd,bus=sata.0,drive=disk,serial=TEST-{name},model=Test disk" + ("" if firmware == "uefi" else ",bootindex=" + ("2" if stick_first else "1")),
+            "-device", "ahci,id=sata", "-device", f"ide-hd,bus=sata.0,drive=disk,id=disk0,serial=TEST-{name},model=Test disk" + ("" if firmware == "uefi" else ",bootindex=" + ("2" if stick_first else "1")),
             "-device", "qemu-xhci,id=usb", "-device", "usb-kbd,bus=usb.0",
         ]  # fmt: skip
         if stick:
@@ -111,10 +124,29 @@ class Vm:
         for letter in text:
             self.key(f"shift-{letter.lower()}" if letter.isupper() else KEYS.get(letter, letter))
 
-    def picture(self, what, wait=1.0):
-        time.sleep(wait)
+    def look(self, what):
+        file = SCREENS.resolve() / f"{self.name}-{self.number:02}-{what}.png"
+        self.ask("screendump", filename=str(file), format="png")
+        return file
+
+    def picture(self, what, *texts, seconds=60):
+        """Waits until all these texts can be read on the screen, and keeps a picture of that."""
         self.number += 1
-        self.ask("screendump", filename=str(SCREENS.resolve() / f"{self.name}-{self.number:02}-{what}.png"), format="png")
+        end = time.monotonic() + seconds
+        while True:
+            time.sleep(0.5)
+            # Reading takes seconds, and a boot menu does not wait for that. So the machine stands still.
+            self.ask("stop")
+            seen = read(self.look(what))
+            self.ask("cont")
+            missing = [text for text in texts if plain(text) not in plain(seen)]
+            if not missing:
+                return
+            assert self.process.poll() is None, "QEMU ended"
+            assert time.monotonic() < end, f"{missing} is not on the screen after {seconds} s. There is only: {seen}"
+
+    def slow_disk(self, bytes_a_second):
+        self.ask("block_set_io_throttle", id="disk0", bps=0, bps_rd=bytes_a_second, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
 
     def log(self):
         return self.console.read_text(errors="replace") if self.console.exists() else ""
@@ -131,6 +163,12 @@ class Vm:
             assert self.process.poll() is None, "QEMU ended"
             assert time.monotonic() < end, f"no {line!r} after {seconds} s:\n" + "\n".join(lines[-25:])
             time.sleep(0.5)
+
+    def wait_until(self, ready, seconds):
+        end = time.monotonic() + seconds
+        while not ready():
+            assert time.monotonic() < end, f"nothing after {seconds} s"
+            time.sleep(0.2)
 
     def ssh(self, command, timeout=120):
         return subprocess.run(
@@ -177,7 +215,8 @@ def vm(name, *args, **kwargs):
     try:
         yield machine
     except BaseException:
-        machine.picture("failed", 0)
+        machine.number += 1
+        machine.look("failed")
         print(machine.shell("journalctl -b --no-pager -o cat -n 60; lsblk -f; ls -l /dev/agos-install"))
         raise
     finally:
@@ -224,7 +263,7 @@ def choose_software(machine):
         machine.key("ret")
         if group is BUNDLE[0]:
             machine.key("down", "spc")
-            machine.picture("software-chosen")
+            machine.picture("software-chosen", f"1 of {sum(len(g['items']) for g in BUNDLE)} chosen")
         else:
             machine.key("up")  # All
     assert BUNDLE[0]["items"][0]["id"] == "ssh"
@@ -237,9 +276,12 @@ def proves(criterion):
 
 
 def no_program_that_only_its_maker_gives_away(machine):
-    found = machine.shell("ls -d /nix/store/*claude-code* /nix/store/*t3code* | grep -v '[.]drv$'; echo looked at $(ls /nix/store | wc -l)")
-    assert "looked at " in found, found
-    bad = [line for line in found.splitlines() if line.startswith("/nix/store/") and "*" not in line]
+    """Their recipes may be there, and so may our own settings for them."""
+    downloads = json.loads(pathlib.Path("nix/downloads.json").read_text())
+    text = machine.shell("ls /nix/store | cat; echo looked")
+    names = [line[33:] for line in text.split() if len(line) > 33 and line[32] == "-" and not line.endswith(".drv")]
+    assert len(names) > 500, text[-2000:]
+    bad = [n for n in names for d in downloads if re.match(rf"{re.escape(d)}-[0-9]", n)]
     assert not bad, f"these must not be on the stick: {bad}"
 
 
@@ -250,35 +292,46 @@ def first():
     on_stick("mcopy", f"{KEY}.pub", "::test.pub")
     new_disk("first")
     with vm("first", "uefi") as machine:
-        time.sleep(8)
-        machine.picture("menu", 0)
-        machine.wait_for("screen form", 180)
+        # So slow that the page says for a while what it does.
+        machine.slow_disk(4 << 20)
+        machine.wait_until(lambda: "graphical boot menu" in machine.log(), 60)
+        machine.picture("menu", "Install agOS", "with safe graphics", "It starts by itself in")
+        machine.wait_for("screen starting", 180)
+        machine.picture("starting", "Looking at this computer", "to see if it is empty")
+        assert "screen form" not in machine.log()
+        machine.slow_disk(0)
+        machine.wait_for("screen form", 60)
+        machine.picture("check", "Is this computer ready?", "Online, 10.0.2.15")
         no_program_that_only_its_maker_gives_away(machine)
-        machine.picture("check", 8)
+        # The page has a text and a way out when nothing answers it, and goes on by itself after that.
+        machine.shell("systemctl stop agos-installer")
+        machine.picture("no-answer", "The installer does not answer", "It tries again by itself", "restart the computer")
+        machine.shell("systemctl start agos-installer")
+        machine.picture("check-again", "Is this computer ready?", "Online, 10.0.2.15")
         machine.key("ret")
-        machine.picture("machine", 2)
+        machine.picture("machine", "Name it, and choose its disk", "Test disk")
         # The name: select all of it, and type another one.
         machine.key("up", times=4)
         machine.key("ctrl-a")
         machine.type("lab-1")
-        machine.picture("machine-named")
+        machine.picture("machine-named", "lab-1")
         machine.key("ret")
-        machine.picture("software", 3)
+        machine.picture("software", "What should it have?", "to download")
         chosen = choose_software(machine)
         machine.key("ret")
-        machine.picture("access", 2)
+        machine.picture("access", "Who can reach it?", "laptop")
         machine.key("ret")
-        machine.picture("summary", 2)
+        machine.picture("summary", "Ready to install", "lab-1", "SSH with 1 key")
         started = time.monotonic()
         machine.key("ret")
         machine.wait_for("screen working", 20)
-        machine.picture("working", 15)
+        machine.picture("working", "Installing lab-1", "Leave the stick in")
         machine.wait_for("screen done", 1500, also=["screen failed"])
         print(f"--    first: installed in {time.monotonic() - started:.0f} s")
-        machine.picture("done")
+        machine.picture("done", "lab-1 is ready", "10.0.2.15", "Use this stick for your other machines")
         # The stick is still in, so the firmware has to choose the disk by itself.
         works(machine, "lab-1")
-        machine.picture("first-start", 5)
+        machine.picture("first-start", *FIRST_START)
     answers = saved("answers.json")
     assert (answers["name"], sorted(answers["bundle"]), len(answers["ssh_keys"])) == ("lab-1", sorted(chosen), 1), answers
     assert [m["name"] for m in saved("machines.json")["machines"]] == ["lab-1"]
@@ -289,7 +342,7 @@ def again():
     with vm("first", "uefi", stick_first=True) as machine:
         machine.number = 50
         machine.wait_for("screen agos", 180, also=["screen countdown", "screen working"])
-        machine.picture("has-agos", 5)
+        machine.picture("has-agos", "This computer has agOS already", "Pull out the stick")
         time.sleep(40)
         assert "screen working" not in machine.log()
         machine.pull_out()
@@ -300,21 +353,20 @@ def second():
     new_disk("second")
     with vm("second", "bios") as machine:
         powered_on = time.monotonic()
-        time.sleep(4)
-        machine.picture("menu", 0)
+        machine.picture("menu", "Install agOS", "with safe graphics")
         machine.wait_for("screen countdown", 240, also=["screen form", "screen ask"])
-        machine.picture("countdown", 4)
+        machine.picture("countdown", "Installing agOS on this computer", "lab-2", "The disk is empty")
         started = time.monotonic()
         machine.wait_for("screen working", 30)
-        machine.picture("working", 20)
+        machine.picture("working", "Installing agOS", "Leave the stick in")
         machine.wait_for("screen done", 1500, also=["screen failed"])
         print(f"--    second: installed in {time.monotonic() - started:.0f} s")
-        machine.picture("done")
+        machine.picture("done", "lab-2 is ready", "Pull out the stick")
         machine.pull_out()
         works(machine, "lab-2")
         minutes = (time.monotonic() - powered_on) / 60
         print(f"--    second: from power on to a machine that passes its check in {minutes:.1f} minutes")
-        machine.picture("first-start", 5)
+        machine.picture("first-start", *FIRST_START)
         assert minutes <= 15, f"{minutes:.1f} minutes"
         proves("S10.1 empty-machine-in-15-minutes")
     assert [m["name"] for m in saved("machines.json")["machines"]] == ["lab-1", "lab-2"]
@@ -329,16 +381,16 @@ def data():
     subprocess.run(["mkfs.ext4", "-q", "-F", "-E", f"offset={17 << 20}", raw, "1000000"], check=True)
     subprocess.run(["qemu-img", "convert", "-O", "qcow2", raw, WORK / "data.qcow2"], check=True)
     raw.unlink()
-    with vm("data", "uefi") as machine:
+    with vm("data", "uefi", screen=(1920, 1080)) as machine:
         machine.wait_for("screen ask", 180, also=["screen countdown", "screen form"])
-        machine.picture("ask", 5)
+        machine.picture("ask", "Erase this computer and install agOS?", "Test disk", "Press Enter to erase it and install")
         time.sleep(15)
         assert "screen working" not in machine.log()
         machine.key("ret")
         machine.wait_for("screen done", 1500, also=["screen failed"])
-        machine.picture("done")
+        machine.picture("done", "lab-3 is ready", "Pull out the stick")
         works(machine, "lab-3")
-        machine.picture("first-start", 5)
+        machine.picture("first-start", *FIRST_START)
         for part in ("again", "second"):
             assert "FAIL" not in pathlib.Path(f".agos/vm-stick-{part}").read_text(), f"run {part} again"
         proves("S10.7 stick-installs-the-next-machine")

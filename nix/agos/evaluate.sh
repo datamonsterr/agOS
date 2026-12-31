@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # Prints the machines of a config as JSON. When something is wrong, prints all of it and fails.
 #   agos evaluate [FOLDER]
+#   agos evaluate --with-source [FOLDER]    for "agos apply": also the files of the config
 # Blood's virtual machine for tests runs the config, so it can read no file, clock or network. It has one
 # way to give us text: a test that fails with a message. "blood run" would need clang, which is 2 GB on
 # each machine, and takes longer.
 set -euo pipefail
+with_source=
+if [[ ${1:-} == --with-source ]]; then
+  with_source=1
+  shift
+fi
 folder=$(realpath "${1:-.}")
 [[ -e $folder/package.blood ]] || { echo "agos evaluate: there is no config in $folder" >&2; exit 2; }
 
@@ -22,7 +28,8 @@ sync() { # FROM TO
   (cd "$1" && find . -name '*.blood' -print0 | tar --null --files-from=- -c) | tar -C "$2" -xm
 }
 sync "$folder" "$work/config"
-sync "$folder/../schema" "$work/schema"
+# On a machine, the schema is the one of its base system.
+sync "${SCHEMA:-$folder/../schema}" "$work/schema"
 cd "$work"
 echo 'Workspace { members: ["config", "schema"] }' >workspace.blood
 { echo "namespace fleet"; printf 'test "answer%d" { answer(machines(), %d) }\n' {0..7}{,}; } >config/answer_tests.blood
@@ -39,7 +46,13 @@ if ((count > 1)); then
   mapfile -t more < <(seq -f 'fleet.answer%g' $((count - 1)))
   answer+=$(parts "${more[@]}")
 fi
-if [[ $answer == "["* ]]; then
+if [[ $answer == "["* && -n $with_source ]]; then
+  # From our copy: somebody can edit the config at this moment.
+  cd config
+  find . -name '*.blood' ! -name answer_tests.blood -printf '%P\0' | sort -z |
+    while read -r -d '' file; do jq --raw-input --slurp --arg path "$file" '{$path, text: .}' "$file"; done |
+    jq --slurp --compact-output --argjson machines "$answer" '{$machines, source: .}'
+elif [[ $answer == "["* ]]; then
   echo "$answer"
 elif [[ -n $answer ]]; then
   echo "$answer" >&2

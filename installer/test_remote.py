@@ -23,12 +23,16 @@ RESET = """if [ "${next_entry}" ] ; then
 """
 
 
+# Of nobody.
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "B" * 42 + "E"
+
+
 def ready():
     return dict(
         user="dat", name="studio", timezone="Etc/UTC", arch="x86_64", firmware="bios", system="Debian", model="Disk", home="/home/dat", home_is_folder=True,
         root_fs="ext4", root_uuid="abcd-123", boot_type="part", boot_fs="ext4", boot_free=1024**3, root_free=9 * 1024**3, grub=True, resets=True, serial="test1",
         disk="/dev/disk/by-id/virtio-test1", size=40 * 1024**3, internal=True, arrays=[], root_disks=1, sector=512, unique=True, encrypted=False, secure_boot=False,
-        nic="eth0", wifi=False, virtual=False, dhcp=True, mem=7600, filesystems=[], problems=[], others=[], host_key="ssh-ed25519 test", keys=["ssh-ed25519 test"],
+        nic="eth0", wifi=False, virtual=False, dhcp=True, mem=7600, filesystems=[], problems=[], others=[], also_agos=[], host_key="ssh-ed25519 test", keys=[KEY],
         restricted_keys=0, tailscale=False, tailnet=False, goat2=False, files={a: [] for a in files.ACTIONS},
     )  # fmt: skip
 
@@ -44,7 +48,7 @@ class Plan(unittest.TestCase):
             (dict(root_fs="btrfs"), "btrfs"), (dict(root_free=0), "/ has"), (dict(boot_free=0), "/boot has"), (dict(grub=False), "GRUB"),
             (dict(resets=False), "one-shot"), (dict(boot_type="lvm"), "one-shot"), (dict(secure_boot=True), "Secure Boot"), (dict(wifi=True), "Wi-Fi"),
             (dict(nic=""), "no network"), (dict(virtual=True), "network card"), (dict(dhcp=False), "DHCP"), (dict(host_key=""), "Ed25519"), (dict(keys=[]), "public key"),
-            (dict(name="My_PC"), "My_PC"), (dict(timezone="../x"), "time zone"), (dict(home="/"), "folder of its own"), (dict(home_is_folder=False), "folder of its own"),
+            (dict(name="My_PC"), "My_PC"), (dict(name="vm"), "name vm"), (dict(also_agos=["/dev/sdb1"]), "/dev/sdb1"), (dict(timezone="../x"), "time zone"), (dict(home="/"), "folder of its own"), (dict(home_is_folder=False), "folder of its own"),
             (dict(problems=["something else"]), "something else"), (dict(files=dict(ready()["files"], first=big)), "~/.goat2 (30 GB)"),
         ):  # fmt: skip
             with self.subTest(change=change):
@@ -85,7 +89,7 @@ class Plan(unittest.TestCase):
     def test_own_config_must_still_let_us_in(self):
         facts = ready()
         link = dict(path="/etc/tmpfiles.d/agos-old-home.conf", text="L /home/dat - - - - /home/agent\n")
-        machine = dict(name="studio", ssh=True, ssh_keys=["ssh-ed25519 test me@pc"], boot={"Bios": {"disk": facts["disk"]}}, files=[link], services=[])
+        machine = dict(name="studio", ssh=True, ssh_keys=[KEY + " me@pc"], boot={"Bios": {"disk": facts["disk"]}}, files=[link], services=[])
         self.assertEqual(plan.wrong_config(facts, [machine]), [])
         self.assertTrue(plan.wrong_config(facts, [machine, machine]))
         for change in (dict(ssh=False), dict(ssh_keys=[]), dict(name="wrong"), dict(boot="Uefi"), dict(files=[])):

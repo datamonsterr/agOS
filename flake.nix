@@ -57,34 +57,44 @@
         ]).config.system.build;
       dev = devVm { };
       installed =
-        boot:
-        (ours (
-          notInBase
-          // {
-            inherit boot;
-            name = "";
-            role = "Agent";
-            state_version = "26.11";
-            ssh_keys = [ ];
-            ssh = false;
-            timezone = "UTC";
-            watchdog_secs = 0;
-            auto_update = false;
-            agent_memory_percent = 80;
-          }
-        ) [ ./nix/installed.nix ]).config.system.build.toplevel;
+        boot: extra:
+        (ours
+          (
+            notInBase
+            // {
+              inherit boot;
+              name = "";
+              role = "Agent";
+              state_version = "26.11";
+              ssh_keys = [ ];
+              ssh = false;
+              timezone = "UTC";
+              watchdog_secs = 0;
+              auto_update = false;
+              agent_memory_percent = 80;
+            }
+          )
+          [
+            ./nix/installed.nix
+            extra
+          ]
+        ).config.system.build.toplevel;
       uefi = installed "Uefi";
       bios = installed { Bios.disk = "nodev"; };
-      agos-install-system = pkgs.callPackage ./installer/system.nix { inherit uefi bios; };
+      agos-install-system = pkgs.callPackage ./installer/system.nix {
+        uefi = uefi { };
+        bios = bios { };
+      };
       stick = import ./installer/stick {
         inherit
           lib
           pkgs
           agos-install-system
-          uefi
           ;
+        uefi = uefi { };
         core = ./core;
       };
+      nextRelease.system.nixos.label = lib.mkForce "9.9.9";
     in
     {
       nixosConfigurations = lib.mapAttrs (_: settings: ours settings [ ]) fleet;
@@ -110,17 +120,17 @@
 
       packages.${system} = {
         inherit (pkgs) blood;
-        base-uefi = uefi;
-        base-bios = bios;
+        base-uefi = uefi { };
+        base-bios = bios { };
         inherit agos-install-system stick;
         remote-system = import ./installer/over_ssh {
           inherit
             lib
             pkgs
             agos-install-system
-            bios
-            uefi
             ;
+          bios = bios { };
+          uefi = uefi { };
           inherit (stick) packages;
           core = ./core;
         };
@@ -148,6 +158,20 @@
         dev-system = dev.toplevel;
         # For the tests of agos-activate: a good change, and one that locks you out.
         dev-good = (devVm { environment.etc."agos/good".text = ""; }).toplevel;
+        # For the tests of agos-update: the next release, and the key that signs it.
+        dev-next = (devVm nextRelease).toplevel;
+        # With other firmware, so that the machine must download it.
+        dev-next-uefi = uefi {
+          imports = [ nextRelease ];
+          hardware.firmware = lib.mkOverride 40 [
+            (pkgs.runCommand "linux-firmware-for-pcs" { passthru.compressFirmware = false; } ''
+              mkdir -p $out/lib/firmware
+              cp ${pkgs.wireless-regdb}/lib/firmware/regulatory.db* $out/lib/firmware/
+            '')
+          ];
+        };
+        dev-next-bios = bios nextRelease;
+        dev-release-key = dev.releaseKey;
         dev-lockout = (devVm { services.openssh.enable = lib.mkForce false; }).toplevel;
         # For dev/stick test. The same QEMU as for dev/vm.
         stick-test-tools = pkgs.buildEnv {
@@ -158,6 +182,8 @@
             pkgs.e2fsprogs.bin
             pkgs.mtools
             pkgs.python3
+            # It reads what is on the screen.
+            (pkgs.tesseract.override { enableLanguages = [ "eng" ]; })
           ];
         };
         # Everything that the scripts in dev/ need.
@@ -183,6 +209,7 @@
             shellcheck
             util-linux
             zizmor
+            zstd
           ];
         };
       };

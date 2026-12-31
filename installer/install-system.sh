@@ -1,8 +1,25 @@
 # ROOT is a mounted, newly formatted target. The caller owns partitioning and mounts.
+#   agos-install-system --check CONFIG_FOLDER    says all that is wrong with the config, and touches no disk
+#   agos-install-system ROOT CONFIG_FOLDER       installs it. Can run again on the same ROOT
 die() { echo "agos-install-system: $*" >&2; exit 1; }
-[[ $EUID == 0 && $# == 2 ]] || die "run as root: agos-install-system ROOT CONFIG_FOLDER"
-root=$(realpath -e "$1")
+[[ $# == 2 ]] || die "usage: agos-install-system ROOT|--check CONFIG_FOLDER"
 folder=$(realpath -e "$2")
+
+echo "step config"
+fleet=$(agos-evaluate --with-source "$folder")
+name=$(jq -er '.machines | if length == 1 then .[0].name else error("expected one machine") end' <<<"$fleet")
+if jq -e '.machines[0].boot == "Uefi"' <<<"$fleet" >/dev/null; then
+  base=$UEFI label=AGOS-BOOT chosen=
+else
+  base=$BIOS label=agos-boot chosen=$(jq -er '.machines[0].boot.Bios.disk' <<<"$fleet")
+fi
+# Refuses what this base cannot have, such as an unknown package or time zone.
+packages=$("$base/agos/compose" "$base" "$name" <<<"$fleet")
+[[ -z $chosen || -b $chosen ]] || die "there is no disk $chosen"
+[[ $1 != --check ]] || exit 0
+
+[[ $EUID == 0 ]] || die "run as root"
+root=$(realpath -e "$1")
 [[ $root != / && $root != *[[:space:]]* ]] || die "use a separate mount point without spaces"
 partition() {
   local part
@@ -12,25 +29,13 @@ partition() {
   lsblk -ndpo PKNAME "$part"
 }
 
-echo "step config"
-fleet=$(agos-evaluate "$folder")
-name=$(jq -er 'if length == 1 then .[0].name else error("expected one machine") end' <<<"$fleet")
-if jq -e '.[0].boot == "Uefi"' <<<"$fleet" >/dev/null; then
-  base=$UEFI label=AGOS-BOOT
-else
-  base=$BIOS label=agos-boot
-fi
 disk=$(partition "$root" agos-root)
 boot=$(partition "$root/boot" "$label")
 [[ -b $disk && $disk == "$boot" ]] || die "root and boot must be on the same disk"
-if [[ $base == "$BIOS" ]]; then
-  chosen=$(jq -er '.[0].boot.Bios.disk' <<<"$fleet")
-  [[ $chosen -ef $disk ]] || die "the selected BIOS disk does not match the mounts"
-fi
+[[ -z $chosen || $chosen -ef $disk ]] || die "the selected BIOS disk does not match the mounts"
 work=$(mktemp -d "$root/.install.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 export TMPDIR=$work
-"$base/agos/compose" "$base" "$name" <<<"$fleet" >"$work/packages"
 
 echo "step base"
 echo "progress 10 Copying agOS"
@@ -40,8 +45,8 @@ echo "progress 45 Installing tools"
 # As in nixos-install, the live store is a trusted source for paths it already has.
 # Downloads from the maker, such as Claude Code, use the fixed hash in the base's recipe.
 while read -r path; do
-  readlink -e "$base/agos/downloads/${path##*/}" || echo "$path"
-done <"$work/packages" | xargs -r nix-store --store "$root" --extra-substituters 'auto?trusted=1' --realise >/dev/null
+  [[ -z $path ]] || readlink -e "$base/agos/downloads/${path##*/}" || echo "$path"
+done <<<"$packages" | xargs -r nix-store --store "$root" --extra-substituters 'auto?trusted=1' --realise >/dev/null
 
 echo "step system"
 echo "progress 80 Making the system"

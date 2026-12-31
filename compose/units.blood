@@ -44,13 +44,11 @@ pub fn port_rules(ports: Vec<u64>) -> str {
 }
 
 /// Adds the services of a machine. systemd reads the folder "units" of the system before its own folders,
-/// so nothing of the base is copied. "agos/services" is for agos-check: what runs, and its ports.
-priv fn add_services(mut t: Tree, m: fleet.Machine, index: Index) needs { std.sys.Fs } fails { std.sys.IoError } {
-    // Also without services, so that the switch has something to compare.
-    t.put("units", .EmptyDir)
+/// so nothing of the base is copied. "agos/services" is for agos-check: what runs, and its ports. Without
+/// services and ports there is no new file: Nix waits for the disk for each one.
+priv fn add_services(mut t: Tree, base: str, m: fleet.Machine, index: Index) needs { std.sys.Fs } fails { std.sys.IoError } {
     let list = ""
     for s in m.services {
-        let _ = t.leaves.remove("units")
         let path = ""
         for name in s.packages {
             let .Some(p) = index.find(name) else { continue }
@@ -81,9 +79,11 @@ priv fn add_services(mut t: Tree, m: fleet.Machine, index: Index) needs { std.sy
         }
         list.push("\n")
     }
-    t.put_text("agos/services", list)
+    if list != "" { t.put_text("agos/services", list) }
+    // The base opens port 22, or no port. Only another answer than that needs a file.
     let ports: Vec<u64> = []
     if m.ssh { ports.push(22) }
     ports.append_cloned(m.all_ports())
-    t.put_text("agos/ports", port_rules(ports))
+    let rules = port_rules(ports)
+    if std.sys.Fs.read("$base/agos/ports")? != std.bytes.of_str(rules) { t.put_text("agos/ports", rules) }
 }

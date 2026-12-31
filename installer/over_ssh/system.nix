@@ -14,6 +14,8 @@ let
   installer = "/.agos-remote/program/live.py";
 in
 {
+  # The same drivers as in the machines that it installs.
+  imports = [ ../../nix/installer-hardware.nix ];
   system.stateVersion = "26.11";
   system.nixos.distroName = "agOS";
   system.disableInstallerTools = true;
@@ -45,8 +47,6 @@ in
   environment.etc."agos-loader".source = "${pkgs.nix-ld}/libexec/nix-ld";
   environment.etc."agos-installer.json".text = builtins.toJSON { inherit bios uefi; };
 
-  hardware.enableAllHardware = true;
-  hardware.enableRedistributableFirmware = true;
   boot.loader.grub.enable = false;
   boot.kernelParams = [
     # A kernel that stops becomes a restart, and that is the old Linux.

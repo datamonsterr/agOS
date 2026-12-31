@@ -13,6 +13,7 @@ sidebar: { order: 1 }
 | `setup/generate.sh` | Evaluate the fleet and write `generated/fleet.json` |
 | `setup/index.sh FILE` | Write the package index for the official cache |
 | `setup/update.sh nixpkgs` | Update the pinned nixpkgs and package index. Use `setup/update.sh blood` for Blood |
+| `setup/pack.sh KEY FILE MACHINE=SYSTEM...` | Pack the finished base systems of machines into the signed file of a release, and their firmware into `firmware.tar.zst` next to it |
 | `setup/github.sh` | Apply repository settings as admin. Add `--check` to inspect only |
 | `setup/blood.sh DIR` | Download and verify the pinned Linux x86-64 toolchain |
 | `setup/generate.sh --check` | Compare generated JSON with the checked-in fleet |
@@ -49,7 +50,8 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 
 | Command | Effect |
 | --- | --- |
-| `agos hello` | Show the machine name, addresses, SSH access and sign-ins to check |
+| `agos hello` | Show the machine name, addresses, SSH access, the state of each server and sign-ins to check |
+| `agos-install-system --check CONFIG_FOLDER` | On the installer, say what is wrong with a config. Touches no disk and needs no root |
 | `agos-install-system ROOT CONFIG_FOLDER` | On the installer as root, fill a mounted disk and install its boot loader |
 | `agos-activate SYSTEM` | Test a system store path and make it the boot default on success |
 | `agos apply [FOLDER]` | Evaluate and switch the local machine. Use `--base SYSTEM` before the folder to replace the base |
@@ -72,7 +74,7 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 | `agos box key KEYS` | Send a chord such as `alt+Tab` or a sequence such as `"ctrl+a BackSpace"` |
 | `agos box watch [BOX]` | Watch and control the current box or one named by `agos box list` |
 | `agos box mcp` | Serve box tools over MCP, including screenshots |
-| `agos box list` | List boxes |
+| `agos box list` | List boxes with the memory that each uses and may use |
 | `agos box clean` | Remove unused boxes |
 | `agos box rm` | Discard the selected box |
 

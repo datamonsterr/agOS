@@ -1,5 +1,7 @@
 """Which disk an install may use, and what is on it. Nothing here writes to a disk."""
 
+import concurrent.futures
+import hashlib
 import json
 import os
 import re
@@ -9,7 +11,10 @@ GB = 1000**3
 # The base system, the tools and room to work.
 SMALLEST = 20 * GB
 STICK_LABELS = {"AGOS-INSTALL", "AGOS-STICK"}
-COLUMNS = "NAME,PATH,TYPE,SIZE,MODEL,VENDOR,SERIAL,TRAN,RM,RO,FSTYPE,LABEL,PARTLABEL,PARTTYPENAME,PTTYPE,MOUNTPOINTS"
+# A machine finds its own partitions by these, so only one disk in it may have them.
+AGOS_LABELS = {"agos-root", "agos-boot", "AGOS-BOOT"}
+COLUMNS = "NAME,PATH,TYPE,SIZE,MODEL,VENDOR,SERIAL,TRAN,RM,RO,FSTYPE,LABEL,PARTLABEL,PARTTYPENAME,PTTYPE,PTUUID,PARTUUID,UUID,WWN,MOUNTPOINTS"
+MIB = 1 << 20
 # Names of file systems, for the owner of the disk.
 SYSTEMS = {
     "BitLocker": "Windows",
@@ -54,14 +59,45 @@ def is_internal(disk):
     )
 
 
-def has_agos(disk):
-    """The installer gives the partition its name in the last step, so a half-finished one does not count."""
-    return any(d.get("label") == "agos-root" and d.get("partlabel") != "agos-new" for d in family(disk))
-
-
 def is_unfinished(disk):
-    """An install that was cut off. A person or the rules allowed to erase this disk, and nothing else came."""
-    return any(d.get("partlabel") == "agos-new" for d in family(disk))
+    """An install that was cut off. A person or the rules allowed to erase this disk, and nothing else came.
+    The installer gives the last partition its name in the last step. It is only this when the disk has
+    exactly what prepare() in install.py makes: one more partition, or free space, can be somebody's data."""
+    parts = disk.get("children") or []
+    names = [p.get("partlabel") for p in parts]
+    if disk.get("pttype") != "gpt" or names not in (["agos-boot", "agos-new"], ["agos-grub", "agos-boot", "agos-new"]):
+        return False
+    *small, root = parts
+    kinds = {
+        "agos-grub": (MIB, {(None, None)}),
+        "agos-boot": (1024 * MIB, {(None, None), ("vfat", None), ("vfat", "AGOS-BOOT"), ("ext4", None), ("ext4", "agos-boot")}),
+    }
+    return (
+        all(p.get("type") == "part" and not p.get("children") for p in parts)
+        and all(p["size"] == kinds[p["partlabel"]][0] and (p.get("fstype"), p.get("label")) in kinds[p["partlabel"]][1] for p in small)
+        and (root.get("fstype"), root.get("label")) in {(None, None), ("xfs", None), ("xfs", "agos-root")}
+        and disk["size"] - sum(p["size"] for p in parts) < 4 * MIB
+    )
+
+
+def agos_parts(disk):
+    return [d["path"] for d in family(disk) if d.get("label") in AGOS_LABELS]
+
+
+def has_agos(disk):
+    return bool(agos_parts(disk)) and not is_unfinished(disk)
+
+
+def same_labels(device, disks):
+    """With the labels of agOS on two disks, a machine can start from the wrong one. So this finds the other
+    disks that have them, and the partitions of installs that were cut off, which may lose them."""
+    others = [d for d in disks if d["path"] != device and d["type"] == "disk" and not is_stick(d) and agos_parts(d)]
+    left_over = [d for d in others if is_internal(d) and is_unfinished(d)]
+    return [describe(d) for d in others if d not in left_over], [p for d in left_over for p in agos_parts(d)]
+
+
+def also_has_agos(other):
+    return f"{other['model']}, {other['size']}, has agOS too, and this computer could start from the wrong disk. Take that disk out, or install on it"
 
 
 def content(disk):
@@ -96,22 +132,65 @@ def size_name(size):
     return f"{size / 1000 / GB:.1f} TB" if size >= 1000 * GB else f"{round(size / GB)} GB"
 
 
+def mark(disk):
+    """Changes with everything that a person would want to be asked about again: another disk, another
+    partition, another file system."""
+    fields = ("name", "type", "size", "model", "serial", "wwn", "fstype", "label", "partlabel", "pttype", "ptuuid", "partuuid", "uuid")
+    all_of_it = [disk.get("seq"), disk.get("written"), *([d.get(f) for f in fields] for d in family(disk))]
+    return hashlib.sha256(json.dumps(all_of_it).encode()).hexdigest()
+
+
+def in_use(disk):
+    """What holds this disk, or None: a RAID, LVM or an encrypted disk that is open can also have other
+    disks in it."""
+    for d in family(disk):
+        if any(d.get("mountpoints") or []):
+            return f"{d['path']} is in use at {next(m for m in d['mountpoints'] if m)}"
+        for child in d.get("children") or []:
+            if child["type"] != "part" or d is not disk:
+                return f"{child['path']} uses {d['path']}"
+    return None
+
+
+def changed(before, now, ours=None):
+    """Whether these are not the disks that somebody has seen. `ours` is the path of the one that an install
+    has already changed: that one must only be the same disk."""
+
+    def what(disk):
+        return [disk["identity"], None if disk["path"] == ours else disk["mark"]]
+
+    return sorted(map(what, before)) != sorted(map(what, now))
+
+
+def name(disk):
+    parts = ((disk.get("vendor") or "").strip(), (disk.get("model") or "").strip())
+    return re.sub(r"[\s_]+", " ", " ".join(p for p in parts if p and p != "ATA")) or "Disk without a name"
+
+
 def describe(disk):
-    name = " ".join(p for p in ((disk.get("vendor") or "").strip(), (disk.get("model") or "").strip()) if p and p != "ATA")
     return {
         "path": disk.get("id") or disk["path"],
         "device": disk["path"],
-        "model": re.sub(r"[\s_]+", " ", name) or "Disk without a name",
+        "model": name(disk),
         "serial": (disk.get("serial") or "").strip(),
         "size": size_name(disk["size"]),
         "content": content(disk),
         "agos": has_agos(disk),
         "too_small": disk["size"] < SMALLEST,
+        "identity": json.dumps([disk["path"], *(disk.get(k) for k in ("id", "seq", "model", "serial", "wwn", "size"))]),
+        "mark": mark(disk),
+        # The start entries of the firmware name these.
+        "partuuids": [p["partuuid"] for p in disk.get("children") or [] if p.get("partuuid")],
     }
 
 
 def internal(disks):
     return [describe(d) for d in disks if is_internal(d) and not is_stick(d)]
+
+
+def sticks(disks):
+    """The disks that can be the stick of this installer."""
+    return [d["name"] for d in disks if d["type"] in ("disk", "rom") and any(p.get("label") == "AGOS-INSTALL" for p in family(d))]
 
 
 def plan(found, erase_without_asking=False):
@@ -151,22 +230,56 @@ def pci_classes():
     return [read(f"{folder}/{d}/class") for d in os.listdir(folder)] if os.path.isdir(folder) else []
 
 
-def is_written(path, size, places=64, length=65536):
-    """Looks at places all over the disk, but not at its first and last MB: a new list of partitions without
-    any partition is there."""
-    first, last = 1 << 20, size - (1 << 20) - length
-    if last <= first:
+def is_written(path, size, table=None, ends=256 * MIB, places=2000, length=64 << 10):
+    """Whether there is anything but zeros at the start, at the end, and at many places between. `table` is
+    the kind of a list of partitions that has none in it: that list itself does not count. In doubt, there
+    is something, so that a person gets a question."""
+    skip_first, skip_last = {"gpt": (24 << 10, 24 << 10), "dos": (512, 0)}.get(table, (0, 0))
+    first, last = min(ends, size), max(size - ends, 0)
+    chunks = [(at, MIB) for at in [*range(0, first, MIB), *range(last - last % MIB, size, MIB)]]
+    if last - first > length:
+        chunks += [((first + (last - first - length) * i // (places - 1)) // 4096 * 4096, length) for i in range(places)]
+    zeros = bytes(MIB)
+
+    def written(chunk):
+        at, count = chunk
+        count = min(count, size - at)
+        data = os.pread(fd, count, at)
+        if len(data) != count:
+            raise OSError(f"{path} ends too early")
+        start = min(max(skip_first - at, 0), count)
+        end = max(min(size - skip_last - at, count), start)
+        return data[start:end] != zeros[: end - start]
+
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
         return True
     try:
-        with open(path, "rb", buffering=0) as file:
-            for i in range(places):
-                file.seek((first + (last - first) * i // (places - 1)) // 4096 * 4096)
-                if any(file.read(length)):
-                    return True
+        # Many at once: a disk with a motor then finds the shortest way through them.
+        with concurrent.futures.ThreadPoolExecutor(16) as pool:
+            jobs = [pool.submit(written, chunk) for chunk in sorted(set(chunks))]
+            try:
+                return any(job.result() for job in jobs)
+            finally:
+                pool.shutdown(cancel_futures=True)
     except OSError:
-        # A disk that cannot be read is not one to erase without a question.
         return True
-    return False
+    finally:
+        os.close(fd)
+
+
+looked_at = {}
+
+
+def is_written_now(disk):
+    """is_written(), but not twice for a disk that is still the same one and got no write since then."""
+    counter = read(f"/sys/block/{disk['name']}/stat").split()[6:7]
+    now = (disk["seq"], disk["size"], disk.get("pttype"), counter)
+    old = looked_at.get(disk["path"])
+    if not (disk["seq"] and counter and old and old[0] == now):
+        old = looked_at[disk["path"]] = (now, is_written(disk["path"], disk["size"], disk.get("pttype")))
+    return old[1]
 
 
 def stable_names():
@@ -180,13 +293,16 @@ def stable_names():
     return names
 
 
-def scan():
+def scan(say=lambda text: None):
     out = subprocess.run(["lsblk", "--json", "--bytes", "--output", COLUMNS], capture_output=True, text=True, check=True)
     disks = json.loads(out.stdout)["blockdevices"]
     names = stable_names()
     for disk in disks:
         disk["id"] = names.get(disk["path"])
+        # The kernel counts every disk that comes, so another one at the same place has another number.
+        disk["seq"] = read(f"/sys/block/{disk['name']}/diskseq")
         disk["card"] = read(f"/sys/block/{disk['name']}/device/type")
         if is_internal(disk) and not disk.get("children") and not disk.get("fstype"):
-            disk["written"] = is_written(disk["path"], disk["size"])
+            say(f"Reading {name(disk)}, {size_name(disk['size'])}, to see if it is empty. A slow disk can take a minute")
+            disk["written"] = is_written_now(disk)
     return disks

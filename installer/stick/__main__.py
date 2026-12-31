@@ -5,8 +5,10 @@ import http.server
 import json
 import mimetypes
 import os
+import socket
 import subprocess
 import threading
+import traceback
 
 import disks
 import flow
@@ -23,6 +25,7 @@ ZONES = os.environ.get("AGOS_ZONES", "/etc/zoneinfo/zone.tab")
 class Machine:
     """This computer. The tests have another one."""
 
+    other_disks = install.Changed
     expected = (install.Failed, saved.Bad, net.NoNetwork, OSError)
 
     def __init__(self):
@@ -32,9 +35,10 @@ class Machine:
     def memory(self):
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
 
-    def scan(self):
+    def scan(self, say=lambda text: None):
         subprocess.run(["udevadm", "settle", "--timeout=10"], check=False)
-        return disks.internal(disks.scan()), disks.raid_hides_disks(disks.pci_classes())
+        found = disks.scan(say)
+        return disks.internal(found), disks.raid_hides_disks(disks.pci_classes()), disks.sticks(found)
 
     def zone(self):
         return net.zone_of_network(disks.read(ZONES))
@@ -47,8 +51,8 @@ class Machine:
     connect = staticmethod(net.connect)
     install = staticmethod(install.install)
 
-    def restart(self, left, stopped):
-        install.restart_when_pulled(self.stick_disk(), left, stopped)
+    def restart(self, left, stopped, names=None):
+        install.restart_when_pulled(names or [self.stick_disk()], left, stopped)
 
     def stick_disk(self):
         """Its name in /sys/block."""
@@ -67,6 +71,7 @@ def zone_names():
 class Page(http.server.BaseHTTPRequestHandler):
     flow = None
     sizes = None
+    trouble = None
     protocol_version = "HTTP/1.1"
 
     def log_message(self, *_):
@@ -83,6 +88,26 @@ class Page(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        self.guarded(self.get)
+
+    def do_POST(self):
+        self.guarded(self.post)
+
+    def guarded(self, work):
+        """The page shows whatever goes wrong here."""
+        try:
+            work()
+        except ConnectionError:
+            self.close_connection = True
+        except Exception as error:
+            text = traceback.format_exc()
+            # The page asks again all the time.
+            if text != Page.trouble:
+                Page.trouble = text
+                self.flow.note(text)
+            self.answer({"error": f"{type(error).__name__}: {error}"}, status=500)
+
+    def get(self):
         path = self.path.split("?")[0]
         if path == "/api/state":
             return self.answer(self.flow.state())
@@ -100,7 +125,7 @@ class Page(http.server.BaseHTTPRequestHandler):
         with open(f"{HERE}/ui/{file}", "rb") as page:
             return self.answer(page.read(), f"{mimetypes.guess_type(file)[0]}; charset=utf-8")
 
-    def do_POST(self):
+    def post(self):
         # Another page in a browser cannot send this kind without asking first.
         if self.headers.get("Content-Type") != "application/json":
             return self.answer({"error": "not JSON"}, status=415)
@@ -110,6 +135,7 @@ class Page(http.server.BaseHTTPRequestHandler):
         except (saved.Bad, net.NoNetwork) as error:
             return self.answer({"error": str(error)}, status=400)
         except (KeyError, TypeError, ValueError) as error:
+            self.flow.note(traceback.format_exc())
             return self.answer({"error": f"This page sent something wrong: {error!r}"}, status=400)
 
     def act(self, path, given):
@@ -126,7 +152,7 @@ class Page(http.server.BaseHTTPRequestHandler):
             case "/api/disks":
                 run.look_again()
             case "/api/install":
-                run.begin(given)
+                run.begin(given, given.pop("seen", None))
             case "/api/stop":
                 run.stop()
             case "/api/change":
@@ -157,6 +183,10 @@ def main():
     run = flow.Flow(Machine(), bundle)
     server = serve(run, sizes.Sizes(bundle, os.environ["AGOS_BASE"]))
     threading.Thread(target=run.start, daemon=True).start()
+    if "NOTIFY_SOCKET" in os.environ:
+        # Now there is a page to show.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as systemd:
+            systemd.sendto(b"READY=1", os.environ["NOTIFY_SOCKET"].replace("@", "\0", 1))
     server.serve_forever()
 
 

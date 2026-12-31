@@ -48,6 +48,7 @@ def reasons(facts, image=IMAGE, kernel=KERNEL, room=None):
         (moving <= max(free, 0), f"about {name_of(moving)} of files must travel in memory, and {name_of(max(free, 0))} is free for them. "
                                  f"The biggest: {biggest(facts['files']['first'])}"),
         (facts["root_disks"] == 1, "its system is on more than one disk"),
+        (not facts["also_agos"], f"another disk has agOS already ({', '.join(facts['also_agos'])}), and it could start from the wrong one. Take that disk out"),
         (facts["internal"], "its system is on a disk that can be taken out, or that cannot be written"),
         (not facts["arrays"], f"the installer cannot read this disk: it is part of {', '.join(facts['arrays'])}"),
         (not facts["encrypted"], "the disk is encrypted, and the installer cannot open it"),
@@ -68,7 +69,7 @@ def reasons(facts, image=IMAGE, kernel=KERNEL, room=None):
         (not facts["nic"] or facts["dhcp"], "its address is fixed and not from DHCP, so agOS would get another one"),
         (facts["host_key"], "its SSH server has no Ed25519 key"),
         (facts["keys"], f"{facts['user']} has no public key in ~/.ssh/authorized_keys"),
-        (re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", facts["name"]), f"agOS cannot keep the name {facts['name']}: use lower-case letters, digits and hyphens"),
+        (re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", facts["name"]) and facts["name"] != "vm", f"agOS cannot keep the name {facts['name']}: use lower-case letters, digits and hyphens"),
         (re.fullmatch(r"[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*", facts["timezone"]), f"it has no time zone that agOS knows: {facts['timezone']}"),
         (facts["home"] == "/home/" + facts["user"] and facts["home_is_folder"], f"{facts['user']} must have a folder of its own, /home/{facts['user']}"),
         (room is None or room >= copy, f"its files have up to {name_of(copy)}, and here only {name_of(room or 0)} is free. AGOS_REMOTE_STATE names another folder for them"),

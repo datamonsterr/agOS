@@ -50,18 +50,19 @@ def family(disk):
 
 def look_at_disks(problems):
     """The disk of the root file system, and what else is on it."""
-    columns = "NAME,MAJ:MIN,TYPE,SIZE,RM,RO,TRAN,FSTYPE,UUID,PARTTYPE,SERIAL,MODEL,LOG-SEC"
+    columns = "NAME,MAJ:MIN,TYPE,SIZE,RM,RO,TRAN,FSTYPE,UUID,PARTTYPE,SERIAL,MODEL,LOG-SEC,LABEL"
     disks = json.loads(output("lsblk", "-Jbp", "-o", columns))["blockdevices"]
     mounted = mounts()
     at = {p["name"]: sorted((f for f, _ in mounted.get(p["maj:min"], [])), key=len) for d in disks for p in family(d)}
     roots = [d for d in disks if any("/" in at[p["name"]] for p in family(d))]
     if not roots:
-        return dict(root_disks=0, others=[])
+        return dict(root_disks=0, others=[], also_agos=[])
     disk = roots[0]
     parts = {p["name"]: p for p in family(disk)}.values()
     root = next(p for p in parts if "/" in at[p["name"]])
     boot = next((p for p in parts if "/boot" in at[p["name"]]), root)
     others = []
+    also_agos = []
     filesystems = []
     for part in parts:
         kind = part.get("fstype")
@@ -80,6 +81,9 @@ def look_at_disks(problems):
         if other is disk or other["type"] != "disk":
             continue
         for part in family(other):
+            # As in installer/stick/disks.py: a machine finds its own partitions by these.
+            if part.get("label") in ("agos-root", "agos-boot", "AGOS-BOOT"):
+                also_agos.append(part["name"])
             for folder in at[part["name"]]:
                 if re.match(r"/(boot|home|var|usr|opt|srv|root|etc)(/|$)", folder):
                     problems.append(f"{folder} is on another disk ({part['name']}), and agOS would not find it")
@@ -92,7 +96,7 @@ def look_at_disks(problems):
     return dict(
         disk=names[0] if names else "", model=(disk.get("model") or "").strip(), serial=serial, size=disk["size"],
         unique=sum((d.get("serial") or "").strip() == serial for d in disks) == 1,
-        sector=disk.get("log-sec"), root_disks=len(roots), others=others,
+        sector=disk.get("log-sec"), root_disks=len(roots), others=others, also_agos=also_agos,
         internal=disk["type"] == "disk" and not disk["rm"] and not disk["ro"] and disk.get("tran") != "usb",
         arrays=sorted({p["type"] for p in parts} - {"disk", "part", "lvm"}),
         encrypted=any(p["type"] == "crypt" or p.get("fstype") in ("crypto_LUKS", "BitLocker") for p in parts),
@@ -109,7 +113,10 @@ def look_at_keys(home):
         if not fields or line.lstrip().startswith("#"):
             continue
         if len(fields) > 1 and re.fullmatch(r"(ssh|ecdsa|sk)-[a-z0-9@.-]+", fields[0]):
-            keys.append(" ".join(fields[:2]))
+            key = " ".join(fields[:2])
+            # A key that is cut off lets nobody in, here and in agOS.
+            if subprocess.run(["ssh-keygen", "-lf", "-"], input=key + "\n", capture_output=True, text=True).returncode == 0:
+                keys.append(key)
         else:
             restricted += 1
     return dict(keys=list(dict.fromkeys(keys)), restricted_keys=restricted)

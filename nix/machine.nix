@@ -48,6 +48,9 @@ let
     system=$(realpath "$1") profile=/nix/var/nix/profiles/system
     if [ "$(realpath "$profile")" = "$system" ]; then
       sed -i "0,\|init=$system/init|s||init=$profile/init|" ${entry}
+      # NixOS did this before our change. Without it, a power cut brings back an entry that names one
+      # system, and the machine forgets every change of the config after that.
+      sync -f /boot
     fi
   '';
   # The test VM must accept SSH before the first apply.
@@ -90,9 +93,12 @@ in
   # The tools of the config. After what a user installed, and before the base system.
   environment.profiles = lib.mkOrder 1400 [ "/run/current-system/tools" ];
 
-  environment.etc."agos/version".source = ../version.txt;
+  system.nixos.label = lib.trim (builtins.readFile ../version.txt);
+  environment.etc."agos/version".text = config.system.nixos.label;
   environment.etc."agos/server".source = ./server.sh;
   environment.etc."agos/tailscale".source = ./tailscale.sh;
+  # Who may sign a release. setup/github.sh makes the key.
+  environment.etc."agos/release.pub".source = lib.mkDefault ./release.pub;
   # The updater installs a release only if agos-check passes on it, and goes back if not.
   systemd.services.agos-update = {
     description = "Install the newest agOS release";

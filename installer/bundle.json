@@ -2,8 +2,7 @@
   {"title": "Reach it", "items": [
     {"id": "ssh", "title": "SSH", "why": "Log in with your public key.", "default": true, "packages": [], "service": null},
     {"id": "tailscale", "title": "Tailscale", "why": "Reach this machine from your private network.", "default": true, "packages": ["tailscale"], "service": "tailscale"},
-    {"id": "cloudflared", "title": "Cloudflare Tunnel", "why": "Publish a local service through Cloudflare.", "default": false, "packages": ["cloudflared"], "service": null},
-    {"id": "mosh", "title": "Mosh", "why": "Keep a remote shell through network changes.", "default": false, "packages": ["mosh"], "service": null}
+    {"id": "cloudflared", "title": "Cloudflare Tunnel", "why": "Publish a local service through Cloudflare.", "default": false, "packages": ["cloudflared"], "service": null}
   ]},
   {"title": "Control it", "items": [
     {"id": "goat2", "title": "GOAT 2", "why": "Run agents from GOAT on another device.", "default": true, "packages": [], "service": "goat2", "first_start_mb": 164},
