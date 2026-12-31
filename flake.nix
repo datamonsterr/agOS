@@ -195,7 +195,11 @@
             '')
           ];
         };
-        dev-next-bios = bios nextRelease;
+        # With another initrd, so that the update writes it to a full /boot.
+        dev-next-bios = bios {
+          imports = [ nextRelease ];
+          boot.initrd.systemd.contents."/etc/agos-next".text = "next";
+        };
         dev-release-key = dev.releaseKey;
         dev-lockout = (devVm { services.openssh.enable = lib.mkForce false; }).toplevel;
         # For dev/stick test. The same QEMU as for dev/vm.
