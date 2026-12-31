@@ -84,7 +84,7 @@ boot_menu_names_the_profile() {
 }
 
 tests() {
-  expect - "a tool in the config is live, and one that is not there is gone (S3.1)" tool_is_live
+  expect U1 "a tool in the config is live, and one that is not there is gone (S3.1)" tool_is_live
   expect - "the same config again does nothing (S3.1)" same_config_does_nothing
   expect - "agos apply leaves no file of root in the folder" folder_stays_mine
   expect - "a package that the machine does not have is downloaded (S3.8)" new_package_is_downloaded

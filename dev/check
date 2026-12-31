@@ -72,6 +72,7 @@ if [[ $what != nix && $what != docs ]]; then
   start S2.3 merge-core setup/test-merge-core.sh
   start - generated-json setup/generate.sh --check
   start - evaluate-config setup/test-evaluate.sh
+  start - coverage-tables setup/test-coverage.sh
   start S1.6 keep-only-faster-commits setup/test-try.sh
   start S9.1 docs-start-no-build setup/test-changed.sh
   start - goals setup/test-goals.sh
