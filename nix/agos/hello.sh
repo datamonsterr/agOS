@@ -21,11 +21,21 @@ else
 fi
 
 if selected tailscale; then
-  state=$(timeout 3 tailscale status --json 2>/dev/null || true)
-  if [[ $(jq -r '.BackendState' <<<"$state") == Running ]]; then
+  # On the first boot the daemon can still be starting when the console opens.
+  deadline=$((SECONDS + 12))
+  while :; do
+    state=$(timeout 3 tailscale status --json 2>/dev/null || true)
+    connected=$(jq -r '.BackendState // empty' <<<"$state")
+    link=$(jq -r '.AuthURL // empty' <<<"$state")
+    [[ ! -t 1 || $connected == Running || -n $link || $SECONDS -ge $deadline ]] && break
+    sleep 1
+  done
+  if [[ $connected == Running ]]; then
     echo "Tailscale is connected."
   else
-    link=$(jq -r '.AuthURL // empty' <<<"$state")
+    if [[ -e /run/tailscale/agos-key-refused ]]; then
+      echo "Tailscale refused the installer key. The machine deleted it."
+    fi
     # Never put a sign-in link in redirected output.
     if [[ -t 1 && $link == https://login.tailscale.com/* ]]; then
       echo "Sign in to Tailscale at $link"
@@ -34,10 +44,17 @@ if selected tailscale; then
     fi
   fi
 fi
-for name in goat2 t3code orca; do
-  selected "$name" || continue
-  echo "$name  $(systemctl is-active "$name" || true)"
-done
+server() {
+  selected "$1" || return 0
+  if [[ ! -x $HOME/.local/bin/$2 ]]; then
+    echo "$1  waiting for the download"
+  else
+    echo "$1  $(systemctl is-active "$1" || true)"
+  fi
+}
+server goat2 goat2-host
+server t3code t3
+server orca orca-ide
 login() {
   local command=$1
   shift

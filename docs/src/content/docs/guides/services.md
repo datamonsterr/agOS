@@ -36,4 +36,6 @@ A ready-made service is a function that returns a `Service`, or a list of them, 
 services: [web_page(80, "This is the build machine")]
 ```
 
+On an [installed machine](/agOS/guides/installed-machine/), `tailscale()`, `goat2()`, `t3code()` and `orca()` start the services offered by the installer. Add `"tailscale"` to the machine’s `packages` as well to use its CLI. The other three install their programs in `~/.local/bin` and use the agent’s tools.
+
 Put your own functions next to your machines, in `config/`. They have types, so a wrong value fails before anything changes. Test them in that folder with `blood test . --engine vm`, which needs no C compiler.

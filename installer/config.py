@@ -23,11 +23,12 @@ def machine(answers, firmware):
         raise ValueError("use a short host name with lower-case letters, digits and hyphens")
     if not re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*", zone):
         raise ValueError("use a time zone such as Asia/Ho_Chi_Minh")
-    if not disk.startswith("/dev/") or not disk.isprintable():
+    if (not disk.startswith("/dev/") or not disk.isprintable()
+            or any(part in ("", ".", "..") for part in disk[5:].split("/"))):
         raise ValueError("expected a disk under /dev")
     boot = ".Uefi" if firmware == "uefi" else f".Bios {{ disk: {quote(disk)} }}"
     keys = answers["ssh_keys"]
-    if not isinstance(keys, list) or any(not key.isprintable() for key in keys):
+    if not isinstance(keys, list) or any(not key.isprintable() or not key.strip() for key in keys):
         raise ValueError("use one line for each SSH public key")
     items = {i["id"]: i for group in catalogue() for i in group["items"]}
     wanted = answers["bundle"]
