@@ -33,6 +33,7 @@ const ticks = Array.from({ length: Math.floor(highest / step) + 1 }, (_, i) => i
 const number = value => value.toLocaleString('en', { maximumFractionDigits: 3 });
 const text = r => `${show(r.value, unit)}, ${day(r.time)}, commit ${r.commit.slice(0, 7)}${r.note ? '. ' + r.note : ''}`;
 ---
+{!points.length ? <p class="no-results">No result yet</p> :
 <div class:list={['goal-chart', { small }]} role={small ? undefined : 'group'} aria-label={small ? undefined : `${label}, over time`}>
   <svg width="100%" height={height} aria-hidden="true">
     <rect class="met" x="0" width="100%" y={y(target)} height={bottom - y(target)} />
@@ -59,6 +60,18 @@ const text = r => `${show(r.value, unit)}, ${day(r.time)}, commit ${r.commit.sli
     <p class="dates" aria-hidden="true">
       <span>{day(start)}</span>{day(start) !== day(end) && <span>{day(end)}</span>}
     </p>
-    <p class="key" aria-hidden="true"><span class="target">Target</span><span class="met">Met</span></p>
+    <p class="key" aria-hidden="true"><span class="target">Target</span>{target > 0 && <span class="met">Met</span>}</p>
   </>}
-</div>
+</div>}
+<script>
+  // A tip opens above its dot. Under the bars that stay at the top of the screen nobody can read it, so then it opens below.
+  function place(dot: HTMLElement) {
+    const bars = [...document.querySelectorAll('header.header, mobile-starlight-toc nav')].map(bar => bar.getBoundingClientRect().bottom);
+    const tip = dot.querySelector<HTMLElement>('span')!;
+    dot.classList.toggle('below', dot.getBoundingClientRect().top - tip.offsetHeight < Math.max(0, ...bars));
+  }
+  for (const dot of document.querySelectorAll<HTMLElement>('.goal-chart button')) {
+    // In the next frame the tip is there and has its height, and the page has scrolled to a dot that got the focus.
+    for (const event of ['pointerenter', 'focus']) dot.addEventListener(event, () => requestAnimationFrame(() => place(dot)));
+  }
+</script>

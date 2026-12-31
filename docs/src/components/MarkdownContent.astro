@@ -2,8 +2,14 @@
 import MarkdownContent from '@astrojs/starlight/components/MarkdownContent.astro';
 import GoalResults from './GoalResults.astro';
 const { goal } = Astro.locals.starlightRoute.entry.data;
+// sync.mjs puts the mark into each page of a goal.
+const parts = goal && (await Astro.slots.render('default')).split('<goal-results></goal-results>');
+if (parts && parts.length !== 2) throw Error(`The page of ${goal} needs one place for its results, and has ${parts.length - 1}`);
 ---
 <MarkdownContent>
-  {goal && <GoalResults id={goal} />}
-  <slot />
+  {parts ? <>
+    <Fragment set:html={parts[0]} />
+    <GoalResults id={goal} />
+    <Fragment set:html={parts[1]} />
+  </> : <slot />}
 </MarkdownContent>

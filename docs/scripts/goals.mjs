@@ -1,7 +1,7 @@
 // The goals of docs/goals: reads the two files, refuses broken data and gives each goal its status.
 // The build uses all of it, and the browser uses isOld. So nothing here may need Node.
 
-const units = ['ms', 'x', 'count', 'MB', '%'];
+const units = ['ms', 'x', 'count', 'MiB', '%'];
 const hosts = ['reference', 'other', 'github'];
 const resultsFile = 'docs/goals/results.jsonl';
 
@@ -31,6 +31,7 @@ export function parseGoals(text) {
       if (!isText(metric.label)) refuse(`${metric.key} has no label`);
       if (!units.includes(metric.unit)) refuse(`${metric.key} has the unit "${metric.unit}", not one of ${units.join(', ')}`);
       if (!isNumber(metric.target)) refuse(`${metric.key} needs a target of 0 or more`);
+      if (!Number.isInteger(metric.samples) || metric.samples < 1) refuse(`${metric.key} needs "samples", the smallest number that counts`);
       if (!['p95', 'median', 'max', undefined].includes(metric.of)) refuse(`${metric.key} has "of": "${metric.of}"`);
     }
   }
@@ -66,19 +67,17 @@ export function parseResults(text, goals) {
       refuse(`the time must be like 2027-01-01T02:00:00Z, not ${result.time}`);
     }
     if (!/^[0-9a-f]{7,40}$/.test(result.commit)) refuse(`"${result.commit}" is not a commit`);
-    if (!/^(probe|[0-9a-f]{12})$/.test(result.eval)) refuse('eval must be the 12 first characters of the hash of eval/');
+    if (!/^[0-9a-f]{12}$/.test(result.eval)) refuse('eval must be the 12 first characters of the hash of eval');
     if (!isNumber(result.value)) refuse('the value must be a number of 0 or more');
     if (result.note !== undefined && !isText(result.note)) refuse('the note must be a sentence');
 
     const { samples } = result;
-    if (samples === undefined) {
-      if (result.eval !== 'probe') refuse('it has no samples');
-    } else {
-      if (!Array.isArray(samples) || !samples.length || !samples.every(isNumber)) refuse('samples must be a list of numbers');
-      const expected = fromSamples(samples, metric.of);
-      if (Math.abs(result.value - expected) > 1e-9 * Math.max(1, expected)) {
-        refuse(`the value is ${result.value}, and the ${metric.of ?? 'p95'} of its samples is ${expected}`);
-      }
+    if (samples === undefined) refuse('it has no samples');
+    if (!Array.isArray(samples) || !samples.length || !samples.every(isNumber)) refuse('samples must be a list of numbers');
+    if (samples.length < metric.samples) refuse(`it has ${samples.length} samples, and ${goal.id} ${metric.key} needs ${metric.samples}`);
+    const expected = fromSamples(samples, metric.of);
+    if (Math.abs(result.value - expected) > 1e-9 * Math.max(1, expected)) {
+      refuse(`the value is ${result.value}, and the ${metric.of ?? 'p95'} of its samples is ${expected}`);
     }
     results.push(result);
   }

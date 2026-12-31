@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fromSamples, isOld, parseGoals, parseResults, statusOf, summarize } from './goals.mjs';
 
-const metric = (key, target, more) => ({ key, label: key, unit: 'ms', target, ...more });
+const metric = (key, target, more) => ({ key, label: key, unit: 'ms', target, samples: 1, ...more });
 const goal = (id, ...metrics) => ({ id, title: id, page: id + '-page', due: '2027-02-21', spec: [], metrics });
 const goals = [
   goal('G1', metric('a', 100), metric('b', 100)),
@@ -152,7 +152,13 @@ test('broken results are refused with their line', () => {
   refused({ eval: 'new' }, /hash of eval/);
   refused({ value: '90' }, /must be a number/);
   assert.throws(() => parseResults(lines(result(90)) + '{"time":', goals), /line 2: /);
-  assert.equal(parseResults(lines(result(90, { eval: 'probe', samples: undefined })), goals).length, 1);
+  refused({ eval: 'probe' }, /hash of eval/);
+});
+
+test('a result with fewer samples than its metric asks for is refused', () => {
+  const three = [goal('G1', metric('a', 100, { samples: 3 }))];
+  assert.throws(() => parseResults(lines(result(90, { samples: [90, 90] })), three), /line 1: it has 2 samples, and G1 a needs 3/);
+  assert.equal(parseResults(lines(result(90, { samples: [90, 90, 90] })), three).length, 1);
 });
 
 test('broken goals are refused with their ID', () => {
@@ -161,6 +167,10 @@ test('broken goals are refused with their ID', () => {
   refused(goal('G1', metric('a', 1, { unit: 's' })), /G1: a has the unit "s"/);
   refused(goal('G1', metric('a', -1)), /G1: a needs a target/);
   refused(goal('G1', metric('a', 1), metric('a', 1)), /G1: each metric needs a key/);
+  for (const samples of [undefined, 0, 2.5, '3']) refused(goal('G1', metric('a', 1, { samples })), /G1: a needs "samples"/);
+  refused(goal('G1', metric('a', 1, { unit: 'MB' })), /G1: a has the unit "MB"/);
+  assert.equal(parseGoals(JSON.stringify([{ ...goal('G1', metric('a', 1, { unit: 'MiB' })), spec: [] }])).length, 1);
+  refused({ ...goal('G1', metric('a', 1)), spec: undefined }, /G1: spec must be a list/);
   refused(goal('G1'), /G1: it has no metrics/);
   refused({ ...goal('G1', metric('a', 1)), page: 'G2-x' }, /G1: the page must start with G1-/);
 });

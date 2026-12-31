@@ -93,6 +93,7 @@ for (const { id, title, page } of goals) {
     '---', 'title: ' + JSON.stringify(title), 'description: ' + JSON.stringify(`Goal ${id}: ${title}. Its target, results and ideas.`),
     'goal: ' + id, 'kind: explanation', 'section: goals', 'tags: [goals, speed]',
     `sidebar: { order: ${id.slice(1)} }`, 'editUrl: https://github.com/datamonsterr/agOS/edit/main/' + file, '---', '',
-    read(file).replace(/^# .*?\n+/, ''),
+    // The charts and the table go here (MarkdownContent.astro): after what is measured, before the first section.
+    (read(file).replace(/^# .*?\n+/, '') + '\n').replace(/^(?=## )|(?![^])/m, '<goal-results></goal-results>\n\n'),
   ].join('\n'));
 }

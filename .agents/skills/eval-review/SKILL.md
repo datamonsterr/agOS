@@ -1,21 +1,22 @@
 ---
 name: eval-review
-description: Review a fix-eval/ pull request against a rubric, and pass or refuse it. Use before a change of eval/, dev/eval or docs/goals/goals.json can be merged, and when you prepare one.
+description: Review a fix-eval/ pull request against a rubric, and pass or refuse it. Use before a change of eval/, dev/eval, nix/eval.nix or docs/goals/goals.json can be merged, and when you prepare one.
 ---
 
 # Review a change of the evals
 
-Who changes the ruler can make every number look good. So `eval/`, `dev/eval` and `docs/goals/goals.json` change only on `fix-eval/`
-branches, and `dev/merge` merges those only after this review. No person is needed.
+Who changes the ruler can make every number look good. So `eval/`, `dev/eval`, `nix/eval.nix` and `docs/goals/goals.json` change only on
+`fix-eval/` branches, and `dev/merge` merges those only after this review. No person is needed.
 
-**The reviewer is not the author.** Start a new agent, best with a model from another company, and give it only the pull request number
-and this skill. Not your reasons, and not the result that you hope for. All agents use one GitHub account, so GitHub cannot check this:
-the comment names the session and the model of both.
+**The reviewer is not the author.** The author starts a new agent, with a model from another company, and gives it only the number of the
+pull request and this skill: no reasons, and no hope for a result. All agents use one GitHub account, so GitHub cannot check this. That is
+why both write down who they are.
 
-## What the author must bring
+## What the author writes in the pull request
 
-- **What is wrong** with the eval today, and a way to see it: a command and its output.
-- **Old and new eval on the same agOS commit**, on the reference box, 20 samples or more for each metric. CI adds its own table.
+- **Author:** session and model.
+- **What is wrong** with the eval today, and a command that shows it, with its output.
+- **Old and new eval on the same agOS commit**, on the reference box, with the samples that `goals.json` asks for. CI adds its own table.
 - **Why now.** When the author also works on this goal, it says so, and what the change does to that work.
 - **One change.** Nothing of agOS itself is in it.
 
@@ -27,40 +28,44 @@ Give each line 0, 1 or 2, with evidence: a file and line, or a command that **yo
 
 | | 0 | 1 | 2 |
 |---|---|---|---|
-| **R1 The fault is real** | Only claimed | Shown by the author | You saw it yourself with the old eval |
-| **R2 It measures what the goal says** | It moves away from the "Must" of the page | The same as before | Closer to what an agent feels |
-| **R3 It is not easier** | Numbers get better, and nobody says why | Better, and the fault explains all of it | The same or harder |
-| **R4 It still sees a loss** | Not tested | The author slowed agOS down, and the eval saw it | You slowed it down by 20%, and the eval saw it |
-| **R5 It is steady** | Two runs differ by more than 10% | 10% or less | 5% or less, or better than before |
-| **R6 It cannot be tricked** | agOS can notice the eval, or skip work that is not counted | You looked for a way and found only a small one, and it is written down | You tried to cheat, and failed |
-| **R7 The history stays true** | Old results were changed or deleted | New hash, old lines untouched | Also: the newest agOS was measured again with the new eval |
+| **R1 The fault is real** | Only claimed | The author's output shows it | You saw it yourself with the old eval |
+| **R2 It measures the "Must" of the page** | Further away | As before | Closer to what an agent feels |
+| **R3 It is not easier** | Numbers get better, and the fault does not explain all of it | Better, and the fault explains all of it | The same or harder |
+| **R4 It still sees a loss** | Not tested, or not seen | The author did the control below | You did it yourself |
+| **R5 It is steady** | Two runs differ by more than 15% | 15% or less | 5% or less |
+| **R6 It cannot be tricked** | You found a way | You did not try three ways | You tried three ways, wrote them down, and none worked |
+| **R7 The history stays true** | An old result was changed or deleted | Old lines untouched | Also: the newest agOS was measured with the new eval |
+| **R8 A looser goal has a reason** | "We cannot reach it", or many failed tries | A budget: the parts that cannot go, measured | Also a source outside, that you opened |
 
-For a change of a **target** in `goals.json`, also:
+**R4, the control for each kind of metric:** time: make the measured step 20% slower. Count (`left`, `kills`): leave one process behind, or
+let one be killed. Memory: a service that holds 20 MiB. Processor: a loop that uses 1%. Ratio (`fair`): slow down one agent of the ten.
+Do it for every metric that the change touches.
 
-| | 0 | 1 | 2 |
-|---|---|---|---|
-| **R8 The target has a reason** | "We cannot reach it" | A measurement of the limit, or a source that you opened | Both |
+**R5, the formula:** the recorded values A and B of two whole runs on the reference box: |A - B| / the smaller one. Counts must be equal.
 
-A target gets easier only with a measurement that shows a limit of physics or of the hardware. Many failed tries are no such
-measurement.
+**R8** is for every change that lets more pass, whatever its name: a higher target, `p95` to `median`, fewer samples, another unit, a later date,
+a smaller load, a step that is no longer counted. When nothing gets looser, write "none".
 
 ## Verdict
 
-**pass**: no 0, and 2 for R3 or R6. For a change of a target, also 2 for R8.
-**fail**: all else. Say what is missing for each 0.
+**pass** when no line is 0, R6 is 2, and, if something gets looser, R8 is 2.
+**fail** in every other case. Say for each 0 what is missing.
 
-A change that only corrects a text, a name or a comment and gives the same numbers needs R3, R4 and R7 only.
+For a change of text, names or comments only: give the diff that proves it, and rate R3, R6 and R7.
 
-Write the verdict as a comment on the pull request:
+Write the verdict as a comment on the pull request. The first line is what `dev/merge` reads:
 
 ```text
-eval-review: pass tree=TREE goals=GOALS
+eval-review: pass FINGERPRINT commit=SHA
 Author: SESSION, MODEL. Reviewer: SESSION, MODEL
 | R1 | 2 | the old eval gave 0 ms for a box that did not start: `dev/eval G5` with ... |
 ...
-What I tried in order to cheat: ...
+Three ways to cheat that I tried: ...
 ```
 
-`TREE` is `git rev-parse HEAD:eval | cut -c1-12` and `GOALS` is `git hash-object docs/goals/goals.json | cut -c1-12`. When the content changes, the
-comment does not count any more, and a new review is needed. After a `fail`, the author repairs it, and a **new** reviewer looks at it.
-After three fails, ask the owner.
+```sh
+git rev-parse HEAD:eval HEAD:dev/eval HEAD:nix/eval.nix HEAD:docs/goals/goals.json | git hash-object --stdin | cut -c1-12   # FINGERPRINT
+```
+
+When one of the four changes, the fingerprint is another one, and a new review is needed. A rebase that leaves them alone keeps it. After a `fail`,
+the author repairs it, and a **new** reviewer looks at it. After three fails, ask the owner.

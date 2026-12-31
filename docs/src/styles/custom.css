@@ -105,8 +105,8 @@ kbd { font-size: .8rem; align-self: center; }
 .tabs a { padding: .3rem .1rem; color: var(--sl-color-gray-2); text-decoration: none; font-weight: 600; border-bottom: 2px solid transparent; }
 .tabs a:is(:hover, [aria-current]) { color: var(--sl-color-accent-high); border-color: currentColor; }
 .goals ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); gap: 1rem; padding: 0; margin: 1.5rem 0; list-style: none; }
-.goals li, .goal-results section { padding: 1rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--panel); }
-.goals li { position: relative; display: flex; flex-direction: column; gap: .5rem; font-size: .9rem; }
+.goals li, .goal-results section { padding: 1rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--panel); display: flex; flex-direction: column; gap: .5rem; }
+.goals li { position: relative; font-size: .9rem; }
 .goals li:is(:hover, :focus-within) { border-color: var(--sl-color-accent-high); }
 .goals li a { color: inherit; text-decoration: none; }
 .goals li a::after { content: ""; position: absolute; inset: 0; }
@@ -116,6 +116,7 @@ kbd { font-size: .8rem; align-self: center; }
 :is(.goals, .goal-results) .value strong { margin-inline-end: .4rem; font: 600 1.5rem var(--sl-font-mono); color: var(--sl-color-white); }
 .goal-results { display: grid; gap: 1rem; }
 .goal-results > p { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .8rem; }
+.goal-results > p a { color: var(--sl-color-text-accent); }
 .goal-status { display: inline-flex; flex-shrink: 0; gap: .35rem; font-size: .8rem; font-weight: 600; line-height: 1.5; }
 .goal-status > span:not([hidden]) { padding: .05rem .5rem; border: 1px solid currentColor; border-radius: 1rem; white-space: nowrap; }
 [data-status=met] { color: var(--met); }
@@ -151,6 +152,7 @@ kbd { font-size: .8rem; align-self: center; }
   text-align: start;
 }
 .goal-chart button:is(:hover, :focus) span { display: block; }
+.goal-chart button.below span { top: 100%; bottom: auto; }
 .goal-chart button span.right { left: 0; }
 .goal-chart button span.left { right: 0; }
 .goal-chart button span.middle { left: 50%; transform: translateX(-50%); }
@@ -161,11 +163,14 @@ kbd { font-size: .8rem; align-self: center; }
 .goal-chart .key span::before { content: ""; display: inline-block; width: 1.2rem; margin-inline-end: .4rem; vertical-align: middle; }
 .goal-chart .key .target::before { border-top: 2px dashed var(--met); }
 .goal-chart .key .met::before { height: .7rem; background: var(--met); opacity: .3; }
-.goal-table { overflow-x: auto; }
-.goal-table table { display: table; width: 100%; font-size: .85rem; }
-.goal-table caption { text-align: start; padding-bottom: .4rem; }
-.goal-table td:nth-child(-n+5):not(:nth-child(2)) { white-space: nowrap; }
-.goal-table td:nth-child(2), .goal-table td:nth-child(6) { min-width: 10rem; }
+.no-results { padding: .8rem; border: 1px dashed var(--sl-color-gray-3); border-radius: .3rem; color: var(--unknown); text-align: center; }
+.goal-table { font-size: .85rem; }
+.goal-table table { display: table; width: 100%; }
+.goal-table :is(th, td) { padding-inline: .4rem; }
+.goal-table td:not(:nth-child(2), [colspan]) { white-space: nowrap; }
+.goal-table small { display: block; }
+.goal-table tr:has(+ .note) td { padding-bottom: 0; border-bottom: 0; }
+.goal-table .note td { padding-top: .2rem; color: var(--sl-color-gray-2); overflow-wrap: anywhere; }
 @media (max-width: 40rem) {
   .board div { grid-template-columns: auto 1fr auto; }
   .board progress { grid-column: 2; }
