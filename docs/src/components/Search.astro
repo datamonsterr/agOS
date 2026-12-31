@@ -89,6 +89,7 @@
     if (filters.tag) controls.append(button('#' + filters.tag + ' ×', () => toggle('tag', filters.tag)));
     if (Object.keys(filters).length) controls.append(button('Clear filters', () => { filters = {}; refresh(); }));
     if (focused) controls.querySelector<HTMLButtonElement>(`[data-filter="${focused}"]`)?.focus();
+    if (!dialog.contains(document.activeElement)) input.focus();
   }
   function emptyState() {
     for (const [label, queries] of [['Recent', recent], ['Try', suggestions]] as const) {
@@ -176,6 +177,7 @@
     const idle = !query && !Object.keys(filters).length;
     input.removeAttribute('aria-activedescendant');
     matches.replaceChildren();
+    if (!dialog.contains(document.activeElement)) input.focus();
     matches.scrollTop = 0;
     notice.textContent = '';
     if (idle) emptyState();
