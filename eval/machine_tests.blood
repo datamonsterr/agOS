@@ -1,0 +1,14 @@
+namespace eval
+
+test "busy is all that is not idle or waiting for the disk" {
+    let before = "cpu  100 0 100 1000 50 0 0 0 0 0"
+    assert busy_percent(before, "cpu  110 0 110 1170 60 0 0 0 0 0")? == 10.0
+    assert (try busy_percent(before, before)) is .Err(_)
+    assert (try busy_percent("cpu0 1 2", before)) is .Err(_)
+}
+
+test "the file cache is not memory in use, and files in memory are" {
+    let info = "MemTotal: 2048000 kB\nMemFree: 1024000 kB\nBuffers: 10240 kB\nCached: 512000 kB\nSwapCached: 7 kB\nShmem: 20480 kB\nSReclaimable: 10240 kB\n"
+    assert used_memory(info)? == 500.0
+    assert (try used_memory("MemTotal: 5 kB")) is .Err(_)
+}

@@ -28,9 +28,12 @@ sidebar: { order: 1 }
 | `dev/coverage audit REGEX` | Print the verdicts of the matching modules |
 | `dev/vm` | Start or switch the worktree VM and check it |
 | `dev/vm ssh` | Open a guest shell or run the supplied command |
-| `dev/vm off` | Cut the power of this worktree's VM. The next `dev/vm` starts a new one |
+| `dev/vm restart` | Cut the power of the VM and start its default system. With `AGOS_VM_MB=4096` it gets that much memory |
+| `dev/vm off` | Cut the power of this worktree's VM. `dev/vm on` starts its disk again, and the next `dev/vm` starts a new one |
+| `dev/vm on` | Start that disk again and do not wait until it answers |
+| `dev/vm port` | Print the port of SSH on this computer |
 | `dev/vm state` | Print the folder that holds the files of this worktree's VM |
-| `dev/vm down` | Stop the VMs of this worktree and of deleted worktrees, and delete their disks. `dev/vm down other` stops only the VM of the other version in `dev/compare` |
+| `dev/vm down` | Stop the VMs of this worktree and of deleted worktrees, and delete their disks. `dev/vm down other` stops only the VM of the other version in `dev/compare` and `dev/eval` |
 | `dev/vm edit` | Time one change to the guest tools in milliseconds |
 | `dev/vm metric [N]` | Report the 95th percentile over N edits (default 20) |
 | `dev/vm test [PART]` | Run all parts in fresh VMs or select one file from `dev/tests/` by basename without the extension |
@@ -42,6 +45,13 @@ sidebar: { order: 1 }
 | `installer/remote USER@HOST --start-agos` | When the installer has come back and agOS had worked: start that agOS again. `--erase SERIAL --discard-agos` installs again and loses what is new on its disk |
 | `dev/vm test remote` | Do that to virtual machines with a stock Ubuntu. Takes some hours, so CI does not run it. `AGOS_PARTS="bios-install"` selects parts |
 | `dev/compare` | Alternate edits against the baseline prepared with `dev/compare prepare REF`. With `PAIRS="5 10"`, a slower result needs a second one from new VMs |
+| `dev/eval [G5 ...]` | Measure goals from `docs/goals/goals.json` in a new VM. Only the reference box counts |
+| `dev/eval record` | Append the last results to `docs/goals/results.jsonl`. Only for a commit of `origin/main` |
+| `dev/eval status` | Show where each goal stands. Succeeds only when one commit and one eval meet all targets and agOS has not changed since |
+| `dev/eval compare G5 ...` | Measure `.agos/base` and this code in turns and fail when a metric is more than 10% worse, also after new starts. `G5.ten` is one metric |
+| `dev/eval table G5 ...` | Measure this agOS with the evals of `.agos/base` and with its own, for a change of the evals |
+| `dev/eval hash [HEAD]` | Print the fingerprint of the evals and targets that a review passes |
+| `dev/try --goal G5[.ten] [HOST]` | Keep the latest commit only if the named metric (or the first of the goal) is better, and no metric gets 10% worse or misses a target that it met. The log is in `.agos/proof-COMMIT.log` |
 | `dev/try [HOST]` | Test the latest commit and take it back unless it passes and improves speed |
 | `dev/goals [M1]` | Compare specification marks with recorded test results. With a milestone, also list what is not built and which branch works on it |
 | `dev/goals code` | Print the hash that ties a result to the code it tested |
@@ -52,7 +62,7 @@ sidebar: { order: 1 }
 | `dev/why [RUN]` | Print every failure of the last CI run of this branch |
 | `dev/changed [REF]` | Print whether a change needs the system tests and the docs build |
 | `dev/rules` | Check repository rules and look for private data. Set `BASE` to compare with another version than `origin/main` |
-| `dev/merge` | Rebase the branch, wait for green CI and merge the pull request by squash. Print the failures when CI is red |
+| `dev/merge` | Rebase the branch, wait for green CI and merge the pull request by squash. A `fix-eval/` branch also needs a comment from the skill `eval-review`. Print the failures when CI is red |
 | `dev/remote HOST --remove` | Delete the remote development container, downloads and cached copies |
 | `dev/goals tests M0` | List criteria missing a test in M0 |
 | `dev/remote HOST dev/vm` | Run the VM loop on a disposable Docker and KVM host |

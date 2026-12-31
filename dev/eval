@@ -1,0 +1,492 @@
+#!/usr/bin/env bash
+# How far agOS is from the goals in docs/goals/goals.json. Only the reference box counts, so run it there:
+# dev/remote HOST dev/eval G5. The evals are in eval/. Each takes about a minute.
+#
+#   dev/eval [G5 ...]   measures these goals, or all, in a new VM. One line for each metric
+#   dev/eval record     adds the last results to docs/goals/results.jsonl, when HEAD is on main. Not through dev/remote
+#   dev/eval status     where each goal stands. Ends well only when one commit meets all of them, and nothing
+#                       of agOS has changed since
+#   dev/eval compare G5 ...  fails when a metric is more than 10% worse than in .agos/base. Both versions
+#                       have a VM and take turns, and what looks worse is measured once more after new starts.
+#                       "G5.ten" is only that metric. First: dev/compare prepare REF
+#   dev/eval table G5 ...    the evals of .agos/base and of this code, in turns on this agOS. For a change of the evals
+#   dev/eval hash [HEAD]     the fingerprint that a review passes, of these files or of a commit
+# AGOS_CODE=FOLDER measures the agOS in that folder, with the evals of this one.
+# TURNS=8 is how often each version has its turn, for the first metric of each goal or for METRIC=ten.
+# KEEP_MET=1 lets compare also fail when a metric met its target and now does not.
+set -euo pipefail
+code=$(realpath "${AGOS_CODE:-$(dirname "$0")/..}")
+cd "$(dirname "$0")/.."
+mkdir -p .agos
+goals=docs/goals/goals.json results=docs/goals/results.jsonl last=.agos/eval-last
+base=$code/.agos/base
+
+# Runs a script with a commit of all files in FOLDER as $tree. dev/remote brings no Git history along, so this
+# makes one for a moment.
+with_tree() { # FOLDER SCRIPT PATHS...
+  local git script=$2 folder=$1
+  shift 2
+  git=$(mktemp -d)
+  (
+    cd "$folder"
+    export GIT_DIR=$git GIT_WORK_TREE=$PWD tree
+    { git init --quiet && git add --all -- "$@" && tree=$(git write-tree); } 2>/dev/null && eval "$script"
+  )
+  rm -rf "$git"
+}
+short() { git hash-object --stdin | cut -c1-12; }
+# shellcheck disable=SC2016 # with_tree fills in the tree
+{
+  code_hash() { with_tree "$1" 'cut -c1-12 <<<"$tree"' . ':!docs' ':!*.md'; }
+  # What measures. A result has this hash, because results of two evals cannot be compared.
+  eval_hash() { with_tree . 'git rev-parse "$tree":{eval,dev/eval,nix/eval.nix} | short' "${ruler[@]}"; }
+  # What measures and what must be reached. A review passes both together.
+  fingerprint() { with_tree . 'git rev-parse "$tree":{eval,dev/eval,nix/eval.nix,docs/goals/goals.json} | short' "${ruler[@]}"; }
+}
+ruler=(eval dev/eval nix/eval.nix docs/goals/goals.json)
+hash=$(eval_hash)
+
+# The program is static, so what dev/remote brings back also starts on a computer without Nix.
+tool=.agos/eval-tool-$hash
+build_tool() {
+  built=$(nix build --quiet --no-link --print-out-paths --log-format raw "path:$PWD#eval")/bin/eval
+  install -m 755 "$built" "$tool"
+}
+# Not with our lock: the VM goes on after this script.
+vm() { (cd "$1" && shift && dev/vm "$@" 7>&-); }
+start_vm() { # FOLDER LOG
+  vm "$1" down
+  first_start "$@"
+}
+# It runs, and every check passed. Only its download took too long for S1.1.
+only_late() { # LOG
+  [[ $(grep '^FAIL' "$1" | cut -d'(' -f1) == "FAIL S1.1  boot and check a new VM " ]]
+}
+first_start() { # FOLDER LOG
+  # Not with the time limits of dev/vm: a download, or another VM that starts, is not what we measure.
+  AGOS_TIME_PERCENT=10000 vm "$1" >"$2" 2>&1 || only_late "$2" || { echo "The VM of $1 does not start:"; tail -n 30 "$2"; return 1; }
+}
+
+# Others use this computer too, and then a number says nothing about agOS. Heavy work there takes a lock, but
+# not everybody knows it, so this also looks at the processors. Our own VM does nothing between two goals.
+shared_lock=${AGOS_SHARED_LOCK:-/agos/large-test.lock}
+wait_limit=${AGOS_WAIT_SECONDS:-1800}
+timing_lock=${AGOS_TIMING_LOCK:-/tmp/agos-timing.lock} # of dev/vm
+busy_percent() { # SECONDS
+  local a b
+  a=$(head -n 1 /proc/stat)
+  sleep "$1"
+  b=$(head -n 1 /proc/stat)
+  awk '{ all = 0; for (i = 2; i <= 9; i++) all += $i; idle = $5 + $6; if (NR == 1) { a = all; b = idle } else print int(100 * (1 - (idle - b) / (all - a))) }' <<<"$a"$'\n'"$b"
+}
+is_quiet() {
+  busy=$(busy_percent 2)
+  ((busy < ${AGOS_BUSY_PERCENT:-15}))
+}
+# Waits without the timing lock, so that dev/vm goes on for others.
+quiet() {
+  local start=$SECONDS busy
+  while ! is_quiet; do
+    # Nobody else is on a computer of GitHub, and there the two versions only take turns.
+    if [[ -n ${GITHUB_ACTIONS:-} ]] && ((SECONDS - start > 20)); then echo "--   not quiet, $busy % busy:"; busiest; return; fi
+    ((SECONDS - start < wait_limit)) || { echo "FAIL -     something else keeps this computer $busy % busy:"; busiest; return 1; }
+    ((SECONDS - start > 3)) || { echo "Waiting: something else keeps this computer $busy % busy" >&2; }
+    flock -u 8 2>/dev/null || true
+    sleep 5
+  done
+  exec 8>"$timing_lock"
+  flock 8
+}
+busiest() { ps -eo pcpu,etimes,args --sort=-pcpu | cut -c1-120 | head -n 6; }
+alone() {
+  [[ -e $shared_lock ]] || return 0
+  exec 7>>"$shared_lock"
+  flock -n 7 && return
+  echo "Waiting for $shared_lock: somebody does heavy work on this computer" >&2
+  flock -w "$wait_limit" 7 || { echo "FAIL -     somebody else has $shared_lock since $((wait_limit / 60)) minutes. The busiest here:"; busiest; return 1; }
+}
+
+# Prints the samples as JSON lines, one for each round. Most is in eval/, and here is what must be outside of the VM.
+measure() { # FOLDER GOAL METRIC TIMES
+  local i ms
+  case $2 in
+    G1) vm "$1" ssh "$built round $2 $3 $4" </dev/null | with_logins "$1" ;;
+    G4) for ((i = 0; i < $4; i++)); do ms=$(edit "$1") || return; echo "{\"goal\": \"G4\", \"metric\": \"edit\", \"samples\": [$ms]}"; done ;;
+    G7) for ((i = 0; i < $4; i++)); do idle "$1" || return; done ;;
+    G8) for ((i = 0; i < $4; i++)); do boot "$1" || return; done ;;
+    *) vm "$1" ssh "$built round $2 $3 $4" </dev/null ;;
+  esac
+}
+# A service, because each login takes memory too. It waits for the end of the start and 30 s more, and then
+# measures for 120 s.
+idle() { # FOLDER
+  cut_power "$1" restart && vm "$1" ssh "mkdir -p ~/eval && rm -f ~/eval/idle && systemd-run --user --quiet --collect --setenv=PATH --unit=agos-idle \
+    -p Type=oneshot --no-block -p StandardOutput=file:\$HOME/eval/idle.new -p ExecStartPost=\"/run/current-system/sw/bin/mv \$HOME/eval/idle.new \$HOME/eval/idle\" \
+    $built round G7 memory" </dev/null || return
+  sleep 165
+  vm "$1" ssh 'for ((i = 0; i < 60; i++)); do [[ ! -s ~/eval/idle ]] || { cat ~/eval/idle; exit; }; sleep 1; done; echo "the VM did not get idle:" >&2; journalctl --user -u agos-idle -n 5 --no-pager >&2; exit 1' </dev/null
+}
+# A power cut, and then the first login that is possible.
+boot() { # FOLDER
+  local port hello=.agos/eval-hello out i before start said gap
+  if ! { before=$(boot_id "$1") && cut_power "$1" off && port=$(vm "$1" port); }; then echo "the VM did not turn off" >&2; return 1; fi
+  rm -f "$hello"
+  start=${EPOCHREALTIME/[.,]/}
+  vm "$1" on >&2 </dev/null || return
+  # QEMU takes a connection before the VM can, and then it may hang. So knock ten times a second. Not longer
+  # than a second each: SSH refuses for a while who comes 15 times without a login.
+  for ((i = 0; i < 900; i++)); do
+    [[ ! -e $hello ]] || break
+    (exec 3<>"/dev/tcp/127.0.0.1/$port" && read -rt 1 line <&3 && [[ $line == SSH-* ]] && touch "$hello") 2>/dev/null 7>&- 8>&- &
+    sleep 0.1
+  done
+  # SSH answers a moment before it lets users in. Then somebody tries again, and the time goes on.
+  for ((i = 0; i < 300; i++)); do
+    out=$(vm "$1" ssh "$built round G8 ready" </dev/null) && break
+    # 255 is from SSH itself, and everything else from the box.
+    (($? == 255)) || return 1
+    sleep 0.05
+  done
+  [[ -n $out ]] || { echo "nobody could log in" >&2; return 1; }
+  # The number counts from the start of the kernel, on its own clock. So look with ours how long ago that was.
+  said=$(vm "$1" ssh 'cat /proc/sys/kernel/random/boot_id /proc/uptime' </dev/null) || return
+  gap=$(before_kernel "$before" $(((${EPOCHREALTIME/[.,]/} - start) / 1000)) "$said") || return
+  echo "$out"
+  echo "{\"goal\": \"G8\", \"metric\": \"before the kernel, and not in the number\", \"samples\": [$gap], \"part\": true}"
+}
+boot_id() { vm "$1" ssh cat /proc/sys/kernel/random/boot_id </dev/null; }
+# Prints the milliseconds from "dev/vm on" to the start of the kernel. What moves there would leave the number.
+before_kernel() { # OLD-BOOT-ID MILLISECONDS "BOOT-ID UPTIME IDLE"
+  local id up gap
+  read -r id up _ <<<"${3//$'\n'/ }"
+  [[ -n $id && $id != "$1" ]] || { echo "the VM did not start again" >&2; return 1; }
+  up=${up/./}0
+  gap=$(($2 - 10#$up))
+  # /proc/uptime has hundredths.
+  ((gap > -10 && gap < 5000)) || { echo "the kernel says that it started $up ms ago, and by our clock the VM started $2 ms ago" >&2; return 1; }
+  echo $((gap < 0 ? 0 : gap))
+}
+# A power cut. Without "sync", Git can find its own lock file of the last seconds again after the start.
+cut_power() { # FOLDER off|restart
+  local before='' now
+  if [[ ${vm_mb[$1]:-} != off ]]; then before=$(vm "$1" ssh 'sync; cat /proc/sys/kernel/random/boot_id' </dev/null) || return; fi
+  vm "$1" "$2" >&2 </dev/null || return
+  [[ $2 != off ]] || return 0
+  { now=$(boot_id "$1") && [[ -n $now && $now != "$before" ]]; } || { echo "the VM did not start again" >&2; return 1; }
+}
+# The time is taken here and not in dev/vm, and an edit counts only when we see it in the VM: a program that says
+# a random word, and all of agos-check. Any of its code can change, so it is not asked if it is ready.
+edit() { # FOLDER
+  local tree=$PWD/.agos/eval-edit log=.agos/eval-edit.log word list start ms said check
+  word=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+  rm -rf "$tree" && mkdir "$tree" && cp -r "$1"/{workspace.blood,config,schema,compose} "$tree" || return
+  list=$(jq -r '.[0].packages[], "hello"' "$1/generated/fleet.json" | shuf | sed 's/.*/"&"/' | paste -sd,)
+  cat >"$tree/config/eval_edit.blood" <<EOF
+namespace fleet
+pub fn eval_home() -> Home { Home { git: empty_home().git, files: [eval_program()] } }
+priv fn eval_program() -> HomeFile { HomeFile { path: ".local/bin/agos-eval", text: "#!/bin/sh\necho $word\n", run: true } }
+EOF
+  start=${EPOCHREALTIME/[.,]/}
+  sed -i "0,/packages: .*/s//packages: [$list]\n            home: eval_home()/" "$tree/config/machines.blood"
+  # shellcheck disable=SC2016
+  said=$(tar -C "$tree" -c workspace.blood config schema compose | vm "$1" ssh 'set -e
+    rm -rf agos; mkdir agos; tar -C agos -xm; sudo rm -f /run/agos-activate.log
+    agos apply agos/config >&2
+    ~/.local/bin/agos-eval; hello >&2
+    [[ $(realpath /nix/var/nix/profiles/system) == $(realpath /run/current-system) ]]
+    cat /run/agos-activate.log' 2>"$log") || { tail -n 30 "$log" >&2; return 1; }
+  ms=$(((${EPOCHREALTIME/[.,]/} - start) / 1000))
+  check=$(vm "$1" ssh agos-check </dev/null) || { echo "$check" >&2; return 1; }
+  edit_is_live "$word" "$said" "$check" >&2 || return
+  echo "$ms"
+}
+# The first line is the program of the edit. Every check that the machine has must have passed before the end.
+edit_is_live() { # WORD SAID CHECK
+  local missing
+  [[ ${2%%$'\n'*} == "$1" ]] || { echo "the edit is not live: its program did not say $1"; return 1; }
+  grep -q '^ok ' <<<"$3" || { echo "agos-check checks nothing"; return 1; }
+  missing=$(comm -13 <(checks <<<"$2") <(checks <<<"$3"))
+  [[ -z $missing ]] || { echo "not checked during the edit: $missing"; return 1; }
+}
+checks() { awk '$1 == "ok" { print $2, $3 }' | sort; }
+# G1 has the 4 GiB of its page, and all others have 2.
+size() { # FOLDER GOAL
+  local mb=2048
+  [[ $2 != G1 ]] || mb=4096
+  if [[ ${vm_mb[$1]:-2048} == "$mb" ]]; then return; fi
+  AGOS_VM_MB=$mb cut_power "$1" restart || return
+  vm_mb[$1]=$mb
+}
+declare -A vm_mb=()
+# While ten agents work, logs in from here again and again. That is a line of its own.
+with_logins() { # FOLDER
+  local line busy=.agos/eval-busy logins
+  while read -r line; do
+    case $line in
+      begin) touch "$busy"; logins "$1" "$busy" & logins=$! ;;
+      end) rm "$busy"; wait "$logins" || return ;;
+      *) echo "$line" ;;
+    esac
+  done
+}
+logins() { # FOLDER FILE
+  local start times=() server last=''
+  while [[ -e $2 ]]; do
+    start=${EPOCHREALTIME/[.,]/}
+    # One that fails is a longer wait for the person.
+    # shellcheck disable=SC2016
+    until server=$(vm "$1" ssh 'echo $PPID' </dev/null); do :; done
+    times+=($(((${EPOCHREALTIME/[.,]/} - start) / 1000)))
+    # Each login has its own process of SSH. One connection for all of them would be faster, and is no login.
+    [[ $server != "$last" ]] || { echo "this was no new login: SSH used the old connection" >&2; return 1; }
+    last=$server
+  done
+  (IFS=,; echo "{\"goal\": \"G1\", \"metric\": \"ssh\", \"samples\": [${times[*]}]}")
+}
+prepare() { vm "$1" ssh "$built prepare $2" </dev/null; }
+# "KEY TIMES TURNS" for each metric.
+plan() { "$tool" plan "$1"; }
+
+run() {
+  local goal host=other failed=0
+  if [[ -n ${GITHUB_ACTIONS:-} ]]; then host=github; elif grep -q 'i3-4160' /proc/cpuinfo; then host=reference; fi
+  # Results of several runs can wait here, as long as all are of the same code.
+  code_hash "$code" >.agos/eval-code.new
+  cmp -s .agos/eval-code.new .agos/eval-code || rm -f "$last"
+  mv .agos/eval-code.new .agos/eval-code
+  start_vm "$code" .agos/eval-vm || return 1
+  for goal in "$@"; do run_goal "$goal" || { echo "FAIL $goal has no number"; failed=1; }; done
+  return "$failed"
+}
+
+run_goal() { # GOAL
+  local key times load
+  size "$code" "$1" && prepare "$code" "$1" >&2 && plan "$1" >.agos/eval-plan || return 1
+  : >.agos/eval-rounds
+  : >.agos/eval-load
+  while read -r key times _ <&3; do
+    run_metric "$1" "$key" "$times" || return 1
+  done 3<.agos/eval-plan
+  load=$(sort -n .agos/eval-load | tail -n 1)
+  "$tool" finish "$goals" "$hash" "$host" "$(date -u +%FT%TZ)" <.agos/eval-rounds >.agos/eval-lines || return 1
+  jq -c --argjson load "$load" 'if $load > 1 then .note = ([.note // empty, "Highest load average before or after: \($load)"] | join(". ")) else . end' \
+    .agos/eval-lines >.agos/eval-new || return 1
+  cat .agos/eval-new >>"$last"
+  "$tool" show "$goals" <.agos/eval-new
+  "$tool" parts <.agos/eval-rounds
+}
+# Somebody can also come and go between two looks. So this says every second how many percent of the computer
+# something else has used: all of the work, without the one of our VM.
+others() {
+  local port vm_pid session='' last='' all busy own now
+  port=$(vm "$code" port)
+  while sleep 1; do
+    vm_pid=$(pgrep -f "^[^ ]*qemu.*hostfwd=tcp:127.0.0.1:$port-" | head -n 1) || true
+    now=$(ps -o sid= -p "${vm_pid:-0}" | tr -d ' ') || true
+    [[ -n $now ]] || { last=''; continue; }
+    read -r all busy < <(awk '{ for (i = 2; i <= 9; i++) all += $i; print all, all - $5 - $6; exit }' /proc/stat)
+    own=$(for vm_pid in $(pgrep --session "$now"); do cat "/proc/$vm_pid/stat"; done 2>/dev/null | awk '{ sub(/.*\) /, ""); own += $12 + $13 } END { print own + 0 }') || true
+    # A VM that has just started or ended has no time to compare with.
+    if [[ -n $last && $now == "$session" ]]; then echo "$last $all $busy $own"; fi
+    session=$now last="$all $busy $own"
+  done 2>/dev/null
+}
+# "ALL BUSY OWN" before and after, one line for each second, to the mean percent.
+others_percent() { awk '{ all += $4 - $1; rest += $5 - $2 - ($6 - $3) } END { print all ? int(100 * rest / all + 0.5) : 0 }'; }
+
+# All rounds of one metric count, or none.
+run_metric() { # GOAL KEY TIMES
+  local busy try before watch rest
+  for try in 1 2 3; do
+    quiet || return 1
+    before=$(cut -d' ' -f1 /proc/loadavg)
+    others >.agos/eval-others 7>&- 8>&- &
+    watch=$!
+    measure "$code" "$1" "$2" "$3" >.agos/eval-metric || { kill "$watch"; return 1; }
+    kill "$watch"
+    wait "$watch" 2>/dev/null || true
+    [[ -s .agos/eval-others ]] || { echo "Nobody could say what else worked here during $1 $2" >&2; return 1; }
+    rest=$(others_percent <.agos/eval-others)
+    cut -d' ' -f1 /proc/loadavg >.agos/eval-after
+    # The end of our own work takes a moment.
+    sleep 2
+    if ((rest >= ${AGOS_OTHERS_PERCENT:-10})); then busy=$rest
+    elif is_quiet || is_quiet; then
+      echo "--   $1 $2: something else used $rest % of this computer meanwhile" >&2
+      cat .agos/eval-metric >>.agos/eval-rounds
+      cat - .agos/eval-after <<<"$before" >>.agos/eval-load
+      return
+    fi
+    echo "Something else worked too, and this computer is $busy % busy. The numbers of $1 $2 do not count (try $try)" >&2
+  done
+  return 1
+}
+
+# Two sides take turns: two versions of agOS with one eval, or one agOS with two evals.
+key_of() { [[ $1 != *.* ]] || echo "${1#*.}"; } # "ten" of G5.ten
+take_turns() { # GOAL [KEY]
+  local key turns first=1 only='' i side order
+  # Preparing is not timed, so two VMs may do it at once.
+  if [[ $1 == G1 && $folder_old != "$folder_new" ]]; then
+    :  # Two such VMs do not fit on the reference box, so each one starts for its turn.
+  elif [[ $folder_old == "$folder_new" ]]; then
+    size "$folder_new" "$1" && built=$built_old prepare "$folder_old" "$1" && built=$built_new prepare "$folder_new" "$1" || return 1
+  else
+    size "$folder_old" "$1" && size "$folder_new" "$1" || return 1
+    (built=$built_old prepare "$folder_old" "$1") &
+    built=$built_new prepare "$folder_new" "$1" && wait $! || return 1
+  fi
+  quiet && plan "$1" >.agos/eval-plan || return 1
+  [[ -z ${2:-} ]] || grep -q "^$2 " .agos/eval-plan || { echo "FAIL $1 $2 has no turns of its own. These have:"; cat .agos/eval-plan; return 1; }
+  : >.agos/eval-old
+  : >.agos/eval-new
+  # Some metrics come with another one, such as "kills". Then all get more turns.
+  [[ -z ${METRIC:-} ]] || ! grep -q "^$METRIC " .agos/eval-plan || only=$METRIC
+  while read -r key _ turns <&3; do
+    [[ $key == "${2:-$key}" ]] || continue
+    if [[ -n ${METRIC:-} ]]; then
+      [[ -n $only && $key != "$only" ]] || turns=${TURNS:-$turns}
+    elif [[ -n $first ]]; then turns=${TURNS:-$turns}; fi
+    first=
+    ((turns > 0)) || echo "--   $1 $key is not compared: see its plan in eval/"
+    for ((i = 0; i < turns; i++)); do
+      # Who starts changes, because the second one may find something in the cache.
+      order=(old new)
+      ((i % 2 == 0)) || order=(new old)
+      for side in "${order[@]}"; do
+        local folder=folder_$side with=built_$side
+        { alternate "${!folder}" "$1" "${!with}" && built=${!with} measure "${!folder}" "$1" "$key" 1 >>".agos/eval-$side"; } || { echo "FAIL $1 $key: the $side one has no number"; return 1; }
+      done
+    done
+  done 3<.agos/eval-plan
+  "$tool" compare "$goals" .agos/eval-old .agos/eval-new ${KEEP_MET:+keep-met}
+}
+alternate() { # FOLDER GOAL TOOL
+  local other=$folder_old
+  [[ $2 == G1 && $folder_old != "$folder_new" ]] || return 0
+  [[ $1 != "$other" ]] || other=$folder_new
+  cut_power "$other" off && vm_mb[$other]=off || return
+  AGOS_VM_MB=4096 cut_power "$1" restart && vm_mb[$1]=4096 && built=$3 prepare "$1" "$2"
+}
+new_start() { # FOLDER old|new
+  # A version from before "dev/vm restart" gets a whole new VM.
+  if grep -q '^#   dev/vm restart' "$1/dev/vm"; then cut_power "$1" restart; else start_vm "$1" ".agos/eval-again-$2"; fi
+}
+# One start of a VM can be slow for all of its life, mostly on the computers of GitHub: the same code was 110% "slower"
+# there once, in each of five turns. More turns cannot see that. So what looks worse is measured again after new
+# starts, and fails when it is worse again. A count, such as "left", has no second chance.
+judge_goal() { # GOAL or GOAL.KEY
+  local verdict=.agos/eval-verdict first status=0 key
+  key=$(key_of "$1")
+  set -- "${1%%.*}"
+  take_turns "$1" "$key" >"$verdict" && { cat "$verdict"; return; }
+  first=$(sed -n "s/^FAIL $1 \([a-z0-9]*\) change:.*/\1/p" "$verdict")
+  if [[ -z $first ]] || grep -q '^FAIL.* count, now ' "$verdict"; then cat "$verdict"; return 1; fi
+  sed 's/^FAIL/--  /' "$verdict"
+  echo "--   $1 once more after new starts, because one start can be slow (after $SECONDS s):"
+  # The VMs of G1 start for each turn anyway.
+  if [[ $1 != G1 ]]; then
+    new_start "$folder_new" new &
+    { new_start "$folder_old" old && wait $!; } || { echo "FAIL $1: a VM did not start again"; return 1; }
+  fi
+  take_turns "$1" "$key" >"$verdict" || status=1
+  if ((status)) && ! grep -q "^FAIL $1 [a-z0-9]* change:" "$verdict"; then cat "$verdict"; return 1; fi
+  awk -v first="$first" 'BEGIN { split(first, keys, "\n"); for (i in keys) twice[keys[i]] = 1 }
+    /^FAIL/ { if ($3 in twice || / count, now /) failed = 1; else sub(/^FAIL/, "--  ") }
+    { print }
+    END { exit failed }' "$verdict"
+}
+has_base() { [[ -d $base ]] || { echo "Run this first: dev/compare prepare origin/main"; return 2; }; }
+
+compare() {
+  local goal failed=0 old new
+  has_base || return
+  # "down" of this code also ends the VM of the base, so it comes before both.
+  used=("$base")
+  vm "$code" down && vm "$base" down || return 1
+  first_start "$base" .agos/eval-vm-old &
+  old=$!
+  first_start "$code" .agos/eval-vm &
+  new=$!
+  if ! { build_tool && wait $old && wait $new; }; then used+=("$code"); return 1; fi
+  echo "--   both VMs are ready after $SECONDS s"
+  folder_old=$base folder_new=$code built_old=$built built_new=$built
+  for goal in "$@"; do judge_goal "$goal" || failed=1; done
+  echo "--   done after $SECONDS s"
+  return "$failed"
+}
+
+table() {
+  local goal
+  has_base || return
+  folder_old=$code folder_new=$code built_new=$built
+  built_old=$(nix build --quiet --no-link --print-out-paths --log-format raw "path:$base#eval")/bin/eval
+  start_vm "$code" .agos/eval-vm || return 1
+  echo "The evals of the base, and then the ones of this code, on the same agOS:"
+  # Another number is no failure here. The review says if it is right.
+  for goal in "$@"; do take_turns "${goal%%.*}" "$(key_of "$goal")" || true; done
+}
+
+record() {
+  local commit
+  # Only a commit of main stays. dev/merge makes another one out of a branch.
+  { git fetch --quiet origin main && git merge-base --is-ancestor HEAD FETCH_HEAD; } ||
+    { echo "Only a commit of origin/main is recorded. Go to it, and measure it"; return 1; }
+  [[ -z $(git status --porcelain) ]] || { echo "Commit everything first: a result belongs to a commit"; return 1; }
+  [[ -s $last ]] || { echo "There are no results. Run dev/eval first"; return 1; }
+  [[ $(code_hash .) == "$(<.agos/eval-code)" ]] || { echo "The last results are of other code. Run dev/eval again"; return 1; }
+  commit=$(git rev-parse HEAD)
+  # The parts of goals.json that a result needs to be true later are in it. "+ 0" writes 718 and not 718.0. What is there already does not come twice.
+  jq -c --arg commit "$commit" --slurpfile old <(cat "$results" 2>/dev/null) '.commit = $commit | .value += 0 | .samples |= map(. + 0) |
+    select([.time, .goal, .metric] as $me | $old | any([.time, .goal, .metric] == $me) | not)' "$last" >.agos/eval-lines
+  [[ -s .agos/eval-lines ]] || { echo "These results are recorded already"; return 1; }
+  cat .agos/eval-lines >>"$results"
+  echo "Added $(wc -l <.agos/eval-lines) lines to $results. Now commit them"
+}
+
+# A result is true for the agOS that was measured. Docs change nothing of it.
+unchanged_since() { # COMMIT
+  git merge-base --is-ancestor "$1" HEAD 2>/dev/null || { echo "But $1 is not in the history of this branch"; return 1; }
+  git diff --quiet "$1" -- . ':!docs' ':!*.md' || { echo "But agOS has changed since $1. Run dev/eval again"; return 1; }
+}
+
+command=run
+case ${1:-} in
+  record | status | compare | table) command=$1; shift ;;
+  hash) if [[ -n ${2:-} ]]; then git rev-parse "$2":{eval,dev/eval,nix/eval.nix,docs/goals/goals.json} | short; else fingerprint; fi; exit ;;
+  '' | G[0-9]*) ;;
+  *) sed -n '2,18p' "$0"; exit 2 ;;
+esac
+case $command in
+  record) record; exit ;;
+  status)
+    [[ -x $tool ]] || { command -v nix >/dev/null && build_tool; } ||
+      { echo "This computer has no Nix. Run it once through dev/remote HOST, and then here"; exit 2; }
+    "$tool" status "$goals" "$results" "$(date -u +%FT%TZ)" | tee .agos/eval-status
+    commit=$(sed -n 's/^All goals are met by //p' .agos/eval-status)
+    unchanged_since "$commit"
+    exit
+    ;;
+esac
+alone
+# What works in the background must not go on without us: a VM that starts, or a look at the processors.
+used=()
+end_tree() { # PID
+  local child
+  for child in $(pgrep -P "$1"); do end_tree "$child"; done
+  kill "$1" 2>/dev/null || true
+}
+clean_up() {
+  local job folder
+  for job in $(jobs -p); do end_tree "$job"; done
+  for folder in "${used[@]}"; do vm "$folder" down || true; done
+}
+trap clean_up EXIT
+trap 'used+=("$code"); exit 143' TERM INT HUP
+# Two runs that measure time wait for each other.
+exec 8>"$timing_lock"
+flock 8
+# "compare" does it while its VMs start.
+[[ $command == compare ]] || build_tool
+if [[ $# == 0 ]]; then mapfile -t all < <(jq -r '.[].id' "$goals"); else all=("$@"); fi
+"$command" "${all[@]}"

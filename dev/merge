@@ -1,8 +1,20 @@
 #!/usr/bin/env bash
 # Brings the pull request of this branch into main: rebases it, waits for a green "ci", and makes one commit
 # of it, with the title of the pull request. When "ci" is red, dev/why prints every failure.
+# A fix-eval/ branch also needs a comment of the skill eval-review for the evals and targets of this moment.
+#   dev/merge reviewed FINGERPRINT   only that question, for the comments that it reads
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# Anybody can comment in a public repository, so only those who may write here count. The last verdict wins.
+reviewed() { # FINGERPRINT
+  jq -r '.comments[] | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")).body' | tr -d '\r' |
+    { grep -E "^eval-review: (pass|fail) $1 commit=[0-9a-f]{7,40} *\$" || true; } | tail -n 1 | grep -q '^eval-review: pass '
+}
+if [[ ${1:-} == reviewed ]]; then
+  reviewed "$2"
+  exit
+fi
 mail=$(git config user.email)
 # Without this address, GitHub writes the private one of the account into the commit.
 [[ $mail == *@users.noreply.github.com ]] || { echo "Set user.email to the noreply address of GitHub first"; exit 1; }
@@ -18,6 +30,11 @@ for _ in 1 2 3; do
     echo "Fix the marks, and in SPEC.md keep each ✅ of both sides. Then: git add FILES, git rebase --continue, dev/merge"
     exit 1
   }
+  if [[ $branch == fix-eval/* ]]; then
+    print=$(dev/eval hash HEAD)
+    gh pr view "$branch" --json comments | reviewed "$print" ||
+      { echo "This changes the evals, and nobody has passed it. Use the skill eval-review. It ends with a comment: eval-review: pass $print commit=$(git rev-parse --short HEAD)"; exit 1; }
+  fi
   sha=$(git rev-parse HEAD)
   [[ $(git ls-remote origin "refs/heads/$branch" | cut -f1) == "$sha" ]] || git push --quiet --force-with-lease origin "HEAD:$branch"
   state='' start=$SECONDS

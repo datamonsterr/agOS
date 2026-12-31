@@ -2,10 +2,10 @@
 
 **Must:** the system itself takes next to nothing, so that the memory and the processor belong to the agents.
 
-**Measured:** in a new VM that passed `agos-check`, 30 s after the last job of systemd ended. The median of 3 or more starts.
+**Measured:** in a new VM that passed `agos-check`, 30 s after the last job of systemd ended. The median of 5 or more starts.
 
 - `memory`: total - free - buffers - cache - reclaimable slab + shared memory, from `/proc/meminfo`, in MiB.
-- `cpu`: busy time of all processors together over the next 30 s, from `/proc/stat`: all but `idle` and `iowait`. 100% means that
+- `cpu`: busy time of all processors together over the next 120 s, from `/proc/stat`: all but `idle` and `iowait`. 100% means that
   all are busy.
 
 ## Why these targets

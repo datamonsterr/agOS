@@ -1,11 +1,35 @@
 #!/usr/bin/env bash
 # The rules of this repository, as code. Prints every broken one. Needs only Git, jq and grep.
 #   BASE=REF dev/rules    compares with another version than origin/main
+#   dev/rules results FILE        only the rule for results.jsonl: FILE has every line that it reads
+#   dev/rules evals BRANCH        only the rule for the evals, for the changed files that it reads
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit
 base=${BASE:-origin/main}
 broken=0
 rule() { echo "$1"; broken=1; }
+
+# Who changes the ruler can make every number look good. So that is a change of its own, and dev/merge wants
+# a review of it.
+evals_alone() { # BRANCH
+  local files found
+  files=$(cat)
+  if [[ $1 == fix-eval/* ]]; then
+    found=$(grep -vE '^(eval/|dev/eval$|nix/eval\.nix$|docs/goals/)' <<<"$files" | paste -sd' ')
+    [[ -z $found ]] || rule "A fix-eval/ branch changes only eval/, dev/eval, nix/eval.nix and docs/goals/, and not: $found"
+  else
+    found=$(grep -E '^(eval/|dev/eval$|nix/eval\.nix$|docs/goals/goals\.json$)' <<<"$files" | paste -sd' ')
+    [[ -z $found ]] || rule "Only a fix-eval/ branch changes the evals and their targets, see the skill eval-review: $found"
+  fi
+}
+# The charts are true only when no result goes away. The order of the lines means nothing.
+results_grow() { # FILE, and the old one as input
+  local lost
+  lost=$(comm -23 <(sort) <(sort "$1"))
+  [[ -z $lost ]] || rule "docs/goals/results.jsonl only grows, and these lines are gone or changed: $lost"
+}
+if [[ ${1:-} == results ]]; then results_grow "$2"; exit "$broken"; fi
+if [[ ${1:-} == evals ]]; then evals_alone "${2:-}"; exit "$broken"; fi
 # Our own files: not the fork, and not the skill that comes with Blood.
 ours() {
   find . \( -path './docs/node_modules' -o -path './docs/dist' -o -path './docs/.astro' -o \
@@ -48,7 +72,7 @@ found=$(awk '/^## / { if (story) print story; story = $0 } /^\*\*As / { story = 
 mapfile -d '' -t pages < <(ours \( -path './docs/src/content/docs/*.md' -o -path './docs/src/content/docs/*.mdx' \) -print0)
 while read -r path; do
   [[ -e $path ]] || rule "The docs name $path, and it does not exist"
-done < <(grep -ohE '`(dev|setup|config|schema|compose|core|nix|boxes|generated|\.agents)/[A-Za-z0-9_./-]*' AGENTS.md README.md .agents/skills/{nixos,agent-machine,egm}/SKILL.md "${pages[@]}" | tr -d '`' | sort -u)
+done < <(grep -ohE '`(dev|setup|config|schema|compose|eval|core|nix|boxes|generated|\.agents)/[A-Za-z0-9_./-]*' AGENTS.md README.md .agents/skills/{nixos,agent-machine,egm}/SKILL.md "${pages[@]}" | tr -d '`' | sort -u)
 
 # Each command needs its own row in the CLI reference. Accept both agos NAME and agos-NAME.
 commands=$(awk -F'`' '/^\| `/ { sub(/^sudo /, "", $2); sub(/^agos /, "agos-", $2); sub(/ .*/, "", $2); print $2 }' docs/src/content/docs/reference/cli.md)
@@ -110,6 +134,11 @@ while read -r word; do [[ -z $word ]] || private "A private word" "(?i)(?<![a-z0
 # GitHub makes a merge commit only for the test, and dev/merge keeps the address out of main.
 git log --no-merges --format='%ae%n%ce' "$base..HEAD" 2>/dev/null | grep -qvE '@users\.noreply\.github\.com$|^noreply@github\.com$' &&
   rule "A commit has a private e-mail address. Use the GitHub noreply address, before you push: git commit --amend --reset-author"
+results_grow docs/goals/results.jsonl < <(git show "$base:docs/goals/results.jsonl" 2>/dev/null)
+# The pull request that brings the first evals has nothing to protect. A moved file counts at both places.
+if git cat-file -e "$base:eval" 2>/dev/null; then
+  evals_alone "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-$(git branch --show-current)}}" < <(git diff --no-renames --name-only "$base...HEAD")
+fi
 
 # Workflows. zizmor checks the rest.
 found=$(grep -nE 'echo .*\$\(.*GITHUB_(OUTPUT|ENV)' .github/workflows/*.yml)

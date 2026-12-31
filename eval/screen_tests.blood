@@ -1,0 +1,6 @@
+namespace eval
+
+test "a colour as in CSS" {
+    assert hex(0x12ab34) == "12ab34"
+    assert hex(0x00000f) == "00000f"
+}

@@ -1,0 +1,186 @@
+namespace eval
+
+/// What a box must be able to do before an agent can use it. It ends with an error when one thing is
+/// missing, and writes into the worktree when it started and ended.
+const USABLE: str = r#"import os, socket, sys, time
+start = time.monotonic_ns()
+if os.getuid() == 0: sys.exit("root in the box")
+os.stat("src/f1.txt")
+screen = socket.socket(socket.AF_UNIX)
+screen.connect("/tmp/.X11-unix/X" + os.environ["DISPLAY"].strip(":").split(".")[0])
+screen.sendall(b"l\0\x0b\0" + bytes(8))
+if screen.recv(1) != b"\1": sys.exit("the screen refuses")
+server = socket.create_server(("127.0.0.1", 3000))
+client = socket.create_connection(("localhost", 3000))
+client.sendall(b"hello")
+if server.accept()[0].recv(5) != b"hello": sys.exit("the port does not answer")
+with open("usable", "w") as file: file.write(f"{sys.argv[1]} {start} {time.monotonic_ns()}")"#
+
+/// A new box, and what was asked of it.
+priv struct Asked { cwd: str, word: str }
+
+priv fn ask(cwd: str) -> Asked needs { std.sys.Process } fails { Broken } { Asked { cwd: cwd.clone(), word: random_word()? } }
+
+priv fn Asked.command(a: Asked) -> std.sys.Command {
+    let c = command("agos box run -- python3 -S -c", a.cwd)
+    std.sys.arg(mut c, USABLE)
+    std.sys.arg(mut c, a.word)
+    c
+}
+
+/// Looks from outside if that box has done it, and not as root. Then says where the time went, from the
+/// times of its unit in systemd. All are of the clock that counts from the start of the kernel.
+priv fn Asked.answer(a: Asked, goal: str, name: str, start: f64, ms: f64) -> Vec<Raw> needs { std.sys.Process } fails { Broken } {
+    let said = sh_with(r#"[[ $(stat -c %u usable) == "$UID" && $UID != 0 ]] || { echo "the box is root on the machine" >&2; exit 1; }
+        cat usable; rm usable
+        systemctl --user show 'agos-box-*.service' -p Description -p InactiveExitTimestampMonotonic -p ActiveEnterTimestampMonotonic |
+            awk -F= -v box="Description=Box for $1" '$0 == box { mine = 1 } /^In/ { from = $2 } /^Ac/ { to = $2 } !NF { if (mine) print "", from, to; mine = 0 } END { if (mine) print "", from, to }'"#, [a.cwd.clone()], a.cwd)?.split_whitespace()
+    if said.len() < 3 || said[0] != a.word { fail Broken { text: "the box in ${a.cwd} did not do what it was asked" } }
+    let began = number_of(said[1])?.to_f64() / 1_000_000.0
+    let ended = number_of(said[2])?.to_f64() / 1_000_000.0
+    // Another agOS may have no such unit, and then there is less to say.
+    if said.len() < 5 { return [part(goal, "$name: until our program runs", began - start), part(goal, "$name: our program", ended - began)] }
+    let unit = number_of(said[3])?.to_f64() / 1000.0
+    let active = number_of(said[4])?.to_f64() / 1000.0
+    [
+        part(goal, "$name: agos box, before it starts the unit", unit - start)
+        part(goal, "$name: the unit (Podman, network, screen)", active - unit)
+        part(goal, "$name: podman exec, until our program runs", began - active)
+        part(goal, "$name: our program", ended - began)
+        part(goal, "$name: the end of agos box run", start + ms - ended)
+    ]
+}
+
+/// A box that is usable, in a worktree that had none, and its parts. It stays.
+pub fn usable_box(cwd: str, goal: str, name: str) -> (f64, Vec<Raw>) needs { std.sys.Process } fails { Broken } {
+    let a = ask(cwd)?
+    let c = a.command()
+    let start = since(0)
+    let _ = finished(c)?
+    let ms = since(0) - start
+    (ms, a.answer(goal, name, start, ms)?)
+}
+
+/// G5: until a command has run in a box that did not exist.
+pub fn one_box() -> Vec<Raw> needs { std.sys.Env, std.sys.Process } fails { Broken } {
+    let (ms, out) = usable_box(app()?, "G5", "one")?
+    let _ = timed("agos box rm", app()?)?
+    out.push(raw("G5", "one", [ms]))
+    out
+}
+
+pub fn ten_boxes() -> Vec<Raw> needs { std.sys.Env, std.sys.Process } fails { Broken } {
+    let asked: Vec<Asked> = []
+    for k in 0..10 { asked.push(ask(worktree(k)?)?) }
+    let all = [a.command() for a in asked]
+    let start = since(0)
+    let done = at_once(all)?
+    let out: Vec<Raw> = []
+    for k in 0..10 {
+        for p in asked[k].answer("G5", "ten", start, done[k].elapsed_ms.to_f64())? { out.push(p.clone()) }
+    }
+    let _ = in_ten_worktrees("agos box rm")?
+    out.push(raw("G5", "ten", [d.elapsed_ms.to_f64() for d in done]))
+    out
+}
+
+/// Everything that a box could leave behind, also in other mount namespaces. As in dev/tests/trace.bash, and
+/// also containers, network namespaces and the folder of the user in /run. Not the project and its worktrees,
+/// which are 30,000 files, and not what the timers of the system write on their own.
+const TRACE: str = r#"sudo bash -c '
+  ps -eo uid=,comm= | awk "\$1 >= 1000 {print \"process\", \$2}"
+  cat /proc/[0-9]*/mounts 2>/dev/null | grep agos-box | sed "s/^/mount /"
+  ls -d /home/*/.local/share/agos-box/storage/overlay-containers/*/ 2>/dev/null | sed "s/^/container /"
+  lsns -nr -t net -o UID,NS | awk "\$1 >= 1000 {print \"network\", \$2}"
+  ls /run/user/1000/netns /run/user/1000/agos-box/podman/netns 2>/dev/null | grep netns- | sed "s/^/network /"
+  ss -Hlntu | awk "{print \"port\", \$1, \$5}"
+  find / /run /run/user/1000 /tmp -xdev \( -path /nix -o -path /home/agent/eval -o -path /var/log -o -path /run/log -o -path /run/systemd -o -path /run/user/1000/systemd -o -path /run/udev -o -path /var/lib/systemd -o -path "/var/lib/logrotate.status*" -o -path /proc \) -prune -o -print | sed "s/^/file /"
+' | grep -vE '^process (eval|awk|bash|cat|find|grep|ls|lsns|ps|sed|sort|ss|sshd-.*|sudo|\(sd-pam\))$|^file (/run/sudo|/var/\.updated|(/var)?/tmp/(systemd-private-|\.[A-Z0-9a-z]+-unix$))' | sort"#
+
+/// Remembers what is there without a box.
+pub fn remember() needs { std.sys.Env, std.sys.Process } fails { Broken } {
+    let _ = sh("set -o pipefail; $TRACE >~/eval/before; (($(wc -l <~/eval/before) > 100))", home()?)?
+}
+
+/// What is there now and was not there before. Each process, mount, container, network, port and file counts.
+pub fn left() -> str needs { std.sys.Env, std.sys.Process } fails { Broken } {
+    sh("set -o pipefail; $TRACE >~/eval/now; (($(wc -l <~/eval/now) > 100)) && comm -13 ~/eval/before ~/eval/now", home()?)?
+}
+
+pub fn nothing_left() needs { std.sys.Env, std.sys.Process } fails { Broken } {
+    let things = left()?
+    if !things.is_empty() { fail Broken { text: "this is left of a box:\n$things" } }
+}
+
+/// The number of things that are left, right after the command that deletes a box has ended: what goes away
+/// in the background is still there for the next agent.
+priv fn count_left() -> Raw needs { std.sys.Env, std.sys.Process } fails { Broken } {
+    let things = left()?.lines()
+    let r = raw("G6", "left", [things.len().to_f64()])
+    if things.len() > 0 { r.note = .Some("The first thing: ${things[0]}") }
+    r
+}
+
+/// Where the time of "agos box rm" went, from the journal: systemd says when it stops a unit and when that is
+/// done. All worktrees in one look, with the milliseconds of each.
+priv fn parts_of_rm(cwds: Vec<str>, name: str, start: f64, ms: Vec<f64>) -> Vec<Raw> needs { std.sys.Process } fails { Broken } {
+    // "[   12.345678] host systemd[900]: Stopping Box for /home/agent/eval/w1..." to "12.345678 Stopping FOLDER".
+    let said = sh(r#"sleep 0.2; sudo journalctl -q -b -n 2000 -o short-monotonic | sed -nE 's/^\[ *([0-9.]+)\].*: (Stopping|Stopped) Box for (.*[^.])\.+$/\1 \2 \3/p'"#, "/")?
+    let out: Vec<Raw> = []
+    for k in 0..cwds.len() {
+        let from: Option<f64> = .None
+        let to: Option<f64> = .None
+        for line in said.lines() {
+            let words = line.split(" ")
+            if words.len() != 3 || words[2] != cwds[k] { continue }
+            let at = milliseconds(words[0])? * 1000.0
+            if words[1] == "Stopping" { from = .Some(at) } else { to = .Some(at) }
+        }
+        if from is .Some(a) && to is .Some(b) && a >= start && b >= a {
+            out.push(part("G6", "$name: agos box, before it stops the unit", a - start))
+            out.push(part("G6", "$name: the unit ends (processes, network, Podman)", b - a))
+            out.push(part("G6", "$name: delete the rest", start + ms[k] - b))
+        }
+    }
+    out
+}
+
+/// G6: throws away a box with a server and a browser that shows its page.
+pub fn throw_away() -> Vec<Raw> needs { std.sys.Env, std.sys.Process } fails { Broken } {
+    show(serve(app()?)?)?
+    let start = since(0)
+    let ms = timed("agos box rm", app()?)?
+    let out: Vec<Raw> = [raw("G6", "rm", [ms]), count_left()?]
+    for p in parts_of_rm([app()?], "rm", start, [ms])? { out.push(p.clone()) }
+    out
+}
+
+/// Ten at once. Without browsers: ten of them need more memory than the VM has.
+pub fn throw_ten_away() -> Vec<Raw> needs { std.sys.Env, std.sys.Process } fails { Broken } {
+    let all: Vec<std.sys.Command> = []
+    for k in 0..10 { all.push(command("${me()?} serve ${worktree(k)?}", home()?)) }
+    let _ = at_once(all)?
+    let start = since(0)
+    let ms = in_ten_worktrees("agos box rm")?
+    let out: Vec<Raw> = [raw("G6", "ten", ms.clone()), count_left()?]
+    let cwds = [worktree(k)? for k in 0..10]
+    for p in parts_of_rm(cwds, "ten", start, ms)? { out.push(p.clone()) }
+    out
+}
+
+/// From the end of "git worktree remove" until nothing of its box is there, and nobody runs a command for it.
+pub fn worktree_gone() -> Vec<Raw> needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { Broken } {
+    let gone = "${home()?}/eval/gone"
+    let _ = timed("git worktree add -q --detach $gone", app()?)?
+    let _ = serve(gone)?
+    if left()?.is_empty() { fail Broken { text: "a box is there, and the trace does not see it" } }
+    let _ = timed("git worktree remove --force $gone", app()?)?
+    let start = std.perf.now_ns()
+    while since(start) < 400_000.0 {
+        let now = since(start)
+        if left()?.is_empty() { return [raw("G6", "worktree", [now]), raw("G6", "left", [0.0])] }
+        // Often enough for the target of 5 s, and without work for the machine when it takes minutes.
+        pause(if now < 20_000.0 { 100 } else { 2000 })
+    }
+    fail Broken { text: "400 s after its worktree, this is left of a box: ${left()?}" }
+}

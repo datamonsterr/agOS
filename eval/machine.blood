@@ -1,0 +1,80 @@
+namespace eval
+
+@derive(Copy)
+priv struct Cpu { idle: u64, all: u64 }
+
+/// The first line of /proc/stat: hundredths of a second of all processors, by what they did.
+pub fn busy_percent(before: str, after: str) -> f64 fails { Broken } {
+    let a = cpu_of(before)?
+    let b = cpu_of(after)?
+    if b.all <= a.all { fail Broken { text: "the clock of the processors stands still" } }
+    let all = b.all - a.all
+    // Linux says that the idle time can go back a little.
+    let idle = std.num.min(all, b.idle - std.num.min(a.idle, b.idle))
+    100.0 * (all - idle).to_f64() / all.to_f64()
+}
+
+priv fn cpu_of(line: str) -> Cpu fails { Broken } {
+    let words = [w.clone() for w in line.trim().split(" ") if w.len() > 0]
+    if words.len() < 9 || words[0] != "cpu" { fail Broken { text: "/proc/stat is new to this eval: $line" } }
+    let all: u64 = 0
+    // Not the time of guests: it is in the first number already.
+    for i in 1..9 { all += number_of(words[i])? }
+    Cpu { idle: number_of(words[4])? + number_of(words[5])?, all }
+}
+
+/// MiB in use, without what the kernel keeps of files and gives back when somebody needs it.
+pub fn used_memory(meminfo: str) -> f64 fails { Broken } {
+    let sum: i64 = 0
+    let found: u64 = 0
+    for line in meminfo.lines() {
+        let words = [w.clone() for w in line.split(" ") if w.len() > 0]
+        if words.len() < 2 { continue }
+        let sign: i64 = match words[0] {
+            "MemTotal:" | "Shmem:" => 1
+            "MemFree:" | "Buffers:" | "Cached:" | "SReclaimable:" => -1
+            _ => 0
+        }
+        if sign != 0 { found += 1 }
+        sum += sign * number_of(words[1])?.to_i64()
+    }
+    if found != 6 || sum <= 0 { fail Broken { text: "/proc/meminfo is new to this eval" } }
+    sum.to_f64() / 1024.0
+}
+
+/// G7: call it in a VM that has just started, with nobody logged in. One start gives one value.
+pub fn idle() -> Vec<Raw> needs { std.sys.Clock, std.sys.Process } fails { Broken } {
+    right_size("G7")?
+    let _ = sh("until [[ -z $(systemctl list-jobs --no-legend) ]]; do sleep 0.5; done", "/")?
+    pause(30_000)
+    let memory = used_memory(sh("cat /proc/meminfo", "/")?)?
+    let before = sh("head -n 1 /proc/stat", "/")?
+    // 30 s gave 0.06, 0.17 and 0.22 % in three starts.
+    pause(120_000)
+    let cpu = busy_percent(before, sh("head -n 1 /proc/stat", "/")?)?
+    // Somebody who logs in takes memory and time.
+    let _ = sh("! pgrep -f '[s]shd-session: agent'", "/") catch { _ => fail Broken { text: "somebody logged in while the VM had to be idle" } }
+    [raw("G7", "memory", [memory]), raw("G7", "cpu", [cpu])]
+}
+
+/// G8: call it with the first login after a start. Linux counts its time from the start of the kernel.
+pub fn boot_to_work() -> Vec<Raw> needs { std.sys.Env, std.sys.Process } fails { Broken } {
+    let login = since(0)
+    let (ms, box) = usable_box(app()?, "G8", "first box")?
+    // The rest of this function is work of the eval, and does not count.
+    right_size("G8")?
+    let _ = timed("agos box rm", app()?)?
+    let said = sh("systemctl show -p InitRDTimestampMonotonic -p UserspaceTimestampMonotonic --value", "/")?.split_whitespace()
+    if said.len() != 2 { fail Broken { text: "systemd does not say when it started" } }
+    let initrd = number_of(said[0])?.to_f64() / 1000.0
+    let userspace = number_of(said[1])?.to_f64() / 1000.0
+    let out = [
+        raw("G8", "ready", [login + ms])
+        part("G8", "kernel", if initrd > 0.0 { initrd } else { userspace })
+        part("G8", "initrd", if initrd > 0.0 { userspace - initrd } else { 0.0 })
+        part("G8", "services and login, until our program runs", login - userspace)
+        part("G8", "first box", ms)
+    ]
+    for p in box { out.push(p.clone()) }
+    out
+}

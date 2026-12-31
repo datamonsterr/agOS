@@ -165,8 +165,39 @@ jobs:
           include-hidden-files: true
           retention-days: 7
 
+  # The evals of main judge this code, so that a pull request cannot make them kind to itself. Both versions
+  # take turns on one computer, in short.
+  eval:
+    needs: rules
+    if: ${{ !cancelled() && needs.rules.outputs.code != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        goal: [G2.see, G2.shot, G5.one, G5.ten, G6.rm, G6.ten]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: git fetch --quiet --depth 1 origin main && dev/compare prepare FETCH_HEAD
+      - run: |
+          eval=.agos/base/dev/eval
+          if [[ ! -e .agos/base/eval ]]; then
+            echo "main has no evals yet, so these are the ones of the pull request"
+            eval=dev/eval
+          fi
+          AGOS_CODE=$PWD "$eval" compare "$GOAL"
+        env:
+          GOAL: ${{ matrix.goal }}
+      - if: ${{ !cancelled() && startsWith(github.head_ref, 'fix-eval/') }}
+        run: dev/eval table "$GOAL"
+        env:
+          GOAL: ${{ matrix.goal }}
+
   ci:
-    needs: [rules, config, nix, vm, docs]
+    needs: [rules, config, nix, vm, eval, docs]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -206,7 +237,7 @@ jobs:
           fi
           exit "$failed"
         env:
-          JOBS: rules=${{ needs.rules.result }} docs=${{ needs.docs.result }} config=${{ needs.config.result }} nix=${{ needs.nix.result }} vm=${{ needs.vm.result }}
+          JOBS: rules=${{ needs.rules.result }} docs=${{ needs.docs.result }} config=${{ needs.config.result }} nix=${{ needs.nix.result }} vm=${{ needs.vm.result }} eval=${{ needs.eval.result }}
           CODE: ${{ needs.rules.outputs.code }}
           GH_TOKEN: ${{ github.token }}
       # GitHub does not show a run that a workflow started in its pull request. A status does show.

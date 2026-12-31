@@ -19,7 +19,8 @@ fi
 copy=$(cksum <<<"$HOSTNAME $PWD")
 copy=${copy%% *}
 mkdir -p .agos
-rsync -a --delete --mkpath --exclude .git --exclude result \
+# The old version of dev/compare has results of its own there. They belong to root, so nothing here can delete them.
+rsync -a --delete --mkpath --exclude /.agos/base/.agos --exclude .git --exclude result \
   --exclude /docs/node_modules --exclude /docs/dist --exclude /docs/.astro \
   --include /.agos/ --include '/.agos/base/***' --exclude '/.agos/*' ./ "$host:.cache/agos-dev/$copy/"
 status=0

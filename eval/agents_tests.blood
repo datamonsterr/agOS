@@ -1,0 +1,19 @@
+namespace eval
+
+test "an agent says how long each command took, and the whole list" {
+    let w = Work { ms: [], lists: [], killed: 0 }
+    w.add("12.5\n30\nkilled\nlist 50\n", 900.0)?
+    assert w.ms == [12.5, 30.0] && w.lists == [50.0] && w.killed == 1
+}
+
+test "an agent that was killed needed all of the round" {
+    let w = Work { ms: [], lists: [], killed: 0 }
+    w.add("12.5\n", 900.0)?
+    assert w.lists == [900.0] && w.killed == 1
+    assert (try w.add("nonsense\n", 900.0)) is .Err(_)
+}
+
+test "the slowest agent counts, and also when all are slow" {
+    assert slowest([1100.0, 2200.0, 1100.0]) == 100.0
+    assert slowest([4400.0, 4400.0, 4400.0]) == 200.0
+}

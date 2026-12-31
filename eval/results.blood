@@ -1,0 +1,224 @@
+namespace eval
+
+@derive(std.Json, Eq)
+pub struct Metric {
+    pub key: str
+    pub label: str
+    pub unit: str
+    pub target: f64
+    /// The smallest number of samples of a result that counts.
+    pub samples: u64
+    pub of: str = "p95"
+}
+
+/// One goal of docs/goals/goals.json. The settings that only the site needs are not here.
+@derive(std.Json, Eq)
+pub struct Goal { pub id: str, pub title: str, pub metrics: Vec<Metric> }
+
+/// What an eval prints: the raw samples of one metric, or of one part of the work, which has no target.
+@derive(std.Json, Eq)
+pub struct Raw {
+    pub goal: str
+    pub metric: str
+    pub samples: Vec<f64>
+    /// Set for a part of the work, which has no target. Then "metric" is its name.
+    pub part: bool = false
+    @std.Json(omit_empty) pub note: Option<str> = .None
+}
+
+/// One line of docs/goals/results.jsonl.
+@derive(std.Json, Eq)
+pub struct Result {
+    pub time: str
+    pub commit: str
+    pub eval: str
+    pub host: str
+    pub goal: str
+    pub metric: str
+    pub unit: str
+    pub of: str
+    pub value: f64
+    pub samples: Vec<f64>
+    @std.Json(omit_empty) pub note: Option<str> = .None
+}
+
+/// Text that is not what an eval or a file of docs/goals must have. It names the line.
+@derive(Eq, Show)
+pub struct Wrong { pub text: str }
+
+pub fn read_goals(text: str) -> Vec<Goal> fails { Wrong } {
+    std.json.decode<Vec<Goal>>(text) catch { std.json.Bad { .. } => fail Wrong { text: "goals.json is wrong" } }
+}
+
+/// One JSON object on each line.
+pub fn read_lines<T: std.Json>(text: str, what: str) -> Vec<T> fails { Wrong } {
+    let out: Vec<T> = []
+    let number: u64 = 0
+    for line in text.lines() {
+        number += 1
+        if line.trim().is_empty() { continue }
+        out.push(std.json.decode<T>(line) catch {
+            std.json.Bad { .. } => fail Wrong { text: "$what, line $number is wrong: $line" }
+        })
+    }
+    out
+}
+
+const HOSTS: Vec<str> = ["reference", "other", "github"]
+const OFS: Vec<str> = ["p95", "median", "max"]
+const UNITS: Vec<str> = ["ms", "x", "count", "MiB", "%"]
+
+/// The lines of results.jsonl. Each one is checked against itself, because the definition of its metric can be
+/// another one today. The site has the same rules, in docs/scripts/goals.mjs.
+pub fn read_results(text: str) -> Vec<Result> fails { Wrong } {
+    let all = read_lines<Result>(text, "results.jsonl")?
+    let seen: Set<str> = Set.new()
+    for r in all {
+        let name = "${r.time} ${r.host} ${r.goal} ${r.metric}"
+        if fault_of(r) is .Some(fault) { fail Wrong { text: "results.jsonl, $name: $fault" } }
+        if !seen.insert(name.clone()) { fail Wrong { text: "results.jsonl, $name: it is there twice" } }
+    }
+    all
+}
+
+priv fn fault_of(r: Result) -> Option<str> {
+    // Always whole seconds in UTC, so that the text has the order of the time.
+    if r.time.len() != 20 || r.time.byte(10) != 'T' || !r.time.ends_with("Z") { return .Some("the time must be like 2027-01-01T02:00:00Z") }
+    let _ = std.time.parse_rfc3339(r.time) catch { std.Malformed { .. } => return .Some("there is no such time") }
+    if !HOSTS.contains(r.host) { return .Some("the host must be one of ${std.text.join(HOSTS, ", ")}. This repository is public") }
+    if r.goal.is_empty() || r.metric.is_empty() { return .Some("it needs a goal and a metric") }
+    if !UNITS.contains(r.unit) { return .Some("unknown unit ${r.unit}") }
+    if !OFS.contains(r.of) { return .Some("of must be one of ${std.text.join(OFS, ", ")}") }
+    if !is_hash(r.commit, 7, 40) { return .Some("${r.commit} is not a commit") }
+    if !is_hash(r.eval, 12, 12) { return .Some("${r.eval} is not the hash of an eval") }
+    if r.note is .Some(note) && note.is_empty() { return .Some("the note is empty") }
+    if r.samples.len() == 0 || r.samples.any({ s => !(s >= 0.0) }) { return .Some("it needs samples of 0 or more") }
+    let expected = value(r.samples, r.of)
+    // Up to the last digit of a median.
+    let most = 0.000000001 * std.num.max(1.0, expected)
+    if !(r.value - expected <= most && expected - r.value <= most) {
+        return .Some("the value is ${number(r.value)}, and the ${r.of} of its samples is ${number(expected)}")
+    }
+    .None
+}
+
+priv fn is_hash(text: str, least: u64, most: u64) -> bool {
+    text.len() >= least && text.len() <= most && std.bytes.of_str(text).all({ b => b >= '0' && b <= '9' || b >= 'a' && b <= 'f' })
+}
+
+/// Is this a result of the metric as goals.json defines it today? An older one stays in the file, and is no error.
+pub fn counts(r: Result, goal: str, m: Metric) -> bool {
+    r.goal == goal && r.metric == m.key && r.unit == m.unit && r.of == m.of && r.samples.len() >= m.samples
+}
+
+pub fn find_metric(goals: Vec<Goal>, goal: str, key: str) -> Metric fails { Wrong } {
+    for g in goals {
+        if g.id == goal { for m in g.metrics { if m.key == key { return m.clone() } } }
+    }
+    fail Wrong { text: "goals.json has no $goal $key" }
+}
+
+/// Where and when something was measured.
+pub struct Source { pub time: str, pub eval: str, pub host: str }
+
+/// Samples as a line for results.jsonl. The commit comes later: dev/remote takes no Git history along.
+pub fn finish(raw: Raw, m: Metric, from: Source) -> Result fails { Wrong } {
+    let count = raw.samples.len()
+    if m.target > 0.0 && raw.samples.any({ s => s <= 0.0 }) { fail Wrong { text: "${raw.goal} ${raw.metric} has a sample that is not above 0" } }
+    if count == 0 || count < m.samples { fail Wrong { text: "${raw.goal} ${raw.metric} has $count samples, and needs ${m.samples}" } }
+    let samples = [rounded(s, m.unit) for s in raw.samples]
+    Result {
+        time: from.time.clone(), commit: "", eval: from.eval.clone(), host: from.host.clone()
+        goal: raw.goal.clone(), metric: raw.metric.clone(), unit: m.unit.clone(), of: m.of.clone()
+        value: value(samples, m.of), samples, note: raw.note.clone()
+    }
+}
+
+/// Where a metric stands. "lost": it was met once with the same eval, and now it is not.
+@derive(Eq)
+pub struct Standing { pub status: Status, pub last: Option<Result>, pub lost: bool }
+
+/// From the newest result on the reference box. Other computers do not count.
+pub fn standing(all: Vec<Result>, goal: str, m: Metric) -> Standing {
+    let mine = [r.clone() for r in all if r.host == "reference" && counts(r, goal, m)]
+    if mine.len() == 0 { return Standing { status: .Unknown, last: .None, lost: false } }
+    // Agents append at the same time, and Git joins their lines in any order.
+    let at: u64 = 0
+    for i in 1..mine.len() { if mine[i].time.cmp(mine[at].time) is .Less {} else { at = i } }
+    let last = mine[at].clone()
+    // From the samples, and not from the value that somebody wrote beside them.
+    let status = Status.of(value(last.samples, m.of), m.target)
+    let met_once = mine.any({ r => r.eval == last.eval && value(r.samples, m.of) <= m.target })
+    Standing { status, last: .Some(last), lost: status != .Met && met_once }
+}
+
+/// The status of a goal, from its metrics and their newest results.
+pub fn goal_status(states: Vec<Status>, newest: Vec<Result>) -> Status {
+    let worst = Status.worst(states)
+    if worst == .Met && one_commit(newest) == .None { .Mixed } else { worst }
+}
+
+/// The commit that all of these results are of, when there is only one, measured by one version of the evals.
+pub fn one_commit(all: Vec<Result>) -> Option<str> {
+    if all.len() == 0 || all.any({ r => r.commit != all[0].commit || r.eval != all[0].eval }) { return .None }
+    .Some(all[0].commit.clone())
+}
+
+/// Did the old version meet the target, and the new one does not?
+pub fn was_met(old: Vec<Raw>, new: Raw, m: Metric) -> bool {
+    for r in merge(old) {
+        if r.goal == new.goal && r.metric == new.metric && !r.part {
+            return value(r.samples, m.of) <= m.target && value(new.samples, m.of) > m.target
+        }
+    }
+    false
+}
+
+pub fn number(x: f64) -> str {
+    let text = std.json.encode(x)
+    if text.ends_with(".0") { text[0..text.len() - 2].clone() } else { text.clone() }
+}
+
+priv fn padded(text: str, width: u64) -> str {
+    let out = text.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+
+/// "G5 one          718 ms   target 300 ms   Missed   One box, p95"
+pub fn row(goal: str, m: Metric, value: str, words: str) -> str {
+    "${padded(goal, 3)} ${padded(m.key, 9)} ${padded(value, 12)} target ${padded("${number(m.target)} ${m.unit}", 9)} ${padded(words, 13)} ${m.label}"
+}
+
+pub fn is_old(time: str, now: std.time.Timestamp) -> bool fails { std.Malformed } {
+    if time.is_empty() { return false }
+    now.ns - std.time.parse_rfc3339(time)?.ns > 14 * 86400 * 1_000_000_000
+}
+
+/// All rounds of a metric as one.
+pub fn merge(rounds: Vec<Raw>) -> Vec<Raw> {
+    let out: Vec<Raw> = []
+    for r in rounds {
+        if out.find_index({ o => o.goal == r.goal && o.metric == r.metric && o.part == r.part }) is .Some(i) {
+            for s in r.samples { out[i].samples.push(s) }
+        } else { out.push(r.clone()) }
+    }
+    out
+}
+
+/// The first round of the old version with the first one of the new, and so on. The middle sample stands for a round.
+/// A round without a number is an error, and so is a 0, unless it counts what must not happen.
+pub fn pairs_of(old: Vec<Raw>, new: Vec<Raw>, goal: str, metric: str, zero_is_good: bool) -> Vec<Pair> fails { Wrong } {
+    let a = middles(old, goal, metric, zero_is_good)?
+    let b = middles(new, goal, metric, zero_is_good)?
+    if a.len() != b.len() || a.len() == 0 { fail Wrong { text: "$goal $metric has ${a.len()} old rounds and ${b.len()} new ones" } }
+    [Pair { old: a[i], new: b[i] } for i in 0..a.len()]
+}
+
+priv fn middles(all: Vec<Raw>, goal: str, metric: str, zero_is_good: bool) -> Vec<f64> fails { Wrong } {
+    let mine = [r.clone() for r in all if r.goal == goal && r.metric == metric]
+    if mine.any({ r => r.samples.len() == 0 || r.samples.any({ s => s < 0.0 || (s == 0.0 && !zero_is_good) }) }) {
+        fail Wrong { text: "$goal $metric has a round without a number, or with a 0" }
+    }
+    [percentile(r.samples, 50) for r in mine]
+}
