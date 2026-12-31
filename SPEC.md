@@ -64,7 +64,7 @@ script can check are in `dev/rules`, not in text.
 | S2.1 | The NixOS core is in this repository, with only the modules that agOS uses. Removing the rest changed no byte of the finished systems | ✅ |
 | S2.2 | No machine compiles a package. They come from the official cache, and Claude Code and Blood as ready-made downloads | ✅ |
 | S2.3 | A weekly update merges upstream into our fork and keeps our changes. A conflict stops it | ✅ |
-| S2.4 | CI builds one signed **base system** for each release: kernel, drivers, services. A machine downloads it without an account, checks who signed it, keeps its config, and never evaluates Nix | ⬜ |
+| S2.4 | CI builds one signed **base system** for each release: kernel, drivers, services. A machine downloads it without an account, checks who signed it, keeps its config, and never evaluates Nix | ✅ |
 | S2.5 | Tools, services, users, network and SSH are in Blood. The number of Nix modules in `core/` never goes up | ⬜ |
 | S2.6 | The base system takes 1.8 GB or less on the disk, with everything for boxes and Blood. A new part has to be worth its size | ✅ |
 
