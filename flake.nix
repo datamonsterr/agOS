@@ -56,6 +56,25 @@
           extra
         ]).config.system.build;
       dev = devVm { };
+      installed =
+        boot:
+        (ours (
+          notInBase
+          // {
+            inherit boot;
+            name = "";
+            role = "Agent";
+            state_version = "26.11";
+            ssh_keys = [ ];
+            ssh = false;
+            timezone = "UTC";
+            watchdog_secs = 0;
+            auto_update = false;
+            agent_memory_percent = 80;
+          }
+        ) [ ./nix/installed.nix ]).config.system.build.toplevel;
+      uefi = installed "Uefi";
+      bios = installed { Bios.disk = "nodev"; };
     in
     {
       nixosConfigurations = lib.mapAttrs (_: settings: ours settings [ ]) fleet;
@@ -81,6 +100,9 @@
 
       packages.${system} = {
         inherit (pkgs) blood;
+        base-uefi = uefi;
+        base-bios = bios;
+        agos-install-system = pkgs.callPackage ./installer/system.nix { inherit uefi bios; };
         # dev/vm starts the first and switches it to the second.
         dev-vm = dev.vm;
         dev-key = dev.testKey;

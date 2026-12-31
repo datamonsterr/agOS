@@ -5,6 +5,7 @@ namespace compose
 pub enum Problem {
     NoMachine { name: str, others: Vec<str> }
     UnknownPackage { machine: str, name: str, closest: Vec<str> }
+    UnknownZone { machine: str, zone: str }
     NeedsNewBase { machine: str, setting: str }
     ServiceOfBase { machine: str, name: str }
     FileOfBase { machine: str, path: str, base: str }
@@ -17,6 +18,7 @@ pub fn explain(problem: Problem) -> str {
             let like = if closest.len() == 0 { "no name is like it" } else { "did you mean ${std.text.join(closest, ", ")}?" }
             "machine \"$machine\": there is no package \"$name\", $like"
         }
+        .UnknownZone { machine, zone } => "machine \"$machine\": no such time zone \"$zone\" in /etc/zoneinfo"
         .NeedsNewBase { machine, setting } => "machine \"$machine\": $setting is part of the base system, and \"agos apply\" cannot change it yet"
         .ServiceOfBase { machine, name } => "machine \"$machine\": service \"$name\": the base system has a service with this name, take another one"
         .FileOfBase { machine, path, base } => "machine \"$machine\": file \"$path\": $base is part of the base system"
@@ -24,12 +26,19 @@ pub fn explain(problem: Problem) -> str {
 }
 
 /// The settings that only a new base system can change. Everything else is in what we make here.
-priv fn base_settings(m: fleet.Machine) -> Vec<(str, str)> {
-    [
-        ("name", "${m.name}"), ("role", "${m.role}"), ("boot", "${m.boot}"), ("state_version", "${m.state_version}"),
-        ("ssh_keys", "${m.ssh_keys}"), ("watchdog_secs", "${m.watchdog_secs}"),
+priv fn base_settings(m: fleet.Machine, installed: bool) -> Vec<(str, str)> {
+    let boot = if installed && m.boot is .Bios { .. } { "Bios" } else { "${m.boot}" }
+    let settings = [
+        ("role", "${m.role}"), ("boot", boot), ("state_version", "${m.state_version}"),
+        ("watchdog_secs", "${m.watchdog_secs}"),
         ("auto_update", "${m.auto_update}"), ("agent_memory_percent", "${m.agent_memory_percent}"),
     ]
+    if !installed {
+        settings.push(("name", m.name.clone()))
+        settings.push(("ssh_keys", "${m.ssh_keys}"))
+        settings.push(("timezone", m.timezone.clone()))
+    }
+    settings
 }
 
 /// The packages of the machine and of its services, each one once.
@@ -68,8 +77,15 @@ pub fn problems(base: str, m: fleet.Machine, built_for: fleet.Machine, index: In
     for f in m.all_files() {
         if in_base(base, f.path) is .Some(at) { found.push(.FileOfBase { machine: m.name.clone(), path: f.path.clone(), base: at }) }
     }
-    let now = base_settings(m)
-    let then = base_settings(built_for)
+    let installed = built_for.name.is_empty()
+    if installed {
+        let zone = "$base/etc/zoneinfo/${m.timezone}"
+        if !std.sys.Fs.exists(zone)? || is_dir(zone)? {
+            found.push(.UnknownZone { machine: m.name.clone(), zone: m.timezone.clone() })
+        }
+    }
+    let now = base_settings(m, installed)
+    let then = base_settings(built_for, installed)
     for i in 0..now.len() {
         if now[i].1 != then[i].1 { found.push(.NeedsNewBase { machine: m.name.clone(), setting: now[i].0.clone() }) }
     }
@@ -117,6 +133,12 @@ pub fn tree(base: str, m: fleet.Machine, index: Index) -> Tree needs { std.sys.F
     let t = Tree.new()
     let own = self_path("agos-${m.name}")
     let files = m.all_files()
+    let installed = std.sys.Fs.exists("$base/agos/installed")?
+    if installed {
+        files.push(fleet.File { path: "/etc/hostname", text: "${m.name}\n" })
+        let keys = if m.ssh { "${std.text.join(m.ssh_keys, "\n")}\n" } else { "" }
+        files.push(fleet.File { path: "/etc/ssh/authorized_keys.d/agent", text: keys })
+    }
     let etc = if files.len() > 0 { std.sys.Fs.read_link("$base/etc")? } else { "" }
     let renames: Vec<(str, str)> = [(base.clone(), own.clone())]
     if etc != "" { renames.push((etc.clone(), "$own/etc")) }
@@ -125,6 +147,15 @@ pub fn tree(base: str, m: fleet.Machine, index: Index) -> Tree needs { std.sys.F
         // The base has one link for all of /etc. We open it, to add our files. NixOS wants links there too.
         let _ = t.leaves.remove("etc")
         copy(mut t, "etc", etc)?
+        if installed {
+            // setup-etc copies the keys as root. sshd refuses a link through a writable directory.
+            let at = "etc/ssh/authorized_keys.d/agent"
+            t.put_text("$at.mode", "0444")
+            t.put_text("$at.uid", "+0")
+            t.put_text("$at.gid", "+0")
+            t.put("etc/localtime", .Link { to: "/etc/zoneinfo/${m.timezone}" })
+            t.put_text("etc/localtime.mode", "direct-symlink")
+        }
         for f in files {
             let at = f.path[5..].clone()
             t.put_text("files/$at", f.text)

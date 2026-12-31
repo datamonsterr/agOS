@@ -82,5 +82,8 @@ priv fn add_services(mut t: Tree, m: fleet.Machine, index: Index) needs { std.sy
         list.push("\n")
     }
     t.put_text("agos/services", list)
-    t.put_text("agos/ports", port_rules(m.all_ports()))
+    let ports: Vec<u64> = []
+    if m.ssh { ports.push(22) }
+    ports.append_cloned(m.all_ports())
+    t.put_text("agos/ports", port_rules(ports))
 }

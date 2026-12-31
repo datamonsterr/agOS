@@ -49,8 +49,11 @@ let
       sed -i "0,\|init=$system/init|s||init=$profile/init|" ${entry}
     fi
   '';
-  # A base system without a config opens no port. The format is in compose/units.blood.
-  noPorts = "*filter\n:agos-ports - [0:0]\nCOMMIT\n";
+  # The test VM must accept SSH before the first apply.
+  ports =
+    "*filter\n:agos-ports - [0:0]\n"
+    + lib.optionalString machine.ssh "-A agos-ports -p tcp --dport 22 -j ACCEPT\n"
+    + "COMMIT\n";
   # What NixOS does for /etc in each activation, for the folder in $1. It does not follow a link there, and
   # would find nothing and delete /etc/sudoers and the SSH keys.
   setupEtc =
@@ -65,7 +68,7 @@ in
     ln -s ${recipes} $out/agos/downloads
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
-    ln -s ${pkgs.writeText "agos-ports" noPorts} $out/agos/ports
+    ln -s ${pkgs.writeText "agos-ports" ports} $out/agos/ports
     ln -s ${pkgs.writeShellScript "agos-setup-etc" setupEtc} $out/agos/setup-etc
   '';
   # The services of the config, before those of the base.
@@ -181,6 +184,7 @@ in
 
   # Access: SSH with a key. Agents are root on their own machine.
   services.openssh = {
+    openFirewall = false;
     enable = true;
     settings = {
       PasswordAuthentication = false;

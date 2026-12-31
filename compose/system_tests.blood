@@ -144,8 +144,8 @@ test "a setting of the base system is refused, and not ignored" {
 test "every setting is either ours or one of the base" {
     // A new field in Machine must be handled here, or a change of it would be lost without a word.
     let fields = std.json.encode(machine([])).split("\":").len() - 1
-    let ours = ["packages", "services", "files", "open_ports"]
-    assert base_settings(machine([])).len() + ours.len() == fields
+    let ours = ["packages", "services", "files", "open_ports", "ssh"]
+    assert base_settings(machine([]), false).len() + ours.len() == fields
 }
 
 test "every line of the index is found, and nothing between them" {
@@ -246,5 +246,44 @@ test "a service or a file that the base has is refused" {
             .FileOfBase { machine: "box", path: "/etc/dbus-1/x.conf", base: "/etc/dbus-1" },
             .FileOfBase { machine: "box", path: "/etc/ssh", base: "/etc/ssh" },
         ]
+    }
+}
+
+test "only ssh opens port 22" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        assert text_of(tree(BASE, m, index())?, "agos/ports")?.contains("--dport 22 -j ACCEPT")
+        m.ssh = false
+        assert !text_of(tree(BASE, m, index())?, "agos/ports")?.contains("--dport 22")
+    }
+}
+
+test "an installed system gets its own name, zone and copied SSH keys" {
+    provide { std.sys.MemFs } {
+        store()?
+        std.sys.Fs.make_dir_all("$BASE/agos")?
+        std.sys.write_text("$BASE/agos/installed", "uefi")?
+        std.sys.Fs.make_dir_all("$ETC/zoneinfo/Europe")?
+        std.sys.write_text("$ETC/zoneinfo/Europe/Paris", "TZif")?
+        let built = machine([])
+        built.name = ""
+        let m = machine([])
+        m.ssh_keys = ["one", "two"]
+        m.timezone = "Europe/Paris"
+        assert problems(BASE, m, built, index())? == []
+        let t = tree(BASE, m, index())?
+        assert text_of(t, "files/hostname")? == "box\n"
+        assert leaf_of(t, "etc/localtime")? == .Link { to: "/etc/zoneinfo/Europe/Paris" }
+        assert text_of(t, "etc/localtime.mode")? == "direct-symlink"
+        let keys = "ssh/authorized_keys.d/agent"
+        assert text_of(t, "files/$keys")? == "one\ntwo\n"
+        assert text_of(t, "etc/$keys.mode")? == "0444"
+        assert text_of(t, "etc/$keys.uid")? == "+0"
+        assert text_of(t, "etc/$keys.gid")? == "+0"
+        m.ssh = false
+        assert text_of(tree(BASE, m, index())?, "files/$keys")? == ""
+        m.timezone = "Europe/Nowhere"
+        assert problems(BASE, m, built, index())? == [.UnknownZone { machine: "box", zone: "Europe/Nowhere" }]
     }
 }
