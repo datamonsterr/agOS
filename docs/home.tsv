@@ -69,76 +69,76 @@ programs/am2rlauncher.nix	0	?
 programs/amber.nix	1	?	
 programs/amfora.nix	1	?	
 programs/amoco.nix	0	?	
-programs/amp.nix	0	?	
-programs/andcli.nix	0	?	
-programs/anime-downloader.nix	0	?	
-programs/anki/default.nix	32	?	
-programs/anki/helper.nix	0	?	
-programs/antidote.nix	24	?	
-programs/antigravity-cli.nix	107	?	
-programs/antigravity.nix	8	?	
-programs/anup.nix	0	?	
-programs/anvil-editor.nix	0	?	
-programs/anyrun.nix	17	?	
-programs/aperture.nix	0	?	
-programs/aphorme.nix	0	?	
-programs/arf.nix	0	?	
-programs/aria2.nix	31	?	
-programs/aria2p.nix	3	?	
-programs/asciinema.nix	7	?	
-programs/ashell.nix	9	?	
-programs/astroid/accounts.nix	0	?	
-programs/astroid/default.nix	0	?	
-programs/atool.nix	3	?	
-programs/attic-client.nix	3	?	
-programs/atuin.nix	319	?	
-programs/autojump.nix	13	?	
-programs/autorandr.nix	14	?	
-programs/awscli.nix	39	?	
-programs/b4.nix	2	?	
-programs/bacon.nix	7	?	
-programs/bash.nix	519	?	
-programs/bashmount.nix	3	?	
-programs/bat.nix	476	?	
-programs/beets.nix	24	?	
-programs/bemenu.nix	2	?	
-programs/bluetuith.nix	4	?	
-programs/borgmatic.nix	2	?	
-programs/bottom.nix	74	?	
-programs/boxxy.nix	0	?	
-programs/broot.nix	39	?	
-programs/browserpass.nix	16	?	
-programs/btop.nix	328	?	
-programs/bun.nix	45	?	
-programs/calibre.nix	20	?	
-programs/carapace.nix	127	?	
-programs/cargo.nix	30	?	
-programs/cava.nix	49	?	
-programs/cavalier.nix	0	?	
-programs/chawan.nix	4	?	
-programs/chromium.nix	253	?	
-programs/claude-code/default.nix	435	?	
-programs/claude-code/options.nix	453	?	
-programs/clock-rs.nix	4	?	
-programs/cmus.nix	2	?	
-programs/codex/default.nix	241	?	
-programs/codex/lib.nix	1	?	
-programs/codex/options.nix	260	?	
-programs/command-not-found/default.nix	155	?	
-programs/comodoro.nix	1	?	
-programs/concord.nix	1	?	
-programs/crush.nix	5	?	
-programs/cudatext.nix	1	?	
-programs/cursor.nix	9	?	
-programs/darcs.nix	1	?	
-programs/dbeaver.nix	3	?	
-programs/delta.nix	343	?	
-programs/desktoppr.nix	2	?	
-programs/devenv.nix	36	?	
-programs/diff-highlight.nix	2	?	
-programs/diff-so-fancy.nix	14	?	
-programs/difftastic.nix	115	?	
-programs/dircolors.nix	45	?	
+programs/amp.nix	0	no	N1 terminal text editor (amp.rs) with no headless or agent-control options
+programs/andcli.nix	0	no	N2 interactive TUI 2FA/OTP token viewer for a person's accounts
+programs/anime-downloader.nix	0	no	N2 anime downloader for personal media consumption
+programs/anki/default.nix	32	no	N2 personal flashcard GUI app with study profiles and sync addons
+programs/anki/helper.nix	0	no	N5 programs/anki/default.nix: internal Python DB builder and addons for Anki
+programs/antidote.nix	24	no	N1 zsh plugin manager for interactive shell ergonomics, not agent tasks
+programs/antigravity-cli.nix	107	yes	U1 H5 H6 H7 H11 H12 H13
+programs/antigravity.nix	8	yes	U1 H6 H7 H12 H14
+programs/anup.nix	0	no	N2 anime tracking and playback TUI using AniList
+programs/anvil-editor.nix	0	no	N1 graphical Acme-inspired editor with no headless or agent-run options
+programs/anyrun.nix	17	no	N1 Wayland desktop application launcher with GUI layer-shell and CSS options
+programs/aperture.nix	0	yes	U1 H6
+programs/aphorme.nix	0	no	N1 GUI app launcher (EGUI window_size, font_size, icon)
+programs/arf.nix	0	yes	U1 H6
+programs/aria2.nix	31	yes	U1 H2 H10
+programs/aria2p.nix	3	yes	U1 H6
+programs/asciinema.nix	7	yes	U1 H6
+programs/ashell.nix	9	no	N1 Wayland status bar for Hyprland
+programs/astroid/accounts.nix	0	no	N5 programs/astroid/default.nix: email account submodule for Astroid mail client
+programs/astroid/default.nix	0	no	N2 email client for a person's mail (notmuch/msmtp MUA)
+programs/atool.nix	3	yes	U1 H2
+programs/attic-client.nix	3	yes	U1 H6 H10 S7.1
+programs/atuin.nix	319	yes	U1 H4 H6 H10
+programs/autojump.nix	13	no	N1 interactive shell cd-shortcut helper (autojump) for humans typing paths
+programs/autorandr.nix	14	no	N1 X11 monitor layout and DPI switcher using xrandr/EDID
+programs/awscli.nix	39	yes	U1 H5 H6 S7.1
+programs/b4.nix	2	yes	U1 H1
+programs/bacon.nix	7	yes	U1 H6
+programs/bash.nix	519	yes	U1 H4 H5
+programs/bashmount.nix	3	no	N1 interactive menu script for mounting removable media
+programs/bat.nix	476	yes	U1 H2 H14
+programs/beets.nix	24	no	N2 music library manager and MPD stats daemon
+programs/bemenu.nix	2	no	N1 Wayland/X11 dynamic menu launcher (colors, prompt, width-factor)
+programs/bluetuith.nix	4	no	N1 interactive TUI Bluetooth manager (keybindings, theme)
+programs/borgmatic.nix	2	yes	U1 H6
+programs/bottom.nix	74	no	N1 interactive TUI process/system monitor (colors, flags)
+programs/boxxy.nix	0	yes	U1 H6
+programs/broot.nix	39	no	N1 interactive TUI directory navigator with color skin and key verbs
+programs/browserpass.nix	16	no	N1 browser extension native messaging host for password UI in browsers
+programs/btop.nix	328	no	N1 interactive TUI resource monitor with themes and key settings
+programs/bun.nix	45	yes	U1 H1 H6
+programs/calibre.nix	20	no	N2 e-book library manager GUI and plugin installer
+programs/carapace.nix	127	no	N1 interactive multi-shell tab-completion generator for humans typing
+programs/cargo.nix	30	yes	U1 H5 H6
+programs/cava.nix	49	no	N1 audio visualizer (framerate, colors, gradient)
+programs/cavalier.nix	0	no	N1 audio visualizer GUI (Cava GTK frontend)
+programs/chawan.nix	4	yes	U1 H6
+programs/chromium.nix	253	yes	U1 H6 H15
+programs/claude-code/default.nix	435	yes	U1 H5 H6 H7 H11 H12 H13
+programs/claude-code/options.nix	453	no	N5 programs/claude-code/default.nix: option declarations imported by default.nix
+programs/clock-rs.nix	4	no	N1 terminal clock display (color, position, date format)
+programs/cmus.nix	2	no	N2 music player (theme, audio_backend)
+programs/codex/default.nix	241	yes	U1 H5 H6 H7 H11 H12 H13 H14
+programs/codex/lib.nix	1	no	N5 programs/codex/default.nix: helper functions imported by default.nix
+programs/codex/options.nix	260	no	N5 programs/codex/default.nix: option declarations imported by default.nix
+programs/command-not-found/default.nix	155	no	N4 S2.4: queries nix-channels programs.sqlite and suggests nix-shell -p
+programs/comodoro.nix	1	no	N2 personal Pomodoro timer CLI (work/rest cycles)
+programs/concord.nix	1	no	N2 Discord TUI chat client
+programs/crush.nix	5	yes	U1 H6 H11 H12 H13
+programs/cudatext.nix	1	no	N1 GUI code editor with no headless or agent-run options
+programs/cursor.nix	9	yes	U1 H6 H7 H12 H14
+programs/darcs.nix	1	yes	U1 H2
+programs/dbeaver.nix	3	no	N1 GUI database client (Eclipse workbench UI prefs)
+programs/delta.nix	343	no	N1 git/jujutsu diff syntax highlighter and pager for looks
+programs/desktoppr.nix	2	no	N1 macOS desktop wallpaper setter (also darwin-only)
+programs/devenv.nix	36	yes	U1 H4 H6
+programs/diff-highlight.nix	2	no	N1 git diff highlighter piped to less as a pager for looks
+programs/diff-so-fancy.nix	14	no	N1 git diff colorizer piped to less as a pager for looks
+programs/difftastic.nix	115	yes	U1 H1 H6
+programs/dircolors.nix	45	no	N1 sets LS_COLORS terminal file listing colors
 programs/direnv.nix	957	?	
 programs/discocss.nix	0	?	
 programs/discord.nix	42	?	
