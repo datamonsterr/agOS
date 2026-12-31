@@ -33,7 +33,8 @@ MEMORY = 3400
 BUNDLE = json.loads(pathlib.Path("installer/bundle.json").read_text())
 # "ssh" installs almost nothing, for a quick look. The default is what an owner gets.
 CHOICE = os.environ.get("AGOS_BUNDLE", "default")
-FIRST_START = ("Connect with your SSH key", "Run agos hello to see this again")
+# In the small letters of a console, some words are hard to read.
+FIRST_START = ("with your SSH key", "to see this again")
 broken = set()
 results = []
 
