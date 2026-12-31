@@ -51,6 +51,8 @@ is "a good plan" 0 "comprehension.md" dev/goldfish ask
 is "an old plan stays" 1 "is there already" dev/goldfish plan S3.4
 good G5
 is "a goal" 0 "gemini-helium" dev/goldfish ask
+[[ $(dev/goldfish ask 2>&1) != *"#7"* ]] || { echo "wrong: a file that the plan only names, and does not change"; failed=1; }
+sed -i 's|^a lock$|a lock in dev/goldfish.|' .agos/plan.md
 is "who else changes the same file" 0 "dev/goldfish is also changed by #7 s1.1-other" dev/goldfish ask
 is "GitHub does not answer" 0 "does not show who else" env NO_GITHUB=1 dev/goldfish ask
 [[ $(dev/goldfish ask 2>&1) != *"#8"* ]] || { echo "wrong: our own pull request is not somebody else"; failed=1; }

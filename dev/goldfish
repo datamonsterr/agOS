@@ -31,7 +31,7 @@ others() {
   local list
   list=$(gh pr list --limit 100 --json number,headRefName,files --jq '.[] | "#\(.number) \(.headRefName)" as $pr | .files[] | "\(.path)\t\($pr)"' 2>/dev/null) ||
     { echo "GitHub does not answer, so this does not show who else changes these files" >&2; return 0; }
-  grep -oE '[A-Za-z0-9_./-]+' "$plan" | LC_ALL=C sort -u | awk -F'\t' -v own=" $(git branch --show-current)" '
+  section Change | { grep -oE '[A-Za-z0-9_./-]+' || true; } | sed 's/\.$//' | LC_ALL=C sort -u | awk -F'\t' -v own=" $(git branch --show-current)" '
     NR == FNR { named[$1] = 1; next }
     $1 in named && substr($2, index($2, " ")) != own { print $1 " is also changed by " $2 }' - <(echo "$list") >&2
 }
