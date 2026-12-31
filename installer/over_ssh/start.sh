@@ -14,8 +14,11 @@ cat >"$cfg" <<GRUB
 # agOS
 menuentry "agOS installer" --id agos-remote {
   search --no-floppy --set=root --fs-uuid $(findmnt -no UUID -T /boot)
-  linux $where/kernel $7 agos.root=$5 agos.fs=$6 agos.image=$1 agos.state=$2
-  initrd $where/initrd
+  if linux $where/kernel $7 agos.root=$5 agos.fs=$6 agos.image=$1 agos.state=$2; then
+    if initrd $where/initrd; then boot; fi
+  fi
+  # A menu would wait here for a person. The next start is the old Linux.
+  reboot
 }
 GRUB
 grub-script-check "$cfg"

@@ -9,16 +9,18 @@ tar --extract --zstd --directory="$new" --numeric-owner --same-owner --same-perm
 chown --reference="$home" "$new"
 chmod --reference="$home" "$new"
 cp --archive --link --update=none "$new/." "$home/"
-# What got no second name there was there already.
+# What is another file there was there already.
 while IFS= read -r -d '' path; do
   # An earlier try can have put it there.
   if [[ -L $new/$path ]]; then
     [[ $(readlink "$new/$path") == "$(readlink "$home/$path")" ]] || printf '%s\n' "$path"
-  else
+  elif [[ ! $new/$path -ef $home/$path ]]; then
     cmp -s "$new/$path" "$home/$path" || printf '%s\n' "$path"
   fi
-done < <(find "$new" ! -type d -links 1 -printf '%P\0') >"$list.rest"
+done < <(find "$new" ! -type d -printf '%P\0') >"$list.rest"
 touch "$list"
 sort -u "$list" "$list.rest" >"$list.new"
 mv "$list.new" "$list"
 rm -rf "$new" "$list.rest"
+# See newer() in live.py.
+touch /var/lib/agos/put-back

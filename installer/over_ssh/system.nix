@@ -63,6 +63,14 @@ in
     "console=tty0"
   ];
   systemd.settings.Manager.RuntimeWatchdogSec = "60s";
+  # A laptop with a closed lid is a server here. Asleep, it could not go back to the old Linux.
+  services.logind.settings.Login.HandleLidSwitch = "ignore";
+  systemd.sleep.settings.Sleep = {
+    AllowSuspend = false;
+    AllowHibernation = false;
+    AllowHybridSleep = false;
+    AllowSuspendThenHibernate = false;
+  };
   systemd.enableEmergencyMode = false;
   boot.supportedFilesystems = [
     "vfat"
