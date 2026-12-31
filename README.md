@@ -8,7 +8,7 @@ back by itself when the change is bad.
 > An early experiment for my own machines. Today it runs only in a virtual machine, and there is no
 > installer. Agents get full control, so use a machine that has nothing else on it.
 
-Version: 0.0.0 <!-- x-release-please-version -->
+Version: 0.1.0 <!-- x-release-please-version -->
 
 ```text
 Blood config ── check ──▶ your tools, services, home profile ─┐
