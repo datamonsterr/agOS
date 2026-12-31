@@ -2,7 +2,7 @@
 title: Run a graphical app in a box
 description: Start a graphical app in a worktree box, capture its screen and remove the box.
 kind: how-to
-tags: [boxes, podman, screen, worktrees, cli]
+tags: [boxes, podman, screen, video, worktrees, cli]
 sidebar: { order: 2 }
 ---
 
@@ -66,6 +66,25 @@ agos box shot
 ```
 
 Use `agos box move X Y` to hover, `agos box scroll X Y down 3` to scroll and `agos box drag X1 Y1 X2 Y2` to select text. Check a fresh screenshot after the page moves.
+
+## Show a feature in a video
+
+An agent records its steps, and a person reviews the feature in half a minute:
+
+```sh
+agos box record start "Dark mode"
+agos box open http://localhost:3000
+agos box click 1210 631 --say "The switch is in the settings"
+agos box look 1195 520 180 130 --say "The choice stays"
+agos box record say "It also works after a restart"
+agos box record stop demo.mp4
+```
+
+The video is made from single pictures, so recording costs nothing between two steps. The pointer moves to its place, and the view goes near a click, an area that you mark with `look`, or a new message on the screen. `--say` is the subtitle of a step. Without it, the subtitle says what was done, such as “Click”.
+
+A subtitle never repeats a text that was typed, but the picture shows what the app shows. Do not type a secret into a visible field while you record. `record stop` prints the path, the length and the size, and deletes the pictures. Without a path, the video goes away with the box.
+
+Ten steps take about 5 s to render, and 2 MB or less. A page that moves all the time makes each recorded step up to 1.5 s longer, because the recorder waits until the screen is still.
 
 ## Watch or connect an agent
 
