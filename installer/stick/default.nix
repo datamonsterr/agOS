@@ -48,6 +48,7 @@ let
       e2fsprogs
       efibootmgr
       iproute2
+      openssh
       systemd
       util-linux
       xfsprogs

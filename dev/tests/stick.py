@@ -23,7 +23,7 @@ import time
 IMAGE = pathlib.Path(sys.argv[1])
 SHARED = pathlib.Path("/agos")
 # Not in .agos/: dev/remote would copy the disks back.
-WORK = pathlib.Path(os.environ.get("AGOS_IMAGES") or (SHARED if SHARED.is_dir() else pathlib.Path("/tmp")) / f"stick-test-{pathlib.Path.cwd().name}")
+WORK = pathlib.Path(os.environ.get("AGOS_IMAGES") or (SHARED if SHARED.is_dir() else pathlib.Path("/tmp"))) / f"agos-stick-test-{pathlib.Path.cwd().name}"
 SCREENS = pathlib.Path(".agos/screens")
 FIRMWARE = os.environ["AGOS_OVMF"]
 STICK = WORK / "stick.img"

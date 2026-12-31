@@ -172,6 +172,8 @@ in
   boot.kernelParams = [ "quiet" ];
   hardware.enableAllHardware = true;
   hardware.enableRedistributableFirmware = true;
+  # The disks of this computer are only looked at: nothing on them is opened or put together.
+  services.lvm.enable = false;
   # What the installer makes, and what it can find on a disk.
   boot.supportedFilesystems = [
     "vfat"

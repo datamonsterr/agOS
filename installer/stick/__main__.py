@@ -23,6 +23,7 @@ ZONES = os.environ.get("AGOS_ZONES", "/etc/zoneinfo/zone.tab")
 class Machine:
     """This computer. The tests have another one."""
 
+    other_disks = install.Changed
     expected = (install.Failed, saved.Bad, net.NoNetwork, OSError)
 
     def __init__(self):
@@ -34,7 +35,8 @@ class Machine:
 
     def scan(self):
         subprocess.run(["udevadm", "settle", "--timeout=10"], check=False)
-        return disks.internal(disks.scan()), disks.raid_hides_disks(disks.pci_classes())
+        found = disks.scan()
+        return disks.internal(found), disks.raid_hides_disks(disks.pci_classes()), disks.sticks(found)
 
     def zone(self):
         return net.zone_of_network(disks.read(ZONES))
@@ -47,8 +49,8 @@ class Machine:
     connect = staticmethod(net.connect)
     install = staticmethod(install.install)
 
-    def restart(self, left, stopped):
-        install.restart_when_pulled(self.stick_disk(), left, stopped)
+    def restart(self, left, stopped, names=None):
+        install.restart_when_pulled(names or [self.stick_disk()], left, stopped)
 
     def stick_disk(self):
         """Its name in /sys/block."""
@@ -126,7 +128,7 @@ class Page(http.server.BaseHTTPRequestHandler):
             case "/api/disks":
                 run.look_again()
             case "/api/install":
-                run.begin(given)
+                run.begin(given, given.pop("seen", None))
             case "/api/stop":
                 run.stop()
             case "/api/change":

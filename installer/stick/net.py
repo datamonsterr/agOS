@@ -1,9 +1,7 @@
 """The network and the clock. A cable works by itself, and iwd connects to a Wi-Fi."""
 
-import base64
 import concurrent.futures
 import email.utils
-import hashlib
 import json
 import os
 import re
@@ -40,12 +38,15 @@ def probe():
     request = urllib.request.Request(f"http://{CACHE}/nix-cache-info")
     try:
         with urllib.request.urlopen(request, timeout=6) as answer:
-            text, date = answer.read(4096), answer.headers["Date"]
+            text, date = answer.read(4096), answer.headers["Date"] or ""
     except (OSError, ValueError) as error:
         raise NoNetwork(f"No answer from {CACHE}: {getattr(error, 'reason', error)}") from error
     if b"StoreDir" not in text:
         raise NoNetwork("This network wants a sign-in on a page of its own. Use another one")
-    return email.utils.parsedate_to_datetime(date).timestamp()
+    try:
+        return email.utils.parsedate_to_datetime(date).timestamp()
+    except ValueError as error:
+        raise NoNetwork(f"{CACHE} did not say what time it is") from error
 
 
 def correct_clock(right):
@@ -112,18 +113,9 @@ def github_keys(user):
 
 
 def show_key(key):
-    """What a person compares: "ssh-keygen -lf" prints the same fingerprint."""
     key = saved.check_key(key)
-    kind, body, *comment = key.split(" ", 2)
-    try:
-        raw = base64.b64decode(body, validate=True)
-    except ValueError as error:
-        raise saved.Bad("this SSH key is not complete") from error
-    size = int.from_bytes(raw[:4], "big")
-    if raw[4 : 4 + size] != kind.encode():
-        raise saved.Bad("this SSH key is not complete")
-    digest = base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip("=")
-    return {"key": key, "type": kind, "comment": comment[0] if comment else "", "fingerprint": f"SHA256:{digest}"}
+    kind, _, *comment = key.split(" ", 2)
+    return {"key": key, "type": kind, "comment": comment[0] if comment else "", "fingerprint": saved.fingerprint(key)}
 
 
 # Wi-Fi. iwd reads the password from its own file, so it is never an argument of a program.

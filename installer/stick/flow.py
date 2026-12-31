@@ -15,6 +15,7 @@ import saved
 
 GIB = 1 << 30
 LONGEST_LOG = 20000
+OTHER_DISKS = "The disks of this computer have changed. Nothing was erased. Look at them again"
 
 
 class Flow:
@@ -27,6 +28,7 @@ class Flow:
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
         self.screen = "starting"
+        self.view = 0  # another number when the page has to be made again
         self.problem = None  # why the saved configuration is not used
         self.answers = None  # of the stick, or of the page
         self.secrets = {}
@@ -35,6 +37,8 @@ class Flow:
         self.writable = False
         self.disks = []
         self.raid = False
+        self.sticks = []
+        self.notice = None  # why it asks again
         self.network = {"state": "waiting", "error": None}
         self.clock_corrected = False
         self.zone = "UTC"
@@ -47,7 +51,8 @@ class Flow:
         self.error = None
         self.log = collections.deque(maxlen=LONGEST_LOG)
         self.done = None
-        self.kept = {"secrets": False, "erase": False, "error": None}
+        # What is on the stick now, and whether a secret ever was.
+        self.kept = {"secrets": False, "erase": False, "ever": False, "error": None}
 
     # What the page sees.
 
@@ -57,10 +62,12 @@ class Flow:
             answers = self.answers or {}
             return {
                 "screen": self.screen,
+                "view": self.view,
                 "problem": self.problem,
                 "checks": self.checks(),
                 "disks": [{**d, "name": self.name(d)} for d in self.disks],
                 "raid": self.raid,
+                "notice": self.notice,
                 "name": self.name(),
                 "zone": answers.get("timezone") or self.zone,
                 "bundle": self.bundle,
@@ -101,7 +108,8 @@ class Flow:
 
     def show(self, screen, **values):
         with self.lock:
-            self.screen, self.deadline = screen, None
+            self.screen, self.deadline, self.notice = screen, None, None
+            self.view += 1
             for key, value in values.items():
                 setattr(self, key, value)
             self.changed.notify_all()
@@ -125,7 +133,10 @@ class Flow:
             self.answers, self.problem = found["answers"], found["problem"]
             self.machines, self.secrets = found["machines"], found["secrets"]
             self.keys, self.writable = found["keys"], found["writable"]
+            self.kept["ever"] = bool(found["secrets"])
         self.look_at_disks()
+        if self.two_sticks():
+            return
         threading.Thread(target=self.watch_network, daemon=True).start()
         if self.answers:
             self.go_on()
@@ -133,32 +144,50 @@ class Flow:
             self.show("form")
 
     def look_at_disks(self):
-        found, raid = self.machine.scan()
+        found, raid, sticks = self.machine.scan()
         with self.lock:
-            self.disks, self.raid = found, raid
+            self.disks, self.raid, self.sticks = found, raid, sticks
 
-    def go_on(self):
-        """The saved configuration, on this machine."""
-        self.look_at_disks()
+    def two_sticks(self):
+        """Linux can take either of them for its own files. So nobody knows whose answers these are."""
+        if len(self.sticks) < 2:
+            return False
+        self.show("two-sticks")
+        self.machine.restart(lambda: None, lambda: False, self.sticks)
+        return True
+
+    def go_on(self, asked=None):
+        """The saved configuration, on this machine. It looks at the disks again after each time that it has
+        waited. `asked` is why a person must say yes, also when the rules do not want that."""
         with self.lock:
             self.unattended = True
-        decided = disks.plan(self.disks, self.answers["erase_without_asking"])
-        if decided.get("why") == "agos":
-            self.show("agos")
-            self.machine.restart(lambda: None, lambda: self.screen != "agos")
-            return
-        if decided.get("why") == "no-disk":
-            self.show("no-disk")
-            return
-        if not self.wait_for_network(20) and not self.saved_wifi():
-            self.show("network")
-            with self.lock:
-                self.changed.wait_for(lambda: self.network["state"] == "ok" or self.screen != "network")
-                if self.screen != "network":
-                    return
-        self.look_for_names()
-        if decided["do"] == "ask":
-            self.show("ask")
+        looked_for_names = False
+        while True:
+            self.look_at_disks()
+            if self.two_sticks():
+                return
+            decided = disks.plan(self.disks, self.answers["erase_without_asking"])
+            if decided.get("why") == "agos":
+                self.show("agos")
+                self.machine.restart(lambda: None, lambda: self.screen != "agos")
+                return
+            if decided.get("why") == "no-disk":
+                self.show("no-disk")
+                return
+            if self.network["state"] != "ok":
+                if not self.wait_for_network(20) and not self.saved_wifi():
+                    self.show("network")
+                    with self.lock:
+                        self.changed.wait_for(lambda: self.network["state"] == "ok" or self.screen != "network")
+                        if self.screen != "network":
+                            return
+            elif not looked_for_names:
+                self.look_for_names()
+                looked_for_names = True
+            else:
+                break
+        if decided["do"] == "ask" or asked:
+            self.show("ask", notice=asked)
             return
         self.show("countdown", disk=decided["disk"])
         with self.lock:
@@ -167,7 +196,8 @@ class Flow:
                 self.changed.wait(left)
             if self.screen != "countdown":
                 return
-        self.install({**self.answers, "name": self.name(self.disk), "disk": self.disk["path"]})
+            self.show("working", steps=[], percent=0, text="", error=None)
+        self.install({**self.answers, "name": self.name(self.disk), "disk": self.disk["path"]}, self.disks)
 
     def look_for_names(self):
         near = itertools.islice(saved.names_like(self.answers["name"]), 12)
@@ -182,12 +212,13 @@ class Flow:
             if not self.machine.has_address():
                 now = {"state": "none", "error": None}
             else:
+                # Whatever another server answers, this loop must go on.
                 try:
                     right = self.machine.probe()
                     self.clock_corrected = self.machine.correct_clock(right) or self.clock_corrected
                     now = {"state": "ok", "error": None}
-                except net.NoNetwork as error:
-                    now = {"state": "bad", "error": str(error)}
+                except Exception as error:
+                    now = {"state": "bad", "error": str(error) or type(error).__name__}
             with self.lock:
                 if now != self.network:
                     self.network = now
@@ -250,32 +281,42 @@ class Flow:
                 raise saved.Bad("there is nothing to install again")
             self.show("ask")
 
-    def begin(self, given):
-        """Checks the answers of the page and starts. `given` can have only a disk: the rest is saved."""
-        self.look_at_disks()
+    def begin(self, given, seen):
+        """Checks the answers of the page and starts. `given` can have only a disk: the rest is saved. `seen`
+        has the marks of the disks as the page has shown them: the owner agreed to erase one of these."""
+        now, raid, sticks = self.machine.scan()
         with self.lock:
             if self.screen not in ("form", "ask", "failed"):
                 raise saved.Bad("an install runs already")
+            again = self.screen == "failed"
+            # A failed install has changed its own disk already. The page then has not shown the disks.
+            same = not disks.changed(self.disks, now, self.disk["path"] if again else None)
+            if not again:
+                same = same and seen == [d["mark"] for d in self.disks]
+            # The form starts without the leave to erase: its last page asks for that again.
             base = {} if self.screen == "form" else self.answers or {}
-            erase = (self.answers or {}).get("erase_without_asking", False)
-            disk = next((d for d in self.disks if d["path"] == given.get("disk")), None)
-            if not disk:
-                raise saved.Bad("this disk is not there any more")
-            answers = saved.check({"version": 1, "name": self.name(disk), **base, "erase_without_asking": erase, **given}, self.known)
+            erase = base.get("erase_without_asking", False)
+            disk = next((d for d in now if d["path"] == given.get("disk")), None)
+            name = self.name(disk)
+            answers = saved.check({"version": 1, "name": name, **base, "erase_without_asking": erase, **given}, self.known)
             if self.screen == "ask":
-                answers["name"] = self.name(disk)
-            if answers["name"] in {m["name"] for m in self.machines} and answers["name"] != self.name(disk):
-                raise saved.Bad(f"{answers['name']} is the name of another machine of this stick")
-            other = next((d for d in self.disks if d["agos"] and d is not disk), None)
-            if other:
-                raise saved.Bad(disks.also_has_agos(other))
-            if disk["too_small"]:
-                raise saved.Bad(f"this disk has {disk['size']}, and agOS needs 20 GB")
+                answers["name"] = name
+            if disk and same:
+                if answers["name"] in {m["name"] for m in self.machines} and answers["name"] != name:
+                    raise saved.Bad(f"{answers['name']} is the name of another machine of this stick")
+                other = next((d for d in now if d["agos"] and d is not disk), None)
+                if other:
+                    raise saved.Bad(disks.also_has_agos(other))
+                if disk["too_small"]:
+                    raise saved.Bad(f"this disk has {disk['size']}, and agOS needs 20 GB")
             if "tailscale_key" in given:
                 self.secrets["tailscale_key"] = given["tailscale_key"].strip()
-            self.answers = answers
+            self.answers, self.disks, self.raid, self.sticks = answers, now, raid, sticks
+            if not disk or not same:
+                self.show("ask", notice=OTHER_DISKS)
+                return
             self.show("working", disk=disk, steps=[], percent=0, text="", error=None)
-        threading.Thread(target=self.install, args=({**answers, "disk": disk["path"]},), daemon=True).start()
+        threading.Thread(target=self.install, args=({**answers, "disk": disk["path"]}, now), daemon=True).start()
 
     # The install.
 
@@ -291,12 +332,19 @@ class Flow:
         with self.lock:
             self.percent, self.text = percent, text
 
-    def install(self, answers):
-        self.show("working", steps=[], percent=0, text="", error=None)
+    def install(self, answers, seen):
         self.log.clear()
         started = time.monotonic()
         try:
-            local = self.machine.install(answers, dict(self.secrets), self.disk, self.step, self.progress, self.note)
+            local = self.machine.install(answers, dict(self.secrets), self.disk, self.step, self.progress, self.note, seen)
+        except self.machine.other_disks as error:
+            self.note(str(error))
+            if self.unattended:
+                self.go_on(OTHER_DISKS)
+            else:
+                self.look_at_disks()
+                self.show("ask", notice=OTHER_DISKS)
+            return
         except Exception as error:  # Whatever it is, the owner must see it.
             if not isinstance(error, self.machine.expected):
                 self.note(traceback.format_exc())
@@ -327,10 +375,11 @@ class Flow:
                 "addresses": self.machine.addresses(),
                 "minutes": round(minutes, 1),
                 "bundle": answers["bundle"],
+                "has_secrets": any(self.secrets.values()),
                 "tailscale_key": bool(self.secrets.get("tailscale_key")),
                 "restarts": local,
             }
-            self.show("done", percent=100, done=done, kept={**self.kept, "error": error})
+            self.show("done", percent=100, done=done, kept=self.on_stick(error))
             if local:
                 self.deadline = time.monotonic() + 30
         self.machine.restart(lambda: None if self.deadline is None else self.deadline - time.monotonic(), lambda: False)
@@ -358,13 +407,20 @@ class Flow:
         with self.lock:
             if self.screen != "done":
                 raise saved.Bad("nothing is installed yet")
-            self.answers["erase_without_asking"] = erase
+            error = None
             try:
-                self.machine.stick.save(self.answers, self.secrets if secrets else None)
-                self.kept = {"secrets": secrets, "erase": erase, "error": None}
-            except OSError as error:
-                self.kept = {**self.kept, "error": str(error)}
+                self.machine.stick.save({**self.answers, "erase_without_asking": erase}, {k: v for k, v in self.secrets.items() if v} if secrets else None)
+            except OSError as problem:
+                error = str(problem)
+            self.kept = self.on_stick(error)
         self.stay()
+
+    def on_stick(self, error):
+        """Read from the stick, and not what somebody wanted."""
+        found = self.machine.stick.load(self.known)
+        secrets = bool(found["secrets"])
+        erase = bool(found["answers"] and found["answers"]["erase_without_asking"])
+        return {"secrets": secrets, "erase": erase, "ever": self.kept["ever"] or secrets, "error": error}
 
     def restart_now(self):
         with self.lock:

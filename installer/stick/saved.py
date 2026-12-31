@@ -25,9 +25,18 @@ def check_name(name):
 
 
 def check_key(key):
-    if not isinstance(key, str) or not KEY.fullmatch(key.strip()) or len(key.strip()) < 80:
-        raise Bad("this is not an SSH public key, such as the line in id_ed25519.pub")
+    fingerprint(key)
     return key.strip()
+
+
+def fingerprint(key):
+    """What a person compares. OpenSSH has the last word, because it also decides who gets in."""
+    if not isinstance(key, str) or not KEY.fullmatch(key.strip()):
+        raise Bad("this is not an SSH public key, such as the line in id_ed25519.pub")
+    done = subprocess.run(["ssh-keygen", "-lf", "-"], input=key.strip() + "\n", capture_output=True, text=True)
+    if done.returncode or " SHA256:" not in done.stdout:
+        raise Bad("OpenSSH does not take this SSH key. Is it complete?")
+    return done.stdout.split()[1]
 
 
 def check(answers, known):
@@ -92,9 +101,21 @@ def read_json(folder, name):
     return None
 
 
-def write(folder, name, text):
+def scrub(path):
+    """What a file had stays on the stick until something else is at its place. The memory of a stick can
+    still keep an old copy, so the page also says to revoke a key."""
+    with contextlib.suppress(FileNotFoundError), open(path, "r+b") as file:
+        file.write(b" " * os.path.getsize(path))
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def write(folder, name, text, secret=False):
     """FAT has no safe way to replace a file. So the new one is complete on the disk before the old one goes,
     and read_json() takes the new one when the old one is gone."""
+    with contextlib.suppress(OSError, ValueError), open(f"{folder}/{name}", encoding="utf-8") as file:
+        if file.read() == text:
+            return
     os.makedirs(folder, exist_ok=True)
     new = f"{folder}/{name}.new"
     with open(new, "w", encoding="utf-8") as file:
@@ -102,6 +123,8 @@ def write(folder, name, text):
         file.flush()
         os.fsync(file.fileno())
     sync_folder(folder)
+    if secret:
+        scrub(f"{folder}/{name}")
     os.replace(new, f"{folder}/{name}")
     sync_folder(folder)
 
@@ -168,15 +191,11 @@ class Stick:
         with self.mount(True) as root:
             folder = f"{root}/agos"
             if secrets:
-                write(folder, "secrets.json", dump(secrets))
+                write(folder, "secrets.json", dump(secrets), secret=True)
             else:
                 for name in ("secrets.json", "secrets.json.new"):
+                    scrub(f"{folder}/{name}")
                     with contextlib.suppress(FileNotFoundError):
-                        # Its place on the stick can be read until something else is there.
-                        with open(f"{folder}/{name}", "r+b") as file:
-                            file.write(b" " * os.path.getsize(file.name))
-                            file.flush()
-                            os.fsync(file.fileno())
                         os.unlink(f"{folder}/{name}")
             write(folder, "answers.json", dump(answers))
 

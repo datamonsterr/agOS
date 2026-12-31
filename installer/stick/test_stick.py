@@ -2,13 +2,18 @@
 
 import base64
 import contextlib
+import io
 import json
 import os
 import pathlib
+import re
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 
 import disks
 import flow
@@ -23,8 +28,18 @@ KEY = "ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + b"k
 
 
 def disk(name, size=500 * GB, parts=(), **more):
-    children = [{"name": f"{name}{i}", "path": f"/dev/{name}{i}", "type": "part", **p} for i, p in enumerate(parts, 1)]
+    children = [{"name": f"{name}{i}", "path": f"/dev/{name}{i}", "type": "part", "size": GB, "partuuid": f"{name}-{i}", **p} for i, p in enumerate(parts, 1)]
     return {"name": name, "path": f"/dev/{name}", "type": "disk", "size": size, "rm": False, "ro": False, "children": children, **more}
+
+
+MIB = 1 << 20
+BOOT = {"label": "AGOS-BOOT", "fstype": "vfat", "partlabel": "agos-boot", "size": 1024 * MIB}
+NEW = {"label": "agos-root", "fstype": "xfs", "partlabel": "agos-new", "size": 500 * GB - 1026 * MIB}
+
+
+def cut_off(name, *more, **changes):
+    """What an install leaves that lost its power."""
+    return disk(name, parts=[BOOT, {**NEW, **changes}, *more], tran="sata", pttype="gpt", model="Old")
 
 
 STICK = disk("sdb", 32 * GB, [{"label": "AGOS-INSTALL", "mountpoints": ["/iso"]}, {}, {"label": "AGOS-STICK"}], tran="usb", rm=True, label="AGOS-INSTALL")
@@ -58,21 +73,60 @@ class Disks(unittest.TestCase):
         self.assertEqual(disks.content(disk("sda", parts=[{"fstype": "exfat"}])), "files (exfat), 1 partition")
         self.assertEqual(disks.content(disk("sda", parts=[{}])), "partitions that no program here knows, 1 partition")
         self.assertEqual(disks.content(disk("sda", written=True)), "data that no program here knows")
-        self.assertIsNone(disks.content(disk("sda", parts=[{"label": "agos-root", "partlabel": "agos-new", "fstype": "xfs"}])))
+
+    def test_only_our_own_half_finished_install_is_empty(self):
+        self.assertIsNone(disks.content(cut_off("sda")))
+        self.assertIsNone(disks.content(cut_off("sda", fstype=None, label=None)))
+        bios = [{"partlabel": "agos-grub", "size": MIB}, {**BOOT, "label": "agos-boot", "fstype": "ext4"}, {**NEW, "size": NEW["size"] - MIB}]
+        self.assertIsNone(disks.content(disk("sda", parts=bios, pttype="gpt")))
+        for other in (
+            cut_off("sda", {"fstype": "ext4", "label": "photos"}),
+            cut_off("sda", size=300 * GB),  # the rest of the disk can have a partition that was deleted
+            cut_off("sda", fstype="ext4"),
+            cut_off("sda", label="photos"),
+            cut_off("sda", children=[{"name": "md0", "path": "/dev/md0", "type": "raid1", "size": GB}]),
+            disk("sda", parts=[{"partlabel": "agos-new", "fstype": "ext4"}], pttype="gpt"),
+            {**cut_off("sda"), "pttype": "dos"},
+        ):
+            self.assertIsNotNone(disks.content(other), other)
+            self.assertNotEqual(self.plan(STICK, other)["do"], "start")
 
     def test_an_empty_disk_has_only_zeros(self):
-        with tempfile.NamedTemporaryFile() as file:
-            size = 1 << 30
-            file.truncate(size)
-            self.assertFalse(disks.is_written(file.name, size))
-            # A new and empty list of partitions.
-            os.pwrite(file.fileno(), b"EFI PART", 512)
-            os.pwrite(file.fileno(), b"EFI PART", size - 512)
-            self.assertFalse(disks.is_written(file.name, size))
-            for start in range(0, size, 8 << 20):
-                os.pwrite(file.fileno(), os.urandom(1 << 20), start)
-            self.assertTrue(disks.is_written(file.name, size))
+        size = 24 << 30
+
+        def look(*writes, table=None):
+            with tempfile.NamedTemporaryFile() as file:
+                file.truncate(size)
+                for at, data in writes:
+                    os.pwrite(file.fileno(), data, at)
+                return disks.is_written(file.name, size, table)
+
+        self.assertFalse(look())
+        # A new and empty list of partitions.
+        table = (512, b"EFI PART"), (size - 512, b"EFI PART")
+        self.assertFalse(look(*table, table="gpt"))
+        self.assertTrue(look(*table))
+        self.assertTrue(look(*table, (1 << 20, b"x"), table="gpt"))
+        for at in (0, 100 * MIB + 7, size - 200 * MIB, size - 1):
+            self.assertTrue(look((at, b"x")), at)
+        # One file of 32 MB, wherever it is.
+        for at in (300 * MIB, size // 2, size - 400 * MIB):
+            self.assertTrue(look((at, os.urandom(32 * MIB))), at)
         self.assertTrue(disks.is_written("/no/such/disk", 1 << 30))
+        with tempfile.NamedTemporaryFile() as file:
+            file.truncate(1 << 30)
+            self.assertTrue(disks.is_written(file.name, 2 << 30), "it cannot be read to its end")
+
+    def test_two_sticks(self):
+        self.assertEqual(disks.sticks([STICK, NVME]), ["sdb"])
+        self.assertEqual(disks.sticks([STICK, {**STICK, "name": "sdc"}]), ["sdb", "sdc"])
+
+    def test_lsblk_shows_partitions_inside_their_disk(self):
+        """Without NAME, it can print a list with no children."""
+        out = subprocess.run(["lsblk", "--json", "--output", disks.COLUMNS], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        for command in re.findall(r'"--output", "([^"]*)"', pathlib.Path(install.__file__).read_text()):
+            self.assertIn("NAME", command.split(","))
 
     def plan(self, *found, erase=False):
         return disks.plan(disks.internal(found), erase)
@@ -184,6 +238,19 @@ class Saved(unittest.TestCase):
         self.assertEqual(self.load()["secrets"], {})
         self.assertNotIn(b"tskey-test", b"".join(p.read_bytes() for p in pathlib.Path(self.root).rglob("*") if p.is_file()))
 
+    def test_no_old_copy_of_a_secret(self):
+        """A file that is replaced stays on the stick until something else is written there."""
+        self.stick.save(self.answers, {"tailscale_key": "tskey-one"})
+        with open(f"{self.folder}/secrets.json", "rb") as before:
+            place = os.fstat(before.fileno()).st_ino
+            self.stick.save({**self.answers, "erase_without_asking": True}, {"tailscale_key": "tskey-one"})
+            self.assertEqual(os.stat(f"{self.folder}/secrets.json").st_ino, place, "it was written again for nothing")
+            self.stick.save(self.answers, {"tailscale_key": "tskey-two"})
+            self.assertEqual(before.read().strip(), b"")
+        with open(f"{self.folder}/secrets.json", "rb") as before:
+            self.stick.save(self.answers, None)
+            self.assertEqual(before.read().strip(), b"")
+
     def test_names(self):
         self.stick.installed({"name": "agos-1"})
         self.stick.installed({"name": "agos-2"})
@@ -220,8 +287,21 @@ class Net(unittest.TestCase):
         shown = net.show_key(KEY + " me@laptop")
         self.assertEqual((shown["type"], shown["comment"]), ("ssh-ed25519", "me@laptop"))
         self.assertRegex(shown["fingerprint"], r"^SHA256:[A-Za-z0-9+/]{43}$")
-        with self.assertRaises(saved.Bad):
-            net.show_key("ssh-rsa " + KEY.split()[1])
+        whole = base64.b64decode(KEY.split()[1])
+        for bad in ("ssh-rsa " + KEY.split()[1], "ssh-ed25519 " + base64.b64encode(whole[:-3]).decode() + " me@a-long-name-of-a-laptop"):
+            with self.assertRaises(saved.Bad):
+                net.show_key(bad)
+            with self.assertRaises(saved.Bad):
+                saved.check({"version": 1, "bundle": ["ssh"], "ssh_keys": [bad]}, {"ssh"})
+
+    def test_an_answer_without_a_date(self):
+        class Answer(io.BytesIO):
+            headers = {"Date": None}
+
+        self.addCleanup(setattr, urllib.request, "urlopen", urllib.request.urlopen)
+        urllib.request.urlopen = lambda *a, **k: Answer(b"StoreDir: /nix/store")
+        with self.assertRaises(net.NoNetwork):
+            net.probe()
 
     def test_zone(self):
         table = "# comment\nVN\t+1045+10640\tAsia/Ho_Chi_Minh\nUS\t+404251-0740023\tAmerica/New_York\tEastern\n"
@@ -240,11 +320,13 @@ class Computer:
 
     firmware = "uefi"
     expected = (install.Failed, net.NoNetwork)
+    other_disks = install.Changed
 
     def __init__(self, root, *found):
         self.stick = saved.Stick(lambda writable: same(root))
         self.found, self.online, self.breaks = list(found), True, None
-        self.installed, self.wifi, self.restarts = [], [], []
+        self.installed, self.wifi, self.restarts, self.before_erase = [], [], [], lambda: None
+        self.sticks = [STICK]
 
     memory = staticmethod(lambda: 8 << 30)
     addresses = staticmethod(lambda: ["10.0.0.2"])
@@ -253,7 +335,8 @@ class Computer:
     probe = staticmethod(time.time)
 
     def scan(self):
-        return disks.internal([STICK, *self.found]), False
+        found = [*self.sticks, *self.found]
+        return disks.internal(found), False, disks.sticks(found)
 
     def has_address(self):
         return self.online
@@ -265,15 +348,21 @@ class Computer:
         self.wifi.append((ssid, password))
         self.online = True
 
-    def install(self, answers, secrets, shown, step, progress, log):
+    def install(self, answers, secrets, shown, step, progress, log, seen):
         step("Erase the disk")
+        self.before_erase()
+        real, disks.scan = disks.scan, lambda: [*self.sticks, *self.found]
+        try:
+            install.look_once_more(shown, seen)
+        finally:
+            disks.scan = real
         log("the key is tskey-test and the word is wifi-password")
         if self.breaks:
             raise install.Failed(self.breaks)
         self.installed.append((answers, secrets))
         return True
 
-    def restart(self, left, stopped):
+    def restart(self, left, stopped, names=None):
         self.restarts.append((left(), stopped))
 
 
@@ -284,7 +373,8 @@ class Install(unittest.TestCase):
 
     def look(self, *found):
         disks.scan = lambda: [STICK, *found]
-        return install.look_once_more(self.shown)
+        disk, left_over = install.look_once_more(self.shown)
+        return disk["path"], left_over
 
     def test_looks_at_the_disk_once_more(self):
         self.assertEqual(self.look(disk("sda", model="A", serial="S1")), ("/dev/sda", []))
@@ -293,12 +383,14 @@ class Install(unittest.TestCase):
             [disk("sda", model="A", serial="S2")],
             [disk("sda", 400 * GB, model="A", serial="S1")],
             [disk("sda", model="A", serial="S1", tran="usb")],
+            [disk("sda", model="A", serial="S1", seq="9")],
+            [disk("sda", model="A", serial="S1", parts=[{"fstype": "ext4"}])],
             [{**STICK, "name": "sda", "path": "/dev/sda", "serial": "S1", "model": "A"}],
         ):
             with self.assertRaises(install.Failed):
                 self.look(*now)
 
-    def erased(self, *others):
+    def erased(self, *others, chosen=None):
         """What prepare() clears before it stops at the new partitions."""
         done = []
 
@@ -306,19 +398,21 @@ class Install(unittest.TestCase):
             if command[0] == "sfdisk":
                 raise install.Failed("the end of this test")
             done.append(command)
-            return json.dumps({"blockdevices": [{"path": "/dev/sda"}]})
+            return ""
 
         self.addCleanup(setattr, install, "run", install.run)
         self.addCleanup(setattr, install, "unmount", install.unmount)
         install.run, install.unmount = run, lambda: None
-        disks.scan = lambda: [STICK, disk("sda", model="A", serial="S1"), *others]
+        chosen = chosen or disk("sda", model="A", serial="S1")
+        self.shown = disks.describe(chosen)
+        disks.scan = lambda: [STICK, chosen, *others]
         with self.assertRaises(install.Failed) as error:
             install.prepare(self.shown, "uefi", lambda name: None)
         return [c[-1] for c in done if c[0] == "wipefs"], str(error.exception)
 
     def test_two_disks_with_the_labels_of_agos(self):
         """The system finds its partitions by label, so it could start from the other disk."""
-        finished = [{"label": "agos-boot", "partlabel": "agos-boot"}, {"label": "agos-root", "partlabel": "agos-root"}]
+        finished = [BOOT, {**NEW, "partlabel": "agos-root"}]
         for other in (
             disk("sdc", 1000 * GB, finished, model="Old", tran="sata"),
             disk("sdc", 1000 * GB, finished[:1], model="Old"),
@@ -330,8 +424,37 @@ class Install(unittest.TestCase):
             self.assertIn("Old, 1.0 TB, has agOS too", says)
         self.assertEqual(self.erased(WINDOWS | {"path": "/dev/sdd"})[0], ["/dev/sda"])
         # This one was cut off, so it was given up already.
-        cut_off = disk("sdc", parts=[{}, finished[0], {"label": "agos-root", "partlabel": "agos-new"}])
-        self.assertEqual(self.erased(cut_off)[0], ["/dev/sdc2", "/dev/sdc3", "/dev/sda"])
+        self.assertEqual(self.erased(cut_off("sdc"))[0], ["/dev/sdc1", "/dev/sdc2", "/dev/sda"])
+        # And this one has something else too.
+        self.assertEqual(self.erased(cut_off("sdc", {"fstype": "ext4"}))[0], [])
+
+    def test_erases_only_its_own_partitions(self):
+        self.assertEqual(self.erased(chosen=disk("sda", parts=[{}, {}]))[0], ["/dev/sda1", "/dev/sda2", "/dev/sda"])
+        array = {"name": "md0", "path": "/dev/md0", "type": "raid1", "size": GB}
+        for chosen in (
+            disk("sda", parts=[{"fstype": "linux_raid_member", "children": [array]}]),
+            {**disk("sda", fstype="linux_raid_member"), "children": [array]},
+            disk("sda", parts=[{"fstype": "ext4", "mountpoints": ["/home"]}]),
+            disk("sda", parts=[{"fstype": "swap", "mountpoints": [None, "[SWAP]"]}]),
+        ):
+            erased, says = self.erased(chosen=chosen)
+            self.assertEqual(erased, [])
+            self.assertRegex(says, "uses /dev/sda|in use at")
+
+    def test_removes_only_the_start_entry_of_this_disk(self):
+        done = []
+        entry = "Boot{}* {}\tHD(1,GPT,{},0x800,0x200000)/\\EFI\\BOOT\\BOOTX64.EFI\n      dp: 04 01\n"
+        listed = "BootOrder: 0007,0001,0002,0003\n" + "".join(entry.format(*e) for e in (("0001", "agOS", "aaaa-1"), ("0002", "agOS", "cccc-1"), ("0003", "Linux", "aaaa-1"), ("0007", "agOS", "ffff-1")))
+
+        def run(*command, text=None):
+            done.append(command)
+            return listed
+
+        self.addCleanup(setattr, install, "run", install.run)
+        install.run = run
+        install.boot_from_disk_next("/dev/sda", ["aaaa-1", "aaaa-2"])
+        self.assertEqual([c[c.index("--bootnum") + 1] for c in done if "--delete-bootnum" in c], ["0001"])
+        self.assertEqual(done[-1][-2:], ("--bootnext", "0007"))
 
     def test_the_tailscale_key_only_for_tailscale(self):
         self.addCleanup(setattr, install, "ROOT", install.ROOT)
@@ -362,11 +485,14 @@ class Flow(unittest.TestCase):
         self.addCleanup(setattr, disks, "plan", real)
         disks.plan = lambda *a: {**(p := real(*a)), **({"seconds": p["seconds"] / 50} if "seconds" in p else {})}
 
-    def flow(self, *found, answers=None, secrets=None, machines=(), online=True):
+    def flow(self, *found, answers=None, secrets=None, machines=(), online=True, half=None):
         folder = pathlib.Path(self.root) / "agos"
-        folder.mkdir(exist_ok=True)
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir()
         if answers is not None:
             (folder / "answers.json").write_text(json.dumps({"version": 1, "ssh_keys": [KEY], "bundle": ["ssh"], **answers}))
+        if half:
+            (folder / "answers.json").write_text(half)
         if secrets:
             (folder / "secrets.json").write_text(json.dumps(secrets))
         (folder / "machines.json").write_text(json.dumps({"machines": [{"name": n} for n in machines]}))
@@ -375,6 +501,10 @@ class Flow(unittest.TestCase):
         run = flow.Flow(self.machine, BUNDLE)
         threading.Thread(target=run.start, daemon=True).start()
         return run
+
+    def begin(self, run, given):
+        """As the page does: with the disks that it shows."""
+        run.begin(given, [d["mark"] for d in run.state()["disks"]])
 
     def wait(self, run, screen):
         end = time.monotonic() + 10
@@ -388,9 +518,9 @@ class Flow(unittest.TestCase):
         shown = self.wait(run, "form")
         self.assertEqual(shown["name"], "agos-1")
         with self.assertRaises(saved.Bad):
-            run.begin({"disk": "/dev/sda", "bundle": ["ssh"], "ssh_keys": []})
+            self.begin(run, {"disk": "/dev/sda", "bundle": ["ssh"], "ssh_keys": []})
         self.assertEqual(self.machine.installed, [])
-        run.begin({"name": "first", "disk": "/dev/sda", "timezone": "UTC", "bundle": ["ssh"], "ssh_keys": [KEY], "tailscale_key": "tskey-test"})
+        self.begin(run, {"name": "first", "disk": "/dev/sda", "timezone": "UTC", "bundle": ["ssh"], "ssh_keys": [KEY], "tailscale_key": "tskey-test"})
         shown = self.wait(run, "done")
         self.assertEqual(self.machine.installed[0][0]["disk"], "/dev/sda")
         on_stick = json.loads(pathlib.Path(self.root, "agos/answers.json").read_text())
@@ -415,7 +545,7 @@ class Flow(unittest.TestCase):
         self.wait(run, "ask")
         time.sleep(0.3)
         self.assertEqual(self.machine.installed, [])
-        run.begin({"disk": "/dev/sda"})
+        self.begin(run, {"disk": "/dev/sda"})
         self.wait(run, "done")
         self.assertEqual(self.machine.installed[0][0]["name"], "agos-2")
 
@@ -441,18 +571,113 @@ class Flow(unittest.TestCase):
         self.assertIsNone(self.machine.restarts[0][0])
         run.again()
         self.assertTrue(self.machine.restarts[0][1]())
-        run.begin({"disk": "/dev/sda"})
+        self.begin(run, {"disk": "/dev/sda"})
         self.wait(run, "done")
+
+    def test_another_disk_comes_while_it_counts(self):
+        """Yes was only said to the disks that were there, or by the rules for them."""
+        other = disk("sdc", tran="sata", model="Late")
+        for change in (lambda m: m.found.append(other), lambda m: m.found.__setitem__(0, WINDOWS | {"name": NVME["name"], "path": NVME["path"]}), lambda m: m.found.append(AGOS)):
+            run = self.flow(NVME, answers={})
+            came = threading.Event()
+            self.machine.before_erase = lambda c=change, m=self.machine, e=came: None if e.is_set() else (c(m), e.set())
+            self.assertTrue(came.wait(10))
+            time.sleep(0.5)
+            self.assertIn(run.screen, ("ask", "agos"))
+            self.assertEqual(self.machine.installed, [])
+
+    def test_another_disk_comes_while_it_waits_for_the_network(self):
+        run = self.flow(NVME, answers={}, online=False)
+        shown, show = [], run.show
+        run.show = lambda screen, **values: (shown.append(screen), show(screen, **values))
+        time.sleep(0.5)
+        self.machine.found.append(WINDOWS)
+        self.machine.online = True
+        self.wait(run, "ask")
+        self.assertEqual((shown, len(run.state()["disks"]), self.machine.installed), (["ask"], 2, []))
+
+    def test_yes_is_only_for_the_disks_on_the_page(self):
+        for first, change in ((WINDOWS, {"serial": "S9"}), (WINDOWS, {"seq": "9"}), (NVME, {"children": [{"name": "n1", "type": "part", "size": GB, "fstype": "ext4"}]})):
+            run = self.flow(first)
+            self.wait(run, "form")
+            self.machine.found[0] = first | change
+            self.begin(run, {"disk": first["path"], "bundle": ["ssh"], "ssh_keys": [KEY]})
+            shown = self.wait(run, "ask")
+            self.assertIn("have changed", shown["notice"])
+            self.assertEqual(self.machine.installed, [])
+            # The page now shows the new one, and a person can say yes to it.
+            self.begin(run, {"disk": first["path"]})
+            self.wait(run, "done")
+        run = self.flow(WINDOWS, answers={})
+        self.wait(run, "ask")
+        run.begin({"disk": "/dev/sda"}, ["what an old page has shown"])
+        self.assertEqual((run.screen, bool(run.notice), self.machine.installed), ("ask", True, []))
+
+    def test_try_again_is_only_for_the_same_disk(self):
+        for change, wanted in ((lambda d: cut_off("sda") | {"tran": "sata"}, "done"), (lambda d: d | {"seq": "9"}, "ask")):
+            old = disk("sda", tran="sata", model="Old")
+            run = self.flow(old)
+            self.wait(run, "form")
+            self.machine.breaks = "a cable is loose"
+            self.begin(run, {"disk": "/dev/sda", "bundle": ["ssh"], "ssh_keys": [KEY]})
+            self.wait(run, "failed")
+            self.machine.breaks, self.machine.found[0] = None, change(old)
+            self.begin(run, {"disk": "/dev/sda"})
+            self.wait(run, wanted)
+            self.assertEqual(len(self.machine.installed), wanted == "done")
+
+    def test_change_turns_erasing_off_and_the_page_shows_what_is_saved(self):
+        run = self.flow(WINDOWS, answers={"erase_without_asking": True}, secrets={"tailscale_key": "tskey-test"})
+        self.wait(run, "countdown")
+        run.change()
+        self.begin(run, {"disk": "/dev/sda", "bundle": ["ssh"], "ssh_keys": [KEY]})
+        shown = self.wait(run, "done")["kept"]
+        on_stick = json.loads(pathlib.Path(self.root, "agos/answers.json").read_text())
+        self.assertEqual((on_stick["erase_without_asking"], shown["erase"]), (False, False))
+        self.assertEqual((shown["secrets"], shown["ever"]), (False, True))
+        run.keep(False, True)
+        self.assertTrue(run.state()["kept"]["erase"])
+
+        def broken(*_):
+            raise OSError("it is gone")
+
+        run.machine.stick.save = broken
+        run.keep(False, False)
+        self.assertEqual((run.state()["kept"]["erase"], run.state()["kept"]["error"]), (True, "it is gone"))
+
+    def test_two_sticks(self):
+        run = self.flow(NVME, answers={})
+        self.wait(run, "done")
+        run = flow.Flow(self.machine, BUNDLE)
+        self.machine.sticks, self.machine.installed = [STICK, {**STICK, "name": "sdz"}], []
+        run.start()
+        self.assertEqual((run.screen, self.machine.installed), ("two-sticks", []))
+
+    def test_the_network_watcher_goes_on(self):
+        run = self.flow(NVME)
+        answers = iter([ValueError("no date"), RuntimeError()])
+
+        def probe():
+            for error in answers:
+                raise error
+            return time.time()
+
+        self.machine.probe = probe
+        run.network = {"state": "waiting", "error": None}
+        end = time.monotonic() + 15
+        while next(answers, None) or run.network["state"] != "ok":
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.1)
 
     def test_another_disk_with_agos(self):
         run = self.flow(AGOS, NVME, answers={})
         self.wait(run, "agos")
         run.again()
         with self.assertRaises(saved.Bad) as error:
-            run.begin({"disk": "/dev/nvme0n1"})
+            self.begin(run, {"disk": "/dev/nvme0n1"})
         self.assertIn("has agOS too", str(error.exception))
         self.assertEqual((run.screen, self.machine.installed), ("ask", []))
-        run.begin({"disk": "/dev/sda"})
+        self.begin(run, {"disk": "/dev/sda"})
         self.wait(run, "done")
 
     def test_a_machine_that_is_installed_again_keeps_its_name(self):
@@ -461,14 +686,12 @@ class Flow(unittest.TestCase):
         run.machines = [{"name": "agos-1"}, {"name": "agos-2", "serial": "S7"}]
         run.again()
         self.assertEqual(run.state()["disks"][0]["name"], "agos-2")
-        run.begin({"disk": "/dev/sda"})
+        self.begin(run, {"disk": "/dev/sda"})
         self.wait(run, "done")
         self.assertEqual(self.machine.installed[0][0]["name"], "agos-2")
 
     def test_broken_answers_give_the_form(self):
-        (pathlib.Path(self.root) / "agos").mkdir()
-        (pathlib.Path(self.root) / "agos/answers.json").write_text('{"version": 1, "na')
-        run = self.flow(NVME)
+        run = self.flow(NVME, half='{"version": 1, "na')
         self.assertIn("half written", self.wait(run, "form")["problem"])
 
     def test_no_disk(self):
@@ -498,28 +721,27 @@ class Flow(unittest.TestCase):
         self.wait(run, "form")
         self.machine.breaks = "the disk is broken: tskey-test"
         given = {"name": "a", "disk": "/dev/sda", "timezone": "UTC", "bundle": [], "ssh_keys": [], "tailscale_key": "tskey-test"}
-        run.begin(given)
+        self.begin(run, given)
         shown = self.wait(run, "failed")
         self.assertEqual(shown["error"], {"text": "the disk is broken: ***", "saved": True})
         log = pathlib.Path(self.root, "agos/install.log").read_text()
         self.assertIn("the key is ***", log)
         self.assertNotIn("tskey-test", log)
         self.machine.breaks = None
-        run.begin({"disk": "/dev/sda"})
+        self.begin(run, {"disk": "/dev/sda"})
         self.wait(run, "done")
         self.assertEqual(self.machine.installed[0][0]["name"], "a")
 
     def test_refuses_two_installs_and_a_disk_that_is_gone(self):
         run = self.flow(WINDOWS)
         self.wait(run, "form")
-        with self.assertRaises(saved.Bad):
-            run.begin({"disk": "/dev/sdz", "bundle": []})
-        # The stick itself, by its name.
-        with self.assertRaises(saved.Bad):
-            run.begin({"disk": "/dev/sdb", "bundle": []})
+        # The second one is the stick itself.
+        for path in ("/dev/sdz", "/dev/sdb"):
+            self.begin(run, {"disk": path, "bundle": []})
+            self.assertEqual((run.screen, self.machine.installed), ("ask", []))
         run.screen = "working"
         with self.assertRaises(saved.Bad):
-            run.begin({"disk": "/dev/sda", "bundle": []})
+            self.begin(run, {"disk": "/dev/sda", "bundle": []})
 
 
 if __name__ == "__main__":

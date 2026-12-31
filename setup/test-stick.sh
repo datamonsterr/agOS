@@ -9,9 +9,18 @@ mkdir -p "$dir/dev" "$dir/bin" "$dir/.agos"
 cp dev/stick "$dir/dev/"
 cd "$dir"
 head -c 9000960 /dev/urandom >.agos/agos-stick.iso
-printf '#!/bin/sh\n[ "$1" = --json ] && cat "%s/disk.json" || true\n' "$dir" >bin/lsblk
+# Like lsblk: without --tree, the partitions are beside their disk.
+cat >bin/lsblk <<'SH'
+#!/bin/bash
+cd "$(dirname "$0")/.."
+case "$*" in
+  *--json*--tree*) if [[ -e asked && -e later.json ]]; then cat later.json; else cat disk.json; fi; touch asked ;;
+  *--json*) jq '{blockdevices: [.blockdevices[0] | del(.children), .children[]?]}' disk.json ;;
+  *) [[ -e unmounted ]] || jq -r '.. | .mountpoints? // empty | .[] // ""' disk.json ;;
+esac
+SH
 printf '#!/bin/sh\nexec "$@"\n' >bin/sudo
-printf '#!/bin/sh\necho umount >>"%s/umounts"\n' "$dir" >bin/umount
+printf '#!/bin/sh\n[ ! -e "%s/busy" ] && touch "%s/unmounted"\n' "$dir" "$dir" >bin/umount
 chmod +x bin/*
 export PATH=$dir/bin:$PATH
 
@@ -20,6 +29,7 @@ stick='{"path":"/dev/sdx","type":"disk","tran":"usb","rm":true,"hotplug":true,"s
 try() { # NAME WANTED CHANGE ANSWER: a part of the message, and what jq changes in a good stick
   local out wrote=no
   head -c 12582912 /dev/zero >sdx
+  rm -f asked unmounted
   jq "{blockdevices: [$3]}" <<<"$stick" >disk.json
   out=$(dev/stick write sdx 2>&1 <<<"$4") || true
   if cmp -s -n 9000960 sdx .agos/agos-stick.iso; then wrote=yes; fi
@@ -38,6 +48,14 @@ try "a partition" "is not a whole disk" '.type = "part"' sdx
 try "this system runs from it" "this computer uses" '.children[0].mountpoints = ["/"]' sdx
 try "swap on it" "this computer uses" '.children[0].mountpoints = ["[SWAP]"]' sdx
 try "too small" "smaller than 4 GB" '.size = 2000000000' sdx
+try "an array on it" "something uses the partitions" '.children[0].children = [{"path":"/dev/md0","type":"raid1","mountpoints":[null]}]' sdx
+try "two disks" "is not one disk" '., .' sdx
+touch busy
+try "a partition that somebody uses" "is in use. Nothing was written" . sdx
+rm busy
+jq '{blockdevices: [.serial = "2"]}' <<<"$stick" >later.json
+try "another stick after the question" "is another stick now" . sdx
+rm later.json
 # A stick that loses what it gets.
 printf '#!/bin/sh\nfor a; do case $a in of=*) exit 0;; esac; done\nexec %s "$@"\n' "$(command -v dd)" >bin/dd
 chmod +x bin/dd

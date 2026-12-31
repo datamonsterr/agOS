@@ -26,37 +26,47 @@ build() {
   echo "$image: $((size / 1000000)) MB"
 }
 
-# Says why a device is not a USB stick that nobody uses. Prints what it is when it is one.
+# Says why a device is not a USB stick that nobody uses. Prints what it is when it is one. With --tree, the
+# partitions are inside their disk: a plain list has their mounts somewhere else.
 look() { # DEVICE
-  lsblk --json --bytes --output PATH,TYPE,TRAN,RM,HOTPLUG,SIZE,VENDOR,MODEL,LABEL,MOUNTPOINTS "$1" | jq -er --arg device "$1" '
+  lsblk --json --tree --bytes --output NAME,PATH,TYPE,TRAN,RM,HOTPLUG,SIZE,VENDOR,MODEL,SERIAL,LABEL,MOUNTPOINTS "$1" | jq -er --arg device "$1" '
     def all: ., (.children[]? | all);
     .blockdevices[0] as $d
     | [$d | all | .mountpoints[]? // empty] as $mounts
-    | if $d.type != "disk" then "no: \($device) is not a whole disk"
+    | if (.blockdevices | length) != 1 then "no: \($device) is not one disk"
+      elif $d.type != "disk" then "no: \($device) is not a whole disk"
       elif $d.tran != "usb" or ($d.rm or $d.hotplug | not) then "no: \($device) is not a USB stick"
+      elif any($d.children[]?; .type != "part" or .children) then "no: something uses the partitions of \($device)"
       elif any($mounts[]; test("^/(run/)?media/|^/mnt/") | not) then "no: this computer uses \($device), at \($mounts | join(" "))"
       elif $d.size < 4000000000 then "no: \($device) is smaller than 4 GB"
-      else "\($d.path): \($d.vendor // "" | gsub("^ +| +$"; "")) \($d.model // "a disk without a name"), \($d.size / 1000000000 | round) GB. On it: \([$d | all | .label // empty] | unique | if . == [] then "nothing with a name" else join(", ") end)"
+      else "\($d.path): \($d.vendor // "" | gsub("^ +| +$"; "")) \($d.model // "a disk without a name"), \($d.size / 1000000000 | round) GB\($d.serial // "" | if . == "" then "" else ", serial \(.)" end). On it: \([$d | all | .label // empty] | unique | if . == [] then "nothing with a name" else join(", ") end)"
       end'
 }
+stop() { echo "dev/stick: $*" >&2; exit 1; }
 
 write() { # DEVICE
-  local device what answer size
+  local device what answer size mount mounts
   device=$(realpath -e "$1")
-  what=$(look "$device")
-  [[ $what != no:* ]] || { echo "dev/stick: ${what#no: }" >&2; return 1; }
-  [[ -s $image ]] || { echo "dev/stick: there is no $image. Run dev/stick first" >&2; return 1; }
+  what=$(look "$device") || stop "lsblk says nothing about $device"
+  [[ $what != no:* ]] || stop "${what#no: }"
+  [[ -s $image ]] || stop "there is no $image. Run dev/stick first"
   echo "$what"
   read -rp "Everything on it will be erased. Type ${device##*/} to go on: " answer || true
-  [[ $answer == "${device##*/}" ]] || { echo "dev/stick: nothing was written" >&2; return 1; }
+  [[ $answer == "${device##*/}" ]] || stop "nothing was written"
+  # Somebody can have changed sticks while this waited.
+  [[ $(look "$device") == "$what" ]] || stop "$device is another stick now. Nothing was written"
   local as=()
   [[ $EUID == 0 ]] || as=(sudo)
-  lsblk -nro MOUNTPOINT "$device" | grep . | while read -r mount; do "${as[@]}" umount "$(printf '%b' "$mount")"; done || true
+  mounts=$(lsblk -nro MOUNTPOINTS "$device" | grep . || true)
+  while read -r mount; do
+    [[ -z $mount ]] || "${as[@]}" umount "$(printf '%b' "$mount")" || stop "$mount is in use. Nothing was written"
+  done <<<"$mounts"
+  ! lsblk -nro MOUNTPOINTS "$device" | grep -q . || stop "$device is still in use. Nothing was written"
   "${as[@]}" dd if="$image" of="$device" bs=4M oflag=direct conv=fsync status=progress
   # Some sticks lie about their size, or lose what they get.
   size=$(stat -c %s "$image")
   cmp -n "$size" "$image" <("${as[@]}" dd if="$device" bs=4M iflag=direct 2>/dev/null) ||
-    { echo "dev/stick: the stick has other bytes than the image. Take another stick" >&2; return 1; }
+    stop "the stick has other bytes than the image. Take another stick"
   echo "Ready. Pull it out, and start a computer from it"
 }
 
