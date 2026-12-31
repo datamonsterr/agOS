@@ -58,24 +58,27 @@
       dev = devVm { };
       installed =
         boot: extra:
-        (ours (
-          notInBase
-          // {
-            inherit boot;
-            name = "";
-            role = "Agent";
-            state_version = "26.11";
-            ssh_keys = [ ];
-            ssh = false;
-            timezone = "UTC";
-            watchdog_secs = 0;
-            auto_update = false;
-            agent_memory_percent = 80;
-          }
-        ) [
-          ./nix/installed.nix
-          extra
-        ]).config.system.build.toplevel;
+        (ours
+          (
+            notInBase
+            // {
+              inherit boot;
+              name = "";
+              role = "Agent";
+              state_version = "26.11";
+              ssh_keys = [ ];
+              ssh = false;
+              timezone = "UTC";
+              watchdog_secs = 0;
+              auto_update = false;
+              agent_memory_percent = 80;
+            }
+          )
+          [
+            ./nix/installed.nix
+            extra
+          ]
+        ).config.system.build.toplevel;
       uefi = installed "Uefi";
       bios = installed { Bios.disk = "nodev"; };
       nextRelease.system.nixos.label = lib.mkForce "9.9.9";
