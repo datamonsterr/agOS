@@ -23,6 +23,7 @@ body {
   cursor: default;
   user-select: none;
 }
+body.keys, body.keys * { cursor: none; }
 code, .mono, #log { font-family: "Atkinson Hyperlegible Mono", "DejaVu Sans Mono", monospace; }
 
 aside { background: var(--deep); color: #cfdcd6; padding: 2rem 1.4rem; display: flex; flex-direction: column; gap: 2rem; }

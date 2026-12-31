@@ -310,8 +310,13 @@ def first():
         machine.picture("check-again", "Is this computer ready?", "Online, 10.0.2.15")
         machine.key("ret")
         machine.picture("machine", "Name it, and choose its disk", "Test disk")
+        # The list of time zones opens over the page, and closes.
+        machine.key("up", times=3)
+        machine.key("spc")
+        machine.picture("time-zones", "Asia/")
+        machine.key("esc")
         # The name: select all of it, and type another one.
-        machine.key("up", times=4)
+        machine.key("up")
         machine.key("ctrl-a")
         machine.type("lab-1")
         machine.picture("machine-named", "lab-1")

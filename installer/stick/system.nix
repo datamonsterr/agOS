@@ -47,7 +47,7 @@ let
     grub-mkfont --name agOS --size 26 --output $out/regular.pf2 $fonts-Regular.otf
     grub-mkfont --name agOS --size 44 --output $out/bold.pf2 $fonts-Bold.otf
     cp ${menuTheme} $out/theme.txt
-    cp ${picture "selected.png" 8 8 "0a5a47"} $out/selected_c.png
+    for side in w c e; do cp ${picture "selected.png" 16 8 "0a5a47"} $out/selected_$side.png; done
   '';
   # A folder for the choices of the owner. Mac and Windows open it too.
   settings =
