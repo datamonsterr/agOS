@@ -34,6 +34,16 @@ def describe(step, frame):
     return {"step": step, **{each: found.get(each) for each in COLOURS}}
 
 
+def corner(frame):
+    """The top right corner, where the pressed keys are: how light it is, and the right and the top edge of a dark plate."""
+    def light(x, y):
+        return frame[y * WIDTH + x] >> 8 & 255
+
+    points = sorted(light(x, y) for y in range(28, 74, 3) for x in range(1330, 1412, 3))
+    return {"light": points[len(points) // 2], "right": next((x for x in range(WIDTH - 1, 1200, -1) if light(x, 50) < 150), None),
+            "top": next((y for y in range(100) if light(1371, y) < 150), None)}
+
+
 def last_of(step, frame):
     """For the last frame of a step also the tip of the pointer in the button, and the size of the subtitle."""
     found = describe(step, frame)
@@ -56,13 +66,14 @@ def read(ffmpeg, video):
             "index first": 0 < data.find(b"moov") < data.find(b"mdat"), "frames": [], "end": {}}
     decoder = subprocess.Popen([ffmpeg, "-loglevel", "error", "-i", video, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "bgr0", "-"],
                                stdout=subprocess.PIPE)
-    ends = {}
+    ends, step = {}, 0
     while frame := decoder.stdout.read(WIDTH * HEIGHT * 4):
         frame = memoryview(frame).cast("I")
         # The line over the subtitle shows how far the video is.
         line = frame[(SCREEN + 1) * WIDTH:(SCREEN + 2) * WIDTH].tolist()
-        step = round(sum(pixel & 255 > 150 for pixel in line) / WIDTH * 10)
-        kept["frames"].append(describe(step, frame))
+        # A frame in the middle of a motion can lose a part of the line.
+        step = max(step, round(sum(pixel & 255 > 150 for pixel in line) / WIDTH * 10))
+        kept["frames"].append({**describe(step, frame), **corner(frame)})
         ends[step] = frame
     kept["end"] = {step: last_of(step, frame) for step, frame in ends.items()}
     with open(KEPT, "w") as file:
@@ -114,6 +125,31 @@ def main(check):
         left, top, right, bottom, _ = best["message"]
         assert right - left >= 300 * 1.5 and bottom - top >= 60 * 1.5 and right < WIDTH - 8 and bottom < SCREEN - 8
         assert best["frame"] and best["frame"][0] < left and best["frame"][3] > bottom and not end[10]["message"]
+    elif check == "keys":
+        others = [frame["light"] for frame in frames if frame["step"] not in (3, 7)]
+        print("without a key, the corner is never darker than", min(others))
+        assert min(others) > 190
+        for step in (3, 7):  # near, and all of the screen
+            shown = [(time, frame) for time, frame in zip(video["times"], frames) if frame["step"] == step]
+            page, start = shown[0][1]["light"], shown[0][0]
+            # The plate is nearly black: 20. What is left of the page says how much of it shows through.
+            seen = [(round(time - start, 2), round((page - frame["light"]) / (page - 20), 2), frame) for time, frame in shown]
+            print("step", step, "seconds and opacity:", [each[:2] for each in seen])
+            most = max(part for _, part, _ in seen)
+            full = [each for each in seen if each[1] > most - 0.06]
+            print("most", most, "edges", full[0][2]["right"], full[0][2]["top"])
+            assert 0.45 <= most <= 0.8, "the page must show through"
+            assert abs(full[0][2]["right"] - 1415) <= 4 and abs(full[0][2]["top"] - 24) <= 4, "not at its place"
+            assert full[0][0] - min(time for time, part, _ in seen if part > 0.04) <= 0.12, "it comes too slowly"
+            fading = [each for each in seen if full[-1][0] < each[0] and each[1] > 0.04]
+            parts = [part for _, part, _ in fading]
+            assert len(parts) >= 5 and parts == sorted(parts, reverse=True), "it does not fade"
+            assert 0.9 <= fading[0][0] - full[0][0] <= 1.6 and 0.25 <= seen[-1][0] - full[-1][0], "it goes too early or too late"
+            assert seen[-1][1] <= 0.02, "it stays after its step"
+        # The page was scrolled, so the button comes back with the effect of the key.
+        effect = next((time for time, _, frame in seen if frame["button"]), 0)
+        print("the keys are there at", full[0][0], "and their effect at", effect)
+        assert effect - full[0][0] >= 0.25, "the keys must show before their effect"
     else:
         raise SystemExit(f"no check {check}")
 

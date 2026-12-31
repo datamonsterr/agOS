@@ -6,6 +6,7 @@ import ctypes
 import functools
 import json
 import math
+import re
 import subprocess
 import sys
 import zlib
@@ -18,8 +19,15 @@ ALL = (0.0, 0.0, 1.0)  # a view: its left, its top, and how much bigger it shows
 BLUE, ORANGE = (0.16, 0.55, 1.0), (1.0, 0.55, 0.1)
 
 # One frame of the plan. "mix" is how much of the picture "new" is visible over "old". "marks" are the
-# things around the pointer: a name, a place, and how far the motion is, from 0 to 1.
-Frame = collections.namedtuple("Frame", "old new mix view pointer marks step ticks")
+# things around the pointer: a name, a place, and how far the motion is, from 0 to 1. "keys" are the pressed
+# keys and how strong they are, from 0 to 1.
+Frame = collections.namedtuple("Frame", "old new mix view pointer marks step ticks keys", defaults=[()])
+
+# Ticks of the pressed keys: they come, stay before their effect shows, stay with it, and fade away.
+COME, BEFORE, WITH, FADE = 3, 5, 25, 10
+NAMES = {"return": "Enter ⏎", "enter": "Enter ⏎", "kp_enter": "Enter ⏎", "tab": "Tab ⇥", "backspace": "Backspace", "escape": "Esc", "delete": "Del", "insert": "Ins",
+         "control": "Ctrl", "prior": "Page Up", "next": "Page Down", "left": "←", "right": "→", "up": "↑", "down": "↓",
+         "plus": "+", "minus": "-", "equal": "=", "slash": "/", "backslash": "\\", "period": ".", "comma": ",", "question": "?"}
 
 
 class Pointer(ctypes.c_void_p):
@@ -199,6 +207,27 @@ class Plan:
             self.move(view=None if self.view[2] >= 1.4 and visible(both, self.view) else view_of(both, 1.6), pointer=(x1, y1))
             self.move(pointer=(x2, y2), marks=lambda _: (("drag", (x1, y1), 1.0),))
             self.effect("click", 0.28)
+        elif do == "key":
+            self.hold((COME + BEFORE) / FPS)
+
+
+def with_keys(frames, keys):
+    """Shows the pressed keys over these frames. Only where they come and fade, a long frame becomes short ones."""
+    tick, shown, fade = 0, [], COME + BEFORE + WITH
+    for frame in frames:
+        left = frame.ticks
+        while left > 0:
+            if tick < COME:
+                ticks, strength = 1, (tick + 1) / COME
+            elif tick < fade:
+                ticks, strength = min(left, fade - tick), 1.0
+            elif tick < fade + FADE:
+                ticks, strength = 1, 1 - (tick - fade + 1) / (FADE + 1)
+            else:
+                ticks, strength = left, 0
+            shown.append(frame._replace(ticks=ticks, keys=(keys, strength) if strength else ()))
+            tick, left = tick + ticks, left - ticks
+    return shown
 
 
 def plan(steps):
@@ -213,6 +242,7 @@ def plan(steps):
         film.step = number
         start = sum(frame.ticks for frame in film.frames)
         film.hold(0.3 if number else 0.8)  # first the subtitle, and then the motion
+        first = len(film.frames)
         film.act(step)
         results = list(step.get("after", ()))
         for later in steps[i + 1:]:
@@ -224,7 +254,11 @@ def plan(steps):
                 film.hold(0.9)
         # A person reads about 17 letters in a second.
         read = min(max(1.6, 0.8 + len(step["say"]) / 17), 7)
+        if step.get("keys"):  # they are gone before the next step
+            read = max(read, 0.5 + (COME + BEFORE + WITH + FADE) / FPS)
         film.hold(max(read - (sum(frame.ticks for frame in film.frames) - start) / FPS, 0.4))
+        if step.get("keys"):
+            film.frames[first:] = with_keys(film.frames[first:], step["keys"])
     film.frame = ()
     film.move(view=ALL)
     film.hold(1)
@@ -276,9 +310,10 @@ class Canvas:
         PANGO.pango_layout_set_ellipsize(layout, 3)  # at the end
         w, h = ctypes.c_int(), ctypes.c_int()
         PANGO.pango_layout_get_pixel_size(layout, ctypes.byref(w), ctypes.byref(h))
-        self.set_source_rgb(*colour)
-        self.move_to(x - w.value if right else x, middle - h.value / 2)
-        PANGO.pango_cairo_show_layout(self.context, layout)
+        if colour:  # without one, it only measures
+            self.set_source_rgb(*colour)
+            self.move_to(x - w.value if right else x, middle - h.value / 2)
+            PANGO.pango_cairo_show_layout(self.context, layout)
         PANGO.pango_font_description_free(font)
         GLIB.g_object_unref(layout)
         return w.value
@@ -373,6 +408,39 @@ def draw_mark(canvas, name, place, t, pointer, on_canvas):
             canvas.text(label, left + 13, top + 18, 19, (1, 1, 1), 300, bold=True)
 
 
+def cap(key):
+    """What stands on a key: "Page Up" for Page_Up, and "A" for a."""
+    key = re.sub("_[LR]$", "", key)
+    return NAMES.get(key.lower()) or (key.upper() if len(key) == 1 else key[0].upper() + key[1:].replace("_", " "))
+
+
+def draw_keys(canvas, keys, strength):
+    """The pressed keys in the top right corner, at the same place in each view. The page shows through."""
+    x, y, height = WIDTH - 24, 24, 52
+    canvas.push_group()
+    for press in reversed(keys.split()):
+        caps = [cap(key) for key in press.split("+") if key]
+        widths = [max(canvas.text(each, 0, 0, 25, None, 400, bold=True) + 32, height) for each in caps]
+        full = x < WIDTH - 24 and x - sum(widths) - 6 * len(widths) < WIDTH / 3
+        if full:  # the last ones are enough
+            caps, widths = ["…"], [height]
+        for each, width in zip(reversed(caps), reversed(widths)):
+            x -= width
+            canvas.box(x, y, width, height, 10)
+            canvas.set_source_rgba(0.07, 0.08, 0.1, 0.85)
+            canvas.fill_preserve()
+            canvas.set_source_rgba(1, 1, 1, 0.35)
+            canvas.set_line_width(1.5)
+            canvas.stroke()
+            canvas.text(each, x + (width - canvas.text(each, 0, 0, 25, None, 400, bold=True)) / 2, y + height / 2, 25, (1, 1, 1), 400, bold=True)
+            x -= 6
+        if full:
+            break
+        x -= 18
+    canvas.pop_group_to_source()
+    canvas.paint_with_alpha(0.8 * strength)
+
+
 @functools.lru_cache(1)
 def background(old, new, mix, view):
     """To make a picture bigger takes the most time, so this one stays while only the pointer moves."""
@@ -400,6 +468,8 @@ def draw(canvas, frame, bands):
         draw_mark(canvas, name, place, t, pointer, on_canvas)
     pressed = any(name.startswith("click") and t < 0.5 or name == "drag" for name, _, t in frame.marks)
     draw_pointer(canvas, *pointer, (1.5 if pressed else 1.75) * zoom ** 0.4)
+    if frame.keys:
+        draw_keys(canvas, *frame.keys)
     canvas.restore()
     bands(frame.step).paint_on(canvas, 0, HEIGHT)
 

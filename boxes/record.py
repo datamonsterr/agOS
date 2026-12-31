@@ -4,8 +4,10 @@ of them. There is no recorder that runs, so the time between two steps costs not
 import contextlib
 import ctypes
 import hashlib
+import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -70,6 +72,26 @@ def write(folder, **line):
         file.write(json.dumps(line) + "\n")
 
 
+# The keys that write nothing, without their _L and _R. All others, also those that we do not know, can be a
+# part of a password.
+SILENT = re.compile("(ctrl|control|alt|shift|super|meta|return|enter|kp_enter|tab|backspace|escape|delete|insert|home|end|"
+                    "left|right|up|down|prior|next|page_up|page_down|menu|print|pause|f[0-9]+)(_[lr])?", re.IGNORECASE)
+SHORTCUT = re.compile("(ctrl|control|alt|super|meta)(_[lr])?", re.IGNORECASE)
+
+
+def without_text(keys):
+    """Four or more keys in a row that write a character become dots, always four."""
+    def writes(press):
+        *held, last = press.split("+")
+        return not SILENT.fullmatch(last) and not any(map(SHORTCUT.fullmatch, held))
+
+    shown = []
+    for text, presses in itertools.groupby(keys.split(), writes):
+        presses = list(presses)
+        shown += ["••••"] if text and len(presses) >= 4 else presses
+    return " ".join(shown)
+
+
 def subtitle(do, args):
     """For a step without words. It never shows a text that was typed: that can be a password."""
     if do == "click":
@@ -102,7 +124,9 @@ def step(box, function, args, say):
             else:
                 result = function(box, **args)
                 after = until_still(take, before)
-        kept = {name: value for name, value in args.items() if name not in ("text", "keys", "url")}
+        if do == "key":
+            args = {**args, "keys": without_text(args["keys"])}
+        kept = {name: value for name, value in args.items() if name not in ("text", "url")}
         write(folder, do=do, say=say.strip() or subtitle(do, args), **kept, before=keep(folder, before),
               after=[keep(folder, each) for each in after])
     return result

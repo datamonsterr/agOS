@@ -16,16 +16,16 @@ ten_steps() {
     # The title comes before the first picture, and a new browser draws its window more than once.
     still() { place ab8012 && mv /tmp/place.ppm /tmp/old.ppm && sleep 0.5 && agos box shot /tmp/place.ppm && cmp /tmp/place.ppm /tmp/old.ppm; }
     for _ in $(seq 20); do ! still >/dev/null 2>&1 || break; sleep 0.2; done
-    button=$(place 12ab34) text=$(place ab1234) box=($(place 3412ab)) send=$(place ab8012)
+    button=$(place 12ab34) box=($(place 3412ab)) send=$(place ab8012)
     agos box record start "Ten steps"
     agos box open "file://$PWD/record.html?key=hunter1"; sleep 1
     agos box click $button --say "Tiếng Việt"; title clicked
-    agos box click $text
+    agos box key Tab --say "To the next field"
     agos box type hunter2; title typed
     agos box drag ${box[@]} $((box[0] + 400)) $((box[1] + 60)) --say "It follows the mouse"; title dragged
     if agos box click -- -5 1; then exit 1; fi
     agos box scroll 700 600; title scrolled
-    agos box scroll 700 600 up 9; title top
+    agos box key "ctrl+Home p a s s"; title top
     box=($(place 3412ab)); agos box look $((box[0] - 50)) $((box[1] - 50)) 100 100
     agos box click $send --say "Send it"; title "message gone"
     agos box record say "Tieng Viet"' || return
@@ -34,6 +34,11 @@ ten_steps() {
 }
 hides_what_was_typed() {
   as_agent "cat ~/$folder/steps; grep -c '\"say\"' ~/$folder/steps | grep -x 10; ! grep hunter ~/$folder/steps"
+}
+# Four plain characters can be a password too. The other keys stay, also in a step with a subtitle of its own.
+hides_plain_keys() {
+  as_agent "grep '\"key\"' ~/$folder/steps | jq -c '[.say, .keys]' | tee /tmp/keys
+    printf '%s\n' '[\"To the next field\",\"Tab\"]' '[\"Press ctrl+Home ••••\",\"ctrl+Home ••••\"]' | diff - /tmp/keys"
 }
 stop() {
   as_agent 'request() { echo "{\"jsonrpc\": \"2.0\", \"id\": $1, \"method\": \"$2\", \"params\": ${3:-{\}}}"; }
@@ -58,6 +63,7 @@ tests() {
   expect S8.9 "a wrong use says what to do" says_what_to_do
   expect S8.9 "ten steps are recorded, and a failed one is not" ten_steps
   expect S8.9 "a typed text is in no subtitle" hides_what_was_typed
+  expect S8.9 "plain characters of a key step are dots" hides_plain_keys
   total=${EPOCHREALTIME/./}
   expect S8.9 "stop makes the video" stop
   within S8.9 10 "ten steps render"
@@ -72,5 +78,6 @@ tests() {
   expect S8.9 "a drag leaves a trace" shows drag
   expect S8.9 "a marked area is near, with a frame" shows look
   expect S8.9 "a new message is near, and no step names it" shows message
+  expect S8.9 "pressed keys show in the corner before their effect, and fade away" shows keys
   timed "record"
 }

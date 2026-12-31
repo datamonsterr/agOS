@@ -80,7 +80,7 @@ agos box record say "It also works after a restart"
 agos box record stop demo.mp4
 ```
 
-The video is made from single pictures, so recording costs nothing between two steps. The pointer moves to its place, and the view goes near a click, an area that you mark with `look`, or a new message on the screen. `--say` is the subtitle of a step. Without it, the subtitle says what was done, such as “Click”.
+The video is made from single pictures, so recording costs nothing between two steps. The pointer moves to its place, and the view goes near a click, an area that you mark with `look`, or a new message on the screen. `--say` is the subtitle of a step. Without it, the subtitle says what was done, such as “Click”. The keys of `agos box key` appear in the top right corner just before their effect, and fade away. Four or more plain characters in a row show as dots there, because they can be a password.
 
 A subtitle never repeats a text that was typed, but the picture shows what the app shows. Do not type a secret into a visible field while you record. `record stop` prints the path, the length and the size, and deletes the pictures. Without a path, the video goes away with the box.
 
