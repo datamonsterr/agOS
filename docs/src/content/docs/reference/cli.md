@@ -52,6 +52,7 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 | `agos-check --all` | Also start a container and exercise memory exhaustion |
 | `sudo agos-update` | Check the latest release and switch if eligible |
 | `agos box run -- COMMAND` | Run in the worktree’s box, creating it if needed |
+| `agos box add NAME` | Install a package from the official NixOS cache in the box |
 | `agos box shot [FILE]` | Write a PNG and print its path |
 | `agos box open URL` | Open a page in the box’s Chromium profile |
 | `agos box windows` | List x, y, width, height and title for each window |
@@ -67,4 +68,4 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 | `agos box clean` | Remove unused boxes |
 | `agos box rm` | Discard the selected box |
 
-For [boxes](/agOS/guides/boxes/), `--name` accepts 1–20 ASCII letters, digits or hyphens. `run --root` selects root inside the box. Launch the CLI without sudo.
+For [boxes](/agOS/guides/boxes/), `--name` accepts 1–20 ASCII letters, digits or hyphens. `run --root` selects root inside the box. Files that it writes into the worktree belong to another user outside. Launch the CLI without sudo.
