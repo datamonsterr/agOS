@@ -853,20 +853,14 @@ folder_contents_roundtrip() {
   rm -rf "$try"
   mkdir -p "$try"
   cp -r workspace.blood config schema compose "$try"
-  python3 - "$try/config/asset" <<'PY'
-import os, pathlib, sys
-root = pathlib.Path(sys.argv[1])
-root.mkdir(parents=True)
-(root / "raw.bin").write_bytes(b"\x00\xffX" + b"e" * 200000 + b"Y\n")
-run = root / "run.sh"
-run.write_text("#!/bin/sh\necho folder-ok\n", encoding="utf-8")
-run.chmod(0o755)
-plain = root / "plain.txt"
-plain.write_text("hello\n", encoding="utf-8")
-plain.chmod(0o644)
-(root / "empty").mkdir()
-os.symlink("plain.txt", root / "link")
-PY
+  local asset=$try/config/asset
+  mkdir -p "$asset/empty"
+  { printf '\x00\xffX'; printf '%200000s' '' | tr ' ' e; printf 'Y\n'; } >"$asset/raw.bin"
+  printf '#!/bin/sh\necho folder-ok\n' >"$asset/run.sh"
+  chmod 755 "$asset/run.sh"
+  echo hello >"$asset/plain.txt"
+  chmod 644 "$asset/plain.txt"
+  ln -s plain.txt "$asset/link"
   cat >"$try/config/home_test.blood" <<'BLOOD'
 namespace fleet
 
@@ -979,18 +973,15 @@ shared_large_profile_fits() {
   rm -rf "$try"
   mkdir -p "$try"
   cp -r workspace.blood config schema compose "$try"
-  python3 - "$try/config/big_test.blood" <<'PY'
-import pathlib, sys
-big = "a" * 40000
-pathlib.Path(sys.argv[1]).write_text(f"""namespace fleet
+  cat >"$try/config/big_test.blood" <<BLOOD
+namespace fleet
 
-pub fn shared_big() -> Home {{
+pub fn shared_big() -> Home {
     let h = empty_home()
-    h.files = [HomeFile {{ path: ".config/agos-test/big", text: "{big}", run: false }}]
+    h.files = [HomeFile { path: ".config/agos-test/big", text: "$(printf '%40000s' '' | tr ' ' a)", run: false }]
     h
-}}
-""", encoding="utf-8")
-PY
+}
+BLOOD
   sed -i 's/pub fn machines()/pub fn first_machine()/' "$try/config/machines.blood"
   cat >>"$try/config/machines.blood" <<'BLOOD'
 
