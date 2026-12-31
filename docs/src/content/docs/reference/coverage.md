@@ -100,6 +100,8 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U35 | give a project a name with a certificate that renews itself, in front of its port | 522 | ⬜ |
 | U36 | share a folder with other machines | 240 | ⬜ |
 | U37 | use a program that keeps its login in the Secret Service, without a password | 460 | ⬜ |
+| U38 | add a program that the official cache may not give away, such as CUDA, VS Code or Chrome, from its maker and at a fixed version | 879 | ⬜ |
+| U39 | find the package that has a missing command, library or header | 349 | ⬜ |
 
 ### Home
 
@@ -121,3 +123,4 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | H14 | runs a program once after a change of the profile, and says so when it fails | 906 | ⬜ |
 | H15 | puts a large file, a binary file or a whole folder next to the config into the home folder | 501 | ⬜ |
 | H16 | gives an agent a plugin or a folder of skills from a repository, at a fixed version | 480 | ⬜ |
+| H17 | chooses which program opens a web address, a file type or the address scheme of an app, on the machine and in a box | 507 | ⬜ |

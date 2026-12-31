@@ -157,7 +157,7 @@ misc/mandoc.nix	12	no	N5 misc/man-db.nix: alternative man page viewer mutually e
 misc/meta.nix	0	no	N5 internal meta.doc and meta.buildDocsInSandbox options for NixOS docs
 misc/nixops-autoluks.nix	0	no	N5 deprecated NixOps AutoLuks assertion stub
 misc/nixpkgs-flake.nix	63	no	N4 S2.4: pins nix.registry.nixpkgs and NIX_PATH for Nix evaluation; machines do not evaluate Nix
-misc/nixpkgs.nix	1205	no	N4 S2.4: constructs pkgs with overlays/config in Nix; agOS uses a prebuilt package index
+misc/nixpkgs.nix	1205	yes	U1 U38
 misc/passthru.nix	0	no	N5 internal options.passthru attribute export for NixOS evaluation
 misc/version.nix	1214	base	without it /etc/os-release, /etc/lsb-release and initrd-release are missing
 misc/wordlist.nix	6	yes	U4 U9
@@ -290,7 +290,7 @@ programs/neovim.nix	341	yes	U1 U4 U9
 programs/nethoscope.nix	0	yes	U1 U26
 programs/nexttrace.nix	3	yes	U1 U26
 programs/nh.nix	398	no	N4 S2.4: NixOS flake helper (nh os switch, NH_FLAKE, nh clean); agOS never evaluates Nix on machines
-programs/nix-index.nix	222	yes	U1 H4
+programs/nix-index.nix	222	yes	U1 U39 H4
 programs/nix-ld.nix	716	yes	U1 U9 S4.2
 programs/nix-required-mounts.nix	4	no	N4 S2.2: Nix pre-build-hook mounting GPU paths in build sandbox; S2.2 forbids local Nix builds
 programs/nixbit.nix	1	no	N1 Desktop autostart entry and Git repository setting for the application.
