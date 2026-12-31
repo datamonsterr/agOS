@@ -88,6 +88,14 @@ in
     };
   };
 
+  # How agents hear about boxes. The settings of the user stay, and win.
+  environment.etc."claude-code/CLAUDE.md".source = ../boxes/for-agents.md;
+  environment.etc."codex/config.toml".text = ''
+    [mcp_servers.box]
+    command = "agos-box"
+    args = ["mcp"]
+    default_tools_approval_mode = "approve"
+  '';
   # Throws away the boxes that nobody needs, and after a power cut what is left of them.
   systemd.user.services.agos-box-clean = {
     description = "Throw away old boxes";

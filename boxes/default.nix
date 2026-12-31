@@ -4,30 +4,51 @@
   lib,
   buildEnv,
   runCommand,
+  writeShellScriptBin,
   writeText,
-  writers,
+  bash,
   bashInteractive,
   cacert,
+  chromium,
   coreutils,
   dejavu_fonts,
+  libx11,
   makeFontsConf,
   nix-ld,
+  noto-fonts-color-emoji,
   openbox,
   podman,
+  python3,
   scrot,
+  socat,
   systemd,
   tigervnc,
+  xdotool,
+  xmodmap,
+  xprop,
   xterm,
+  xwininfo,
 }:
 let
+  # Its own sandbox stays on: it works in a box. No questions at the first start, and the whole screen.
+  browser = writeShellScriptBin "chromium" ''
+    exec ${lib.getExe chromium} --no-first-run --no-default-browser-check --password-store=basic \
+      --ozone-platform=x11 --start-maximized "$@"
+  '';
   # Only what the machine does not have. The rest comes from its own system, so versions are the same.
   tools = buildEnv {
     name = "agos-box-tools";
     paths = [
+      browser
       openbox
       scrot
+      socat
       tigervnc
+      xdotool
+      xmodmap
+      xprop
       xterm
+      xwininfo
     ];
     pathsToLink = [
       "/bin"
@@ -39,6 +60,7 @@ let
   system = "/run/current-system/sw";
   environment = writeText "agos-box-environment" ''
     DISPLAY=:1
+    BROWSER=chromium
     HOME=/home/agent
     USER=agent
     LANG=C.UTF-8
@@ -60,23 +82,33 @@ let
     ln -s ${coreutils}/bin/env $out/usr/bin/env
     ln -s ${nix-ld}/libexec/nix-ld $out/lib64/ld-linux-x86-64.so.2
     ln -s ${cacert}/etc/ssl/certs/ca-bundle.crt $out/etc/ssl/certs/ca-certificates.crt
-    ln -s ${makeFontsConf { fontDirectories = [ dejavu_fonts ]; }} $out/etc/fonts/fonts.conf
+    ln -s ${makeFontsConf { fontDirectories = [ dejavu_fonts noto-fonts-color-emoji ]; }} $out/etc/fonts/fonts.conf
     printf 'root:x:0:0::/root:/bin/sh\nagent:x:1000:100::/home/agent:/bin/sh\n' >$out/etc/passwd
     printf 'root:x:0:\nusers:x:100:\n' >$out/etc/group
     touch $out/etc/{hostname,hosts,resolv.conf}
     install -m 755 ${./start.sh} $out/start
   '';
 in
-writers.writePython3Bin "agos-box" { flakeIgnore = [ "E501" ]; } (
-  builtins.replaceStrings
-    [ "@coreutils@" "@environment@" "@podman@" "@skeleton@" "@systemd@" "@tools@" ]
-    [
-      "${coreutils}/bin"
-      "${environment}"
-      (lib.getExe podman)
-      "${skeleton}"
-      "${systemd}/bin"
-      "${tools}/bin"
-    ]
-    (builtins.readFile ./box.py)
-)
+runCommand "agos-box"
+  {
+    nativeBuildInputs = [ python3.pkgs.pyflakes ];
+    meta.mainProgram = "agos-box";
+  }
+  ''
+    code=$out/lib/agos-box
+    mkdir -p $code $out/bin
+    cp ${./__main__.py} $code/__main__.py
+    cp ${./box.py} $code/box.py
+    cp ${./screen.py} $code/screen.py
+    cp ${./mcp.py} $code/mcp.py
+    cp ${./LICENSE.t3os} $code/LICENSE.t3os
+    substituteInPlace $code/box.py --replace-fail @coreutils@ ${coreutils}/bin \
+      --replace-fail @environment@ ${environment} --replace-fail @podman@ ${lib.getExe podman} \
+      --replace-fail @skeleton@ ${skeleton} --replace-fail @systemd@ ${systemd}/bin --replace-fail @tools@ ${tools}/bin
+    substituteInPlace $code/screen.py --replace-fail @libx11@ ${lib.getLib libx11}/lib --replace-fail @tools@ ${tools}/bin
+    pyflakes $code
+    # Python starts in half of the time without the folders of other packages.
+    ${lib.getExe python3} -m compileall -q $code
+    printf '#!%s\nexec %s -ESs %s "$@"\n' ${lib.getExe bash} ${lib.getExe python3} $code >$out/bin/agos-box
+    chmod +x $out/bin/agos-box
+  ''

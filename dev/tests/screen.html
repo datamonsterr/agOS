@@ -1,0 +1,24 @@
+<!doctype html><meta charset=utf-8><title>start</title>
+<style>body{margin:0;background:#fff}div,input,button{position:absolute;border:0}
+#button{left:100px;top:100px;width:200px;height:100px;background:#12ab34}
+#text{left:400px;top:100px;width:400px;height:100px;background:#ab1234;color:#fff;font-size:30px}
+#box{left:100px;top:300px;width:100px;height:100px;background:#3412ab}
+#ball{left:0;top:600px;width:50px;height:50px;background:#abab12}</style>
+<button id=button></button><input id=text><div id=box></div><div id=ball></div>
+<script>
+const say = text => document.title = text
+button.onclick = () => say("clicked")
+button.ondblclick = () => say("double click")
+button.oncontextmenu = event => { event.preventDefault(); say("right click") }
+text.oninput = () => say("typed " + text.value)
+text.onkeydown = event => { if (event.key == "Enter") say("entered " + text.value) }
+let from
+box.onpointerdown = event => { from = event; box.setPointerCapture(event.pointerId) }
+box.onpointermove = event => { if (from) box.style.transform = `translate(${event.x - from.x}px, ${event.y - from.y}px)` }
+box.onpointerup = event => { say(`dragged ${Math.round(event.x - from.x)} ${Math.round(event.y - from.y)}`); from = null }
+onwheel = event => say(event.deltaY > 0 ? "scrolled down" : "scrolled up")
+let frames = 0
+const move = time => { ball.style.left = time / 5 % 1300 + "px"; frames++; requestAnimationFrame(move) }
+requestAnimationFrame(move)
+if (location.search == "?speed") setInterval(() => { say(`${Math.round(frames / 2)} frames a second`); frames = 0 }, 2000)
+</script>

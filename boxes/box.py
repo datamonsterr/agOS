@@ -1,11 +1,5 @@
-"""agos box: a small agOS with a screen of its own, to try things in.
+"""One box: how it starts, what it shares with the machine, and how nothing of it stays."""
 
-Each Git worktree has one box. The first command starts it, in about a second. Install and break
-what you want: only the worktree is shared with the machine, at the same path. The box ends with its
-worktree, or 30 minutes after its last use.
-"""
-
-import argparse
 import contextlib
 import fcntl
 import os
@@ -16,6 +10,8 @@ import subprocess
 import sys
 import time
 import zlib
+
+from screen import Failed
 
 IDLE = 30 * 60
 UID = os.getuid()
@@ -28,10 +24,6 @@ LIVE = f"{BASE}/live"
 SKELETON = "@skeleton@"
 # A storage of its own: "podman rm -af" and "podman system reset" of an agent do not find the boxes.
 PODMAN = ["@podman@", "--root", f"{BASE}/storage", "--runroot", f"{LOCKS}/podman", "--tmpdir", f"{LOCKS}/tmp"]
-
-
-class Failed(Exception):
-    """A message for the agent, without a stack trace."""
 
 
 def quiet(*command):
@@ -134,13 +126,16 @@ class Box:
         return True
 
     def ensure(self, memory=None):
+        """Starts it when it is not there. Says whether it did."""
         prepare()
         with self.lock():
-            if not self.alive():
+            new = not self.alive()
+            if new:
                 self.start(memory or "2G")
             elif memory:
                 systemctl("set-property", "--runtime", self.unit, f"MemoryMax={memory}")
             self.touch()
+        return new
 
     def touch(self):
         with contextlib.suppress(FileNotFoundError):  # somebody removed the box
@@ -210,26 +205,26 @@ class Box:
             yield
         self.touch()
 
-    def run(self, command, root=False, detach=False):
-        """Runs a command in the box and gives its exit code."""
+    def exec(self, root=False, tty=False):
         here = os.path.realpath(os.getcwd())
         inside = self.folder and f"{here}/".startswith(f"{self.folder}/")
-        args = [*PODMAN, "exec", "--interactive", "--workdir", here if inside else "/home/agent"]
-        if root:
-            args += ["--user", "0:0", "--env", "HOME=/root"]
-        if detach:
-            log = re.sub(r"[^A-Za-z0-9.-]+", "-", os.path.basename(command[0])) + ".log"
-            script = 'log=$1; shift; command -v "$1" >/dev/null || { echo "agos box: there is no $1 in the box" >&2; exit 127; }; '
-            args += [self.name, "sh", "-c", script + 'setsid --fork "$@" >"$log" 2>&1 </dev/null', "sh", f"/run/box/{log}", *command]
-        else:
-            args += ["--tty"] if sys.stdin.isatty() and sys.stdout.isatty() else []
-            args += [self.name, *command]
+        return [*PODMAN, "exec", "--interactive", "--workdir", here if inside else "/home/agent",
+                *(["--user", "0:0", "--env", "HOME=/root"] if root else []), *(["--tty"] if tty else []), self.name]
+
+    def run(self, command, root=False):
+        """Runs a command in the box and gives its exit code."""
         sys.stdout.flush()
-        with self.in_use():
-            status = subprocess.run(args).returncode
-        if detach and status == 0:
-            print(f"started. Its output is in {self.dir}/{log}")
-        return status
+        return subprocess.run([*self.exec(root, sys.stdin.isatty() and sys.stdout.isatty()), *command]).returncode
+
+    def launch(self, command, name=None, root=False):
+        """Starts a command in the box and does not wait for it. Its output goes to a file outside."""
+        log = re.sub(r"[^A-Za-z0-9.-]+", "-", os.path.basename(name or command[0])) + ".log"
+        script = 'log=$1; shift; command -v "$1" >/dev/null || { echo "there is no $1 in the box"; exit 127; }; '
+        done = quiet(*self.exec(root), "sh", "-c", script + 'setsid --fork "$@" >"$log" 2>&1 </dev/null', "sh",
+                     f"/run/box/{log}", *command)
+        if done.returncode != 0:
+            raise Failed((done.stdout + done.stderr).strip())
+        return f"started. Its output is in {self.dir}/{log}"
 
     def shot(self, file=None):
         """Writes a picture of the screen, and gives its path."""
@@ -241,13 +236,18 @@ class Box:
             raise Failed(f"no picture: {done.stderr.strip()}")
         return file
 
-
-def size(text):
-    """With a few MB, a box only moves memory to the swap and back, and the whole machine waits."""
-    number = re.fullmatch(r"([0-9]+)([MG])", text)
-    if not number or int(number[1]) * (1 if number[2] == "M" else 1024) < 256:
-        raise argparse.ArgumentTypeError("the least is 256M. Write it like 512M or 4G")
-    return text
+    def watch(self, stay=False):
+        """Shows the screen to a person, who can also use its mouse and keyboard."""
+        if stay:
+            print("The screen is open. Ctrl+C ends this, and the box goes on.", flush=True)
+            while self.alive():
+                time.sleep(5)
+        elif os.environ.get("DISPLAY"):
+            subprocess.run(["@tools@/vncviewer", f"{self.dir}/vnc"])
+        else:
+            print(f"""On your computer, run this, and leave it open:
+  ssh -tL 5901:{self.dir}/vnc {os.environ.get("USER", "agent")}@{os.uname().nodename} agos-box watch --stay {self.name}
+Then open localhost:5901 in a VNC viewer: vncviewer localhost:5901""")
 
 
 def boxes():
@@ -258,19 +258,6 @@ def boxes():
     return found
 
 
-def show():
-    prepare()
-    found = boxes()
-    if not found:
-        print("no boxes")
-    for box in found:
-        with contextlib.suppress(OSError):
-            minutes = int(time.time() - os.stat(f"{box.dir}/used").st_mtime) // 60
-            memory = systemctl("show", "--value", "--property=MemoryCurrent", box.unit).stdout.strip()
-            memory = f"{int(memory) // 2**20} MB" if memory.isdigit() else "ended"
-            print(f"{box.name}\t{memory}\tused {minutes} min ago\t{box.folder or '-'}")
-
-
 def clean():
     """A timer runs this every few minutes."""
     prepare()
@@ -279,54 +266,3 @@ def clean():
             if free and box.finished():
                 box.stop()
                 os.remove(f"{LOCKS}/{box.name}.lock")
-
-
-def main():
-    parser = argparse.ArgumentParser(prog="agos box", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--name", help="a second box for this worktree, or a box without a worktree")
-    commands = parser.add_subparsers(dest="do", required=True, metavar="COMMAND")
-    run = commands.add_parser("run", help="run a command in the box: agos box run -- npm test")
-    run.add_argument("--detach", action="store_true", help="do not wait for it. For servers and apps with a window")
-    run.add_argument("--root", action="store_true", help="as root of the box")
-    run.add_argument("--memory", type=size, metavar="SIZE", help="the most that the box may use, such as 4G. 2G without this")
-    run.add_argument("command", nargs="+", metavar="-- COMMAND")
-    shot = commands.add_parser("shot", help="take a picture of the screen (1440x900) and print its path")
-    shot.add_argument("file", nargs="?", help="a .png. Without it, a file that goes away with the box")
-    commands.add_parser("list", help="show the boxes of all agents")
-    rm = commands.add_parser("rm", help="throw the box away")
-    rm.add_argument("--all", action="store_true", help="also the boxes of other agents")
-    commands.add_parser("clean", help="throw away the boxes that nobody needs. A timer does this")
-    for command in (run, shot, rm):  # also after the command, where agents write it
-        command.add_argument("--name", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
-    args = parser.parse_args()
-
-    if UID == 0:
-        raise Failed("run this without sudo: a box belongs to the user of the agent")
-    if args.do == "list":
-        return show()
-    if args.do == "clean":
-        return clean()
-    if args.do == "rm" and args.all:
-        prepare()
-        for box in boxes():
-            box.remove()
-        return
-    box = Box.here(args.name)
-    if args.do == "rm":
-        prepare()
-        return box.remove()
-    if args.do == "run":
-        box.ensure(args.memory)
-        return box.run(args.command, args.root, args.detach)
-    box.ensure()
-    with box.in_use():
-        print(box.shot(args.file))
-
-
-if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except Failed as error:
-        sys.exit(f"agos box: {error}")
-    except KeyboardInterrupt:
-        sys.exit(130)

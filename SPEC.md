@@ -178,7 +178,7 @@ a screenshot in 0.2 s, thrown away in 0.5 s with nothing left. With Chromium: 20
 | | Done when | |
 |---|---|---|
 | S8.1 | A box with a screen is ready in 2 s or less, without root and without a download, and uses 80 MB or less | ✅ |
-| S8.2 | An agent takes a screenshot in 0.5 s or less, clicks, types and drags, like in T3OS. A page moves at 30 frames a second, also when nobody watches. You can watch and take over | ⬜ |
+| S8.2 | An agent takes a screenshot in 0.5 s or less, clicks, types and drags, like in T3OS. A page moves at 30 frames a second, also when nobody watches. You can watch and take over | ✅ |
 | S8.3 | An agent installs a graphical app from nixpkgs, npm, pip and an AppImage, starts it and sees its window. Chromium keeps its sandbox. The machine is the same as before | ⬜ |
 | S8.4 | Two boxes of one project both use port 3000, and each moves only its own mouse. Files in the worktree belong to the agent, and `git commit` works | ⬜ |
 | S8.5 | After a box is thrown away, its agent is killed, its start fails or the power is cut, no process, mount, port, container or file of it is left | ✅ |
@@ -234,8 +234,8 @@ something, look here. "Take" is used as it is. "Copy" is an idea or a few files,
 | Part | | For | Why, and what to watch |
 |---|---|---|---|
 | [Podman](https://github.com/podman-container-tools/podman) with `--rootfs FOLDER:O` | Take | S8 | A box without an image. A failed start leaves a mount until `podman rm` (its issue 30256) |
-| [TigerVNC](https://github.com/TigerVNC/tigervnc) and openbox | Take | S8 | One program is screen and viewer. Without a viewer it draws one picture a second, so keep a silent one connected |
-| [T3OS](https://github.com/pingdotgg/t3os) desktop tools | Copy | S8.2 | Screenshot, mouse and keyboard for Claude Code and Codex, with the hard cases solved. MIT |
+| [TigerVNC](https://github.com/TigerVNC/tigervnc) and openbox | Take | S8 | One program is screen and viewer. Without a viewer, apps that wait for each frame get one a second, so keep a silent one connected |
+| [T3OS](https://github.com/pingdotgg/t3os) desktop tools | Copy | S8.2 | Mouse, keyboard and the MCP server, with the hard cases solved. MIT. Codex finds the server by itself. Claude Code needs `claude mcp add` for each user: a server for the whole machine would turn off all others |
 | [agent-box](https://github.com/0xferrous/agent-box) | Copy | S8.4 | The mounts that make Git and Nix work in a box |
 | [Playwright](https://github.com/microsoft/playwright-cli) | Take | S8.2 | Page text costs fewer tokens than pictures. Only in a box, and turn Chromium's sandbox on: it is off there |
 | [sops](https://github.com/getsops/sops), age, and `sops-install-secrets` of [sops-nix](https://github.com/Mic92/sops-nix) | Take | S7 | No server and no Nix evaluation. Keys stay out of the system, or undo would bring an old one back |
