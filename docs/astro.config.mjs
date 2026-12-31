@@ -11,7 +11,7 @@ export default defineConfig({
     title: 'agOS',
     social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/datamonsterr/agOS' }],
     editLink: { baseUrl: 'https://github.com/datamonsterr/agOS/edit/main/docs/' },
-    sidebar: ['Start', 'Guides', 'Architecture', 'Reference', 'Project'].map(label => ({
+    sidebar: ['Start', 'Guides', 'Architecture', 'Reference', 'Goals', 'Project'].map(label => ({
       label, items: [{ autogenerate: { directory: label.toLowerCase() } }],
     })),
     customCss: ['./src/styles/custom.css'],
@@ -19,6 +19,8 @@ export default defineConfig({
     components: {
       Search: './src/components/Search.astro',
       PageTitle: './src/components/PageTitle.astro',
+      SiteTitle: './src/components/SiteTitle.astro',
+      MarkdownContent: './src/components/MarkdownContent.astro',
     },
     plugins: [
       starlightGitHubAlerts(),

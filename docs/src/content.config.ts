@@ -10,7 +10,8 @@ export const collections = {
       extend: z.object({
         kind: z.enum(['overview', 'tutorial', 'how-to', 'explanation', 'reference', 'specification', 'changelog']).default('reference'),
         tags: z.array(z.string()).default([]),
-        section: z.enum(['start', 'guides', 'architecture', 'reference', 'project']).optional(),
+        section: z.enum(['start', 'guides', 'architecture', 'reference', 'goals', 'project']).optional(),
+        goal: z.string().optional(),
       }),
     }),
   }),
