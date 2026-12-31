@@ -1,0 +1,39 @@
+---
+import goals from '../data/goals.json';
+import { day, metBy, show, tally } from '../../scripts/goals.mjs';
+import GoalChart from './GoalChart.astro';
+import GoalStatus from './GoalStatus.astro';
+const last = goals.flatMap(g => g.metrics.flatMap(m => m.latest?.time ?? [])).sort().at(-1);
+const commit = metBy(goals);
+---
+<div class="goals not-content">
+  <p>
+    {tally(goals)}{' '}
+    {last ? <>The last measurement was on <time datetime={last}>{day(last)}</time>.</> : 'Nothing has been measured yet.'}
+  </p>
+  <p>
+    Met is true for the commit that is shown. <code>dev/eval status</code> says if it is true for all goals and for main today.
+    {commit && <>{' '}All goals are met by commit <code>{commit.slice(0, 7)}</code>.</>}
+  </p>
+  <ul>
+    {goals.map(({ id, title, page, due, metrics, status, lost, measured, commit }) => {
+      const [headline] = metrics;
+      return <li>
+        <header>
+          <h2><a href={`/agOS/goals/${page.toLowerCase()}/`}>{title}</a></h2>
+          <GoalStatus {status} {lost} {measured} />
+        </header>
+        <p class="value">
+          <strong>{headline.latest?.shown ?? '–'}</strong>{' '}
+          <span>target {show(headline.target, headline.unit)}</span>
+        </p>
+        <p>{headline.label}</p>
+        <GoalChart metric={headline} small />
+        <footer>
+          <span>{id}{metrics.length > 1 && ` · ${metrics.filter(m => m.status === 'met').length} of ${metrics.length} metrics met`}{commit && ` · commit ${commit.slice(0, 7)}`}</span>{' '}
+          <span>due <time datetime={due}>{day(due)}</time></span>
+        </footer>
+      </li>;
+    })}
+  </ul>
+</div>

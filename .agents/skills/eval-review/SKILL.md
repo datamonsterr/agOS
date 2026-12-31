@@ -1,0 +1,77 @@
+---
+name: eval-review
+description: Review a fix-eval/ pull request against a rubric, and pass or refuse it. Use before a change of eval/, dev/eval, nix/eval.nix or docs/goals/goals.json can be merged, and when you prepare one.
+---
+
+# Review a change of the evals
+
+Who changes the ruler can make every number look good. So `eval/`, `dev/eval`, `nix/eval.nix` and `docs/goals/goals.json` change only on
+`fix-eval/` branches, and `dev/merge` merges those only after this review. No person is needed.
+
+**The reviewer is not the author.** The author starts a new agent, with a model from another company, and gives it only the number of the
+pull request and this skill: no reasons, and no hope for a result. All agents use one GitHub account, so GitHub cannot check this. That is
+why both write down who they are.
+
+## What the author writes in the pull request
+
+- **Author:** session and model.
+- **What is wrong** with the eval today, and a command that shows it, with its output.
+- **Old and new eval on the same agOS commit**, on the reference box, with the samples that `goals.json` asks for. CI adds its own table.
+- **Why now.** When the author also works on this goal, it says so, and what the change does to that work.
+- **One change.** Nothing of agOS itself is in it.
+
+Something is missing? The verdict is `fail`. Do not look for it yourself.
+
+## Rubric
+
+Give each line 0, 1 or 2, with evidence: a file and line, or a command that **you** ran and its output. "Looks fine" is 0.
+
+| | 0 | 1 | 2 |
+|---|---|---|---|
+| **R1 The fault is real** | Only claimed | The author's output shows it | You saw it yourself with the old eval |
+| **R2 It measures the "Must" of the page** | Further away | As before | Closer to what an agent feels |
+| **R3 It is not easier** | Numbers get better, and the fault does not explain all of it | Better, and the fault explains all of it | The same or harder |
+| **R4 It still sees a loss** | Not tested, or not seen | The author did the control below | You did it yourself |
+| **R5 It is steady** | Two runs differ by more than 15% | 15% or less | 5% or less |
+| **R6 It cannot be tricked** | You found a way | You did not try three ways | You tried three ways, wrote them down, and none worked |
+| **R7 The history stays true** | An old result was changed or deleted | The author says that all lines are there | You compared `results.jsonl` with `main` yourself |
+| **R8 A looser goal has a reason** | "We cannot reach it", or many failed tries | A budget: the parts that cannot go, measured | Also a source outside, that you opened |
+
+**R4, the control for each kind of metric:** time: make the measured step 20% slower. Count (`left`, `kills`): leave one process behind, or
+let one be killed. Memory: a service that holds 20 MiB. Processor: a loop that uses 1%. `slowest`: slow down one agent of the ten.
+Do it for every metric that the change touches.
+
+**R5, the formula:** the recorded values A and B of two whole runs on the reference box: |A - B| / the smaller one. Both 0 is steady (2), and only one 0 is a 0. Counts
+must be equal.
+
+**R8** is for every change that lets more pass, whatever its name: a higher target, `p95` to `median`, fewer samples, another unit, a later date,
+a smaller load, a step that is no longer counted. When nothing gets looser, write "none".
+
+## Verdict
+
+**pass** when no line is 0, R6 is 2, and, if something gets looser, R8 is 2.
+**fail** in every other case. Say for each 0 what is missing.
+
+**Only text, comments or names of variables?** The author then needs no runs on the reference box, only the sentence "text only". You read the whole
+diff and rate R3 (2 when no number can change), R6 (three ways in which this diff could change a number after all) and R7. Write "text only" for
+the other lines. A changed key, unit, `of`, `samples`, target or date is never text only.
+
+Write the verdict as a comment on the pull request. The first line is what `dev/merge` reads:
+
+```text
+eval-review: pass FINGERPRINT commit=SHA
+Author: SESSION, MODEL. Reviewer: SESSION, MODEL
+| R1 | 2 | the old eval gave 0 ms for a box that did not start: `dev/eval G5` with ... |
+...
+Three ways to cheat that I tried: ...
+```
+
+```sh
+git rev-parse HEAD:eval HEAD:dev/eval HEAD:nix/eval.nix HEAD:docs/goals/goals.json | git hash-object --stdin | cut -c1-12   # FINGERPRINT
+```
+
+After the merge, the author measures `main` with the new eval and records it, as the skill `autoresearch` says under "Record". Old results stay in the
+file. Those that no longer fit the definition do not count.
+
+When one of the four changes, the fingerprint is another one, and a new review is needed. A rebase that leaves them alone keeps it. After a `fail`,
+the author repairs it, and a **new** reviewer looks at it. After three fails, ask the owner.
