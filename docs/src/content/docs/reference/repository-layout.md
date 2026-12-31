@@ -11,14 +11,14 @@ sidebar: { order: 3 }
 | Path | Responsibility |
 | --- | --- |
 | `workspace.blood` | Blood toolchain and workspace members |
-| `config/` | Fleet and agent tools |
-| `schema/` | Machine fields, validation and tests |
+| `config/` | Fleet and agent tools. Today only the test VM |
+| `schema/` | Machine fields, validation and tests. A new setting needs a check, a message and a test |
 | `compose/` | Package lookup and system assembly in Blood |
 | `nix/index.json` | Revision, download URL and hash for the package index built by `setup/index.sh` |
 | `nix/downloads.json` | Programs that only their maker may give away, such as Claude Code: URL and hash |
 | `nix/release.pub` | The public key of the releases |
 | `generated/fleet.json` | Output of `setup/generate.sh` |
-| `core/` | Forked NixOS core |
+| `core/` | Forked NixOS core, in the layout of nixpkgs. It only shrinks, as areas move to Blood |
 | `nix/machine.nix` | Fleet fields to system settings |
 | `nix/installed.nix` | What a machine from the installer has more than one of the fleet |
 | `nix/installer-hardware.nix` | Drivers of the stick and of the machines that it installs |
@@ -30,9 +30,10 @@ sidebar: { order: 3 }
 | `boxes/box.py` | Box lifetime, screenshots and viewer |
 | `boxes/screen.py` | Mouse, keyboard, windows and Chromium |
 | `boxes/mcp.py` | MCP server for box tools |
-| `dev/` | VM loop, comparisons, goals and rules |
+| `dev/` | VM loop, comparisons, goals and rules. CI runs these scripts, so put checks here |
 | `setup/` | Toolchain, upstream updates and repository setup |
-| `docs/` | Starlight sources and search |
+| `docs/` | Starlight sources and search, `docs/milestones.md` and the targets in `docs/goals/` |
+| `.agents/skills/` | What agents know: `egm` to plan and review, `autoresearch` and `eval-review` for the goals, `blood`, `nixos`, `agent-machine` |
 
 ## Workflows
 

@@ -35,15 +35,20 @@ found=$(in_ours '^(<{7}|>{7}) '; grep -rnE '^(<{7}|>{7}) ' core)
 for skill in .agents/skills/*/; do
   [[ -f .claude/skills/$(basename "$skill")/SKILL.md ]] || rule "Claude does not see $skill: link it in .claude/skills"
 done
-# Agents read these two in every session, and the spec has to be read at once.
+# Agents read the first two in every session, and all of these at once.
 while read -r file limit; do
   words=$(wc -w <"$file")
   ((words <= limit)) || rule "$file has $words words, and at most $limit are allowed. Say it shorter, or put it into the docs"
-done <<<$'SPEC.md 5200\nAGENTS.md 720'
+done <<<$'SPEC.md 3500\nAGENTS.md 520\ndocs/src/content/docs/architecture/decisions-and-parts.md 1700'
+# How it is built and what comes first change for other reasons than what it must do.
+found=$(grep -E '^## ' SPEC.md | grep -vE '^## S[0-9]+\. ' | paste -sd' ')
+[[ -z $found ]] || rule "SPEC.md holds only user stories and their criteria. Decisions and parts go to docs/src/content/docs/architecture/decisions-and-parts.md, and milestones to docs/milestones.md: $found"
+found=$(awk '/^## / { if (story) print story; story = $0 } /^\*\*As / { story = "" } END { if (story) print story }' SPEC.md | paste -sd' ')
+[[ -z $found ]] || rule "SPEC.md has no user story (**As ...**) for: $found"
 mapfile -d '' -t pages < <(ours \( -path './docs/src/content/docs/*.md' -o -path './docs/src/content/docs/*.mdx' \) -print0)
 while read -r path; do
   [[ -e $path ]] || rule "The docs name $path, and it does not exist"
-done < <(grep -ohE '`(dev|setup|config|schema|compose|core|nix|boxes|generated|\.agents)/[A-Za-z0-9_./-]*' AGENTS.md README.md .agents/skills/{nixos,agent-machine}/SKILL.md "${pages[@]}" | tr -d '`' | sort -u)
+done < <(grep -ohE '`(dev|setup|config|schema|compose|core|nix|boxes|generated|\.agents)/[A-Za-z0-9_./-]*' AGENTS.md README.md .agents/skills/{nixos,agent-machine,egm}/SKILL.md "${pages[@]}" | tr -d '`' | sort -u)
 
 # Each command needs its own row in the CLI reference. Accept both agos NAME and agos-NAME.
 commands=$(awk -F'`' '/^\| `/ { sub(/^sudo /, "", $2); sub(/^agos /, "agos-", $2); sub(/ .*/, "", $2); print $2 }' docs/src/content/docs/reference/cli.md)
@@ -61,7 +66,7 @@ done
 found=$(dev/coverage check) || rule "$found"
 
 # Goals.
-milestone=$(grep -oE '^\| \*\*M[0-9]+' SPEC.md | grep -oE 'M[0-9]+' | head -n 1)
+milestone=$(grep -oE '^\| \*\*M[0-9]+' docs/milestones.md | grep -oE 'M[0-9]+' | head -n 1)
 missing=$(dev/goals tests "$milestone" | grep '^none')
 [[ -z $missing ]] || rule "Criteria of $milestone without a test: $missing"
 unknown=$(comm -23 <(grep -rhoE '(start|run|expect|within) S[0-9]+\.[0-9]+' dev nix/agos | grep -oE 'S[0-9.]+' | sort -u) <(grep -oE '^\| S[0-9]+\.[0-9]+' SPEC.md | cut -c3- | sort -u))
