@@ -22,7 +22,7 @@
 
 ## Limits of this number
 
-A VM finds its disk faster than a real computer. S5.4 (a safe start) and S10.2 (the first start of a new machine) have their own tests.
+A VM finds its disk faster than a real computer. S5.4 (a safe start) and S10.2 (the first start of a new machine) are separate criteria of the specification.
 
 ## Ideas
 

@@ -19,7 +19,7 @@
 - `command` 150 ms: an exploratory run had 210 ms with ten agents and 49 ms with one. It held no memory, so the true start is
   probably worse. 150 ms is our choice: about 30% less than that run.
 - `ssh` 1 s is S6.1. `kills` 0 follows from the "Must".
-- `slowest` 100 ms is our choice: two thirds of the p95. S6.1 has the test for fair shares.
+- `slowest` 100 ms is our choice: two thirds of the p95. Fair shares are a separate criterion of the specification, S6.1.
 
 ## Limits of this number
 

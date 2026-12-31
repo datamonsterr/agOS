@@ -21,7 +21,7 @@
 
 ## Limits of this number
 
-It covers boxes. Old systems, caches and build folders on a full disk are S6.3, which has its own test.
+It covers boxes. Old systems, caches and build folders on a full disk are S6.3, a separate criterion of the specification.
 
 ## Ideas
 
