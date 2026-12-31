@@ -121,6 +121,6 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | H12 | gives each of them the same MCP servers in its own format, with keys by name and never as text | 407 | ⬜ |
 | H13 | sets the model, permissions, hooks and status line of each agent, and keeps what the agent changes | 502 | ⬜ |
 | H14 | runs a program once after a change of the profile, and says so when it fails | 906 | ⬜ |
-| H15 | puts a large file, a binary file or a whole folder next to the config into the home folder | 501 | ⬜ |
+| H15 | puts a large file, a binary file or a whole folder next to the config into the home folder | 501 | ✅ |
 | H16 | gives an agent a plugin or a folder of skills from a repository, at a fixed version | 480 | ⬜ |
 | H17 | chooses which program opens a web address, a file type or the address scheme of an app, on the machine and in a box | 507 | ⬜ |
