@@ -146,12 +146,13 @@ $fill"'set -o pipefail
     sha256sum --check <<<"$hash"
     [[ -z $(find /boot -name junk.efi) ]]'
 }
-# The timer waits up to a minute more, and this test does not. A real update must not start here.
+# Two minutes after the start of the machine the timer fires at once, or up to a minute later. A real update must
+# not start here. systemd finds no "true" without its path.
 updates_alone() {
   in_vm 'set -e
     cd ~/agos/config
     sudo mkdir -p /run/systemd/system/agos-update.service.d
-    printf "[Service]\nExecStart=\nExecStart=true\n" | sudo tee /run/systemd/system/agos-update.service.d/test.conf
+    printf "[Service]\nExecStart=\nExecStart=/run/current-system/sw/bin/true\n" | sudo tee /run/systemd/system/agos-update.service.d/test.conf
     sudo systemctl daemon-reload
     sed -i "s/auto_update: false/auto_update: true/" machines.blood
     agos apply
@@ -284,7 +285,8 @@ servers_answer() {
     for service in goat2 t3code orca; do
       # The server is the only child of the script that starts it.
       main=$(systemctl show -P MainPID "$service")
-      read -r pid _ <"/proc/$main/task/$main/children"
+      # This file ends without a new line, and then "read" says no.
+      read -r pid _ <"/proc/$main/task/$main/children" || [[ -n $pid ]]
       if ss -Hltn --cgroup | grep -F "/$service.service" | grep -vE "127\.0\.0\.1:|\[::1\]:"; then exit 1; fi
       # Check the three values that a child of the server gets. Do not log the environment.
       (
