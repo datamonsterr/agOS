@@ -43,7 +43,7 @@ script can check are in `dev/rules`, not in text.
 |---|---|---|
 | **M0 Fast loop and fork** | 2027-01-03 | S1.1 to S1.3, S2.1 to S2.3, S4.1 to S4.5, S9.1 |
 | **M1 Blood builds the system, and agents get boxes** | 2027-01-31 | S1, S2.4, S2.6, S3, S5.1 to S5.3, S8.1 to S8.6 |
-| **M2 First real machine** | 2027-02-21 | S4.6, S5, S6, S7, S8, S9, S10.1, S10.2 |
+| **M2 First real machine** | 2027-02-21 | S4.6, S5, S6, S7, S8, S9, S10.1, S10.2, S10.5, S10.6 |
 | **M3 Fleet** | 2027-03-14 | S2, S4, S10 |
 
 ## S1. Fast loop for agents that build agOS
@@ -206,6 +206,8 @@ outside of it is root.
 | S10.2 | One minute after its first start, it has its tools, home profile and API keys. A stick that somebody finds later opens nothing | ⬜ |
 | S10.3 | A change that passed on one machine runs on every other running machine in 60 s or less, and on the others 2 minutes after their start. Each checks it and goes back by itself. One command shows the version of each | ⬜ |
 | S10.4 | On the GTX 1060 machine, `nvidia-smi` works outside and inside a box | ⬜ |
+| S10.5 | **Without a stick:** one command, `installer/remote USER@HOST`, puts agOS over SSH on a machine that runs another Linux, with nobody there. A person confirms the disk, and nothing else. It loads and checks all that it needs before it erases the disk. Until then, every failure, hang or lost connection brings the old Linux back. After that it needs no connection, and an agOS that nobody can reach gives way to the installer, which answers SSH | ⬜ |
+| S10.6 | That machine is away for 15 minutes or less, and the time that the copy of the files takes. It comes back with its name, SSH host key, tailnet login, and GOAT with its threads and logins. No agent picks files: a rule does, and all that it leaves behind is in a list before the disk is erased. Work that is not in Git on a server is never on that list | ⬜ |
 
 ## Decisions
 
@@ -229,6 +231,8 @@ outside of it is root.
 | Podman stays stock | We only need our own box. We fork it when we have a patch that it needs |
 | Agents work on the machine, and only try things in a box | GOAT starts them there, in worktrees that must outlive a box |
 | Agents are root | Questions stop the work. The cost: an agent can read every key on its machine |
+| A machine without a stick starts the installer once from its old boot menu, in memory | The old Linux stays the default until the disk is erased, so a restart is the way back. t3os was put on a machine this way in December 2026. There, an image was made for the disk of each machine and tried in a VM, which took hours, and an agent chose what to restore. Here the installer is the same for all machines, and rules choose |
+| The files of the user go to the computer that runs the command, and small ones stay in memory too | A power cut after the erase loses nothing, and GOAT is back without a connection |
 
 ## Parts
 
