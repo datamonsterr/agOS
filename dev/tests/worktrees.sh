@@ -4,7 +4,7 @@ copy=$state-copy
 make_copy() { # FOLDER
   rm -rf "$1"
   mkdir "$1"
-  cp -r flake.nix flake.lock blood-toolchain.json version.txt config core generated nix setup dev .shellcheckrc "$1"
+  cp -r flake.nix flake.lock blood-toolchain.json version.txt boxes config core generated nix setup dev .shellcheckrc "$1"
 }
 each_vm_runs_its_own_code() {
   make_copy "$copy"

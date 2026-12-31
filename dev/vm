@@ -117,7 +117,7 @@ edit_to_live() {
   local system new=$((RANDOM % 9000 + 50000))
   rm -rf "$edit"
   mkdir "$edit"
-  cp -r flake.nix flake.lock blood-toolchain.json version.txt config core generated nix setup "$edit"
+  cp -r flake.nix flake.lock blood-toolchain.json version.txt boxes config core generated nix setup "$edit"
   total=${EPOCHREALTIME/./}
   (cd "$edit" && sed -i "0,/open_ports: \\[.*\\]/s//open_ports: [$new]/" config/machines.blood && setup/generate.sh &&
     system=$(build dev-system) && in_vm sudo "$system/bin/switch-to-configuration" test && in_vm agos-check &&

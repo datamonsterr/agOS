@@ -37,6 +37,7 @@ between runs, and run `dev/vm down` when you finish.
 |---|---|
 | `config/` | The Blood config of each machine. A new rule needs a check, a message and a test |
 | `core/` | Our fork of the NixOS core, in the layout of nixpkgs. It only shrinks, as areas move to Blood |
+| `boxes/` | `agos box`: a place with a screen for each worktree, where agents try things |
 | `nix/` | Joins the config, the core and the packages. `nix/agos/` has the `agos-*` commands |
 | `dev/` | The loop, the goals and the rules. CI runs these scripts, so put checks here |
 | `setup/` | Blood, the updates from upstream, and the settings of the GitHub repository |

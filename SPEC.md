@@ -172,16 +172,16 @@ a **box**: a small agOS in rootless Podman, with a screen of its own.
 | When does it go? | With its worktree, or 30 minutes after its last use | Sessions stop and go on |
 | Who runs it? | A systemd unit of its own, with a memory limit | A box that GOAT starts would end when GOAT restarts |
 
-Tried by hand on the reference box: ready in 1.5 s, 50 MB of memory, 200 MB with Chromium and its
-sandbox on, a screenshot in 0.3 s, thrown away in 0.5 s with nothing left. Four at once: 2.1 s.
+Measured on the reference box: ready in 0.5 s, 1.1 s for the first one after a start, 30 MB of memory,
+a screenshot in 0.2 s, thrown away in 0.5 s with nothing left. With Chromium: 200 MB, tried by hand.
 
 | | Done when | |
 |---|---|---|
-| S8.1 | A box with a screen is ready in 2 s or less, without root and without a download, and uses 80 MB or less | ⬜ |
+| S8.1 | A box with a screen is ready in 2 s or less, without root and without a download, and uses 80 MB or less | ✅ |
 | S8.2 | An agent takes a screenshot in 0.5 s or less, clicks, types and drags, like in T3OS. A page moves at 30 frames a second, also when nobody watches. You can watch and take over | ⬜ |
 | S8.3 | An agent installs a graphical app from nixpkgs, npm, pip and an AppImage, starts it and sees its window. Chromium keeps its sandbox. The machine is the same as before | ⬜ |
 | S8.4 | Two boxes of one project both use port 3000, and each moves only its own mouse. Files in the worktree belong to the agent, and `git commit` works | ⬜ |
-| S8.5 | After a box is thrown away, its agent is killed, its start fails or the power is cut, no process, mount, port, container or file of it is left | ⬜ |
+| S8.5 | After a box is thrown away, its agent is killed, its start fails or the power is cut, no process, mount, port, container or file of it is left | ✅ |
 | S8.6 | A restart of GOAT, a cleanup, or `podman rm -af` by another agent ends no box. A box without memory ends alone | ⬜ |
 | S8.7 | CI publishes the box as an image, for computers that keep their own Linux. Stock Podman runs it without root, and `agos-check` passes in it, except for what needs a whole machine. It has no Claude Code, whose license does not allow that: the box gets it from its maker | ⬜ |
 
@@ -253,7 +253,8 @@ schedulers (they end agents or ignore their shares), snapshots of the test VM (t
 store changes), CI caches (the official cache already has almost everything).
 
 **Not solved yet:** a hang before systemd starts (S5.5) · how a box gets a key that its agent does not
-see (S7.1) · which rule ends the jobs and boxes of an agent that was killed (S8.5).
+see (S7.1) · which rule ends the jobs of an agent that was killed. Its box ends 30 minutes after the
+last use.
 
 **Learned from:** [finix](https://github.com/finix-community/finix),
 [not-os](https://github.com/cleverca22/not-os) and [NixNG](https://github.com/nix-community/NixNG)
