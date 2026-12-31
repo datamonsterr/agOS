@@ -11,6 +11,18 @@ apply_home() {
   printf '%s\n' "$body" >"$try/config/home_test.blood"
   if [[ -n $extra ]]; then
     printf '%s\n' "$extra" >"$try/config/profile_test.blood"
+    sed -i 's/pub fn machines()/pub fn first_machine()/' "$try/config/machines.blood"
+    cat >>"$try/config/machines.blood" <<'BLOOD'
+
+pub fn machines() -> Vec<Machine> {
+    let fleet = first_machine()
+    let other = fleet[0].clone()
+    other.name = "box2"
+    other.home = shared_profile()
+    fleet.push(move other)
+    fleet
+}
+BLOOD
   fi
   sed -i '0,/open_ports: .*/s//&, home: test_home()/' "$try/config/machines.blood"
   apply "$try"
@@ -42,8 +54,13 @@ pub fn test_home() -> Home {
                     folder: "~/work"
                     name: "Work Agent"
                     email: "work@example.com"
-                    settings: [GitSetting { key: "core.autocrlf", value: "input" }]
+                    settings: [
+                        GitSetting { key: "core.autocrlf", value: "input" },
+                        GitSetting { key: "pull.rebase", value: "false" },
+                    ]
                 },
+                GitFolder { folder: "~/work[1]", name: "Literal", email: "", settings: [] },
+                GitFolder { folder: "~/literal\\*?", name: "Escaped", email: "", settings: [] },
             ]
         }
         files: []
@@ -95,10 +112,26 @@ folder_override_applies() {
     [[ $(git -C ~/work/repo config --get user.email) == "work@example.com" ]]
     [[ $(git -C ~/work/repo config --get user.name) == "Work Agent" ]]
     [[ $(git -C ~/work/repo config --get core.autocrlf) == "input" ]]
+    [[ $(git -C ~/work/repo config --get pull.rebase) == false ]]
+    [[ $(git -C ~/other/repo config --get pull.rebase) == true ]]
     [[ $(git -C ~/other/repo config --get user.email) == "agent@example.com" ]]
     touch ~/other/repo/debug.log ~/other/repo/.env.local
     git -C ~/other/repo check-ignore -q debug.log
     git -C ~/other/repo check-ignore -q .env.local
+  '
+}
+
+literal_folder() {
+  in_vm '
+    set -eu
+    git init -q "$HOME/work[1]/repo"
+    git init -q ~/work1/repo
+    git init -q "$HOME/literal\\*?/repo"
+    git init -q ~/literalxy/repo
+    [[ $(git -C "$HOME/work[1]/repo" config --get user.name) == Literal ]]
+    [[ $(git -C ~/work1/repo config --get user.name) == "AgOS Agent" ]]
+    [[ $(git -C "$HOME/literal\\*?/repo" config --get user.name) == Escaped ]]
+    [[ $(git -C ~/literalxy/repo config --get user.name) == "AgOS Agent" ]]
   '
 }
 
@@ -188,6 +221,7 @@ pub fn test_home() -> Home {
   grep -q '\.config/agos-test/mine\.txt' "$state/err" || return
   grep -q '\.config/agos-test/parent' "$state/err" || return
   grep -q '\.config/agos-test/other' "$state/err" || return
+  grep -qi 'move' "$state/err" && grep -qi 'nothing changed' "$state/err" || return
   [[ $(system) == "$before" ]] || return
   in_vm '
     set -eu
@@ -216,6 +250,18 @@ pub fn test_home() -> Home {
   in_vm '[[ $(cat ~/.config/agos-test/note.txt) == "v2" ]]'
 }
 
+same_home_repairs_links() {
+  in_vm '
+    set -eu
+    before=$(readlink /run/current-system)
+    test -L ~/.config/agos-test/note.txt
+    unlink ~/.config/agos-test/note.txt
+    agos apply agos/config
+    [[ -L ~/.config/agos-test/note.txt && $(cat ~/.config/agos-test/note.txt) == v2 ]]
+    [[ $(readlink /run/current-system) == "$before" ]]
+  '
+}
+
 failed_switch_restores_links() {
   local before
   before=$(system)
@@ -227,6 +273,7 @@ pub fn test_home() -> Home {
     let h = empty_home()
     h.files = [
         HomeFile { path: ".config/agos-test/added", text: "", run: false },
+        HomeFile { path: ".config/agos-test/note.txt/rc", text: "", run: false },
         HomeFile { path: ".config/agos-test/locked/child", text: "", run: false },
     ]
     h
@@ -260,6 +307,7 @@ undo_restores_old_state() {
 }
 
 undo_continues_when_blocked() {
+  in_vm 'mkdir -p ~/.config/agos-test/undo-dir' || return
   apply_home 'namespace fleet
 
 pub fn test_home() -> Home {
@@ -268,6 +316,7 @@ pub fn test_home() -> Home {
         files: [
             HomeFile { path: ".config/agos-test/both.txt", text: "ours\n", run: false },
             HomeFile { path: ".config/agos-test/clean.txt", text: "back\n", run: false },
+            HomeFile { path: ".config/agos-test/undo-dir/blocked", text: "", run: false },
         ]
     }
 }' || return
@@ -278,7 +327,12 @@ pub fn test_home() -> Home { empty_home() }' || return
     set -eu
     mkdir -p ~/.config/agos-test
     printf "blocking\n" >~/.config/agos-test/both.txt
-    agos undo
+    chmod 500 ~/.config/agos-test/undo-dir
+    agos undo 2>home-errors
+    chmod 700 ~/.config/agos-test/undo-dir
+    cat home-errors
+    grep -q "both.txt" home-errors
+    grep -q "undo-dir/blocked" home-errors
     [[ -f ~/.config/agos-test/both.txt && ! -L ~/.config/agos-test/both.txt && $(cat ~/.config/agos-test/both.txt) == "blocking" ]]
     [[ -L ~/.config/agos-test/clean.txt && $(cat ~/.config/agos-test/clean.txt) == "back" ]]
   '
@@ -333,6 +387,10 @@ pub fn shared_profile() -> Home {
         files: [HomeFile { path: ".config/agos-test/shared.txt", text: "from-profile\n", run: false }]
     }
 }' || return
+  in_vm 'agos evaluate agos/config' | jq -e '
+    (map(select(.name == "box2")) | .[0].home | .git.email == "shared@example.com" and (.files | length) == 1) and
+    (map(select(.name == "vm")) | .[0].home | .git.email == "machine@example.com" and (.files | length) == 2)
+  ' || return
   in_vm '
     set -eu
     [[ $(git config --get user.name) == "Shared Agent" ]]
@@ -343,14 +401,67 @@ pub fn shared_profile() -> Home {
   '
 }
 
+layout() {
+  apply_home "namespace fleet
+
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.files = [HomeFile { path: \".config/agos-test/tool$1\", text: \"value$1\", run: false }]
+    h
+}"
+}
+
+directory_to_file() {
+  local before
+  layout "" && layout /nested/rc || return
+  before=$(system)
+  in_vm 'echo mine >~/.config/agos-test/tool/mine' || return
+  ! layout "" && [[ $(system) == "$before" ]] || return
+  in_vm '
+    set -eu
+    cd ~/.config/agos-test
+    [[ $(cat tool/mine) == mine && $(cat tool/nested/rc) == value/nested/rc ]]
+    mv tool/mine saved
+    agos undo
+    [[ -L tool && $(cat tool) == value ]]
+  ' || return
+  layout /nested/rc && layout "" && in_vm '[[ -L ~/.config/agos-test/tool && $(cat ~/.config/agos-test/tool) == value ]]'
+}
+
+directory_cut() {
+  local before
+  layout -cut || return
+  before=$(system)
+  # Cut the power after changing the home and before making the new system the default.
+  in_vm '
+    set -eu
+    later=$(mktemp -d)
+    mkdir -p "$later/home/files/.config/agos-test/tool-cut/nested"
+    touch "$later/home/files/.config/agos-test/tool-cut/nested/rc"
+    agos-home link "$later"
+    test -L ~/.config/agos-test/tool-cut/nested/rc
+    sync -f ~
+  ' || return
+  halt
+  up "$(<"$state/vm")" && [[ $(system) == "$before" ]] &&
+    in_vm '[[ -L ~/.config/agos-test/tool-cut && $(cat ~/.config/agos-test/tool-cut) == value-cut ]]'
+}
+
+home_helpers() {
+  in_vm 'cat > agos/home.py' <nix/agos/home.py &&
+    in_vm 'HOME_LINKS=$PWD/agos/home.py python3 -' <dev/tests/home.py
+}
+
 tests() {
   expect H1 "git config --get returns each value byte for byte" git_values_roundtrip
   expect H1 "git config --global of an agent still works and wins" agent_global_config_wins
   expect H1 "a repository below a git folder has the other e-mail and ignore applies" folder_override_applies
+  expect H1 "a folder name is literal even when it contains a Git pattern" literal_folder
   expect H1 "a commit is signed with an SSH key and git verify-commit accepts it" ssh_commit_signing
   expect H2 "home files are there with their text and run bit" files_and_run_bit
   expect H2 "a file written before is not touched and apply is refused with its path" existing_file_blocks_apply
   expect H2 "a changed home file text is live" changed_text_is_live
+  expect H2 "applying a live config repairs missing links" same_home_repairs_links
   expect H2 "a failed switch restores removed links and takes back new ones" failed_switch_restores_links
   expect H2 "a removed home file is gone" removed_file_is_gone
   expect H2 "agos undo brings back the old home state" undo_restores_old_state
@@ -358,5 +469,8 @@ tests() {
   expect H2 "home links are right after a restart" links_survive_restart
   expect H2 "no home file, link or state file is owned by root" nothing_owned_by_root
   expect H3 "a shared profile function works with one machine overriding part of it" shared_profile_override
+  expect H2 "only a folder that we made gives way to a file on undo and apply" directory_to_file
+  expect H2 "a file comes back after a power cut that left a folder in its place" directory_cut
+  expect H2 "home link changes can be retried and serialized" home_helpers
   timed "home profiles"
 }

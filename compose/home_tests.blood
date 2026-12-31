@@ -234,7 +234,7 @@ test "H1 url.git@github.com:.insteadOf and middle parts with quote and backslash
     assert git_get(cfg, "url.https://a\"b\\c.example/.insteadOf") == .Some("https://old.example/")
 }
 
-test "H1 settings come last so they override generated values" {
+test "H1 settings override generated values" {
     let h = fleet.empty_home()
     h.git.name = "Default Name"
     h.git.signing = .Ssh { key: "/home/agent/.ssh/id_ed25519" }
@@ -248,6 +248,20 @@ test "H1 settings come last so they override generated values" {
     assert git_get(cfg, "user.name") == .Some("Override Name")
     assert git_get(cfg, "tag.gpgSign") == .Some("false")
     assert git_get(cfg, "filter.lfs.required") == .Some("false")
+}
+
+test "H1 folder rules come after settings and match literal Git directories" {
+    let h = fleet.empty_home()
+    h.git.settings = [setting("pull.rebase", "true")]
+    h.git.folders = [fleet.GitFolder {
+        folder: "~/a[1]*?\\repo"
+        name: ""
+        email: ""
+        settings: [setting("pull.rebase", "false")]
+    }]
+    let cfg = git_config_of(h)
+    assert cfg.find("rebase")? < cfg.find("includeIf")?
+    assert git_get(cfg, "includeIf.gitdir:~/a\\[1\\]\\*\\?\\\\repo/.path") == .Some("/run/current-system/home/git/folder-0")
 }
 
 test "H1 folders write includeIf gitdir entries and separate folder configs" {

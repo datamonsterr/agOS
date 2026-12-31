@@ -49,16 +49,18 @@ pub fn home_leaves(h: fleet.Home) -> Vec<(str, str, bool)> {
         config.push(entry("filter.lfs.process", "git-lfs filter-process"))
         config.push(entry("filter.lfs.required", "true"))
     }
+    settings(mut config, h.git.settings)
     for i in 0..h.git.folders.len() {
         let f = h.git.folders[i]
+        // Git reads the quoted subsection as a pattern. The config names one literal folder.
+        let pattern = f.folder.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]").replace("*", "\\*").replace("?", "\\?")
         let slash = if f.folder.ends_with("/") { "" } else { "/" }
         let path = "git/folder-$i"
-        config.push(entry("includeIf.gitdir:${f.folder}$slash.path", "/run/current-system/home/$path"))
+        config.push(entry("includeIf.gitdir:$pattern$slash.path", "/run/current-system/home/$path"))
         let text = identity(f.name, f.email)
         settings(mut text, f.settings)
         leaves.push((path, text, false))
     }
-    settings(mut config, h.git.settings)
     if !config.is_empty() { leaves.push(("git/config", config, false)) }
     if !h.git.ignore.is_empty() {
         leaves.push(("files/.config/git/ignore", "${std.text.join(h.git.ignore, "\n")}\n", false))

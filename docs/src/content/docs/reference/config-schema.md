@@ -22,15 +22,45 @@ sidebar: { order: 2 }
 | `watchdog_secs` | 0 disables the watchdog. Otherwise at least 10 |
 | `auto_update` | Boolean controlling the update timer |
 | `agent_memory_percent` | Integer from 10 through 95 inclusive |
-| `home` | A `Home` from `schema/home.blood` for the user `agent`. Use `empty_home()` for no settings or call a shared profile function and change individual fields |
+| `home` | A `Home` from `schema/home.blood` with Git defaults for the machine and files for `agent`. Defaults to `empty_home()` |
 
 ## Home profiles
 
-`home.files` takes `HomeFile { path, text, run }` entries. Give each file a distinct path below the home folder. Set `run` to make it executable. A path cannot contain empty, `.` or `..` parts or control characters. Files cannot be parents of other files. Everybody can read the store, so keep secrets out of the profile.
+Share a profile by returning a `Home` from a function in `config/`. Set `home: my_home()` on each machine that shares the defaults. Use `home: box_home()` on the one that needs its own email address.
 
-`home.git` sets `name`, `email`, `signing` (`.Off`, `.Ssh { key }` or `.Gpg { key }`), `ignore` patterns and `lfs`. Signing needs a key path or ID. For LFS, add `git-lfs` to `packages`. A nonempty ignore list owns `.config/git/ignore`.
+```blood
+namespace fleet
 
-Give `settings` a list of `GitSetting { key, value }` entries. Repeated keys keep their order and settings come last. Use `folders` for `GitFolder { folder, name, email, settings }` entries below `~/` or `/`. Empty names and addresses are omitted. An agent can override profile defaults with `git config --global`.
+pub fn my_home() -> Home {
+    let h = empty_home()
+    h.git.name = "Agent"
+    h
+}
+
+pub fn box_home() -> Home {
+    let h = my_home()
+    h.git.email = "box@example.com"
+    h
+}
+```
+
+### Files
+
+`home.files` takes `HomeFile { path, text, run }` entries. Set `run` to make a file executable. Everybody can read the store, so keep secrets out of the profile, including Git settings.
+
+Give each file a distinct path below the home folder. A path cannot contain empty, `.` or `..` parts or control characters. Files cannot be parents of other files. Leave `.gitconfig`, `.config/git/config` and `.local/state/agos/home` free for Git and agOS, including their parents and descendants. A nonempty `git.ignore` list also reserves `.config/git/ignore`.
+
+Each managed path in the home of `agent` links to a read-only file. Its text changes with the system. If a program replaces the link with a file, the next `agos apply` refuses the whole change. [Move the file aside or change the profile](/agOS/guides/apply-and-undo/#check-and-switch) before trying again.
+
+### Git
+
+`home.git` sets `name`, `email`, `signing` (`.Off`, `.Ssh { key }` or `.Gpg { key }`), `ignore` patterns and `lfs`. Signing needs a key path or ID. For LFS, add `git-lfs` to `packages`. Empty names and addresses are omitted.
+
+`settings` is an ordered list of `GitSetting { key, value }` entries. Use `section.key` or `section.subsection.key` and start the final part with an ASCII letter. Git text cannot contain NUL. Keys and folder names cannot contain line breaks.
+
+Settings follow the generated defaults, including when a key repeats. Matching `GitFolder { folder, name, email, settings }` entries in `folders` come last, so they can override a general setting. Use a literal path starting with `~/` or `/`. Git matches the location of the repository's `.git` directory. A linked worktree follows the main repository, even when the worktree is elsewhere.
+
+Git reads the defaults through `/etc/gitconfig` for all users, including `sudo git`. Each user can still override them with `git config --global`. Only `agent` gets the home links, including the ignore file. An `agos box` has its own `/etc` and home folder, so it inherits neither the host's Git settings nor its links.
 
 ## Service
 

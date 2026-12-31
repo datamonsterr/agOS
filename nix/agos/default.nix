@@ -19,6 +19,7 @@
   nix,
   openssh,
   podman,
+  python3,
   systemd,
   util-linux,
   zstd,
@@ -91,8 +92,10 @@ rec {
     runtimeInputs = [
       coreutils
       findutils
+      python3
       util-linux
     ];
+    runtimeEnv.HOME_LINKS = "${./home.py}";
     text = builtins.readFile ./home.sh;
   };
   undo = writeShellApplication {

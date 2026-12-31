@@ -194,7 +194,10 @@ test "duplicate home files and git.ignore conflicts are refused" {
     assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/git/ignore" }]
 
     m.home.files = [file(".config/git", "")]
-    assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/git/ignore" }]
+    assert problems(m) == [
+        .HomeFileTwice { name: "box", path: ".config/git/config" },
+        .HomeFileTwice { name: "box", path: ".config/git/ignore" },
+    ]
 
     m.home.files = [file(".config/git/ignore/sub", "")]
     assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/git/ignore/sub" }]
@@ -207,6 +210,22 @@ test "non-conflicting home files and git.ignore without ignore list are allowed"
 
     m.home.git.ignore = ["*.log"]
     m.home.files = [file(".config/git/a", "a"), file(".config/git/b", "b"), file(".config/git/attributes", "")]
+    assert problems(m) == []
+}
+
+test "H2 Git and agOS keep their writable files and parents" {
+    let m = sample()
+    for path in [".gitconfig", ".config/git/config", ".local/state/agos/home"] {
+        m.home.files = [file(path, "")]
+        assert problems(m) == [.HomeFileTwice { name: "box", path: path.clone() }]
+        m.home.files = [file("$path/child", "")]
+        assert problems(m) == [.HomeFileTwice { name: "box", path: "$path/child" }]
+    }
+    for path in [".config", ".config/git", ".local", ".local/state", ".local/state/agos"] {
+        m.home.files = [file(path, "")]
+        assert problems(m).len() == 1 && problems(m)[0] is .HomeFileTwice { .. }
+    }
+    m.home.files = [file(".gitconfig.old", ""), file(".config/git/config2", ""), file(".local/state/agos/homes", "")]
     assert problems(m) == []
 }
 
@@ -228,6 +247,66 @@ test "a bad git setting key is refused" {
     let m = sample()
     m.home.git.settings = [GitSetting { key: "rebase", value: "true" }]
     assert problems(m) == [.BadGitSetting { name: "box", key: "rebase" }]
+}
+
+test "H1 the last part of a Git key starts with a letter" {
+    let m = sample()
+    for key in ["core.2bad", "pull.-bad", "url.https://example.com/.1"] {
+        m.home.git.settings = [GitSetting { key: key.clone(), value: "" }]
+        assert problems(m) == [.BadGitSetting { name: "box", key: key.clone() }]
+    }
+    m.home.git.settings = [GitSetting { key: "core.ok-2", value: "" }]
+    assert problems(m) == []
+}
+
+test "H1 Git folders cannot contain a line break" {
+    let m = sample()
+    for folder in ["~/work\n", "/srv/\rrepo"] {
+        m.home.git.folders = [GitFolder { folder: folder.clone(), name: "", email: "", settings: [] }]
+        assert problems(m) == [.BadGitFolder { name: "box", folder: folder.clone() }]
+    }
+}
+
+priv fn git_inputs(text: str) -> Vec<Git> {
+    let inputs: Vec<Git> = Vec.filled(13, empty_home().git.clone())
+    inputs[0].name = text.clone()
+    inputs[1].email = text.clone()
+    inputs[2].signing = .Ssh { key: text.clone() }
+    inputs[3].signing = .Gpg { key: text.clone() }
+    inputs[4].settings = [GitSetting { key: "url.$text.key", value: "" }]
+    inputs[5].settings = [GitSetting { key: "user.signingKey", value: text.clone() }]
+    inputs[6].ignore = ["ok", text.clone()]
+    for i in 7..13 {
+        inputs[i].folders = [GitFolder { folder: "~/work", name: "", email: "", settings: [] }]
+    }
+    inputs[7].folders[0].folder = "~/$text"
+    inputs[8].folders[0].name = text.clone()
+    inputs[9].folders[0].email = text.clone()
+    inputs[10].folders[0].settings = [GitSetting { key: "url.$text.key", value: "" }]
+    inputs[11].folders[0].settings = [GitSetting { key: "alias.lg", value: text.clone() }]
+    inputs[12].folders.push(GitFolder { folder: "/mix", name: text.clone(), email: "", settings: [] })
+    inputs
+}
+
+test "H1 no generated Git text can contain a private key" {
+    let m = sample()
+    for git in git_inputs("PRIVATE KEY-----") {
+        m.home.git = git.clone()
+        let found = problems(m)
+        assert found.len() == 1 && found[0] is .SecretInHome { .. }
+        assert !explain(found[0]).contains("PRIVATE KEY-----")
+    }
+}
+
+test "H1 no generated Git text can contain NUL" {
+    let m = sample()
+    m.home.git.name = with_byte(0)
+    assert problems(m) == [.NulInGit { name: "box", path: "git/config" }]
+    for git in git_inputs(with_byte(0)) {
+        m.home.git = git.clone()
+        let found = problems(m)
+        assert found.len() == 1 && explain(found[0]).contains("NUL")
+    }
 }
 
 test "git setting key edges: sections, variables, middle part, line breaks, and folders" {

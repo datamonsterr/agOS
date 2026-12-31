@@ -54,6 +54,7 @@ pub enum Invalid {
     SecretInHome { name: str, path: str }
     BadGitSetting { name: str, key: str }
     BadGitFolder { name: str, folder: str }
+    NulInGit { name: str, path: str }
     NoSigningKey { name: str }
     NoGitLfs { name: str }
 }
