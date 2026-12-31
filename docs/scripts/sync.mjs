@@ -14,15 +14,16 @@ const sections = [];
 const criteria = [];
 const milestones = [];
 const plain = text => text.replaceAll('`', '');
+for (const line of read('docs/milestones.md').split('\n')) {
+  if (!line.startsWith('| **M')) continue;
+  const match = line.match(/^\| \*\*(M\d+) (.+)\*\* \| ([\d-]+) \| (.+) \|$/);
+  if (!match) throw Error('Malformed milestone in docs/milestones.md: ' + line);
+  const [, id, title, date, scope] = match;
+  milestones.push({ id, title, date, scope });
+}
 for (const line of spec.split('\n')) {
   const heading = line.match(/^## (S\d+)\. (.+)$/);
   if (heading) sections.push({ id: heading[1], title: plain(heading[2]), done: 0, total: 0 });
-  if (line.startsWith('| **M')) {
-    const match = line.match(/^\| \*\*(M\d+) (.+)\*\* \| ([\d-]+) \| (.+) \|$/);
-    if (!match) throw Error('Malformed milestone in SPEC.md: ' + line);
-    const [, id, title, date, scope] = match;
-    milestones.push({ id, title, date, scope });
-  }
   if (!/^\| S\d+\./.test(line)) continue;
   const match = line.match(/^\| (S\d+\.\d+) \| (.+) \| (✅|⬜) \|$/);
   if (!match) throw Error('Malformed criterion in SPEC.md: ' + line);
@@ -71,7 +72,7 @@ function projectPage(kind, file, description, tags, order, body) {
 }
 const anchored = spec.replace(/^\| (S\d+\.\d+) \|/gm, (_, id) =>
   '| <span id="' + criteria.find(c => c.id === id).anchor + '">' + id + '</span> |');
-projectPage('specification', 'SPEC.md', 'Milestones, acceptance criteria and design decisions.',
+projectPage('specification', 'SPEC.md', 'User stories and their acceptance criteria.',
   specTags.join(', '), 1, anchored);
 projectPage('changelog', 'CHANGELOG.md', 'Changes in each agOS release.', 'releases, changelog', 2, read('CHANGELOG.md'));
 

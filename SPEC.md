@@ -1,51 +1,26 @@
 # agOS specification
 
-agOS is a Linux distribution for a **fleet of computers on which coding agents work alone**. It has its
-own core, forked from NixOS. You configure it in Blood. Ready-made packages come from nixpkgs.
+agOS is a Linux distribution for a **fleet of computers on which coding agents work alone**: many at once, for hours, each in its
+own Git worktree.
 
-**Goal:** by 2027-03-14, three of the owner's machines run agOS. An agent changes a machine in
-2 seconds and can undo any change. A person is needed only to sign in and to erase a disk.
+| Word | Meaning |
+|---|---|
+| [Blood](https://github.com/anomalyco/blood) | The language of the config. `agos apply` makes a config live |
+| Base system | The part that a release brings ready-made: kernel, drivers, services. The config adds the rest |
+| `agos-check` | The test that a running system must pass, or it goes back |
+| Box | A small agOS with its own screen, in which an agent tries things (S8) |
+| [GOAT 2](https://github.com/goat-si/goat) | The program that starts the agents. "GOAT" is the same |
+| [T3OS](https://github.com/pingdotgg/t3os) | A Linux for one agent machine, from which we learned |
 
-## Use case
+**Goal:** by 2027-03-14, three of the owner's machines run agOS. An agent changes a machine in 2 seconds and can undo any change.
+A person is needed only to sign in and to erase a disk.
 
-You have a few computers, old and new. On each one runs GOAT 2
-or a similar program. It starts many agents at once, each in its own Git worktree, and they work for
-hours with nobody there. From that follows what agOS must do:
-
-| Agents need | Without agOS | Section |
-|---|---|---|
-| To try things: install an app, open a browser, look at it, fix it, throw it away | Leftovers fill the machine, and two agents fight for one screen and one port | S8 Boxes |
-| To change the machine itself, also when they make mistakes | A rebuild takes 10 s, and a bad change locks everybody out | S3, S5 |
-| Never to wait for an answer | A password, a permission question or a login stops the work until morning | S4, S7 |
-| To share a small computer | One build takes all memory and ends the other agents | S6 |
-| The same machine everywhere | Tools, settings and keys differ on each computer | S3, S7, S10 |
-
-**How we work:** a criterion is ✅ when a test that reports its ID passes. An agent works in a `/goal`
-session until every criterion of a milestone is ✅ and CI is green, and a person decides only what this
-file does not. Rules that a script can check are in `dev/rules`, not in text.
-
-**The metric: edit to live.** Seconds from a saved edit to a running system that passed
-`agos-check`, 95 of 100 times, on the reference box: Intel i3-4160 from 2014, 8 GB RAM, SSD, BIOS.
-
-| | NixOS | agOS, for a tool | Target, for all of S3.1 |
-|---|---|---|---|
-| **Edit to live** | 10.2 s, unchecked | 1.9 s | **2 s** |
-
-`docs/goals/` has stricter targets for speed and memory. No milestone waits for them.
-
-✅ has a passing test · ⬜ not built yet. Seconds are for the reference box. CI has slower computers, so
-there a limit below 20 s is doubled. S1.4 finds a slower edit to live.
-
-## Milestones
-
-| | Date | Done when |
-|---|---|---|
-| **M0 Fast loop and fork** | 2027-01-03 | S1.1 to S1.3, S2.1 to S2.3, S4.1 to S4.5, S4.8, S9.1 |
-| **M1 Blood builds the system, and agents get boxes** | 2027-01-31 | S1, S2.4, S2.6, S3, S5.1 to S5.3, S8.1 to S8.6 |
-| **M2 First real machine** | 2027-02-21 | S4.6, S5, S6, S7, S8, S9, S10.1, S10.2 |
-| **M3 Fleet** | 2027-03-14 | S2, S4, S10 |
+Each section is a user story with its acceptance criteria. ✅ has a passing test · ⬜ not built yet. Seconds are for the reference box:
+Intel i3-4160 from 2014, 8 GB RAM, SSD, BIOS. CI has slower computers, so there a limit below 20 s is doubled.
 
 ## S1. Fast loop for agents that build agOS
+
+**As an agent that builds agOS**, I want the result of my edit in seconds and all failures at once, so that I can try many ideas with nobody there.
 
 | | Done when | |
 |---|---|---|
@@ -58,6 +33,8 @@ there a limit below 20 s is doubled. S1.4 finds a slower edit to live.
 
 ## S2. Our own core (`core/`)
 
+**As the owner**, I want agOS to have a small core of its own that comes ready-made, so that no machine compiles or evaluates anything.
+
 | | Done when | |
 |---|---|---|
 | S2.1 | The NixOS core is in this repository, without most of what agOS does not use. Removing that changed no byte of the finished systems | ✅ |
@@ -69,9 +46,8 @@ there a limit below 20 s is doubled. S1.4 finds a slower edit to live.
 
 ## S3. Blood configures the machine (`config/`, `schema/`, `compose/`)
 
-Blood reads the config, takes the base system, and makes a new one with your tools, services and
-settings. It writes the files itself and no Nix code, so there is nothing to translate and nothing
-to evaluate. Packages are the same store paths as in NixOS, so new nixpkgs versions keep working.
+**As an agent**, I want to change everything on my machine in Blood, live in seconds and with a way back, so that a mistake costs
+nothing. Today a rebuild takes 10 s, a bad change locks everybody out, and each computer has other tools and settings.
 
 | | Done when | |
 |---|---|---|
@@ -85,12 +61,10 @@ to evaluate. Packages are the same store paths as in NixOS, so new nixpkgs versi
 | S3.8 | **You can change everything that NixOS can:** any nixpkgs package, a patched package, a service, a user, a file in `/etc`, a kernel module, a firewall rule, a timer, a container, and a different value on one machine. A test does each one in Blood only | ⬜ |
 | S3.9 | You can put your own settings in a function with types and tests, and use it on many machines. A wrong value fails before anything changes | ✅ |
 
-A service that our core does not have is a few lines of Blood: the program, its user, its files. Or it
-runs as a container. NixOS modules from outside our core are not an option, because then a machine
-needs the Nix language again. A patched package or a new kernel is built once by CI, and not by each
-machine.
-
 ## S4. Made for agents (from T3OS)
+
+**As an agent**, I want an answer at once, yes or no, so that my work never waits for a person. Today a password, a permission
+question or a login stops it until morning.
 
 | | Done when | |
 |---|---|---|
@@ -104,8 +78,7 @@ machine.
 | S4.8 | `claude -p` and `codex exec` run a command without a question, also for a user who has set nothing | ✅ |
 | S4.9 | What the table below refuses fails in 1 s or less, and the message names the line of the config that would allow it | ⬜ |
 
-**No question ever waits for a person.** agOS answers at once, yes or no. A "no" names the line of the
-config that would allow it, and an agent may propose that line in a pull request.
+A "no" names the line of the config that would allow it, and an agent may propose that line in a pull request.
 
 | Where | An agent may, without asking | Refused at once | Needs a person |
 |---|---|---|---|
@@ -115,6 +88,8 @@ config that would allow it, and an agent may propose that line in a pull request
 | On GitHub | Branches, pull requests, and merging when `ci` is green | Pushing to `main`, or merging a red one | |
 
 ## S5. Repairs itself
+
+**As the owner**, I want a machine to take back a bad change by itself, so that nobody has to walk to it.
 
 | | Done when | |
 |---|---|---|
@@ -128,6 +103,9 @@ config that would allow it, and an agent may propose that line in a pull request
 
 ## S6. Shares and cleans up
 
+**As one of many agents on a small computer**, I want my fair share of it and a disk that never fills up, so that the build of
+another agent does not end my work.
+
 | | Done when | |
 |---|---|---|
 | S6.1 | One agent runs 16 workers and three run 4 each: every agent gets at least half of its fair share, and SSH answers in 1 s or less | ⬜ |
@@ -139,15 +117,8 @@ config that would allow it, and an agent may propose that line in a pull request
 
 ## S7. Sign-in and keys on all machines
 
-You change a key in one place, and every machine has it. What may be copied depends on its kind:
-
-| Kind | Examples | On all machines? |
-|---|---|---|
-| Never changes by itself | API keys, the one-year token of `claude setup-token`, a GitHub token that does not expire | **Yes.** Encrypted in a private repository, in the [sops](https://github.com/getsops/sops) format. Each machine opens it with its own key |
-| Renews itself | Codex, the normal Claude login | **No.** When one machine renews it, all copies stop working. One sign-in for each machine, by code and without a browser there |
-| Belongs to one machine | SSH keys, browser sessions | **No.** Each machine makes its own. The config lists the public halves |
-
-So three machines need one Claude sign-in a year, one GitHub sign-in and three Codex codes.
+**As the owner**, I want to change a key in one place and have it on every machine, so that three machines need one Claude sign-in
+a year, one GitHub sign-in and three Codex codes.
 
 | | Done when | |
 |---|---|---|
@@ -159,24 +130,17 @@ So three machines need one Claude sign-in a year, one GitHub sign-in and three C
 | S7.6 | One page has all sign-ins that wait, on all machines, and makes each code when you open it. One that fails or shows a captcha stops no other | ⬜ |
 | S7.7 | A login that renews itself is refused in the repository of keys, with the kind to use instead | ⬜ |
 
+| Kind | Examples | On all machines? |
+|---|---|---|
+| Never changes by itself | API keys, the one-year token of `claude setup-token`, a GitHub token that does not expire | **Yes.** Encrypted in a private repository, in the [sops](https://github.com/getsops/sops) format. Each machine opens it with its own key |
+| Renews itself | Codex, the normal Claude login | **No.** When one machine renews it, all copies stop working. One sign-in for each machine, by code and without a browser there |
+| Belongs to one machine | SSH keys, browser sessions | **No.** Each machine makes its own. The config lists the public halves |
+
 ## S8. Boxes (`boxes/`)
 
-A session works in its Git worktree on the machine. For all that could leave something behind, it gets
-a **box**: a small agOS in rootless Podman, with a screen of its own.
-
-| Question | Answer | Because |
-|---|---|---|
-| One box for what? | For each Git worktree, and each session works in its own. It starts when the agent first needs it, and `--name` gives a second one | With one for a project, two agents move the same mouse and want the same port. With one for a command, the installed app is gone each time |
-| What does the project say? | Its tools, memory, ports, keys and start command, in the config | Every new session gets the same box |
-| What is shared? | The Nix store, read-only, and the package caches | So a box needs no image and no download. An app that is installed once is there for all |
-| Where do apps come from? | `agos box add NAME` for nixpkgs, and npm, pip and AppImages as on any Linux | The list of packages of the machine has the store paths, so the first app is there in 3 s. To read nixpkgs takes 17 s |
-| What is private? | Home, browser profile, `/tmp`, network, ports, screen | Agents do not meet |
-| Where is the work? | In the worktree, on the machine | So a box can always be thrown away |
-| When does it go? | With its worktree, or 30 minutes after its last use | Sessions stop and go on |
-| Who runs it? | A systemd unit of its own, with a memory limit | A box that GOAT starts would end when GOAT restarts |
-
-Measured on the reference box: ready in 0.5 s, 1.1 s for the first one after a start, 30 MB of memory,
-a screenshot in 0.2 s, thrown away in 0.5 s with nothing left. With Chromium: 200 MB, tried by hand.
+**As an agent**, I want a small agOS with a screen of its own for each worktree, where I install, click and break things, so that
+nothing is left behind, and no two agents fight for a screen or a port. It is not a wall against an attacker: the agent outside of
+it is root.
 
 | | Done when | |
 |---|---|---|
@@ -189,10 +153,9 @@ a screenshot in 0.2 s, thrown away in 0.5 s with nothing left. With Chromium: 20
 | S8.7 | CI publishes the box as an image, for computers that keep their own Linux. Stock Podman runs it without root, and `agos-check` passes in it, except for what needs a whole machine. It has no Claude Code, whose license does not allow that: the box gets it from its maker | ⬜ |
 | S8.8 | A project in the config names the tools, memory, ports, keys and start command of its box, and each new worktree gets them | ⬜ |
 
-A box keeps agents apart and the machine clean. It is not a wall against an attacker: the agent
-outside of it is root.
-
 ## S9. CI, releases and updates
+
+**As the owner**, I want changes, releases and updates that test and install themselves, so that all machines stay new without me.
 
 | | Done when | |
 |---|---|---|
@@ -204,79 +167,12 @@ outside of it is root.
 
 ## S10. Real machines
 
+**As the owner**, I want an empty machine to join the fleet with one question, and a good change to reach all machines, so that they
+stay the same.
+
 | | Done when | |
 |---|---|---|
 | S10.1 | An empty machine runs agOS 15 minutes or less after the installer starts. A person confirms the disk, and nothing else | ⬜ |
 | S10.2 | One minute after its first start, it has its tools, home profile and API keys. A stick that somebody finds later opens nothing | ⬜ |
 | S10.3 | A change that passed on one machine runs on every other running machine in 60 s or less, and on the others 2 minutes after their start. Each checks it and goes back by itself. One command shows the version of each | ⬜ |
 | S10.4 | On the GTX 1060 machine, `nvidia-smi` works outside and inside a box | ⬜ |
-
-## Decisions
-
-| Decision | Because |
-|---|---|
-| Fork the NixOS core, not the packages | The core decides the speed. 77,000 packages are already built in the official cache, and a changed one would compile on your machine |
-| Build in two parts: a base from CI, and the machine's own part in Blood | Only this removes the Nix evaluation from the machine. The language alone does not: one change took 3.67 s to evaluate from Nix, and 3.64 s from JSON |
-| Move from Nix to Blood step by step | The system boots and passes its tests after every step |
-| The tools of a config have a folder of their own, before the one of the base | Adding them to the folder of the base copies its 2,500 links. That took 0.29 s, and this takes 0.04 s |
-| Services of a config are in a folder that systemd reads before its own (`units` in the system) | Adding them to the folder of the base copies its 440 links. The switch looks only at what we made, so NixOS's own, which takes 2 s, runs only for a new base |
-| Open ports have their own chain in the firewall | One write changes all of them in 0.03 s. A reload of the firewall takes 0.7 s |
-| The boot menu names the default system, and not one version of it | So a change or an undo writes one link and never the boot loader |
-| A config runs in the virtual machine that Blood has for tests | To build it as a program, each machine would need 2 GB of C compiler. This way it also cannot read a file, the clock or the network, so the same config always means the same machine |
-| CI lists the 77,000 packages that the official cache has, once for each nixpkgs version | A config names any of them, and the machine downloads it. To make this list, Nix needs 2 minutes and 12 GB of memory. A machine finds a name in it in 0.01 s |
-| Services in Blood only, no NixOS modules from outside | Every change stays live in seconds. The cost: we write the few lines for a service that nixpkgs has a module for |
-| Agents merge when `ci` is green | A person who approves each change is the slowest part. Any change can be taken back |
-| Two repositories | This public one has the system. A private one has your machines and encrypted keys, and names the agOS release that they run |
-| Keep the Nix store and its daemon | They give undo, cleanup and signed downloads. They are not the slow part |
-| systemd stays | Services, limits, queues and logs that agents already know |
-| The files of a config are in the system that it made | An update applies them to the next base system, and an agent that repairs a machine reads what it should be |
-| Each machine downloads Claude Code from its maker | Its license does not let us give it away. Nix on the machine takes only the file that CI has tested |
-| Podman stays stock | We only need our own box. We fork it when we have a patch that it needs |
-| Agents work on the machine, and only try things in a box | GOAT starts them there, in worktrees that must outlive a box |
-| Agents are root | Questions stop the work. The cost: an agent can read every key on its machine. So S7 protects keys from accidents, and not from an agent that wants them |
-| A key goes through a pipe into one command, and the output of that command is filtered | So no log, session or setting of the box ever holds it |
-| What an agent starts ends with it, except its box. What must go on is a service: `agos job run` (S5.3) | T3OS has no such rule, and there servers stop too early or never |
-| When the start of a machine hangs, the kernel restarts it: `panic=10`, `boot.panic_on_fail`, `systemd.crash_action=reboot`, and a time limit for the time before the disk is there (S5.5) | The hardware watchdog works only when systemd runs. Not covered: a hang in the boot loader, which no change of a config writes |
-
-## Parts
-
-We looked at about 60 projects in December 2026, and tried to refute each choice. Before you add
-something, look here. "Take" is used as it is. "Copy" is an idea or a few files, with their license.
-
-| Part | | For | Why, and what to watch |
-|---|---|---|---|
-| [Podman](https://github.com/podman-container-tools/podman) with `--rootfs FOLDER:O` | Take | S8 | A box without an image. A failed start leaves a mount until `podman rm` (its issue 30256) |
-| [TigerVNC](https://github.com/TigerVNC/tigervnc) and openbox | Take | S8 | One program is the screen and its VNC server. With no viewer connected, apps get one frame a second, so a silent viewer stays connected |
-| [GOAT 2](https://github.com/goat-si/goat) | Take | S5.3 | MIT. The server from its release, pinned with its hash like Claude Code, in our own unit and without its own updater. When it stops, its agents stop too |
-| [T3OS](https://github.com/pingdotgg/t3os) desktop tools | Copy | S8.2 | Mouse, keyboard and the MCP server, with the hard cases solved. MIT. Codex finds the server by itself. Claude Code needs `claude mcp add` for each user: a server for the whole machine would turn off all others |
-| [agent-box](https://github.com/0xferrous/agent-box) | Copy | S8.4 | The mounts that make Git and Nix work in a box |
-| The list of desktop libraries in nixpkgs (`appimageTools`) | Take | S8.3 | What AppImages expect. Boxes give it to all programs that are not from nixpkgs. Most of it comes with Chromium, so it is no extra download. `libxcb-cursor` is missing there, and Qt 6 needs it |
-| [Playwright](https://github.com/microsoft/playwright-cli) | Take | S8.2 | Page text costs fewer tokens than pictures. Only in a box, and turn Chromium's sandbox on: it is off there |
-| [sops](https://github.com/getsops/sops), age, and `sops-install-secrets` of [sops-nix](https://github.com/Mic92/sops-nix) | Take | S7 | No server and no Nix evaluation. Keys stay out of the system, or undo would bring an old one back |
-| [clan](https://clan.lol) vars | Copy | S7 | The config says how each key is made and when it ends |
-| [Tailscale](https://tailscale.com) with tags | Take | S5.2, S10 | A second door when the SSH server is broken. A machine without a tag drops out after 180 days |
-| [deploy-rs](https://github.com/serokell/deploy-rs) | Copy | S5.1 | Keep a system only after a login from outside. A systemd timer does it here |
-| Boot counting of systemd-boot, one-time entries of GRUB | Take | S5.4 | Both are in our core. GRUB needs a small ext4 `/boot` |
-| One file in a GitHub release as a Nix cache | Take | S2.4 | No server and no account. Without Claude Code in it |
-| systemd slices with a queue (`ConcurrencySoftMax`) | Take | S6.1, S6.2 | Counts jobs and not memory. A job that starts another one and waits for it can hang |
-| zswap instead of zram | Try | S6.5 | Moves the memory of waiting agents to the disk and counts it for the right one. First repeat S4.4 with it |
-| [sccache](https://github.com/mozilla/sccache) | Take | S6.6 | Shares compiled Rust between worktrees. Only in client mode: its server compiles outside the memory limits |
-| [pi-autoresearch](https://github.com/davebcn87/pi-autoresearch) | Copy | S1.6 | Checks before "keep", repeat when the gain is near the noise, a log that survives a revert |
-| [zizmor](https://github.com/zizmorcore/zizmor) | Take | S9 | Finds unsafe workflows |
-| T3OS workflows | Copy | S9 | A nightly install of the newest release, one issue for each thing that is broken, and a check for private data that prints only the place |
-
-**Not used:** comin, colmena, home-manager and disko (they evaluate Nix on the machine or do more than
-we need), secret servers (one more thing that must be up), distrobox and toolbx (they join the machine
-instead of keeping it clean), microvm.nix (512 MB for each), earlyoom, systemd-oomd and other
-schedulers (they end agents or ignore their shares), snapshots of the test VM (they break when the
-store changes), CI caches (the official cache already has almost everything).
-
-**Not solved yet:** how a machine of the private repository gets its base system. Today a release has one only
-for each machine in `config/`, and one for BIOS and one for UEFI would do (S2.4) · files in the home folder (S3.6) · how to repair the store (S5.7) · what counts as work
-that is not saved (S6.4) · one page for all sign-ins (S7.6) · the installer (S10.1) · how a change
-travels to the other machines (S10.3).
-
-**Learned from:** [finix](https://github.com/finix-community/finix),
-[not-os](https://github.com/cleverca22/not-os) and [NixNG](https://github.com/nix-community/NixNG)
-(own cores on nixpkgs packages), [system-manager](https://github.com/numtide/system-manager)
-(services without NixOS).

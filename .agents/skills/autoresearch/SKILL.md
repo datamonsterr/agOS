@@ -6,7 +6,7 @@ description: Search alone for changes that bring agOS to its goals in docs/goals
 # Autoresearch
 
 You change agOS, measure, keep what is better, take back the rest, and go on. All metrics in `docs/goals/goals.json` must be
-met. None is more important than another, and one never pays for another.
+met. None is more important than another, and one never pays for another. You are the elephant of the skill `egm`.
 
 ## Start
 
@@ -17,6 +17,7 @@ met. None is more important than another, and one never pays for another.
 3. Make a worktree and a branch `goal/g5-SHORT-NAME`.
 4. Measure where the time or memory goes before you change anything. Write the parts down with their numbers: they are the
    budget. When the parts that cannot go already need more than the target, you know it now.
+5. `dev/goldfish plan G5`: the budget and your ideas are the plan. Goldfish review it, as the skill `egm` says.
 
 ## Loop
 
@@ -24,10 +25,10 @@ met. None is more important than another, and one never pays for another.
 2. `dev/try --goal G5.ten HOST`. HOST is the reference box, because only it counts. It checks everything, compares old and new
    in turns, and keeps or takes back the commit.
 3. Read the log also after a success. When the gain is not where you expected it, you do not understand it yet: find out.
-4. Five tries in a row without a gain: measure the parts again, or look how others solve it. After ten, write what you learned
+4. Five tries in a row without a gain: measure the parts again, or look how others solve it, and give the new plan to new goldfish. After ten, write what you learned
    under "Tried" on the page of the goal, finish as below, and take the next metric.
 
-Look at "Parts" in `SPEC.md` before you add something from another project.
+Look at "Parts" in `docs/src/content/docs/architecture/decisions-and-parts.md` before you add something from another project.
 
 ## Never
 
@@ -52,6 +53,8 @@ Look at "Parts" in `SPEC.md` before you add something from another project.
    | Why it is faster | one or two sentences about the cause |
    | Other goals | the table of `dev/eval` for the last commit |
    | Tried, and taken back | from `.agos/tries.tsv` |
+
+   Below the table: `Goldfish: 9 findings, 6 taken`, and why not the others.
 
 5. `dev/merge` when `ci` is green. Then record, as below.
 

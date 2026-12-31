@@ -635,7 +635,7 @@ services/desktops/playerctld.nix	68	no	N1 remembers the last media player for de
 services/desktops/profile-sync-daemon.nix	10	no	N1 keeps a person's browser profile in memory to spare the disk
 services/desktops/seatd.nix	30	no	N1 gives a desktop compositor its screen and input devices; boxes use their own screen (S8.1)
 services/desktops/system-config-printer.nix	10	no	N1 D-Bus and udev helpers of the graphical printer setup
-services/desktops/system76-scheduler.nix	35	no	N4 S6.1: rewrites priorities by process name, and SPEC "Parts" rejects such schedulers
+services/desktops/system76-scheduler.nix	35	no	N4 S6.1: rewrites priorities by process name, and Parts rejects such schedulers
 services/desktops/telepathy.nix	2	no	N2 chat and call framework
 services/desktops/tumbler.nix	133	no	N1 thumbnail service of file managers
 services/desktops/wlock.nix	0	no	N1 screen locker (setuid wrapper)
@@ -869,7 +869,7 @@ services/matrix/synapse.nix	38	no	N2 Matrix Synapse chat homeserver
 services/matrix/tuwunel.nix	23	no	N2 Tuwunel Matrix chat homeserver
 services/misc/airsonic.nix	2	no	N2 music streaming server
 services/misc/amazon-ssm-agent.nix	6	no	N3 the agent of the AWS Systems Manager cloud service
-services/misc/ananicy.nix	40	no	N4 S6.1: sets priorities by process name, and SPEC "Parts" rejects such schedulers
+services/misc/ananicy.nix	40	no	N4 S6.1: sets priorities by process name, and Parts rejects such schedulers
 services/misc/angrr.nix	14	yes	U2 U3 U4 S6.3
 services/misc/anki-sync-server.nix	20	no	N2 sync server for a person's flash cards
 services/misc/apache-kafka.nix	3	yes	U1 U2 U4 U10
@@ -1563,7 +1563,7 @@ services/scheduling/cron.nix	28	no	N5 U3: legacy Vixie cron daemon; scheduled jo
 services/scheduling/fcron.nix	1	no	N5 U3: another cron daemon (fcron); scheduled jobs are systemd timers (U3)
 services/scheduling/gocron.nix	1	no	N5 U3: cron scheduler daemon with web UI (gocron); scheduled jobs are U3
 services/scheduling/prefect.nix	1	yes	U2 U30
-services/scheduling/scx-loader.nix	75	no	N4 Parts: sched_ext scheduler loader; SPEC.md Parts rejects other schedulers
+services/scheduling/scx-loader.nix	75	no	N4 Parts: sched_ext scheduler loader; Parts rejects other schedulers
 services/search/elasticsearch-curator.nix	1	no	N5 U3: periodic index-cleanup script for Elasticsearch; scheduled jobs are U3
 services/search/elasticsearch.nix	2	yes	U1 U2 U4 U6 U7 U10
 services/search/hound.nix	1	yes	U2 U4 U6
@@ -1596,7 +1596,7 @@ services/security/fprintd.nix	225	no	N1 fingerprint reader PAM auth for interact
 services/security/haveged.nix	2	no	N5 obsolete entropy daemon; ConditionKernelVersion=<5.6, does nothing on newer kernels
 services/security/hockeypuck.nix	1	no	N2 public OpenPGP HKP key server with web templates and PostgreSQL
 services/security/hologram-agent.nix	0	yes	U2 U4 U8 U23 U30
-services/security/hologram-server.nix	0	no	N4 SPEC.md Parts excludes secret servers. This one brokers AWS credentials from LDAP.
+services/security/hologram-server.nix	0	no	N4 Parts excludes secret servers. This one brokers AWS credentials from LDAP.
 services/security/howdy	12	no	N1 webcam face-recognition PAM unlock for interactive human login
 services/security/infnoise.nix	0	yes	U1 U2 U18
 services/security/intune.nix	3	no	N1 corporate desktop MDM portal (intune-portal) and identity broker for employee laptops
@@ -1606,7 +1606,7 @@ services/security/munge.nix	2	yes	U1 U2 U6 U30
 services/security/nginx-sso.nix	1	yes	U2 U4 U30
 services/security/oauth2-proxy-nginx.nix	14	yes	U4
 services/security/oauth2-proxy.nix	33	yes	U2 U4 U6 U30
-services/security/openbao.nix	10	no	N4 SPEC.md Parts rejects secret servers ("one more thing that must be up"); S7 uses sops+age
+services/security/openbao.nix	10	no	N4 Parts rejects secret servers ("one more thing that must be up"); S7 uses sops+age
 services/security/opensnitch.nix	15	yes	U1 U2 U4 U5
 services/security/paretosecurity.nix	1	no	N1 desktop compliance checker with tray icon on graphical-session.target
 services/security/pass-secret-service.nix	19	yes	U1 U2 U37
@@ -1630,8 +1630,8 @@ services/security/torify.nix	3	no	N5 torsocks.nix: legacy tsocks wrapper; source
 services/security/torsocks.nix	11	yes	U1 U4
 services/security/tsidp.nix	3	no	N2 WIP Tailscale OIDC web identity provider (TAILSCALE_USE_WIP_CODE=1)
 services/security/usbguard.nix	33	yes	U1 U2 U4
-services/security/vault-agent.nix	3	no	N4 SPEC.md Parts rejects secret servers; runs vault-agent/openbao-agent/consul-template
-services/security/vault.nix	9	no	N4 SPEC.md Parts rejects secret servers ("one more thing that must be up"); S7 uses sops+age
+services/security/vault-agent.nix	3	no	N4 Parts rejects secret servers; runs vault-agent/openbao-agent/consul-template
+services/security/vault.nix	9	no	N4 Parts rejects secret servers ("one more thing that must be up"); S7 uses sops+age
 services/security/vaultwarden/default.nix	109	no	N2 Bitwarden password manager web server for people
 services/security/vouch-proxy.nix	0	yes	U2 U4 U30
 services/security/warpgate.nix	1	no	N2 bastion host web portal (SSO, RDP/VNC/SSH/DB) for human admins
@@ -1643,12 +1643,12 @@ services/system/cachix-agent/default.nix	5	no	N4 S10.3: agent of the Cachix Depl
 services/system/cachix-watch-store.nix	3	yes	U2 U30
 services/system/cloud-init.nix	25	no	N4 S10.2: takes users, keys and network from a data source at first boot; here the config gives them
 services/system/dbus.nix	316	yes	U2
-services/system/earlyoom.nix	142	no	N4 S4.4: kills processes early; SPEC "Parts" rejects earlyoom because it ends agents
+services/system/earlyoom.nix	142	no	N4 S4.4: kills processes early; Parts rejects earlyoom because it ends agents
 services/system/kerberos/default.nix	3	yes	U1 U2 U4 U9
 services/system/localtimed.nix	8	no	N5 U21: sets the zone from the geoclue location (time.timeZone = null); U21 sets it
 services/system/nix-daemon-firewall.nix	1	yes	U5
 services/system/nix-daemon.nix	173	yes	U2 U10 U14 U16
-services/system/nohang.nix	4	no	N4 S4.4: daemon that kills processes when memory is low; SPEC "Parts" rejects those that end agents
+services/system/nohang.nix	4	no	N4 S4.4: daemon that kills processes when memory is low; Parts rejects those that end agents
 services/system/nscd.nix	23	base	user and host lookups of programs go through it (nsncd is on by default)
 services/system/nvme-rs.nix	1	no	N5 services/monitoring/smartd.nix: NVMe health monitor with mail alerts
 services/system/saslauthd.nix	2	no	N2 checks passwords for mail and LDAP servers (Cyrus SASL, through PAM)
@@ -2054,7 +2054,7 @@ system/boot/systemd/journald-upload.nix	19	yes	U2 U4 U30 U32
 system/boot/systemd/journald.nix	260	yes	U4
 system/boot/systemd/logind.nix	436	base	manages sessions, user runtime dirs, lid/power keys and KillUserProcesses=false (S4.3, S5.3)
 system/boot/systemd/nspawn.nix	7	yes	U2 U4 U11
-system/boot/systemd/oomd.nix	174	no	N4 SPEC.md Parts: explicitly listed under Not used ("earlyoom, systemd-oomd and other schedulers")
+system/boot/systemd/oomd.nix	174	no	N4 Parts: explicitly listed under Not used ("earlyoom, systemd-oomd and other schedulers")
 system/boot/systemd/repart.nix	6	yes	U2 U4 U8
 system/boot/systemd/shutdown.nix	8	base	pivots to shutdown ramfs for clean unmount and poweroff (enabled by default)
 system/boot/systemd/sysupdate.nix	2	no	N4 S9.2: systemd-sysupdate image updater; agOS updates via agos-update timer (S9.2)

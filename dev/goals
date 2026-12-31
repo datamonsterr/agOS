@@ -46,7 +46,7 @@ members() {
     [[ $from == *.* ]] || { list+="$from. "; continue; }
     last=${to:-$from}
     for ((i = ${from#*.}; i <= ${last#*.}; i++)); do list+="${from%.*}.$i "; done
-  done < <(grep -E "^\| \*\*$1 " SPEC.md | cut -d'|' -f4 | tr ',' '\n')
+  done < <(grep -E "^\| \*\*$1 " docs/milestones.md | cut -d'|' -f4 | tr ',' '\n')
   echo "$list"
 }
 member() { [[ $1 == *" $2 "* || $1 == *" ${2%.*}. "* ]]; }
@@ -60,9 +60,9 @@ while read -r status id name; do
   [[ ${result[$id]:-} == FAIL ]] || result[$id]=$status
 done < <(lines)
 
-mapfile -t all < <(grep -oE '^\| \*\*M[0-9]+' SPEC.md | grep -oE 'M[0-9]+')
+mapfile -t all < <(grep -oE '^\| \*\*M[0-9]+' docs/milestones.md | grep -oE 'M[0-9]+')
 if [[ -n $milestone ]]; then
-  [[ " ${all[*]} " == *" $milestone "* ]] || { echo "goals: there is no $milestone in SPEC.md" >&2; exit 2; }
+  [[ " ${all[*]} " == *" $milestone "* ]] || { echo "goals: there is no $milestone in docs/milestones.md" >&2; exit 2; }
   all=("$milestone")
 fi
 declare -A of count passed
