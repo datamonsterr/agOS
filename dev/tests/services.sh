@@ -5,6 +5,8 @@ try=$state/try
 page() { echo "web_page(8081, \"$1\")"; }
 steady='Service { name: "steady", run: "sleep infinity" }'
 clock='Service { name: "clock", run: "date >>times", when: .At { calendar: "*:*:0/1" }, user: .Own }'
+# It always runs when the config drops it. systemd calls a job that it stopped "failed".
+long='Service { name: "long", run: "sleep 1000", when: .At { calendar: "*:*:0/1" } }'
 file='File { path: "/etc/app/app.conf", text: "100% \"$HOME\"\n" }'
 
 config() { # PORTS FILES SERVICES, as lists in Blood
@@ -53,10 +55,10 @@ only_the_changed_one_restarts() {
   [[ ${now% *} == "${before% *}" && ${now#* } != "${before#* }" ]]
 }
 timer_runs() {
-  config_in_2s 8090 "$file" "$(page two), $steady, $clock" && sleep 3 && in_vm 'sudo cat /var/lib/clock/times' | tee -a /dev/stderr | wc -l | grep -vx '[01]'
+  config_in_2s 8090 "$file" "$(page two), $steady, $clock, $long" && sleep 3 && in_vm 'sudo cat /var/lib/clock/times' | tee -a /dev/stderr | wc -l | grep -vx '[01]'
 }
 undo_stops_it() {
-  undo_within 1 && ! in_vm systemctl is-active clock.timer && [[ $(outside 8081) == two ]] && undo_within 1 && [[ $(outside 8081) == one ]]
+  undo_within 1 && ! in_vm 'systemctl is-active clock.timer long.timer || systemctl is-failed long' && [[ $(outside 8081) == two ]] && undo_within 1 && [[ $(outside 8081) == one ]]
 }
 # The machine must be as before: the same system, and its services run.
 goes_back() { # WHAT THE MESSAGE SAYS, CONFIG...
@@ -109,13 +111,13 @@ EOF
   ! apply "$try" 2>"$state/err" && grep type_mismatch "$state/err" && [[ $(outside 8081) == "I am vm" ]]
 }
 all_there_after_a_power_cut() {
-  config 8090 "$file" "$(page last), $steady, $clock" >/dev/null || return
+  config 8090 "$file" "$(page last), $steady, $clock, $long" >/dev/null || return
   halt
   up "$(<"$state/vm")" && make_outside && [[ $(outside 8081) == last ]] && in_vm 'agos-check && cat /etc/app/app.conf && systemctl is-active clock.timer steady' &&
     in_vm 'systemd-run --quiet --user python3 -m http.server 8090 --directory /etc/agos' && outside 8090/version
 }
 nothing_is_left() {
-  config "" "" "" && closed 8081 && closed 8090 && in_vm 'find /etc/app /etc/web-8081 ! -type d; systemctl list-units --plain --no-legend "web-*" steady clock.timer' | tee -a /dev/stderr | wc -c | grep -x 0
+  config "" "" "" && closed 8081 && closed 8090 && in_vm 'find /etc/app /etc/web-8081 ! -type d; systemctl list-units --plain --no-legend --all "web-*" steady "clock.*" "long.*"' | tee -a /dev/stderr | wc -c | grep -x 0
 }
 
 tests() {
