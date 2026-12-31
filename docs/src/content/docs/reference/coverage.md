@@ -69,7 +69,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U4 | put a file in `/etc` with an owner and rights | 888 | ⬜ |
 | U5 | open a port to every network, or only to one interface or address, and stop one user or service from reaching a network | 782 | ⬜ |
 | U6 | add a user or a group, put a user in a group, and give it the ID ranges that containers without root need | 1,205 | ⬜ |
-| U7 | change a kernel setting (sysctl) | 663 | ⬜ |
+| U7 | change a kernel setting (sysctl), or a value in `/sys` also when its device appears later | 664 | ⬜ |
 | U8 | load or block a kernel module, set its options, and add one that CI built, or firmware | 1,051 | ⬜ |
 | U9 | set an environment variable for every program, also for services and commands over SSH | 891 | ⬜ |
 | U10 | have a folder made with an owner and rights, and old files in it deleted | 812 | ⬜ |
@@ -79,7 +79,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U14 | add a package cache with its key, and set the limits of the Nix daemon | 1,176 | ⬜ |
 | U15 | build on another machine | 212 | ⬜ |
 | U16 | trust the certificate of a company or a test server, in every program | 191 | ⬜ |
-| U17 | give a name an address, and choose the DNS servers | 730 | ⬜ |
+| U17 | give a name an address, choose the DNS servers, and add another source of names, such as mDNS | 889 | ⬜ |
 | U18 | use a device without root, or start a service when it appears: a phone, a USB or serial port, a camera | 793 | ⬜ |
 | U19 | choose the kernel and its start parameters, from those that CI built | 906 | ⬜ |
 | U20 | mount a disk, a folder or a network share, and start without it when it is missing | 1,022 | ⬜ |
@@ -90,6 +90,8 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U25 | start the containers of a project with Docker commands, Compose files and the Docker socket, without root | 885 | ⬜ |
 | U26 | give one program more rights than its user has (setuid or a capability), and not the whole command | 146 | ⬜ |
 | U27 | add the driver libraries for graphics, video and computing on a GPU or NPU, for programs and containers | 895 | ⬜ |
+| U28 | choose where the memory goes when it is full: a swap file, a swap disk or compressed memory | 947 | ⬜ |
+| U29 | have an encrypted disk on a machine that still starts again without a person | 355 | ⬜ |
 
 ### Home
 

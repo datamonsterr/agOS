@@ -77,6 +77,7 @@ echo "Use cases that are missing:"
 awk -F'|' '{ print "  " $2 $3 }' < <(grep ⬜ <<<"$cases" || true)
 echo "Needed in every machine, and not in core/ or in Blood:"
 comm -23 <(awk -F'\t' '$3 == "base" { print $1 }' docs/modules.tsv | sort) <(echo "$core") | sed 's/^/  /'
+# N5 is often a part that the core uses, so it is not in this list.
 echo "In core/, and no agent needs it, so it can go:"
-comm -12 <(awk -F'\t' '$3 == "no" { print $1 }' docs/modules.tsv | sort) <(echo "$core") | sed 's/^/  /'
+comm -12 <(awk -F'\t' '$3 == "no" && $4 !~ /^N5 / { print $1 }' docs/modules.tsv | sort) <(echo "$core") | sed 's/^/  /'
 exit "$wrong"
