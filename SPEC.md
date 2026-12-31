@@ -241,6 +241,7 @@ outside of it is root.
 | The installer never evaluates Nix, and its page is a web page in Chromium | The stick has a finished system, so an install needs a copy and one small config. Chromium also draws without a graphics driver, and an agent can test the page |
 | Agents are root | Questions stop the work. The cost: an agent can read every key on its machine |
 | A machine without a stick starts the installer once from its old boot menu, in memory | The old Linux stays the default until the disk is erased, so a restart is the way back. t3os was put on a machine this way in December 2026. There, an image was made for the disk of each machine and tried in a VM, which took hours, and an agent chose what to restore. Here the installer is the same for all machines, and rules choose |
+| All downloads and the check of the config come while the old Linux still works. The installer checks them again in memory | A slow line does not make the machine be away for longer, and most failures need no restart |
 | The files of the user go to the computer that runs the command, and small ones stay in memory too | A power cut after the erase loses nothing, and GOAT is back without a connection |
 
 ## Parts

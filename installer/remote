@@ -330,6 +330,7 @@ def start_installer(machine, system, sums, own_config):
         if what == "memory" or time.monotonic() > end or what == "linux" and machine.run(machine.user, BOOT).stdout.decode() not in ("", before):
             break
     if what == "linux":
+        forget_installer(machine)
         raise Stop(f"the installer did not start on {facts['name']}. Its old Linux is back, and nothing was erased. Its screen shows why. Run it again to try once more")
     if what != "memory":
         raise Stop(f"{facts['name']} does not answer: {who}. Nothing was erased, and a restart brings its old Linux back. If it stays away, restart it by hand, and run this again")
@@ -371,6 +372,11 @@ class Watch:
             self.process.terminate()
 
 
+def forget_installer(machine):
+    """The files stay for the next try. The menu of GRUB is as it was."""
+    machine.run(machine.user, "sudo -n sh -c 'head -n 1 /boot/grub/custom.cfg | grep -qx \"# agOS\" && rm /boot/grub/custom.cfg; grub-editenv /boot/grub/grubenv unset next_entry'")
+
+
 def back_to_linux(machine, reason):
     """The installer has said that it cannot go on. Nothing is erased."""
     machine.run("root", "touch /.agos-remote/abort")
@@ -378,6 +384,8 @@ def back_to_linux(machine, reason):
     time.sleep(15)
     machine.address = None
     what, _ = machine.wait([machine.user], 600)
+    if what == "linux":
+        forget_installer(machine)
     end = "Its old Linux is back" if what == "linux" else "Its old Linux does not answer yet"
     raise Stop(f"{reason}. {end}, and nothing was erased")
 

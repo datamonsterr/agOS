@@ -277,6 +277,12 @@ def manifest():
     return json.loads(ssh("dat", "sudo python3 -", MANIFEST))
 
 
+def nothing_of_ours():
+    """After the plan. What an install leaves behind for the next try is not in the manifest."""
+    found = ssh("dat", "ls -d /.agos-remote /boot/agos-remote /boot/grub/custom.cfg 2>/dev/null; sudo grub-editenv /boot/grub/grubenv list; systemctl list-units --all 'agos*' --plain --no-legend")
+    assert "agos" not in found and "custom.cfg" not in found and "next_entry=" not in found.replace("next_entry=\n", ""), found
+
+
 def same(before, after):
     changed = {p: (before.get(p), after.get(p)) for p in before.keys() | after.keys() if before.get(p) != after.get(p)}
     assert not changed, f"changed on the old Linux: {dict(list(changed.items())[:10])}"
@@ -551,9 +557,11 @@ def looks(firmware):
         assert f"--erase {SERIAL[firmware]}" in text and "Nothing was changed" in text
         names_files(text)
         same(before, manifest())
+        nothing_of_ours()
         wrong = Command("--erase", "WRONG", log=f"{firmware}-plan").end(300, 1)
         assert "Nothing was changed" in wrong
         same(before, manifest())
+        nothing_of_ours()
 
 
 def comes_back(name, firmware, act=lambda machine, command: None, breaking=None):
@@ -577,9 +585,17 @@ def comes_back(name, firmware, act=lambda machine, command: None, breaking=None)
         same(before, manifest())
         # GRUB has forgotten the installer.
         assert "next_entry=agos-remote" not in ssh("dat", "sudo grub-editenv /boot/grub/grubenv list")
-        if command.process.poll() is None or name != "killed":
+        if name == "killed":
+            # Nobody has cleaned up here, and also the next start is the old Linux.
+            boot = ssh("dat", "cat /proc/sys/kernel/random/boot_id").strip()
+            ssh("dat", "sudo systemctl reboot", check=False)
+            time.sleep(5)
+            wait_for("dat", 200, f"test $(cat /proc/sys/kernel/random/boot_id) != {boot}")
+            same(before, manifest())
+        else:
             text = command.end(900, 1)
             assert "old Linux" in text and "nothing was erased" in text, text
+            assert "custom.cfg" not in ssh("dat", "ls /boot/grub")
 
 
 def killed():

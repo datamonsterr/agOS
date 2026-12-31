@@ -21,5 +21,10 @@ GRUB
 grub-script-check "$cfg"
 grub-reboot agos-remote
 grub-editenv /boot/grub/grubenv list | grep -qx 'next_entry=agos-remote' || die "GRUB did not take the one-shot entry"
+# Only together with the restart. If this program stops here, a restart on another day is not the installer.
+grub-editenv /boot/grub/grubenv unset next_entry
 sync
-systemd-run --quiet --on-active=2 systemctl reboot
+systemctl stop agos-restart.timer agos-restart.service 2>/dev/null || true
+# shellcheck disable=SC2016 # the other shell reads it
+systemd-run --quiet --collect --unit=agos-restart --on-active=2 bash -c \
+  'PATH=$PATH:/usr/sbin:/sbin; grub-reboot agos-remote && sync && systemctl reboot || grub-editenv /boot/grub/grubenv unset next_entry'
