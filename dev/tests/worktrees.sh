@@ -4,7 +4,8 @@ copy=$state-copy
 make_copy() { # FOLDER
   rm -rf "$1"
   mkdir "$1"
-  cp -r flake.nix flake.lock blood-toolchain.json version.txt workspace.blood boxes config schema compose core generated nix setup dev .shellcheckrc "$1"
+  # There may be no Git here, see dev/remote.
+  tar -c --exclude=./.git --exclude=./.agos --exclude=./docs/node_modules --exclude=./docs/dist . | tar -x -C "$1"
 }
 each_vm_runs_its_own_code() {
   make_copy "$copy"
@@ -14,6 +15,21 @@ each_vm_runs_its_own_code() {
   dev/vm || return
   wait "$theirs" || { cat "$state/copy.log"; return 1; }
   (cd "$copy" && dev/vm ssh 'sudo iptables -S | grep -w 4242') && ! in_vm 'sudo iptables -S | grep -w 4242'
+}
+# "dev/vm" after an edit of Nix code: a new base system, and not only the config.
+base_edit_is_live() {
+  sed -i '$i\  environment.etc."agos/edit".text = "new";' "$copy/nix/machine.nix"
+  live_in_copy 'grep new /etc/agos/edit'
+}
+# The system that runs does not know this setting yet.
+new_setting_is_live() {
+  sed -i 's/^    pub watchdog_secs: u64$/&\n    pub test_setting: u64 = 0/' "$copy/schema/machine.blood"
+  sed -i '0,/watchdog_secs: .*/s//&\n            test_setting: 1/' "$copy/config/machines.blood"
+  live_in_copy 'grep test_setting /run/current-system/agos/config/machines.blood'
+}
+live_in_copy() { # COMMAND IN ITS VM
+  (cd "$copy" && dev/vm && dev/vm ssh "$1") >"$state/copy.log" 2>&1 || { cat "$state/copy.log"; return 1; }
+  sed -n 's/^ok   S1.2 /--    /p' "$state/copy.log" | grep .
 }
 each_check_reports_its_own_code() {
   # Two copies, because the results of a check in this folder count for dev/goals.
@@ -29,6 +45,8 @@ each_check_reports_its_own_code() {
 
 tests() {
   expect S1.5 "two copies, two VMs" each_vm_runs_its_own_code
+  expect S1.2 "an edit of the base system is live" base_edit_is_live
+  expect S1.2 "a new setting is live" new_setting_is_live
   expect S1.5 "two copies, two checks" each_check_reports_its_own_code
   (cd "$copy" && dev/vm down)
   rm -rf "$copy" "$copy-good"

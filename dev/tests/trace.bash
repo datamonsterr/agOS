@@ -2,6 +2,8 @@
 # For the tests of boxes: a small project, and a look at what a box leaves behind.
 
 make_project() {
+  # The daily and hourly jobs of the machine write files too, and must not start during a test.
+  in_vm 'systemctl list-units --plain --no-legend "*.timer" | cut -d" " -f1 | grep -v ^agos | xargs sudo systemctl stop'
   in_vm 'mkdir -p ~/dev/app && cd ~/dev/app && git init -q && git config --global user.name "An Agent" &&
     git config --global user.email agent@example.org && git commit -q --allow-empty -m start'
 }

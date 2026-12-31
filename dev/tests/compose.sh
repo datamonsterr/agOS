@@ -1,4 +1,4 @@
-# shellcheck shell=bash disable=SC2154
+# shellcheck shell=bash disable=SC2034,SC2154
 # Blood builds the system: a config goes live, wrong ones change nothing, and undo goes back. dev/vm
 # runs this.
 system() { in_vm readlink /run/current-system; }
@@ -62,6 +62,15 @@ unknown_tool_is_refused() {
   ! packages '["ripgrap", "python"]' 2>"$state/err" && cat "$state/err" && grep '"ripgrap", did you mean ripgrep' "$state/err" &&
     grep '"python", did you mean python3' "$state/err" && [[ $(system) == "$before" && $(default) == "$before" ]]
 }
+# One edit fixes all of it, so one run must say all of it: what the schema finds, and what the index finds.
+all_problems_at_once() {
+  local before
+  packages '["hello", "git"]' >/dev/null || return
+  before=$(system)
+  sed -i 's/open_ports: .*/open_ports: [22]/; 0,/packages: .*/s//packages: ["ripgrap"]/' "$try/config/machines.blood"
+  ! apply "$try" 2>"$state/err" && cat "$state/err" && grep "port 22 must be" "$state/err" && grep '"ripgrap", did you mean' "$state/err" &&
+    [[ $(system) == "$before" && $(default) == "$before" ]]
+}
 broken_config_is_refused() {
   local before
   before=$(system)
@@ -83,11 +92,12 @@ tests() {
   expect S3.3 "undo takes 1 s or less" undo_is_fast
   expect S3.3 "undo goes back step by step" undo_goes_back_in_steps
   expect S3.2 "a package that does not exist is refused, with the closest names" unknown_tool_is_refused
+  expect S1.3 "a config with two mistakes says both" all_problems_at_once
   expect - "a config with a wrong type changes nothing (S3.9)" broken_config_is_refused
-  packages '["hello", "git"]' >/dev/null
+  packages '["hello", "git"]' >/dev/null || { echo "FAIL -     a good config after the bad ones"; failed=1; }
   expect - "a setting that needs a new base is refused, and not lost" base_setting_is_refused
   timed "apply and undo"
   expect S3.3 "the boot menu starts the default system" boot_menu_names_the_profile
-  packages '["hello", "git", "fd"]' >/dev/null && in_vm agos undo >/dev/null
+  { packages '["hello", "git", "fd"]' && in_vm agos undo; } >/dev/null || { echo "FAIL -     an undo before the power cut"; failed=1; }
   expect S3.3 "undo survives a power cut right after it" survives_restart
 }

@@ -5,6 +5,8 @@ set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# Its copies of the config go away with the rest.
+export XDG_CACHE_HOME="$work/cache"
 copy() { cp -r "$repo/workspace.blood" "$repo/config" "$repo/schema" "$repo/compose" "$repo/generated" "$repo/setup" "$repo/nix" "$1"; }
 refuse() {
   rm -rf "$work/r" && mkdir "$work/r"
@@ -26,7 +28,8 @@ refuse "both problems of one machine" 's/open_ports: \[\]/open_ports: [22]/; s/a
 refuse "port 22" 's/open_ports: \[\]/open_ports: [22]/' 'machine "vm": port 22'
 
 # Two broken things in one run
-mkdir "$work/two" && copy "$work/two" && cp -r "$repo/dev" "$repo/blood-toolchain.json" "$work/two"
+mkdir "$work/two"
+tar -C "$repo" -c --exclude=./.git --exclude=./.agos --exclude=./docs/node_modules --exclude=./docs/dist . | tar -C "$work/two" -x
 echo '[]' >"$work/two/generated/fleet.json"
 echo 'exit $unquoted' >>"$work/two/setup/blood.sh"
 AGOS_NO_NESTING=1 "$work/two/dev/check" config >"$work/out" 2>&1 && { echo "FAIL two failures: the check passed" >&2; exit 1; }
@@ -34,3 +37,11 @@ for name in generated-json shellcheck; do
   grep -qE "^FAIL .*$name" "$work/out" || { echo "FAIL two failures: $name is not reported" >&2; cat "$work/out" >&2; exit 1; }
 done
 echo "ok   one run shows both failures"
+# Many problems of one kind do not hide another one.
+for _ in $(seq 70); do echo 'exit $unquoted' >>"$work/two/dev/why"; done
+AGOS_NO_NESTING=1 "$work/two/dev/check" config >"$work/out" 2>&1 && { echo "FAIL many failures: the check passed" >&2; exit 1; }
+log=$(grep -oE 'more lines in .*' "$work/out" | cut -d' ' -f4)
+for name in dev/why setup/blood.sh; do
+  grep -q "$name" "$work/two/$log" || { echo "FAIL many failures: $name is not in \"$log\"" >&2; cat "$work/out" >&2; exit 1; }
+done
+echo "ok   a long failure is complete in its log"
