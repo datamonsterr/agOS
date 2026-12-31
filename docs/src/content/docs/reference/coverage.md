@@ -44,7 +44,7 @@ in December 2026. It reads text and evaluates nothing, so it is a hint and not a
 |---|---|
 | N1 | It is for a person at a screen: looks, sound, games, a desktop. A box has its own screen (S8) |
 | N2 | It serves people and not a project: web apps, mail, chat, media. It can still run as a service (U2) or a container (U11) |
-| N3 | It only works on a machine that is not an agent machine: another processor, hypervisor or cloud. Drivers for parts that such a computer can have are not N3 |
+| N3 | It only works on a machine that is not an agent machine: another processor or hypervisor, or a cloud and its agents. Drivers for parts that such a computer can have are not N3 |
 | N4 | SPEC.md decided against the result, or gives it in another way. Name the criterion or decision |
 | N5 | It is old or internal, a part that another module turns on, or another program for a result that a use case already gives. Name the module or the use case |
 
@@ -68,7 +68,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U3 | run a program at a time of day or every few minutes, also when the machine was off at that time | 596 | ⬜ |
 | U4 | put a file in `/etc` with an owner and rights | 888 | ⬜ |
 | U5 | open a port to every network, or only to one interface or address, and stop one user or service from reaching a network | 782 | ⬜ |
-| U6 | add a user or a group, and put a user in a group | 1,205 | ⬜ |
+| U6 | add a user or a group, put a user in a group, and give it the ID ranges that containers without root need | 1,205 | ⬜ |
 | U7 | change a kernel setting (sysctl) | 663 | ⬜ |
 | U8 | load or block a kernel module, and set its options | 1,033 | ⬜ |
 | U9 | set an environment variable for every program, also for services and commands over SSH | 891 | ⬜ |

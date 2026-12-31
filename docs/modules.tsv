@@ -2110,39 +2110,39 @@ tasks/stratis.nix	1	?
 tasks/swraid.nix	65	?	
 tasks/trackpoint.nix	23	?	
 testing/service-runner.nix	0	?	
-virtualisation/amazon-options.nix	8	?	
-virtualisation/appvm.nix	1	?	
-virtualisation/build-vm.nix	92	?	
-virtualisation/container-config.nix	0	?	
-virtualisation/containerd.nix	27	?	
-virtualisation/containers.nix	208	?	
-virtualisation/cri-o.nix	4	?	
-virtualisation/docker-rootless.nix	141	?	
-virtualisation/docker.nix	657	?	
-virtualisation/ecs-agent.nix	0	?	
-virtualisation/hyperv-guest.nix	19	?	
-virtualisation/incus-agent.nix	8	?	
-virtualisation/incus.nix	49	?	
-virtualisation/kvmgt.nix	7	?	
-virtualisation/libvirtd.nix	429	?	
-virtualisation/lxc.nix	3	?	
-virtualisation/lxcfs.nix	2	?	
-virtualisation/nixos-containers.nix	77	?	
-virtualisation/oci-containers.nix	317	?	
-virtualisation/oci-options.nix	125	?	
-virtualisation/openstack-options.nix	1	?	
-virtualisation/openvswitch.nix	4	?	
-virtualisation/parallels-guest.nix	10	?	
-virtualisation/podman/default.nix	462	?	
-virtualisation/qemu-firmware.nix	1	?	
-virtualisation/qemu-guest-agent.nix	169	?	
-virtualisation/rosetta.nix	5	?	
-virtualisation/spice-usb-redirection.nix	207	?	
-virtualisation/virtualbox-guest.nix	27	?	
-virtualisation/virtualbox-host.nix	70	?	
-virtualisation/vmware-guest.nix	26	?	
-virtualisation/vmware-host.nix	13	?	
-virtualisation/waagent.nix	5	?	
-virtualisation/waydroid.nix	106	?	
-virtualisation/xe-guest-utilities.nix	5	?	
-virtualisation/xen-dom0.nix	3	?	
+virtualisation/amazon-options.nix	8	no	N3 AWS EC2 image options (ec2.efi, ec2.zfs); EC2 is a cloud, not an owned x86-64 or KVM guest
+virtualisation/appvm.nix	1	no	N5 U12: single-user wrapper over libvirtd.nix with pkgs.appvm and qemu.verbatimConfig
+virtualisation/build-vm.nix	92	no	N4 S2.4: extendModules build-vm evaluates NixOS to build system.build.vm; S2.4 forbids Nix evaluation
+virtualisation/container-config.nix	0	no	N5 nixos-containers.nix: internal guest defaults gated on boot.isContainer
+virtualisation/containerd.nix	27	yes	U1 U2 U4
+virtualisation/containers.nix	208	yes	U4
+virtualisation/cri-o.nix	4	no	N5 containerd.nix: another CRI container runtime (cri-o vs containerd)
+virtualisation/docker-rootless.nix	141	yes	U1 U4 U25 H5 H10
+virtualisation/docker.nix	657	yes	U1 U2 U3 U4 U6 U7 U8 U25
+virtualisation/ecs-agent.nix	0	no	N3 the agent of the Amazon ECS cloud service
+virtualisation/hyperv-guest.nix	19	no	N3 Hyper-V VM guest drivers and daemons (hv_vmbus, hyperv-daemons); not an owned x86-64 or KVM guest
+virtualisation/incus-agent.nix	8	yes	U2 U18
+virtualisation/incus.nix	49	yes	U1 U2 U4 U6 U7 U8 U10 U12
+virtualisation/kvmgt.nix	7	yes	U2 U8 U12 U18 U19
+virtualisation/libvirtd.nix	429	yes	U1 U2 U4 U6 U8 U12
+virtualisation/lxc.nix	3	no	N5 U25: system container runtime covered by incus.nix and Podman/S8 boxes
+virtualisation/lxcfs.nix	2	no	N5 incus.nix: FUSE filesystem for LXC turned on automatically by incus.nix:583
+virtualisation/nixos-containers.nix	77	no	N4 S2.4: containers.<name> evaluates NixOS (eval-config.nix); S8 uses rootless Podman boxes, not nspawn
+virtualisation/oci-containers.nix	317	yes	U11
+virtualisation/oci-options.nix	125	no	N5 disk-size-option.nix: internal oci.efi (line 25) and rename; 124/125 homes set virtualisation.diskSize
+virtualisation/openstack-options.nix	1	no	N3 OpenStack cloud image options (openstack.efi, openstack.zfs); not an owned x86-64 or KVM guest
+virtualisation/openvswitch.nix	4	yes	U1 U2 U8
+virtualisation/parallels-guest.nix	10	no	N3 Parallels Desktop VM guest tools (prl-tools, /mnt/psf); not an owned x86-64 or KVM guest
+virtualisation/podman/default.nix	462	yes	U1 U2 U3 U4 U5 U6 U25
+virtualisation/qemu-firmware.nix	1	yes	U4 U12
+virtualisation/qemu-guest-agent.nix	169	yes	U2 U18
+virtualisation/rosetta.nix	5	no	N3 asserts isAarch64 and mounts Apple Rosetta VirtioFS runtime; not an x86-64 machine or KVM guest
+virtualisation/spice-usb-redirection.nix	207	yes	U1 U18
+virtualisation/virtualbox-guest.nix	27	no	N3 VirtualBox VM guest additions (ConditionVirtualization = "oracle", vboxguest/vboxsf); not a KVM guest
+virtualisation/virtualbox-host.nix	70	no	N5 U12: another hypervisor (out-of-tree vboxdrv or experimental enableKvm); U12 uses KVM
+virtualisation/vmware-guest.nix	26	no	N3 VMware VM guest tools (ConditionVirtualization = "vmware", vmw_pvscsi); not a KVM guest
+virtualisation/vmware-host.nix	13	no	N5 U12: another hypervisor (proprietary vmware-workstation, out-of-tree vmmon/vmnet); U12 uses KVM
+virtualisation/waagent.nix	5	no	N3 Azure cloud VM agent (waagent, Hyper-V ACPI OEM0 entropy); Azure is a cloud, not an owned x86-64/KVM guest
+virtualisation/waydroid.nix	106	no	N1 Android-in-Wayland desktop container (binder, psi=1, waydroid-container); sampled homes use desktop apps
+virtualisation/xe-guest-utilities.nix	5	no	N3 XenServer/XCP-ng guest agent (/proc/xen xenfs, xe-daemon); not an owned x86-64 or KVM guest
+virtualisation/xen-dom0.nix	3	no	N5 U12: another hypervisor (Type-1 Xen Domain 0, XEN_DOM0, oxenstored); U12 uses KVM
