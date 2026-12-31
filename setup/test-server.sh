@@ -4,7 +4,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
-trap 'kill "${pid:-}" 2>/dev/null || true; pkill -P "${pid:-0}" 2>/dev/null || true; rm -rf "$work"' EXIT
+pid=
+# The child first: without its parent, nobody finds it any more.
+finish() {
+  [[ -z $pid ]] || { pkill -P "$pid"; kill "$pid"; } 2>/dev/null || true
+  rm -rf "$work"
+}
+trap finish EXIT
 export HOME=$work/home STATE_DIRECTORY=$work/state
 mkdir -p "$HOME/.local/bin" "$STATE_DIRECTORY" "$work/t3"
 port=$((20000 + $$ % 20000))
