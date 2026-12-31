@@ -15,7 +15,7 @@ pub fn Tree.new() -> Tree { Tree { leaves: Map.new(), opened: Set.new() } }
 
 pub fn Tree.put(mut t: Tree, path: str, move leaf: Leaf) { t.leaves.insert(path.clone(), move leaf) }
 
-priv fn is_dir(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let found = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
         std.sys.IoError { kind: .NotFound, .. } => return false
         _ => ?

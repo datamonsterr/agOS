@@ -2,6 +2,7 @@
 # Moves one pinned version to the newest, for the weekly pull requests. Prints the new version.
 #   setup/update.sh nixpkgs
 #   setup/update.sh blood
+#   setup/update.sh claude-code
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -50,5 +51,18 @@ case ${1:-} in
     cp "$dir/LICENSE" .agents/skills/blood/LICENSE
     echo "$version"
     ;;
-  *) sed -n '2,4p' "$0"; exit 2 ;;
+  claude-code)
+    # "stable" is about a week behind, and leaves out the releases that broke something.
+    maker=https://downloads.claude.ai/claude-code-releases
+    version=$(curl -fsSL "$maker/stable")
+    url=$maker/$version/linux-x64/claude
+    file=$(nix store prefetch-file --executable --json --name "claude-code-$version" "$url")
+    sha256=$(curl -fsSL "$maker/$version/manifest.json" | jq -er '.platforms["linux-x64"].checksum')
+    sha256sum --check --quiet <<<"$sha256  $(jq -r .storePath <<<"$file")" >&2
+    jq --arg version "$version" --arg url "$url" --arg hash "$(jq -r .hash <<<"$file")" \
+      '."claude-code" += {$version, $url, $hash}' nix/downloads.json >nix/downloads.json.new
+    mv nix/downloads.json.new nix/downloads.json
+    echo "$version"
+    ;;
+  *) sed -n '2,5p' "$0"; exit 2 ;;
 esac

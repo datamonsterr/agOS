@@ -90,6 +90,11 @@ pub fn tree(base: str, m: fleet.Machine, index: Index) -> Tree needs { std.sys.F
         let .Some(p) = index.find(wanted) else { continue }
         if !p.program.is_empty() { programs.push("${p.program}\n") }
         for path in p.paths {
+            if !is_dir(path)? {
+                // A package of one file is the program itself.
+                if !p.program.is_empty() { overlay(mut t, "tools/bin/${p.program}", path)? }
+                continue
+            }
             // A folder for our tools alone. Opening "sw" for them made a new system 0.25 s slower.
             for part in ["bin", "sbin", "share"] {
                 if is_dir("$path/$part")? { open(mut t, "tools/$part", "$path/$part")? }

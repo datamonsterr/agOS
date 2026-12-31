@@ -42,7 +42,7 @@ script can check are in `dev/rules`, not in text.
 | | Date | Done when |
 |---|---|---|
 | **M0 Fast loop and fork** | 2027-01-03 | S1.1 to S1.3, S2.1 to S2.3, S4.1 to S4.5, S9.1 |
-| **M1 Blood builds the system, and agents get boxes** | 2027-01-31 | S1, S2.4, S3, S5.1 to S5.3, S8.1 to S8.6 |
+| **M1 Blood builds the system, and agents get boxes** | 2027-01-31 | S1, S2.4, S2.6, S3, S5.1 to S5.3, S8.1 to S8.6 |
 | **M2 First real machine** | 2027-02-21 | S4.6, S5, S6, S7, S8, S9, S10.1, S10.2 |
 | **M3 Fleet** | 2027-03-14 | S2, S4, S10 |
 
@@ -66,6 +66,7 @@ script can check are in `dev/rules`, not in text.
 | S2.3 | A weekly update merges upstream into our fork and keeps our changes. A conflict stops it | ✅ |
 | S2.4 | CI builds one signed **base system** for each release: kernel, drivers, services. A machine gets it with one download, without an account, and never evaluates Nix | ⬜ |
 | S2.5 | Tools, services, users, network and SSH are in Blood. The number of Nix modules in `core/` never goes up | ⬜ |
+| S2.6 | The base system takes 1.8 GB or less on the disk, with everything for boxes and Blood. A new part has to be worth its size | ✅ |
 
 ## S3. Blood configures the machine (`config/`, `schema/`, `compose/`)
 
@@ -222,6 +223,7 @@ outside of it is root.
 | Two repositories | This public one has the system. A private one has your machines and encrypted keys, and names the agOS release that they run |
 | Keep the Nix store and its daemon | They give undo, cleanup and signed downloads. They are not the slow part |
 | systemd stays | Services, limits, queues and logs that agents already know |
+| Each machine downloads Claude Code from its maker | Its license does not let us give it away. Nix on the machine takes only the file that CI has tested |
 | Podman stays stock | We only need our own box. We fork it when we have a patch that it needs |
 | Agents work on the machine, and only try things in a box | GOAT starts them there, in worktrees that must outlive a box |
 | Agents are root | Questions stop the work. The cost: an agent can read every key on its machine |

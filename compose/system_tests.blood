@@ -50,6 +50,19 @@ test "a tool in the config is in the new system, and the rest is the base" {
     }
 }
 
+test "a package can be one file, which is its program" {
+    provide { std.sys.MemFs } {
+        store()?
+        let file = "/nix/store/00000000000000000000000000000003-claude-1"
+        std.sys.write_text(file, "program")?
+        let more = Index { text: "claude-code\t$file\tclaude\n${index().text}" }
+        let t = tree(BASE, machine(["claude-code", "fd"]), more)?
+        assert leaf_of(t, "tools/bin/claude")? == .Link { to: file }
+        assert leaf_of(t, "tools/bin/fd")? == .Link { to: "$FD/bin/fd" }
+        assert leaf_of(t, "agos/tools")? == .File { bytes: b"claude\nfd\n", run: false }
+    }
+}
+
 test "files that name the base name the new system, and init is a real file" {
     provide { std.sys.MemFs } {
         store()?
