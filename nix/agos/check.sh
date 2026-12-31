@@ -49,18 +49,20 @@ container_without_root() {
 }
 runaway_program_dies() {
   # This program asks for more memory than there is, where the programs of agents run.
-  local asked=0
+  local asked=0 result=
   systemctl reset-failed agos-runaway 2>/dev/null || true
   systemd-run --quiet --unit=agos-runaway --slice=user.slice -- tail /dev/zero
-  while [[ $(systemctl is-active agos-runaway) == active ]]; do
-    timeout 5 "$0" --ssh || { echo "SSH did not answer in 5 s"; return 1; }
+  while [[ $(systemctl is-active agos-runaway) == active ]] && ((asked < 200)); do
+    timeout 5 "$0" --ssh || { result="still running, and SSH did not answer in 5 s"; break; }
     asked=$((asked + 1))
-    ((asked < 200))
     sleep 0.2
   done
-  echo "SSH answered $asked times. The program ended with: $(systemctl show -p Result --value agos-runaway)"
-  [[ $(systemctl show -p Result --value agos-runaway) == oom-kill && $asked -gt 0 ]]
-  systemctl reset-failed agos-runaway
+  # Clean up first: the next check must not find a failed service.
+  result=${result:-$(systemctl show -p Result --value agos-runaway)}
+  systemctl stop agos-runaway 2>/dev/null || true
+  systemctl reset-failed agos-runaway 2>/dev/null || true
+  echo "SSH answered $asked times. The program: $result"
+  [[ $result == oom-kill && $asked -gt 0 ]]
 }
 
 if [[ ${1:-} == --ssh ]]; then ssh_refuses_passwords; exit; fi

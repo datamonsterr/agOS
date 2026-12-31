@@ -37,17 +37,29 @@ in_vm() {
   ssh -i "$state/key" -p "$port" -o BatchMode=yes -o ConnectTimeout=2 -o ServerAliveInterval=2 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR agent@127.0.0.1 "$@"
 }
+# QEMU has helpers that share its files and its memory. All have one session, so none stays behind.
 down() {
+  local pid session
   if running; then
-    kill "$(<"$state/pid")"
+    pid=$(<"$state/pid")
+    session=$(ps -o sid= -p "$pid" | tr -d ' ')
+    kill "$pid"
     for ((i = 0; i < 50; i++)); do running || break; sleep 0.1; done
-    ! running || kill -9 "$(<"$state/pid")"
+    pkill -KILL --session "$session" || true
   fi
   rm -rf "$state"
 }
+# A computer without enough memory may pause the VM, and that looks like a VM that hangs.
+awake() {
+  [[ $(ps -o stat= -p "$(<"$state/pid")") != T* ]] ||
+    { echo "Something paused the VM from outside, maybe to save memory. Free some, or run dev/vm down"; return 1; }
+}
 
 up() {
-  local vm=$1 key=$2
+  local vm=$1 key=$2 free
+  free=$(awk '/^MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
+  ((free >= ${AGOS_FREE_MB:-3500})) ||
+    { echo "FAIL -     only $free MB of memory are free, and a VM needs 3500. Stop another one first"; exit 1; }
   rm -f "$state/disk.qcow2"
   install -m 600 "$key" "$state/key"
   # As root in a container, the file sharing of QEMU wants rights that a container should not have.
@@ -81,6 +93,7 @@ live() {
   [[ ${#parts[@]} == 3 ]] || exit 1
   timed "build"
   running || { up "${parts[0]}" "${parts[1]}"; fresh=1; }
+  awake || exit 1
   if [[ $(in_vm readlink /run/current-system) != "${parts[2]}" ]]; then
     changed=1
     # Go on after a failure: agos-check says more.

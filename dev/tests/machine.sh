@@ -25,7 +25,7 @@ newest_release_is_kept() {
     sleep 1; AGOS_API=http://127.0.0.1:8099 agos-update; r=$?; kill %1; exit $r' | grep 'is the newest'
 }
 
-many_checks_in_a_row() { in_vm 'for i in 1 2 3 4 5 6; do agos-check || exit; done'; }
+many_checks_in_a_row() { in_vm 'for i in 1 2 3; do agos-check --all || exit; done'; }
 
 tests() {
   in_vm agos-check --all || failed=1
@@ -34,7 +34,7 @@ tests() {
   base=$(in_vm readlink /run/current-system)
   # The VM has our store, but its database knows only what it started with.
   nix-store --query --requisites "${built[@]}" | xargs nix-store --dump-db | in_vm sudo nix-store --load-db
-  expect - "agos-check passes six times in a row" many_checks_in_a_row
+  expect - "agos-check passes many times in a row" many_checks_in_a_row
   # Parts of criteria that are not complete yet. dev/goals counts only an ID.
   expect - "a good system stays (S5.1)" good_system_stays
   expect - "undo works (S5.1)" undo_works
