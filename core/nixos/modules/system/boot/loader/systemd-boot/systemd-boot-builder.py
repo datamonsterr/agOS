@@ -3,6 +3,7 @@ import argparse
 import ctypes
 import datetime
 import errno
+import fnmatch
 import functools
 import hashlib
 import os
@@ -134,7 +135,9 @@ class ContentsWriter:
     contents: bytes
 
     def write_boot_file(self, path: Path, *, critical: bool) -> None:
-        if path.exists():
+        # agOS: startProfile in nix/machine.nix changes the default entry. The
+        # next system needs the entry of this one as it was.
+        if path.exists() and path.read_bytes() == self.contents:
             return
         with tempfile.NamedTemporaryFile(
             mode="wb",
@@ -296,7 +299,8 @@ def system_dir(
 
 def write_loader_conf(default_entry_id: str | None) -> None:
     tmp = LOADER_CONF.with_suffix(".tmp")
-    with tmp.open("x") as f:
+    # agOS: "w", because a run that was stopped here leaves this file.
+    with tmp.open("w") as f:
         f.write(f"timeout {TIMEOUT}\n")
         if default_entry_id is None:
             # No generation matched the requested default config; fall back to
@@ -555,7 +559,7 @@ def install_bootloader(args: argparse.Namespace) -> None:
         )
         sys.exit(1)
 
-    boot_files: BootFileList = []
+    generations: list[BootFileList] = []
     critical_paths: set[Path] = set()
 
     default_config = Path(args.default_config)
@@ -567,7 +571,8 @@ def install_bootloader(args: argparse.Namespace) -> None:
             continue
         is_default = Path(bootspec.init).parent == default_config
         new_boot_files, new_bootctl_id = boot_file(*gen, machine_id, bootspec)
-        boot_files.extend(new_boot_files)
+        boot_files = list(new_boot_files)
+        generations.append(boot_files)
         if is_default:
             default_entry_id = new_bootctl_id
             critical_paths.update(bf.path for bf in new_boot_files)
@@ -588,11 +593,11 @@ def install_bootloader(args: argparse.Namespace) -> None:
     # Garbage-collect stale kernels/initrds/entries before re-populating extra
     # files, so that user-supplied extraEntries (which may also live under
     # loader/entries and start with `nixos-`) are not removed again.
-    garbage_collect(boot_files)
-
-    write_boot_files(boot_files, critical_paths)
-
-    write_loader_conf(default_entry_id)
+    #
+    # agOS: and only after the new files are on the disk and the menu points to
+    # them. Upstream removes first, and then a power cut can find no entry.
+    boot_files = write_and_switch(generations, critical_paths, default_entry_id)
+    garbage_collect(boot_files, set())
 
     remove_extra_files()
     run([COPY_EXTRA_FILES])
@@ -622,8 +627,80 @@ def remove_extra_files() -> None:
     extra_files_dir.mkdir(parents=True, exist_ok=True)
 
 
-def garbage_collect(gc_roots: BootFileList) -> None:
-    keep = {BOOT_MOUNT_POINT / gc_root.path for gc_root in gc_roots}
+def write_and_switch(
+    generations: list[BootFileList],
+    critical_paths: set[Path],
+    default_entry_id: str | None,
+) -> BootFileList:
+    """Returns the files that have to stay. When the partition is full, the first
+    to go is what no generation needs, and then the oldest generations. Never what
+    the machine runs or would start now, so it starts at every moment."""
+    generations = list(generations)
+    in_use: set[Path] | None = None
+    while True:
+        boot_files = [boot_file for files in generations for boot_file in files]
+        try:
+            write_boot_files(boot_files, critical_paths)
+            sync_partitions()
+            write_loader_conf(default_entry_id)
+            sync_partitions()
+            return boot_files
+        except OSError as e:
+            if e.errno != errno.ENOSPC:
+                raise
+            sync_partitions()
+            if in_use is None:
+                in_use = files_in_use()
+                print(f"{BOOT_MOUNT_POINT} is full, removing old files", file=sys.stderr)
+            else:
+                for files in generations[:-1]:
+                    if not (in_use | critical_paths) & {bf.path for bf in files}:
+                        break
+                else:
+                    garbage_collect(boot_files, in_use)
+                    raise
+                print(
+                    f"warning: {BOOT_MOUNT_POINT} is full, so {files[-1].path} "
+                    "leaves the boot menu",
+                    file=sys.stderr,
+                )
+                generations.remove(files)
+                boot_files = [bf for files in generations for bf in files]
+            garbage_collect(boot_files, in_use)
+
+
+def files_in_use() -> set[Path]:
+    """The entry that runs and the one that would start now, with their files."""
+    booted = Path("/run/booted-system").resolve()
+    wanted = "nixos-*"
+    if LOADER_CONF.exists():
+        conf = dict(re.findall(r"^(\S+)\s+(.+)$", LOADER_CONF.read_text(), re.M))
+        wanted = conf.get("preferred", conf.get("default", wanted))
+    in_use: set[Path] = set()
+    default: tuple[tuple[bool, bool, int], set[Path]] | None = None
+    for entry in (BOOT_MOUNT_POINT / "loader/entries").glob("nixos-*.conf"):
+        fields = re.findall(r"^(\S+)\s+(.+)$", entry.read_text(), re.M)
+        files = {Path(v.lstrip("/")) for k, v in fields if k in ("linux", "initrd")}
+        files.add(entry.relative_to(BOOT_MOUNT_POINT))
+        values = dict(fields)
+        init = re.search(r"\binit=(\S+)", values.get("options", ""))
+        if init and Path(init[1]).parent.resolve() == booted:
+            in_use |= files
+        # As systemd-boot chooses: with tries left, then by name, then the newest.
+        name = re.sub(r"\+[0-9]+(-[0-9]+)?(?=\.conf$)", "", entry.name)
+        order = (
+            re.search(r"\+0(-[0-9]+)?\.conf$", entry.name) is None,
+            fnmatch.fnmatch(name, wanted),
+            int(values.get("version", 0)),
+        )
+        if default is None or order > default[0]:
+            default = (order, files)
+    return in_use | (default[1] if default else set())
+
+
+def garbage_collect(gc_roots: BootFileList, in_use: set[Path]) -> None:
+    keep = {BOOT_MOUNT_POINT / path for path in in_use}
+    keep |= {BOOT_MOUNT_POINT / gc_root.path for gc_root in gc_roots}
 
     def delete_path(e: os.DirEntry) -> None:
         if e.is_file(follow_symlinks=True) and Path(e.path) not in keep:
@@ -633,7 +710,7 @@ def garbage_collect(gc_roots: BootFileList) -> None:
         delete_path(e)
 
     for e in os.scandir(BOOT_MOUNT_POINT / "loader" / "entries"):
-        match = re.fullmatch(r"nixos-.+\.conf", e.name)
+        match = re.fullmatch(r"nixos-.+\.conf(.*\.tmp)?", e.name)
         if match:
             delete_path(e)
 
@@ -649,6 +726,15 @@ def write_boot_files(boot_files: BootFileList, critical_paths: set[Path]) -> Non
             BOOT_MOUNT_POINT / boot_file.path,
             critical=boot_file.path in critical_paths,
         )
+
+
+def sync_partitions() -> None:
+    for mount_point in {BOOT_MOUNT_POINT, EFI_SYS_MOUNT_POINT}:
+        fd = os.open(mount_point, os.O_RDONLY)
+        rc = libc.syncfs(fd)
+        os.close(fd)
+        if rc != 0:
+            raise OSError(f"could not sync {mount_point}")
 
 
 def main() -> None:
@@ -671,19 +757,7 @@ def main() -> None:
         # it can leave the system in an unbootable state, when a crash/outage
         # happens shortly after an update. To decrease the likelihood of this
         # event sync the efi filesystem after each update.
-        rc = libc.syncfs(os.open(f"{BOOT_MOUNT_POINT}", os.O_RDONLY))
-        if rc != 0:
-            print(
-                f"could not sync {BOOT_MOUNT_POINT}: {os.strerror(rc)}", file=sys.stderr
-            )
-
-        if BOOT_MOUNT_POINT != EFI_SYS_MOUNT_POINT:
-            rc = libc.syncfs(os.open(EFI_SYS_MOUNT_POINT, os.O_RDONLY))
-            if rc != 0:
-                print(
-                    f"could not sync {EFI_SYS_MOUNT_POINT}: {os.strerror(rc)}",
-                    file=sys.stderr,
-                )
+        sync_partitions()
 
 
 if __name__ == "__main__":

@@ -95,7 +95,8 @@ if [[ $what != config && $what != docs ]]; then
   start - nixfmt bash -c 'nixfmt --check flake.nix $(find nix boxes installer -name "*.nix")'
   start - actionlint actionlint .github/workflows/*.yml
   start - zizmor zizmor --offline --quiet .github
-  start - python pyflakes boxes/*.py installer/*.py
+  start - python pyflakes boxes/*.py installer/*.py setup/*.py
+  start - boot-menu-after-a-power-cut nix shell "path:$PWD#boot-tools" -c setup/test-boot.py
   start S2.1 core-same-as-upstream same_as_upstream
   start S2.2 packages-are-ready packages_are_ready
   for name in $(jq -r '.[] | select(.role != "Test").name' generated/fleet.json); do start - "machine-$name" eval_machine "$name"; done

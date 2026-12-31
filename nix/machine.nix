@@ -36,22 +36,20 @@ let
       path = builtins.unsafeDiscardOutputDependency d.drvPath;
     }) downloads
   );
-  # The default entry of the boot menu names the profile and not one system, so a change of the config
-  # never writes the menu. Only when the profile has this system: see "keep" in agos/activate.sh.
-  startProfile = entry: ''
-    PATH=${
-      lib.makeBinPath [
-        pkgs.coreutils
-        pkgs.gnused
-      ]
-    }
-    system=$(realpath "$1") profile=/nix/var/nix/profiles/system
-    if [ "$(realpath "$profile")" = "$system" ]; then
-      sed -i "0,\|init=$system/init|s||init=$profile/init|" ${entry}
-      # NixOS did this before our change. Without it, a power cut brings back an entry that names one
-      # system, and the machine forgets every change of the config after that.
-      sync -f /boot
-    fi
+  startProfile = entries: ''
+    ${
+      lib.getExe (
+        pkgs.writeShellApplication {
+          name = "start-profile";
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.gnugrep
+            pkgs.gnused
+          ];
+          text = builtins.readFile ./start-profile.sh;
+        }
+      )
+    } "$1" ${entries}
   '';
   # The test VM must accept SSH before the first apply.
   ports =

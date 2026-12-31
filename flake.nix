@@ -88,13 +88,28 @@
     {
       nixosConfigurations = lib.mapAttrs (_: settings: ours settings [ ]) fleet;
 
-      # Two machines and the test VM, built from our core and from the NixOS that it came from.
+      # Two machines and the test VM, built from our core and from the NixOS that it came from. We changed the two
+      # programs that write the boot menu (setup/test-boot.py says why), so the other one gets them too.
       coreTest =
         lib.mapAttrs
           (
             _: core:
             let
-              build = extra: (machine core everything fleet.vm [ extra ]).config.system.build;
+              loader = "nixos/modules/system/boot/loader";
+              programs = [
+                "${loader}/systemd-boot/systemd-boot.nix"
+                "${loader}/grub/grub.nix"
+              ];
+              ourPrograms = lib.optionalAttrs (core != ./core) {
+                disabledModules = map (file: "${core}/${file}") programs;
+                imports = map (file: ./core + "/${file}") programs;
+              };
+              build =
+                extra:
+                (machine core everything fleet.vm [
+                  extra
+                  ourPrograms
+                ]).config.system.build;
             in
             map (d: d.drvPath) [
               (build ./nix/dev-vm.nix).toplevel
@@ -130,6 +145,22 @@
           qemu = "${pkgs.qemu_kvm}/bin/qemu-system-x86_64";
           firmware = pkgs.OVMF.firmware;
           variables = pkgs.OVMF.variables;
+        };
+        # For setup/test-boot.py.
+        boot-tools = pkgs.buildEnv {
+          name = "boot-tools";
+          paths = with pkgs; [
+            gcc
+            python3
+            strace
+            (perl.withPackages (p: [
+              p.FileCopyRecursive
+              p.FileSlurp
+              p.JSON
+              p.ListCompare
+              p.XMLLibXML
+            ]))
+          ];
         };
         # dev/vm starts the first and switches it to the second.
         dev-vm = dev.vm;
