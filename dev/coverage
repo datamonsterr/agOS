@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# What agent machines need from NixOS, and how much of it the config can do. See docs/coverage.md.
+#   dev/coverage           the numbers, and everything that is missing
+#   dev/coverage check     only what is wrong in the tables. dev/rules runs this
+#   dev/coverage audit REGEX   the lines of the modules that match, for the one who fills them in
+set -euo pipefail
+export LC_ALL=C
+cd "${AGOS_ROOT:-$(dirname "$0")/..}"
+cases=$(grep -E '^\| [UH][0-9]+ \|' docs/coverage.md)
+core=$(sed -nE 's|^  \./([^ ]+).*|\1|p' core/nixos/modules/module-list.nix | sort)
+
+case ${1:-} in
+  audit) grep -hE "${2:?usage: dev/coverage audit REGEX}" docs/modules.tsv docs/home.tsv; exit ;;
+  check | '') ;;
+  *) sed -n '2,5p' "$0"; exit 2 ;;
+esac
+
+wrong=0
+say() { echo "$1"; wrong=1; }
+known=$(grep -oE '^\| [UHN][0-9]+ ' docs/coverage.md | tr -d '| ' | sort)
+twice=$(uniq -d <<<"$known")
+[[ -z $twice ]] || say "docs/coverage.md has an ID twice: $twice"
+for table in docs/modules.tsv docs/home.tsv; do
+  found=$(awk -F'\t' -v known="$known" -v table="$table" '
+    BEGIN { n = split(known, a, "\n"); for (i = 1; i <= n; i++) ok[a[i]] = 1 }
+    NR == 1 { next }
+    function bad(text) { print table ":" NR ": " $1 ": " text }
+    NF != 4 || $2 !~ /^[0-9]+$/ { bad("needs a name, a number, a verdict and a reason, with tabs between them"); next }
+    $1 <= last { bad("is there twice, or not sorted by bytes") }
+    { last = $1 }
+    $3 == "?" { if ($4 != "") bad("has a reason and no verdict"); next }
+    $3 == "yes" {
+      n = split($4, id, " ")
+      if (!n) bad("needs a use case")
+      for (i = 1; i <= n; i++) if (id[i] !~ /^[UH]/ || !ok[id[i]]) bad("\"" id[i] "\" is not a use case in docs/coverage.md")
+      next
+    }
+    $3 == "base" { if (length($4) < 8) bad("say what breaks without it"); next }
+    $3 == "no" {
+      split($4, id, " ")
+      if (id[1] !~ /^N/ || !ok[id[1]]) bad("starts with no reason N1 to N5")
+      else if (length($4) < length(id[1]) + 8) bad("name the fact that proves " id[1])
+      next
+    }
+    { bad("the verdict must be yes, base, no or ?") }' "$table")
+  [[ -z $found ]] || say "$found"
+done
+found=$(comm -13 <(tail -n +2 docs/modules.tsv | cut -f1 | sort) <(echo "$core"))
+[[ -z $found ]] || say "docs/modules.tsv has no line for these modules of core/: $found"
+
+# A use case is ✅ when a test names its ID, and only then. CI runs the tests.
+tested=$(grep -rhoE '(test "|expect )[UH][0-9]+ ' schema config compose dev/tests 2>/dev/null | grep -oE '[UH][0-9]+' | sort -u || true)
+while IFS='|' read -r _ id _ _ mark _; do
+  id=${id// /} mark=${mark// /}
+  if grep -qx "$id" <<<"$tested"; then
+    [[ $mark == ✅ ]] || say "$id has a test: mark it ✅ in docs/coverage.md"
+  else
+    [[ $mark == ⬜ ]] || say "$id is ✅ in docs/coverage.md, and no test names it"
+  fi
+done <<<"$cases"
+if [[ ${1:-} == check ]]; then exit "$wrong"; fi
+
+open=$(grep ⬜ <<<"$cases" | grep -oE '^\| [UH][0-9]+' | tr -d '| ' || true)
+for table in docs/modules.tsv docs/home.tsv; do
+  awk -F'\t' -v table="$table" -v open="$open" '
+    BEGIN { n = split(open, a, "\n"); for (i = 1; i <= n; i++) todo[a[i]] = 1 }
+    NR == 1 { next }
+    { all++; count[$3]++ }
+    $3 == "yes" { n = split($4, id, " "); done = 1; for (i = 1; i <= n; i++) if (todo[id[i]]) done = 0; covered += done }
+    END { printf "%s: %d modules, %d not audited, %d no, %d base, %d yes, of which %d covered\n",
+      table, all, count["?"], count["no"], count["base"], count["yes"], covered }' "$table"
+done
+echo
+echo "Use cases that are missing:"
+awk -F'|' '{ print "  " $2 $3 }' < <(grep ⬜ <<<"$cases" || true)
+echo "Needed in every machine, and not in core/ or in Blood:"
+comm -23 <(awk -F'\t' '$3 == "base" { print $1 }' docs/modules.tsv | sort) <(echo "$core") | sed 's/^/  /'
+echo "In core/, and no agent needs it, so it can go:"
+comm -12 <(awk -F'\t' '$3 == "no" { print $1 }' docs/modules.tsv | sort) <(echo "$core") | sed 's/^/  /'
+exit "$wrong"
