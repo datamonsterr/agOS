@@ -6,7 +6,7 @@
 }:
 runCommand "agos-compose"
   {
-    nativeBuildInputs = [ blood ];
+    nativeBuildInputs = [ blood.withClang ];
     meta.mainProgram = "compose";
     # Not the machines, so that an edit of one builds nothing.
     src = lib.fileset.toSource {

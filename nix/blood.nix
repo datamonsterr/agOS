@@ -1,20 +1,21 @@
-# The official Blood release, patched to find its libraries on NixOS.
+# The official Blood release, patched to find its libraries on NixOS. A machine only checks and
+# evaluates its config, and needs no C compiler for that. "withClang" also builds programs.
 {
   lib,
   stdenv,
   fetchurl,
   autoPatchelfHook,
-  makeWrapper,
   clang,
   mold,
   writeShellScript,
+  writeShellScriptBin,
 }:
 let
   pin = lib.importJSON ../blood-toolchain.json;
   # Linking is most of the time after an edit: 0.45 s with the usual linker, 0.25 s with this one.
   cc = writeShellScript "cc" ''exec ${lib.getExe clang} --ld-path=${lib.getExe' mold "mold"} "$@"'';
 in
-stdenv.mkDerivation {
+stdenv.mkDerivation (blood: {
   pname = "blood";
   inherit (pin) version;
   src = fetchurl {
@@ -22,10 +23,7 @@ stdenv.mkDerivation {
     inherit (pin) sha256;
   };
   sourceRoot = ".";
-  nativeBuildInputs = [
-    autoPatchelfHook
-    makeWrapper
-  ];
+  nativeBuildInputs = [ autoPatchelfHook ];
   buildInputs = [ stdenv.cc.cc.lib ];
   dontConfigure = true;
   dontBuild = true;
@@ -33,9 +31,15 @@ stdenv.mkDerivation {
   installPhase = ''
     runHook preInstall
     mkdir -p $out/libexec/blood $out/bin
+    # A file of Nix, which would keep the 150 MB of the download on every machine.
+    rm env-vars
     cp -r . $out/libexec/blood/
-    makeWrapper $out/libexec/blood/blood $out/bin/blood --set-default BLOOD_CC ${cc}
+    ln -s ../libexec/blood/blood $out/bin/blood
     runHook postInstall
+  '';
+  passthru.withClang = writeShellScriptBin "blood" ''
+    export BLOOD_CC=''${BLOOD_CC-${cc}}
+    exec ${blood.finalPackage}/bin/blood "$@"
   '';
   meta = {
     description = "The Blood compiler";
@@ -44,4 +48,4 @@ stdenv.mkDerivation {
     mainProgram = "blood";
     platforms = [ "x86_64-linux" ];
   };
-}
+})

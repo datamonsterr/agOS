@@ -10,9 +10,7 @@ fi
 if [[ ${1:-} == --evaluated ]]; then
   fleet=$(cat)
 else
-  folder=${1:-.}
-  [[ -e $folder/package.blood ]] || { echo "agos apply: there is no config in $folder" >&2; exit 2; }
-  fleet=$(cd "$folder" && blood run)
+  fleet=$(agos-evaluate "${1:-.}")
 fi
 # Not earlier. The caller evaluates, because "blood check" has compiled most of it already, in their cache.
 # With the cache of root, the first time takes 2.8 s and not 0.2 s.

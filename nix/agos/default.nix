@@ -12,6 +12,7 @@
   gawk,
   gnugrep,
   gnused,
+  gnutar,
   jq,
   nix,
   openssh,
@@ -59,13 +60,25 @@ rec {
     name = "agos-apply";
     runtimeInputs = [
       activate
-      blood
+      evaluate
       coreutils
       findutils
       nix
       util-linux
     ];
     text = builtins.readFile ./apply.sh;
+  };
+  evaluate = writeShellApplication {
+    name = "agos-evaluate";
+    runtimeInputs = [
+      blood
+      coreutils
+      findutils
+      gnutar
+      jq
+      util-linux
+    ];
+    text = builtins.readFile ./evaluate.sh;
   };
   undo = writeShellApplication {
     name = "agos-undo";

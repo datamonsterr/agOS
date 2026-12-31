@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# "agos evaluate" gives the config of this moment and no older one, also right after a broken one.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export XDG_CACHE_HOME=$work/cache
+cp -r config schema "$work"
+machines=$work/config/machines.blood
+cp "$machines" "$work/before"
+packages() { sed "0,/packages: .*/s//packages: $1/" "$work/before" >"$machines"; }
+evaluate() { bash nix/agos/evaluate.sh "$work/config" 2>&1; }
+want() { # NAME JQ-CONDITION
+  if ! evaluate >"$work/out" || ! jq -e "$2" "$work/out" >"$work/jq"; then echo "FAIL $1"; head -c 1000 "$work/out"; exit 1; fi
+  echo "ok   $1"
+}
+refuse() { # NAME WORDS
+  if evaluate >"$work/out" || ! grep -q "$2" "$work/out"; then echo "FAIL $1"; head -c 1000 "$work/out"; exit 1; fi
+  echo "ok   $1"
+}
+want "the config of this repository" '.[0].name == "vm"'
+for i in 1 2; do
+  packages "[\"tool$i\"]"
+  want "an edit ($i)" ".[0].packages == [\"tool$i\"]"
+  packages "[$i]"
+  refuse "a wrong type ($i)" type_mismatch
+done
+packages '["tool1"]'
+want "back to an old version" '.[0].packages == ["tool1"]'
+echo 'fn broken( {' >"$work/config/extra.blood"
+refuse "one more file, which is broken" extra.blood
+rm "$work/config/extra.blood"
+want "without that file" '.[0].packages == ["tool1"]'
+# Three parts, and letters that have more than one byte where they end.
+# shellcheck disable=SC2016
+packages '["ạ${i}ạạạạạạạạạạạạạạạạạạạạ" for i in 0..600]'
+want "a long config" '.[0].packages == [range(600) | "ạ\(.)ạạạạạạạạạạạạạạạạạạạạ"]'
+# shellcheck disable=SC2016
+packages '["${i}-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" for i in 0..1400]'
+refuse "a config that is too long" "is the most"

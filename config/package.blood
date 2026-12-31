@@ -1,8 +1,7 @@
-/// The machines of the fleet. As a program, it prints them as JSON.
+/// The machines of the fleet.
 Package {
     name: "config"
     version: "0.1.0"
-    entry: "fleet.main"
-    caps: [.Stdio]
+    caps: []
     deps: [Dep { name: "schema", source: .Path { path: "../schema" }, caps: [] }]
 }
