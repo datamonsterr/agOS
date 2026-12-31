@@ -30,14 +30,19 @@
           ++ extra;
         };
       # compose/ adds these. dev/vm has the same list, to know when it must build.
-      notInBase = {
-        packages = [ ];
-        services = [ ];
-        files = [ ];
-        open_ports = [ ];
-      };
+      notInBase =
+        m:
+        (removeAttrs m [
+          "services"
+          "files"
+          "home"
+        ])
+        // {
+          packages = [ ];
+          open_ports = [ ];
+        };
       fleet = lib.listToAttrs (
-        map (m: lib.nameValuePair m.name (m // notInBase)) (
+        map (m: lib.nameValuePair m.name (notInBase m)) (
           builtins.fromJSON (builtins.readFile ./generated/fleet.json)
         )
       );
@@ -59,21 +64,18 @@
       installed =
         boot: extra:
         (ours
-          (
-            notInBase
-            // {
-              inherit boot;
-              name = "";
-              role = "Agent";
-              state_version = "26.11";
-              ssh_keys = [ ];
-              ssh = false;
-              timezone = "UTC";
-              watchdog_secs = 0;
-              auto_update = false;
-              agent_memory_percent = 80;
-            }
-          )
+          (notInBase {
+            inherit boot;
+            name = "";
+            role = "Agent";
+            state_version = "26.11";
+            ssh_keys = [ ];
+            ssh = false;
+            timezone = "UTC";
+            watchdog_secs = 0;
+            auto_update = false;
+            agent_memory_percent = 80;
+          })
           [
             ./nix/installed.nix
             extra
@@ -171,6 +173,7 @@
             openssh
             procps
             python3
+            python3Packages.pyflakes
             shellcheck
             util-linux
             zizmor

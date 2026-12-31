@@ -38,4 +38,4 @@ sidebar: { order: 3 }
 
 Under `.github/workflows/`, `ci.yml` runs rules first and selects checks by changed paths. Documentation pages trigger the site build. Changes to `SPEC.md` also run system checks because criteria must agree with tests.
 
-`docs.yml` publishes Pages from `docs/dist`. `release.yml` maintains the release pull request. After its merge, it builds and signs the base systems, and only then publishes the release. `update.yml` schedules dependency updates on Mondays. See [updates](/agOS/guides/releases-and-updates/) for the machine side.
+`docs.yml` publishes Pages from `docs/dist`. `release.yml` maintains the release pull request. After its merge, it builds and signs the base systems, and only then publishes the release. `update.yml` schedules dependency updates on Mondays. `nightly.yml` installs the newest release as a machine does. When one of these fails on `main`, `alarm.yml` opens an issue with the label `broken`, and closes it when the workflow passes again. See [updates](/agOS/guides/releases-and-updates/) for the machine side.

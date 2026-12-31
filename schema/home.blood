@@ -1,0 +1,41 @@
+namespace fleet
+
+/// What the user "agent" finds in its home folder. A profile is a function that returns one, so all
+/// machines share it, and a machine changes a part of what it got.
+@derive(std.Json, Eq, Show)
+pub struct Home { pub git: Git, pub files: Vec<HomeFile> }
+
+@derive(std.Json, Eq, Show)
+pub struct HomeFile {
+    /// Below the home folder, such as ".config/htop/htoprc".
+    pub path: str
+    pub text: str
+    pub run: bool
+}
+
+@derive(std.Json, Eq, Show)
+pub enum Signing { Off, Ssh { key: str }, Gpg { key: str } }
+
+@derive(std.Json, Eq, Show)
+pub struct GitSetting { pub key: str, pub value: str }
+
+@derive(std.Json, Eq, Show)
+pub struct Git {
+    pub name: str
+    pub email: str
+    pub signing: Signing
+    pub ignore: Vec<str>
+    pub lfs: bool
+    pub settings: Vec<GitSetting>
+    pub folders: Vec<GitFolder>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitFolder { pub folder: str, pub name: str, pub email: str, pub settings: Vec<GitSetting> }
+
+pub fn empty_home() -> Home {
+    Home {
+        git: Git { name: "", email: "", signing: .Off, ignore: [], lfs: false, settings: [], folders: [] }
+        files: []
+    }
+}

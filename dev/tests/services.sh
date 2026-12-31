@@ -31,12 +31,12 @@ config_in_2s() {
 # From another network, because the firewall lets everything from the machine itself in.
 make_outside() {
   in_vm 'sudo sh -c "ip netns add out && ip link add in0 type veth peer name out0 netns out &&
-    ip addr add 10.99.0.1/24 dev in0 && ip link set in0 up &&
-    ip -n out addr add 10.99.0.2/24 dev out0 && ip -n out link set out0 up"'
+    ip addr add 192.0.2.1/24 dev in0 && ip link set in0 up &&
+    ip -n out addr add 192.0.2.2/24 dev out0 && ip -n out link set out0 up"'
 }
-outside() { in_vm "sudo ip netns exec out curl -s --max-time 2 --retry 3 --retry-connrefused --retry-delay 1 http://10.99.0.1:$1"; }
+outside() { in_vm "sudo ip netns exec out curl -s --max-time 2 --retry 3 --retry-connrefused --retry-delay 1 http://192.0.2.1:$1"; }
 # The firewall gives no answer at all, so one try is enough. "Refused" would mean that it is open.
-closed() { in_vm "sudo ip netns exec out curl -s --max-time 1 http://10.99.0.1:$1; [[ \$? == 28 ]]"; }
+closed() { in_vm "sudo ip netns exec out curl -s --max-time 1 http://192.0.2.1:$1; [[ \$? == 28 ]]"; }
 
 port_opens() {
   in_vm 'for port in 8090 8091; do systemd-run --quiet --user python3 -m http.server $port --directory /etc/agos; done'

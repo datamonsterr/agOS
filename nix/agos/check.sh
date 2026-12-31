@@ -19,6 +19,8 @@ ssh_refuses_passwords() {
 }
 sudo_without_password() { [[ $(as_agent 'sudo -n id -u') == 0 ]]; }
 tools_start() {
+  # A system with a config has the list of its tools. Without the list, this would test nothing.
+  [[ -e /run/current-system/agos/tools || ! -e /run/current-system/base ]] || { echo "there is no list of the tools"; return 1; }
   # All at once, as the agent finds them. Each has its own way to say its version.
   # shellcheck disable=SC2016
   as_agent 'cd /tmp; for tool in $(cat /run/current-system/agos/tools) blood; do
@@ -27,7 +29,7 @@ tools_start() {
   cat "$out/broken"
   [[ ! -s $out/broken ]]
 }
-foreign_program_starts() { as_agent "$FOREIGN"; }
+foreign_program_starts() { as_agent "$FOREIGN --version"; }
 stays_awake() {
   local way
   for way in CanSuspend CanHibernate CanHybridSleep CanSuspendThenHibernate; do
@@ -98,10 +100,17 @@ container_without_root() {
     grep -x container-ok
 }
 runaway_program_dies() {
-  # This program asks for more memory than there is, where the programs of agents run.
-  local asked=0 result=
+  # Nix builds have their limit in the service.
+  [[ $(systemctl show -p MemoryMax --value nix-daemon) != infinity ]] || { echo "Nix builds have no limit"; return 1; }
+  # Programs of agents, containers of root, and services from a config.
+  for slice in user machine agos; do runaway_dies_in "$slice.slice"; done
+}
+runaway_dies_in() { # SLICE
+  # This program asks for more memory than there is.
+  local asked=0 result='' start
+  start=$(date +%s)
   systemctl reset-failed agos-runaway 2>/dev/null || true
-  systemd-run --quiet --unit=agos-runaway --slice=user.slice -- tail /dev/zero
+  systemd-run --quiet --unit=agos-runaway --slice="$1" -- tail /dev/zero
   while [[ $(systemctl is-active agos-runaway) == active ]] && ((asked < 200)); do
     timeout 5 "$0" --ssh || { result="still running, and SSH did not answer in 5 s"; break; }
     asked=$((asked + 1))
@@ -111,8 +120,10 @@ runaway_program_dies() {
   result=${result:-$(systemctl show -p Result --value agos-runaway)}
   systemctl stop agos-runaway 2>/dev/null || true
   systemctl reset-failed agos-runaway 2>/dev/null || true
-  echo "SSH answered $asked times. The program: $result"
+  echo "$1: SSH answered $asked times. The program: $result"
   [[ $result == oom-kill && $asked -gt 0 ]]
+  # Our limit did it, and not the kernel because the whole machine was full.
+  journalctl --quiet --dmesg --since "@$start" --grep "oom_memcg=/$1" | tail -n 1 | grep .
 }
 
 if [[ ${1:-} == --ssh ]]; then ssh_refuses_passwords; exit; fi

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Why is CI red? Prints every failure of a run, with its details.
+#   dev/why          the last run of this branch
+#   dev/why RUN      this one, by its number
+set -euo pipefail
+cd "$(dirname "$0")/.."
+run=${1:-$(gh run list --workflow ci.yml --branch "$(git branch --show-current)" --limit 1 --json databaseId --jq '.[0].databaseId' 2>/dev/null)}
+[[ $run =~ ^[0-9]+$ ]] || { echo "This branch has no CI run"; exit 2; }
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+gh run download "$run" --pattern 'results-*' --dir "$dir" >/dev/null 2>&1 || true
+mapfile -t failed < <(gh run view "$run" --json jobs --jq '.jobs[] | select(.conclusion | IN("failure", "timed_out", "cancelled")) | "\(.databaseId) \(.name)"' 2>/dev/null)
+((${#failed[@]} > 0)) || { echo "Nothing failed in run $run"; exit; }
+for job in "${failed[@]}"; do
+  id=${job%% *} name=${job#* }
+  # The last job repeats what the others say. It is interesting when it is the only one.
+  [[ $name != ci ]] || ((${#failed[@]} == 1)) || continue
+  echo "== $name"
+  results=$(tr -d '()' <<<"results-${name// /-}")
+  # Each FAIL, and the indented lines that belong to it.
+  found=$(awk '/^FAIL/ { on = 1; print; next } /^ / { if (on) print; next } { on = 0 }' "$dir/$results"/* 2>/dev/null) || true
+  # Some jobs have no results, some end before they write one, and one that took too long has no failed step.
+  for log in --log-failed --log; do
+    [[ -n $found ]] || found=$(gh run view --job "$id" "$log" 2>/dev/null | sed -E 's/^[^\t]*\t[^\t]*\t[^ ]* //' | grep -vE '\[36;1m|##\[(group|endgroup)' | tail -n 40) || true
+  done
+  echo "$found"
+done

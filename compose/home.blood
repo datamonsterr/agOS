@@ -1,0 +1,70 @@
+namespace compose
+
+priv fn escape(text: str) -> str {
+    text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+}
+
+priv fn entry(key: str, value: str) -> str {
+    let parts = key.split(".")
+    let last = parts.len() - 1
+    let section = parts[0].clone()
+    if last > 1 {
+        let middle = std.text.join(parts.slice(1, last), ".")
+        section.push(" \"${escape(middle)}\"")
+    }
+    let quoted = escape(value).replace("\t", "\\t")
+    "[$section]\n\t${parts[last]} = \"$quoted\"\n"
+}
+
+priv fn identity(name: str, email: str) -> str {
+    let text = ""
+    if !name.is_empty() { text.push(entry("user.name", name)) }
+    if !email.is_empty() { text.push(entry("user.email", email)) }
+    text
+}
+
+priv fn sign(mut text: str, format: str, key: str) {
+    text.push(entry("user.signingKey", key))
+    text.push(entry("gpg.format", format))
+    text.push(entry("commit.gpgSign", "true"))
+    text.push(entry("tag.gpgSign", "true"))
+}
+
+/// Git reads in order. A key such as credential.helper can have more than one value.
+priv fn settings(mut text: str, all: Vec<fleet.GitSetting>) {
+    for s in all { text.push(entry(s.key, s.value)) }
+}
+
+pub fn home_leaves(h: fleet.Home) -> Vec<(str, str, bool)> {
+    let leaves: Vec<(str, str, bool)> = []
+    let config = identity(h.git.name, h.git.email)
+    match h.git.signing {
+        .Off => {}
+        .Ssh { key } => sign(mut config, "ssh", key)
+        .Gpg { key } => sign(mut config, "openpgp", key)
+    }
+    if h.git.lfs {
+        config.push(entry("filter.lfs.clean", "git-lfs clean -- %f"))
+        config.push(entry("filter.lfs.smudge", "git-lfs smudge -- %f"))
+        config.push(entry("filter.lfs.process", "git-lfs filter-process"))
+        config.push(entry("filter.lfs.required", "true"))
+    }
+    settings(mut config, h.git.settings)
+    for i in 0..h.git.folders.len() {
+        let f = h.git.folders[i]
+        // Git reads the quoted subsection as a pattern. The config names one literal folder.
+        let pattern = f.folder.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]").replace("*", "\\*").replace("?", "\\?")
+        let slash = if f.folder.ends_with("/") { "" } else { "/" }
+        let path = "git/folder-$i"
+        config.push(entry("includeIf.gitdir:$pattern$slash.path", "/run/current-system/home/$path"))
+        let text = identity(f.name, f.email)
+        settings(mut text, f.settings)
+        leaves.push((path, text, false))
+    }
+    if !config.is_empty() { leaves.push(("git/config", config, false)) }
+    if !h.git.ignore.is_empty() {
+        leaves.push(("files/.config/git/ignore", "${std.text.join(h.git.ignore, "\n")}\n", false))
+    }
+    for file in h.files { leaves.push(("files/${file.path}", file.text.clone(), file.run)) }
+    leaves
+}

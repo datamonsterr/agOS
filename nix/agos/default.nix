@@ -1,10 +1,10 @@
 # The agos-* commands on each machine.
 {
   lib,
+  writeScriptBin,
   writeShellApplication,
   runCommand,
   patchelf,
-  hello,
   busybox-sandbox-shell,
   coreutils,
   curl,
@@ -20,15 +20,16 @@
   nix,
   openssh,
   podman,
+  python3,
   systemd,
   util-linux,
   zstd,
   blood,
 }:
 let
-  # A program built for a normal Linux, which only starts with nix-ld.
+  # A program built for a normal Linux, which only starts with nix-ld. It is C++, like many from npm and pip.
   foreign = runCommand "foreign-program" { nativeBuildInputs = [ patchelf ]; } ''
-    install -m 755 ${lib.getExe hello} $out
+    install -m 755 ${lib.getExe patchelf} $out
     patchelf --remove-rpath --set-interpreter /lib64/ld-linux-x86-64.so.2 $out
   '';
 in
@@ -78,6 +79,7 @@ rec {
     runtimeInputs = [
       activate
       evaluate
+      home
       coreutils
       findutils
       nix
@@ -102,6 +104,11 @@ rec {
     };
     text = builtins.readFile ./evaluate.sh;
   };
+  home = writeScriptBin "agos-home" ''
+    #!${lib.getExe python3} -IS
+    RUNUSER = "${lib.getExe' util-linux "runuser"}"
+    ${builtins.readFile ./home.py}
+  '';
   undo = writeShellApplication {
     name = "agos-undo";
     runtimeInputs = [ activate ];
@@ -124,6 +131,7 @@ rec {
       diffutils
       findutils
       gnugrep
+      home
       iptables
       nix
       systemd

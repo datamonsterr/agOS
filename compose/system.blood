@@ -188,6 +188,16 @@ pub fn tree(base: str, m: fleet.Machine, index: Index, source: Vec<Source>) -> T
     for file in source { t.put_text("agos/config/${file.path}", file.text) }
     t.put_text("agos/tools", programs)
     add_services(mut t, base, m, index)?
+    // The links follow /run/current-system. A change of text alone needs no work in the home folder.
+    let links: Vec<str> = []
+    for (path, text, run) in home_leaves(m.home) {
+        if path.starts_with("files/") { links.push(path["files/".len()..].clone()) }
+        t.put("home/$path", .File { bytes: std.bytes.of_str(text), run })
+    }
+    if !links.is_empty() {
+        links.sort()
+        t.put_text("agos/home", "${std.text.join(links, "\n")}\n")
+    }
     t
 }
 

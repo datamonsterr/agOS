@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
 # The rules of this repository, as code. Prints every broken one. Needs only Git, jq and grep.
-#   BASE=origin/main dev/rules    also compares with another version. CI does this
+#   BASE=REF dev/rules    compares with another version than origin/main
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit
+base=${BASE:-origin/main}
 broken=0
 rule() { echo "$1"; broken=1; }
 # Our own files: not the fork, and not the skill that comes with Blood.
 ours() {
   find . \( -path './docs/node_modules' -o -path './docs/dist' -o -path './docs/.astro' -o \
     -path './docs/src/content/docs/project' -o -path './docs/src/data' \) -prune -o \
-    -type f -not -path './.git/*' -not -path './.agos/*' -not -path './core/*' -not -path './.agents/skills/blood/*' "$@"
+    -type f -not -path './.git' -not -path './.git/*' -not -path './.agos/*' -not -path './core/*' -not -path './.agents/skills/blood/*' "$@"
 }
 in_ours() { ours -not -path './dev/rules' -print0 | xargs -0 grep -nIE -- "$1"; }
 
 # The fork of NixOS only shrinks: areas move to Blood, not back.
 if [[ -s core/module-limit && -s core/nixos/modules/module-list.nix ]]; then
   now=$(grep -c '^  \./' core/nixos/modules/module-list.nix) limit=$(<core/module-limit)
-  before=$(git show "${BASE:-origin/main}:core/module-limit" 2>/dev/null || echo 9999)
+  before=$(git show "$base:core/module-limit" 2>/dev/null || echo 9999)
   ((now == limit)) || rule "core/ has $now modules, and core/module-limit says $limit. Set it to the real number"
   ((limit <= before)) || rule "core/ grew from $before to $limit modules. Build it in Blood instead"
 else
@@ -26,7 +27,7 @@ fi
   rule "core/ and flake.lock have different nixpkgs versions: run setup/update.sh nixpkgs"
 [[ $(jq -r .rev nix/index.json) == "$(cat core/UPSTREAM)" ]] ||
   rule "nix/index.json lists the packages of another nixpkgs: run setup/update.sh nixpkgs"
-found=$(grep -srnE '^(<{7}|>{7}) ' core config schema compose nix dev setup .github)
+found=$(in_ours '^(<{7}|>{7}) '; grep -rnE '^(<{7}|>{7}) ' core)
 [[ -z $found ]] || rule "Conflict marks: $found"
 
 # Agents.
@@ -34,6 +35,11 @@ found=$(grep -srnE '^(<{7}|>{7}) ' core config schema compose nix dev setup .git
 for skill in .agents/skills/*/; do
   [[ -f .claude/skills/$(basename "$skill")/SKILL.md ]] || rule "Claude does not see $skill: link it in .claude/skills"
 done
+# Agents read these two in every session, and the spec has to be read at once.
+while read -r file limit; do
+  words=$(wc -w <"$file")
+  ((words <= limit)) || rule "$file has $words words, and at most $limit are allowed. Say it shorter, or put it into the docs"
+done <<<$'SPEC.md 5200\nAGENTS.md 720'
 mapfile -d '' -t pages < <(ours \( -path './docs/src/content/docs/*.md' -o -path './docs/src/content/docs/*.mdx' \) -print0)
 while read -r path; do
   [[ -e $path ]] || rule "The docs name $path, and it does not exist"
@@ -51,6 +57,9 @@ for script in dev/* nix/agos/*.sh; do
   grep -Fxq "$command" <<<"$commands" || rule "Document $command in docs/src/content/docs/reference/cli.md"
 done
 
+# What agents need from NixOS: every module has a verdict, and every ✅ a test.
+found=$(dev/coverage check) || rule "$found"
+
 # Goals.
 milestone=$(grep -oE '^\| \*\*M[0-9]+' SPEC.md | grep -oE 'M[0-9]+' | head -n 1)
 missing=$(dev/goals tests "$milestone" | grep '^none')
@@ -58,9 +67,15 @@ missing=$(dev/goals tests "$milestone" | grep '^none')
 unknown=$(comm -23 <(grep -rhoE '(start|run|expect|within) S[0-9]+\.[0-9]+' dev nix/agos | grep -oE 'S[0-9.]+' | sort -u) <(grep -oE '^\| S[0-9]+\.[0-9]+' SPEC.md | cut -c3- | sort -u))
 [[ -z $unknown ]] || rule "Tests report criteria that are not in SPEC.md: $unknown"
 
+while read -r id seconds; do
+  grep -qE "^\| $id \|.*[^0-9]$seconds s or less" SPEC.md || rule "A test gives $id $seconds s, and SPEC.md does not say \"$seconds s or less\""
+done < <(grep -rhoE 'within S[0-9]+\.[0-9]+ [0-9]+ ' dev | cut -d' ' -f2,3 | sort -u)
+
 # Versions.
 [[ $(jq -r .version blood-toolchain.json) == "$(sed -nE 's/^ *toolchain: "(.*)"$/\1/p' workspace.blood)" ]] ||
   rule "blood-toolchain.json and workspace.blood have different Blood versions"
+[[ $(cat .agents/skills/blood/.version) == *"$(jq -r .version blood-toolchain.json)"* ]] ||
+  rule "The skill blood is for another version of Blood: run setup/update.sh blood"
 version=$(<version.txt)
 [[ $(jq -r '."."' .release-please-manifest.json) == "$version" && $(grep -c "^Version: $version " README.md) == 1 ]] ||
   rule "README.md, version.txt and .release-please-manifest.json have different versions"
@@ -70,14 +85,23 @@ while read -r reason; do
   grep -q "== \[.*\.$reason {" schema/validate_tests.blood || rule "Invalid.$reason has no test in schema/validate_tests.blood"
 done < <(sed -n '/enum Invalid/,/^}/s/^ *\([A-Z][A-Za-z]*\).*/\1/p' schema/validate.blood schema/machine.blood)
 
-# This repository is public.
-found=$(in_ours '-----BEGIN [A-Z ]*PRIVATE KEY|\b(192\.168|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9]+\.[0-9]+\b|[a-z0-9-]+\.ts\.net|[A-Za-z0-9._%+-]+@(gmail|outlook|icloud|yahoo)\.[a-z]+')
-[[ -z $found ]] || rule "Private data: $found"
-if [[ -n ${BASE:-} ]]; then
-  # GitHub makes a merge commit only for the test, and dev/merge keeps the address out of main.
-  git log --no-merges --format='%ae%n%ce' "$BASE..HEAD" | grep -qvE '@users\.noreply\.github\.com$|^noreply@github\.com$' &&
-    rule "A commit has a private e-mail address. Use the GitHub noreply address"
-fi
+# This repository is public, and so are the logs of CI. So this prints only the places.
+private() { # KIND PERL_PATTERN
+  local found
+  found=$(ours -not -path './dev/rules' -not -path './nix/index.json' -print0 | xargs -0 grep -nIP -- "$2" | cut -d: -f1,2 | paste -sd' ')
+  [[ -z $found ]] || rule "$1: $found"
+  ! git log --format=%B "$base..HEAD" 2>/dev/null | grep -qP -- "$2" || rule "$1: in a commit message"
+}
+private "A private key" '-----BEGIN [A-Z ]*PRIVATE KEY|\bAGE-SECRET-KEY-1'
+private "A token" '\b(gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}|sk-[A-Za-z0-9_-]{24}|xox[abp]-[0-9]|AKIA[0-9A-Z]{16}|tskey-[a-z]+-[A-Za-z0-9]{8})'
+private "An address in a private network" '(?<![\d.])(10\.\d{1,3}|192\.168|172\.(1[6-9]|2\d|3[01])|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}\b|[a-z0-9-]+\.ts\.net\b'
+private "A mail address" '[A-Za-z0-9._%+-]+@(gmail|outlook|icloud|yahoo|proton|protonmail)\.[a-z]+'
+private "A home folder" '(?<!\w)/(home|Users)/(?!(agent|box|user|you|runner)\b)[a-z][a-z0-9_-]*'
+# Names of real machines and people, one on each line. Here they would be public, so they are a secret of CI.
+while read -r word; do [[ -z $word ]] || private "A private word" "(?i)(?<![a-z0-9])\Q$word\E(?![a-z0-9])"; done <<<"${PRIVATE_WORDS:-}"
+# GitHub makes a merge commit only for the test, and dev/merge keeps the address out of main.
+git log --no-merges --format='%ae%n%ce' "$base..HEAD" 2>/dev/null | grep -qvE '@users\.noreply\.github\.com$|^noreply@github\.com$' &&
+  rule "A commit has a private e-mail address. Use the GitHub noreply address, before you push: git commit --amend --reset-author"
 
 # Workflows. zizmor checks the rest.
 found=$(grep -nE 'echo .*\$\(.*GITHUB_(OUTPUT|ENV)' .github/workflows/*.yml)

@@ -99,6 +99,24 @@ in
   environment.etc."agos/tailscale".source = ./tailscale.sh;
   # Who may sign a release. setup/github.sh makes the key.
   environment.etc."agos/release.pub".source = lib.mkDefault ./release.pub;
+  # A global setting that the agent writes must still win.
+  environment.etc.gitconfig.text = ''
+    [include]
+      path = /run/current-system/home/git/config
+  '';
+  systemd.services.agos-home = {
+    description = "Link the home files of the running system";
+    wantedBy = [ "multi-user.target" ];
+    before = [
+      "network.target"
+      "sshd.service"
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "agent";
+      ExecStart = "${lib.getExe agos.home} link /run/current-system";
+    };
+  };
   # The updater installs a release only if agos-check passes on it, and goes back if not.
   systemd.services.agos-update = {
     description = "Install the newest agOS release";
@@ -122,9 +140,14 @@ in
     };
   };
 
-  # How agents hear about boxes. The settings of the user stay, and win.
+  # How agents hear about boxes.
   environment.etc."claude-code/CLAUDE.md".source = ../boxes/for-agents.md;
+  # Codex runs a command without a question, because nobody is there to answer. The settings of the user
+  # and of a session win.
   environment.etc."codex/config.toml".text = ''
+    approval_policy = "never"
+    sandbox_mode = "danger-full-access"
+
     [mcp_servers.box]
     command = "agos-box"
     args = ["mcp"]
@@ -155,6 +178,7 @@ in
     agos.helloScreen
     agos.apply
     agos.evaluate
+    agos.home
     agos.undo
     agos.check
     agos.activate
@@ -232,13 +256,17 @@ in
   };
   nix.nixPath = [ "nixpkgs=flake:nixpkgs" ];
 
-  # The system updates Claude Code. By itself it would put a second one in the home folder.
   environment.etc."claude-code/managed-settings.json".text = builtins.toJSON {
+    # The system updates Claude Code. By itself it would put a second one in the home folder.
     env = {
       DISABLE_UPDATES = "1";
       DISABLE_INSTALLATION_CHECKS = "1";
       FORCE_AUTOUPDATE_PLUGINS = "1";
     };
+    # It runs a command without a question, and the mode of a session wins (--permission-mode). Not
+    # "denyInsteadOfPrompting": that also turns off the questions that GOAT answers itself.
+    permissions.defaultMode = "bypassPermissions";
+    skipDangerousModePermissionPrompt = true;
   };
 
   # Programs that are not from nixpkgs, such as npm and pip downloads, find a loader.
@@ -248,6 +276,9 @@ in
     dockerCompat = true;
     defaultNetwork.settings.dns_enabled = true;
   };
+
+  # It ends programs by its own rules. The limits above decide instead.
+  systemd.oomd.enable = false;
 
   # The option manual takes seconds to build, and agents search the modules instead.
   documentation.nixos.enable = false;

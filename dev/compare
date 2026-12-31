@@ -5,7 +5,7 @@
 #   dev/compare prepare REF   puts a Git version in .agos/base. dev/remote takes it along
 #   dev/compare               fails when this code is more than 10% slower than .agos/base
 #   dev/compare judge         only the decision, from lines "OLD NEW" in milliseconds
-# PAIRS=8 is how often each one has its turn.
+# PAIRS=8 is how often each one has its turn. With PAIRS="5 10", it takes 10 more when the first 5 look slower.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 base=.agos/base
@@ -26,15 +26,16 @@ judge() {
 case ${1:-run} in
   judge) judge; exit ;;
   prepare)
+    commit=$(git rev-parse --verify "${2:?usage: dev/compare prepare REF}^{commit}")
     rm -rf "$base" && mkdir -p "$base"
-    git archive "${2:?usage: dev/compare prepare REF}" | tar -x -C "$base"
+    git archive "$commit" | tar -x -C "$base"
     exit
     ;;
   run) ;;
   *) sed -n '2,9p' "$0"; exit 2 ;;
 esac
 
-[[ -d $base ]] || { echo "Run this first: dev/compare prepare origin/main"; exit 2; }
+[[ -x $base/dev/vm ]] || { echo "Run this first: dev/compare prepare origin/main"; exit 2; }
 if ! grep -q '^#   dev/vm edit' "$base/dev/vm"; then echo "The other version has no dev/vm edit, so there is nothing to compare"; exit; fi
 stop() { (cd "$base" && dev/vm down); }
 trap stop EXIT
@@ -42,10 +43,13 @@ trap stop EXIT
 dev/vm || exit 1
 wait $! || { echo "The other version:"; tail -n 30 .agos/compare.log; exit 1; }
 pairs=()
-for ((i = 0; i < ${PAIRS:-8}; i++)); do
-  # Who starts changes, because the second one may find something in the cache.
-  if ((i % 2)); then new=$(dev/vm edit) old=$(cd "$base" && dev/vm edit); else old=$(cd "$base" && dev/vm edit) new=$(dev/vm edit); fi
-  echo "before $old ms, now $new ms"
-  pairs+=("$old $new")
+for round in ${PAIRS:-8}; do
+  for ((i = 0; i < round; i++)); do
+    # Who starts changes, because the second one may find something in the cache.
+    if ((i % 2)); then new=$(dev/vm edit) old=$(cd "$base" && dev/vm edit); else old=$(cd "$base" && dev/vm edit) new=$(dev/vm edit); fi
+    echo "before $old ms, now $new ms"
+    pairs+=("$old $new")
+  done
+  if printf '%s\n' "${pairs[@]}" | judge; then exit; fi
 done
-printf '%s\n' "${pairs[@]}" | judge
+exit 1

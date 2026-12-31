@@ -1,0 +1,765 @@
+module	homes	verdict	why
+accounts/calendar.nix	31	no	N2 declares a person's calendar accounts (CalDAV, Google) for mail and calendar programs
+accounts/contacts.nix	14	no	N2 declares a person's address books (CardDAV, Google contacts)
+accounts/email.nix	121	no	N2 declares a person's mail accounts (IMAP, SMTP, JMAP, signature)
+config/home-cursor.nix	422	no	N1 installs a mouse cursor theme and sets XCURSOR variables
+config/i18n.nix	10	yes	H5
+dbus.nix	11	yes	U2 H15
+files.nix	1091	yes	H2 H14 H15
+home-environment.nix	1185	yes	U1 H2 H4 H5 H14
+i18n/input-method/default.nix	217	no	N1 installs an input method for typing other scripts
+i18n/input-method/fcitx5.nix	189	no	N1 Fcitx5 input method daemon, themes and quick phrases for a person typing
+i18n/input-method/kime.nix	0	no	N1 Kime input method daemon of the graphical session
+i18n/input-method/uim.nix	1	no	N1 Uim input method daemon and toolbar
+launchd/default.nix	313	no	N3 writes macOS LaunchAgents and asserts Darwin when an agent is set
+manual.nix	140	no	N5 internal: installs the manual of Home Manager's own options, which Blood does not have
+misc/dconf.nix	478	no	N1 loads GNOME desktop settings into the dconf database
+misc/debug.nix	3	yes	U1 H5
+misc/editorconfig.nix	30	yes	H6
+misc/fontconfig.nix	700	yes	U1 U34 H2
+misc/gtk/default.nix	548	no	N1 GTK theme, font and icon theme
+misc/gtk/gtk2.nix	89	no	N1 writes the GTK 2 theme file
+misc/gtk/gtk3.nix	232	no	N1 writes GTK 3 theme, CSS and file dialog bookmarks
+misc/gtk/gtk4.nix	326	no	N1 writes GTK 4 theme and CSS
+misc/mozilla-messaging-hosts.nix	2	no	N5 internal part that programs/firefox turns on to link browser native messaging hosts
+misc/news/default.nix	67	no	N5 internal: shows Home Manager's own release news
+misc/nix/default.nix	1220	yes	U14 H2 H5 H6 H15
+misc/nix/remote-build.nix	200	yes	U15 H2
+misc/nixpkgs.nix	1122	yes	U1 U38 S3.8
+misc/numlock.nix	11	no	N1 turns on Num Lock in an X session
+misc/pam.nix	4	yes	H2 H5
+misc/qt/default.nix	364	no	N1 Qt platform theme and widget style
+misc/qt/kconfig.nix	15	no	N1 writes KDE desktop settings and reloads KWin
+misc/qt/kvantum.nix	18	no	N1 Kvantum widget theme
+misc/shell.nix	71	no	N5 only declares shell integration switches that other modules read; it has no config of its own
+misc/specialisation.nix	188	yes	H3
+misc/ssh-auth-sock.nix	11	yes	H4 H5 H10
+misc/submodule-support.nix	1	no	N5 internal options that tell the profile it runs inside NixOS; home-environment.nix reads them
+misc/tmpfiles.nix	123	yes	U10 H10 H14
+misc/version.nix	1156	base	without home.stateVersion no profile evaluates: many modules read it
+misc/vte.nix	59	no	N1 lets a terminal emulator follow the shell's folder
+misc/xdg/autostart.nix	94	no	N1 desktop entries that a graphical session starts at login
+misc/xdg/default.nix	1051	yes	H2 H5 H15
+misc/xdg/desktop-entries.nix	367	yes	H6 H17
+misc/xdg/mime-apps.nix	507	yes	H6 H7 H17
+misc/xdg/mime.nix	124	yes	U1 H14
+misc/xdg/portal.nix	625	no	N1 desktop portals for file dialogs and screen sharing
+misc/xdg/system-dirs.nix	32	yes	H5
+misc/xdg/terminal-exec.nix	94	no	N1 chooses the terminal emulator that desktop entries open
+misc/xdg/user-dirs.nix	297	no	N1 names and creates a desktop person's folders (Desktop, Music, Pictures)
+misc/xfconf.nix	14	no	N1 sets Xfce desktop settings
+programs/abaddon.nix	0	no	N2 Discord client settings
+programs/abook.nix	1	no	N2 a person's address book program
+programs/acd-cli.nix	0	no	N2 client for a person's Amazon Cloud Drive files
+programs/aerc/default.nix	26	no	N2 terminal mail client
+programs/aerospace.nix	49	no	N1 macOS tiling window manager
+programs/afew.nix	4	no	N2 tags a person's mail for notmuch
+programs/ahoviewer.nix	0	no	N1 graphical image viewer
+programs/aiac.nix	0	yes	U1 H6 S7.1
+programs/aichat.nix	5	yes	U1 H6
+programs/aider-chat.nix	3	yes	U1 H6 H13
+programs/airlift.nix	0	yes	U1 H6
+programs/alacritty.nix	237	no	N1 terminal emulator
+programs/algia.nix	0	no	N2 client for the Nostr social network
+programs/aliae.nix	0	yes	U1 H4 H5 H6
+programs/alistral.nix	0	no	N2 statistics of a person's music listening (ListenBrainz)
+programs/alot/accounts.nix	0	no	N5 programs/alot/default.nix: per-account mail options
+programs/alot/default.nix	0	no	N2 terminal mail client
+programs/am2rlauncher.nix	0	no	N1 launcher for a fan-made game
+programs/amber.nix	1	yes	U1 H6
+programs/amfora.nix	1	no	N2 Gemini protocol browser for a person's reading, with bookmarks
+programs/amoco.nix	0	yes	U1 H2
+programs/amp.nix	0	no	N1 terminal text editor (amp.rs) with no headless or agent-control options
+programs/andcli.nix	0	no	N2 interactive TUI 2FA/OTP token viewer for a person's accounts
+programs/anime-downloader.nix	0	no	N2 anime downloader for personal media consumption
+programs/anki/default.nix	32	no	N2 personal flashcard GUI app with study profiles and sync addons
+programs/anki/helper.nix	0	no	N5 programs/anki/default.nix: internal Python DB builder and addons for Anki
+programs/antidote.nix	24	no	N1 zsh plugin manager for interactive shell ergonomics, not agent tasks
+programs/antigravity-cli.nix	107	yes	U1 H5 H6 H7 H11 H12 H13 H15 S7.1
+programs/antigravity.nix	8	yes	U1 H6 H7 H12 H14 H15 S7.1
+programs/anup.nix	0	no	N2 anime tracking and playback TUI using AniList
+programs/anvil-editor.nix	0	no	N1 graphical Acme-inspired editor with no headless or agent-run options
+programs/anyrun.nix	17	no	N1 Wayland desktop application launcher with GUI layer-shell and CSS options
+programs/aperture.nix	0	yes	U1 H6
+programs/aphorme.nix	0	no	N1 GUI app launcher (EGUI window_size, font_size, icon)
+programs/arf.nix	0	yes	U1 H6
+programs/aria2.nix	31	yes	U1 H6 H10
+programs/aria2p.nix	3	yes	U1 H6
+programs/asciinema.nix	7	yes	U1 H6
+programs/ashell.nix	9	no	N1 Wayland status bar for Hyprland
+programs/astroid/accounts.nix	0	no	N5 programs/astroid/default.nix: email account submodule for Astroid mail client
+programs/astroid/default.nix	0	no	N2 email client for a person's mail (notmuch/msmtp MUA)
+programs/atool.nix	3	yes	U1 H6
+programs/attic-client.nix	3	yes	U1 U30 H6 H10 S7.1
+programs/atuin.nix	319	yes	U1 H4 H6 H10
+programs/autojump.nix	13	no	N1 interactive shell cd-shortcut helper (autojump) for humans typing paths
+programs/autorandr.nix	14	no	N1 X11 monitor layout and DPI switcher using xrandr/EDID
+programs/awscli.nix	39	yes	U1 H5 H6 S7.1
+programs/b4.nix	2	yes	U1 H1
+programs/bacon.nix	7	yes	U1 H6
+programs/bash.nix	519	yes	U1 H4 H5
+programs/bashmount.nix	3	no	N1 interactive menu script for mounting removable media
+programs/bat.nix	476	yes	U1 H2 H6 H14
+programs/beets.nix	24	no	N2 music library manager and MPD stats daemon
+programs/bemenu.nix	2	no	N1 Wayland/X11 dynamic menu launcher (colors, prompt, width-factor)
+programs/bluetuith.nix	4	no	N1 interactive TUI Bluetooth manager (keybindings, theme)
+programs/borgmatic.nix	2	yes	U1 U31 H6 S7.1
+programs/bottom.nix	74	no	N1 interactive TUI process/system monitor (colors, flags)
+programs/boxxy.nix	0	yes	U1 H6
+programs/broot.nix	39	no	N1 interactive TUI directory navigator with color skin and key verbs
+programs/browserpass.nix	16	no	N1 browser extension native messaging host for password UI in browsers
+programs/btop.nix	328	no	N1 interactive TUI resource monitor with themes and key settings
+programs/bun.nix	45	yes	U1 H1 H6
+programs/calibre.nix	20	yes	U1 H15
+programs/carapace.nix	127	no	N1 interactive multi-shell tab-completion generator for humans typing
+programs/cargo.nix	30	yes	U1 H5 H6
+programs/cava.nix	49	no	N1 audio visualizer (framerate, colors, gradient)
+programs/cavalier.nix	0	no	N1 audio visualizer GUI (Cava GTK frontend)
+programs/chawan.nix	4	yes	U1 H6
+programs/chromium.nix	253	yes	U1 H6 H15
+programs/claude-code/default.nix	435	yes	U1 H5 H6 H7 H11 H12 H13 H15 H16 S7.1
+programs/claude-code/options.nix	453	no	N5 programs/claude-code/default.nix: option declarations imported by default.nix
+programs/clock-rs.nix	4	no	N1 terminal clock display (color, position, date format)
+programs/cmus.nix	2	no	N2 music player (theme, audio_backend)
+programs/codex/default.nix	241	yes	U1 H5 H6 H7 H11 H12 H13 H14 H16 S7.1
+programs/codex/lib.nix	1	no	N5 programs/codex/default.nix: helper functions imported by default.nix
+programs/codex/options.nix	260	no	N5 programs/codex/default.nix: option declarations imported by default.nix
+programs/command-not-found/default.nix	155	yes	U1 U39 H4
+programs/comodoro.nix	1	no	N2 personal Pomodoro timer CLI (work/rest cycles)
+programs/concord.nix	1	no	N2 Discord TUI chat client
+programs/crush.nix	5	yes	U1 H6 H11 H12 H13 H15 H16 S7.1
+programs/cudatext.nix	1	no	N1 GUI code editor with no headless or agent-run options
+programs/cursor.nix	9	yes	U1 H6 H7 H12 H14 H15 S7.1
+programs/darcs.nix	1	yes	U1 H2
+programs/dbeaver.nix	3	no	N1 GUI database client (Eclipse workbench UI prefs)
+programs/delta.nix	343	no	N1 git/jujutsu diff syntax highlighter and pager for looks
+programs/desktoppr.nix	2	no	N1 macOS desktop wallpaper setter (also darwin-only)
+programs/devenv.nix	36	yes	U1 H4 H6
+programs/diff-highlight.nix	2	no	N1 git diff highlighter piped to less as a pager for looks
+programs/diff-so-fancy.nix	14	no	N1 git diff colorizer piped to less as a pager for looks
+programs/difftastic.nix	115	yes	U1 H1 H6
+programs/dircolors.nix	45	no	N1 sets LS_COLORS terminal file listing colors
+programs/direnv.nix	957	yes	U1 H1 H2 H4 H5 H6 H9
+programs/discocss.nix	0	no	N1 injects CSS into the Discord app to change its looks
+programs/discord.nix	42	no	N2 Discord chat client and its settings
+programs/distrobox.nix	27	no	N4 SPEC Parts rejects Distrobox host integration. The user unit runs distrobox-assemble on containers.ini
+programs/docker-cli.nix	16	yes	H5 H6 S7.1
+programs/dprint.nix	4	yes	U1 H6
+programs/earthly.nix	0	yes	U1 H6
+programs/ec.nix	1	no	N1 interactive terminal tool in which a person resolves merge conflicts
+programs/eclipse.nix	0	yes	U1
+programs/eilmeldung.nix	2	no	N2 a person's news feed reader
+programs/element-desktop.nix	25	no	N2 Matrix chat client
+programs/emacs.nix	95	yes	U1 H2
+programs/equibop.nix	3	no	N2 Discord chat client with mods
+programs/eww.nix	22	no	N1 desktop widgets written in yuck and SCSS
+programs/eza.nix	337	yes	U1 H4 H6
+programs/fabric-ai.nix	5	yes	U1 H4
+programs/fastfetch.nix	165	no	N1 prints a system summary with a logo, for looks
+programs/fd.nix	166	yes	U1 H2 H4
+programs/feedr.nix	1	no	N2 a person's RSS reader
+programs/feh.nix	26	no	N1 graphical image viewer
+programs/firefox/default.nix	551	yes	U1 H2 H6 H15
+programs/firefox/mkFirefoxModule.nix	10	no	N5 programs/firefox/default.nix: the shared module body that it and other browsers import
+programs/firefox/profiles/bookmark-types.nix	0	no	N5 programs/firefox/default.nix: types of the bookmark options
+programs/firefox/profiles/bookmarks.nix	0	no	N5 programs/firefox/default.nix: submodule that renders a profile's bookmarks
+programs/firefox/profiles/handlers.nix	3	no	N5 programs/firefox/default.nix: submodule that renders a profile's handlers.json
+programs/firefox/profiles/search.nix	8	no	N5 programs/firefox/default.nix: submodule that renders a profile's search engines
+programs/firefoxpwa.nix	5	no	N1 turns web pages into desktop apps with menu entries
+programs/fish.nix	444	yes	U1 H4 H5 H15
+programs/flake-edit.nix	16	yes	U1 H6
+programs/flashspace.nix	0	no	N1 macOS workspace manager
+programs/floorp.nix	6	yes	U1 H2 H6 H15
+programs/fnox.nix	1	yes	U1 H4 H6 S7.1
+programs/foliate.nix	8	no	N2 e-book reader for a person
+programs/foot.nix	115	no	N1 Wayland terminal emulator
+programs/formiko.nix	0	no	N1 graphical markup editor with preview
+programs/freetube.nix	7	no	N2 YouTube client
+programs/fresh-editor.nix	5	yes	U1 H5 H6
+programs/fuzzel.nix	99	no	N1 Wayland application launcher
+programs/fzf.nix	610	yes	U1 H4 H5
+programs/gallery-dl.nix	10	yes	U1 H6
+programs/gcc.nix	6	yes	U1 H5
+programs/getmail/accounts.nix	0	no	N5 programs/getmail/default.nix: per-account mail options
+programs/getmail/default.nix	0	no	N2 fetches a person's mail
+programs/gh-dash.nix	74	no	N1 interactive terminal dashboard of pull requests for a person; gh gives the same to agents
+programs/gh.nix	476	yes	U1 H1 H6 H14 H15 S7.1
+programs/ghostty.nix	443	no	N1 terminal emulator
+programs/git-cliff.nix	3	yes	U1 H6
+programs/git-credential-keepassxc.nix	2	no	N1 Git asks a person's KeePassXC password manager, which must be unlocked
+programs/git-credential-oauth.nix	8	yes	U1 H1
+programs/git-worktree-switcher.nix	2	no	N1 shell function with which a person jumps between worktrees
+programs/git.nix	1099	yes	U1 U3 H1 H10
+programs/github-copilot-cli.nix	25	yes	U1 H5 H6 H7 H11 H12 H13 H15 S7.1
+programs/gitui.nix	29	no	N1 interactive Git interface for a person (theme and keys)
+programs/gnome-shell.nix	24	no	N1 GNOME desktop extensions and theme
+programs/gnome-terminal.nix	16	no	N1 terminal emulator
+programs/go-musicfox.nix	1	no	N2 music player for a cloud music service
+programs/go.nix	100	yes	U1 H2 H6 H15
+programs/goto.nix	0	no	N1 shell function with which a person jumps to aliased folders
+programs/gpg.nix	314	yes	U1 H5 H6 H14 H15 S7.1
+programs/gradle.nix	13	yes	U1 H2 H5 H6
+programs/gram.nix	3	no	N1 graphical code editor with no option that runs an agent or works without a person
+programs/granted.nix	7	yes	U1 H4
+programs/grep.nix	2	yes	U1 H5
+programs/grype.nix	2	yes	U1 H6
+programs/gtt.nix	1	no	N2 translation tool for a person
+programs/gurk-rs.nix	0	no	N2 Signal chat client
+programs/halloy.nix	7	no	N2 IRC chat client
+programs/havoc.nix	0	no	N1 Wayland terminal emulator
+programs/helix.nix	171	no	N1 modal text editor for a person; the module shows no way to run it without one
+programs/herdr-core.nix	7	yes	U1 H6
+programs/herdr-desktop.nix	5	no	N1 desktop app for a person, a window in front of the herdr server
+programs/herdr.nix	96	yes	U1 H6 H7 H14
+programs/himalaya/accounts.nix	4	no	N5 programs/himalaya/default.nix: per-account options that it imports
+programs/himalaya/default.nix	14	yes	U1 H6 S7.1
+programs/himalaya/mblaze.nix	0	no	N5 programs/himalaya/default.nix: wrappers that compose mail from its accounts
+programs/home-manager.nix	765	no	N4 S2.4: installs the command that evaluates Nix and switches a home
+programs/hstr.nix	1	no	N1 box in which a person searches the shell history
+programs/htop.nix	125	no	N1 interactive process viewer with meters and screens
+programs/hwatch.nix	3	yes	U1 H5
+programs/hyfetch.nix	4	no	N1 system summary in coloured flags, for looks
+programs/hyprland-qt-support.nix	4	no	N1 looks of Qt windows on a Hyprland desktop
+programs/hyprlock.nix	213	no	N1 lock screen of a Hyprland desktop
+programs/hyprpanel/default.nix	12	no	N1 bar and panel of a Hyprland desktop
+programs/hyprshot.nix	11	no	N1 screenshot tool of a Hyprland desktop
+programs/hyprtoolkit.nix	4	no	N1 settings of a toolkit for graphical windows
+programs/i3bar-river.nix	0	no	N1 status bar of a desktop
+programs/i3blocks.nix	0	no	N1 status blocks of a desktop bar
+programs/i3status-rust.nix	17	no	N1 status bar of a desktop
+programs/i3status.nix	14	no	N1 status line of a desktop bar
+programs/iamb.nix	4	no	N2 Matrix chat client
+programs/impala.nix	2	no	N1 full-screen tool in which a person picks a Wi-Fi network
+programs/imv.nix	43	no	N1 image viewer window
+programs/infat.nix	1	no	N3 sets which app opens a file on macOS only
+programs/info.nix	17	yes	U1
+programs/inori.nix	1	no	N2 client for a person's music server
+programs/intelli-shell.nix	4	no	N1 command bookmarks that a person picks with hotkeys
+programs/ion.nix	0	yes	U1 H2 H4
+programs/irssi.nix	6	no	N2 IRC chat client
+programs/java.nix	104	yes	U1 H5
+programs/jetbrains-remote.nix	2	no	N1 registers IDE back ends to which a person connects from their screen
+programs/jjui.nix	49	no	N1 full-screen jujutsu tool that a person drives
+programs/joplin-desktop.nix	6	no	N2 a person's notes app
+programs/joshuto.nix	0	no	N1 full-screen file manager that a person drives
+programs/jq.nix	142	yes	U1 H5
+programs/jqp.nix	10	no	N1 full-screen playground in which a person tries jq filters
+programs/jrnl.nix	3	no	N2 a person's journal
+programs/jujutsu.nix	193	yes	U1 H6
+programs/k9s.nix	91	no	N1 full-screen Kubernetes tool that a person drives
+programs/kakoune.nix	8	yes	U1 H2 H5
+programs/keepassxc.nix	43	yes	U1 H6 H7 H15 S7.1
+programs/keychain.nix	24	yes	U1 H4 H8 S7.1
+programs/khal/accounts.nix	2	no	N5 programs/khal/default.nix: per-account options that it imports
+programs/khal/calendar-accounts.nix	0	no	N5 programs/khal/default.nix: options of calendar accounts
+programs/khal/contact-accounts.nix	0	no	N5 programs/khal/default.nix: options of contact accounts
+programs/khal/default.nix	16	no	N2 a person's calendar
+programs/khard.nix	9	no	N2 a person's address book
+programs/kickoff.nix	1	no	N1 program launcher of a desktop
+programs/kiro-cli.nix	2	yes	U1 H4
+programs/kiro.nix	0	yes	U1 H6 H7 H12 H14 H15 S7.1
+programs/kitty.nix	333	no	N1 terminal emulator
+programs/kodi.nix	4	no	N2 media centre
+programs/kraftkit.nix	0	yes	U1 H6
+programs/kubecolor.nix	27	no	N1 adds colours to the output of kubectl, for looks
+programs/kubeswitch.nix	9	yes	U1 H4 H6
+programs/lapce.nix	2	no	N1 graphical code editor with no agent in the module
+programs/lazydocker.nix	32	no	N1 full-screen Docker tool that a person drives
+programs/lazygit.nix	331	no	N1 full-screen Git tool that a person drives
+programs/lazysql.nix	10	no	N1 full-screen SQL client that a person drives
+programs/lazyworktree.nix	2	yes	U1 H4 H6
+programs/ledger.nix	5	yes	U1 H2 H6
+programs/less.nix	64	no	N1 keys and options of the pager that a person reads with
+programs/lesspipe.nix	11	no	N1 makes the pager show archives and other files to a person
+programs/lf.nix	22	no	N1 full-screen file manager that a person drives
+programs/libreoffice.nix	21	yes	U1 H2
+programs/librewolf.nix	63	yes	U1 H2 H6 H15
+programs/lieer.nix	2	no	N2 synchronises a person's Gmail
+programs/looking-glass-client.nix	8	no	N1 window that shows the screen of a virtual machine to a person
+programs/lsd.nix	55	yes	U1 H4 H6
+programs/lutris.nix	41	no	N1 game launcher
+programs/macchina/default.nix	1	no	N1 system summary for looks, with themes
+programs/macchina/settings.nix	1	no	N5 programs/macchina/default.nix: the options of its settings file
+programs/macchina/theme.nix	0	no	N5 programs/macchina/default.nix: the options of its themes
+programs/macos-terminal.nix	1	no	N3 profiles of the Terminal app of macOS
+programs/man/default.nix	104	yes	U1
+programs/man/man-db.nix	2	yes	U1 H2 H14
+programs/man/mandoc.nix	1	yes	U1 H5 H14 H15
+programs/mangohud.nix	93	no	N1 overlay that draws frame rates over games
+programs/matplotlib.nix	2	yes	H6
+programs/mblaze/accounts.nix	0	no	N5 programs/mblaze/default.nix: per-account options that it imports
+programs/mblaze/default.nix	0	no	N2 tools for a person's mail folders
+programs/mbsync/accounts.nix	13	no	N5 programs/mbsync/default.nix: per-account options that it imports
+programs/mbsync/default.nix	45	no	N2 synchronises a person's mailboxes
+programs/mc.nix	2	no	N1 full-screen file manager that a person drives
+programs/mcfly.nix	10	no	N1 search through shell history that a person drives
+programs/mcp.nix	253	yes	H12 S7.1
+programs/meli.nix	3	no	N2 email client
+programs/mercurial.nix	7	yes	U1 H2 H6
+programs/mergiraf.nix	53	yes	U1 H1 H6
+programs/micro.nix	28	no	N1 text editor that a person types in
+programs/mise.nix	84	yes	U1 H4 H6 H7 H9 H14
+programs/mistral-vibe.nix	6	yes	U1 H6 H13 S7.1
+programs/mods.nix	2	yes	U1 H4 H6
+programs/moor.nix	4	no	N1 pager that a person reads with
+programs/mpv.nix	245	no	N2 media player
+programs/mpvpaper.nix	1	no	N1 video as the wallpaper of a desktop
+programs/mr.nix	4	yes	U1 H6
+programs/msmtp/accounts.nix	9	no	N5 programs/msmtp/default.nix: per-account options that it imports
+programs/msmtp/default.nix	70	yes	U1 H2 H5 H6 S7.1
+programs/mu.nix	11	no	N2 indexes and searches a person's mail
+programs/mujmap.nix	0	no	N2 synchronises a person's mail
+programs/mullvad-vpn.nix	5	no	N1 settings of the window of the VPN app
+programs/mypy.nix	3	yes	U1 H6
+programs/nano.nix	64	no	N1 text editor that a person types in
+programs/navi.nix	35	no	N1 cheat sheets that a person picks with a key in the shell
+programs/ncmpcpp.nix	20	no	N2 client for a person's music server
+programs/ncspot.nix	8	no	N2 music player for Spotify
+programs/ne.nix	1	no	N1 text editor that a person types in
+programs/neomutt/accounts.nix	8	no	N5 programs/neomutt/default.nix: per-account options that it imports
+programs/neomutt/default.nix	26	no	N2 email client
+programs/neovide.nix	30	no	N1 graphical window for Neovim
+programs/neovim/default.nix	395	yes	U1 H2 H4 H5 H6 H15
+programs/neovim/fennel.nix	0	no	N5 programs/neovim/default.nix: compiles the Fennel parts of its plugin config
+programs/newsboat.nix	23	no	N2 a person's feed reader
+programs/nh.nix	425	no	N4 S2.4: helper that builds and switches a system with Nix
+programs/nheko.nix	5	no	N2 Matrix chat client
+programs/ninjabrain-bot.nix	0	no	N1 helper window for speedruns of a game
+programs/nix-index.nix	275	yes	U1 U39 H4
+programs/nix-init.nix	13	yes	U1 H6 S7.1
+programs/nix-search-tv.nix	47	no	N1 search through packages that a person browses
+programs/nix-your-shell.nix	65	no	N1 keeps a person's own shell inside `nix develop`
+programs/nnn.nix	15	no	N1 full-screen file manager that a person drives
+programs/noctalia/accounts.nix	50	no	N5 programs/noctalia/default.nix: a per-calendar option that it imports
+programs/noctalia/default.nix	240	no	N1 shell and bar of a desktop
+programs/nom.nix	2	no	N2 a person's feed reader
+programs/noti.nix	5	yes	U1 H6 S7.1
+programs/notmuch/default.nix	29	no	N2 indexes and searches a person's mail
+programs/notmuch/virtual-mailbox.nix	0	no	N5 programs/neomutt/default.nix: type of a virtual mailbox
+programs/npm.nix	47	yes	U1 H5 H6
+programs/numbat.nix	4	yes	U1 H2 H6
+programs/nushell.nix	176	yes	U1 H2 H4 H5 H6 H15
+programs/nvchecker.nix	0	yes	U1 H6
+programs/nyxt.nix	0	no	N1 web browser with a window
+programs/obs-studio.nix	233	no	N2 records and streams video
+programs/obsidian.nix	104	no	N2 a person's notes app
+programs/offlineimap/accounts.nix	1	no	N5 programs/offlineimap/default.nix: per-account options that it imports
+programs/offlineimap/default.nix	5	no	N2 synchronises a person's mail
+programs/oh-my-posh.nix	45	no	N1 prompt themes
+programs/omniwm.nix	20	no	N3 window manager of macOS
+programs/onagre.nix	1	no	N1 program launcher of a desktop
+programs/onedrive.nix	4	no	N2 synchronises a person's cloud files
+programs/onlyoffice.nix	17	no	N1 office suite in windows; a person edits documents there
+programs/opam.nix	4	yes	U1 H4
+programs/opencode.nix	309	yes	U1 U30 H2 H5 H6 H7 H10 H11 H12 H13 H15 H16 S7.1
+programs/openstackclient.nix	0	yes	U1 H6 S7.1
+programs/opkssh.nix	0	yes	U1 H6
+programs/ov.nix	3	no	N1 terminal pager that a person scrolls
+programs/oyui.nix	2	no	N1 diff editor in the terminal that a person operates
+programs/pandoc.nix	28	yes	U1 H2 H6
+programs/papis.nix	1	no	N2 manager of a person's own library of papers
+programs/parallel.nix	5	yes	U1 H2
+programs/password-store.nix	61	yes	U1 H5 S7.1
+programs/patdiff.nix	0	no	N1 coloured diffs for a person to read
+programs/pay-respects.nix	46	no	N1 corrects the command a person just mistyped
+programs/pazi.nix	2	no	N1 jumps to folders a person visits often, to save typing
+programs/pet.nix	4	no	N1 snippet picker that a person searches and pastes from
+programs/pgcli.nix	6	no	N1 interactive database prompt with completion for a person typing
+programs/pi-coding-agent.nix	117	yes	U1 H5 H6 H7 H11 H13 H16 S7.1
+programs/pianobar.nix	1	no	N2 music player in the terminal
+programs/pidgin.nix	2	no	N2 chat client
+programs/pimsync/accounts.nix	0	no	N5 programs/pimsync/default.nix: per-account options that it imports
+programs/pimsync/default.nix	1	no	N2 syncs a person's calendars and contacts
+programs/pistol.nix	1	no	N1 file previewer for a person browsing files
+programs/piston-cli.nix	0	yes	U1 H6
+programs/pls.nix	1	yes	U1 H4
+programs/pnpm.nix	9	yes	U1 H5
+programs/poetry.nix	10	yes	U1 H6
+programs/pomo.nix	0	no	N1 work timer that a person watches
+programs/positron.nix	0	yes	U1 H6 H7 H12 H14 H15 S7.1
+programs/posting.nix	2	no	N1 HTTP client in a full-screen terminal interface
+programs/powerline-go.nix	3	no	N1 shell prompt
+programs/pqiv.nix	1	no	N1 image viewer
+programs/prismlauncher.nix	38	no	N1 game launcher
+programs/ptyxis.nix	3	no	N1 terminal emulator
+programs/pubs.nix	0	no	N2 manager of a person's own bibliography
+programs/pyenv.nix	5	yes	U1 H4 H5
+programs/pylint.nix	4	yes	U1 H6
+programs/pyradio.nix	0	no	N2 internet radio player
+programs/pywal.nix	1	no	N1 colour schemes taken from a wallpaper
+programs/qalculate.nix	7	yes	U1 H6
+programs/qcal.nix	0	no	N2 a person's calendar in the terminal
+programs/quickshell.nix	44	no	N1 toolkit for desktop bars and widgets
+programs/qutebrowser.nix	41	no	N1 web browser driven by a person's keyboard
+programs/radare2.nix	1	yes	U1 H2 H6 H15
+programs/radicle.nix	9	yes	U1 H6
+programs/radio-active.nix	2	no	N2 internet radio player
+programs/radio-cli.nix	2	no	N2 radio player
+programs/ranger.nix	9	no	N1 file manager that a person browses
+programs/ratune.nix	0	no	N2 music player in the terminal
+programs/rbenv.nix	7	yes	U1 H4 H15
+programs/rbw.nix	61	yes	U1 H4 H5 H6 H10 S7.1
+programs/rclone.nix	40	yes	U1 U20 U30 U36 H6 H10 S7.1
+programs/readest.nix	0	no	N2 reader for a person's e-books
+programs/readline.nix	34	no	N1 keys and completion of the line that a person types
+programs/rectangle.nix	0	no	N3 window manager of macOS
+programs/retext.nix	0	no	N1 text editor in a window for a person
+programs/retroarch.nix	8	no	N1 game emulator front end
+programs/riff.nix	1	no	N1 highlights diffs for a person to read
+programs/rio.nix	20	no	N1 terminal emulator
+programs/ripasso.nix	0	no	N1 password manager in a window
+programs/ripgrep-all.nix	22	yes	U1 H6
+programs/ripgrep.nix	229	yes	U1 H2 H5
+programs/rizin.nix	2	yes	U1 H2 H6
+programs/rmpc.nix	22	no	N2 music player in the terminal
+programs/rofi.nix	171	no	N1 application launcher
+programs/rtorrent.nix	4	no	N2 downloads a person's torrents in a full-screen interface
+programs/ruff.nix	28	yes	U1 H6
+programs/sagemath.nix	1	yes	U1 H2 H5
+programs/sapling.nix	1	yes	U1 H2 H6
+programs/satty.nix	26	no	N1 screenshot annotation in a window
+programs/sbt.nix	3	yes	U1 H2 S7.1
+programs/scmpuff.nix	1	no	N1 numbered git-status shortcuts that only help a person type in a shell
+programs/screen.nix	7	yes	U1 H2
+programs/script-directory.nix	4	yes	U1 H5
+programs/secretspec.nix	3	yes	U1 H6
+programs/senpai.nix	4	no	N2 IRC chat client for a person
+programs/sesh.nix	22	yes	U1 H2 H4 H6
+programs/sftpman.nix	1	yes	U1 U20 H6
+programs/sheldon.nix	4	no	N1 zsh/bash/fish plugin manager, shell helper for a person
+programs/sherlock.nix	2	no	N1 Wayland application launcher with CSS and a daemon
+programs/sioyek.nix	27	no	N1 graphical PDF viewer with key bindings
+programs/sketchybar.nix	19	no	N1 macOS status bar; the module asserts darwin
+programs/skim.nix	31	yes	U1 H4 H5
+programs/sm64ex.nix	0	no	N1 game port of Super Mario 64
+programs/smug.nix	2	yes	U1 H6
+programs/spotify-player.nix	26	no	N2 Spotify music player for a person
+programs/sqls.nix	2	yes	U1 H6
+programs/ssh.nix	854	yes	U1 H8
+programs/starship.nix	688	no	N1 shell prompt, looks only
+programs/streamlink.nix	4	yes	U1 H2 H6
+programs/stylua.nix	78	yes	U1 H6
+programs/superfile.nix	16	no	N1 interactive TUI file manager with themes and hotkeys
+programs/swappy.nix	8	no	N1 graphical screenshot annotation tool
+programs/sway-easyfocus.nix	0	no	N1 window focus hints for a person on Sway
+programs/swayimg.nix	17	no	N1 Wayland image viewer
+programs/swaylock.nix	99	no	N1 screen locker
+programs/swayr.nix	2	no	N1 window switcher for a person on Sway
+programs/t3code.nix	35	yes	U1 U30 H6 H7 H10 S7.1
+programs/taskwarrior.nix	23	no	N2 a person's task list
+programs/tealdeer.nix	104	yes	U1 U3 H6 H10
+programs/television.nix	43	no	N1 interactive picker with shell key bindings, a helper for a person typing
+programs/tere.nix	0	no	N1 interactive terminal file explorer to change folder
+programs/terminator.nix	2	no	N1 graphical terminal emulator
+programs/termite.nix	1	no	N1 graphical terminal emulator
+programs/tex-fmt.nix	3	yes	U1 H6
+programs/texlive.nix	15	yes	U1
+programs/thunderbird.nix	137	no	N2 mail client for a person
+programs/timidity.nix	1	no	N1 software MIDI synthesizer, sound
+programs/tint2.nix	0	no	N1 X11 panel
+programs/tiny.nix	3	no	N2 IRC chat client
+programs/tirith.nix	5	yes	U1 H2 H4 H6
+programs/tmate.nix	1	yes	U1 H2
+programs/tmux.nix	541	yes	U1 H2 H5
+programs/tmuxinator.nix	20	yes	U1 H6
+programs/todoman.nix	2	no	N2 a person's todo list
+programs/tofi.nix	9	no	N1 Wayland menu launcher
+programs/topgrade.nix	11	yes	U1 H6
+programs/translate-shell.nix	4	yes	U1 H2
+programs/tray-tui.nix	1	no	N1 terminal view of the desktop system tray
+programs/trippy.nix	10	yes	U1 H4 H6
+programs/ttyper.nix	1	no	N1 typing test game
+programs/tuicr.nix	8	yes	U1 H6
+programs/tuios.nix	3	yes	U1 H6
+programs/twitch-tui.nix	0	no	N2 Twitch chat client
+programs/ty.nix	8	yes	U1 H6
+programs/urxvt.nix	2	no	N1 X11 terminal emulator
+programs/uv.nix	68	yes	U1 H6 H14
+programs/vdirsyncer/accounts.nix	2	no	N5 programs/vdirsyncer/default.nix: account options for a person's calendar and contacts sync
+programs/vdirsyncer/default.nix	19	no	N2 syncs a person's calendars and contacts
+programs/vesktop/default.nix	69	no	N2 Discord chat client
+programs/vesktop/mkVesktopLikeModule.nix	0	no	N5 programs/vesktop/default.nix: internal builder for Discord client modules
+programs/vicinae/default.nix	97	no	N1 desktop application launcher daemon
+programs/vifm.nix	4	no	N1 interactive TUI file manager
+programs/vim-vint.nix	0	yes	U1 H6
+programs/vim.nix	87	yes	U1 H2 H5
+programs/vinegar.nix	1	no	N1 Roblox launcher, a game
+programs/visidata.nix	2	yes	U1 H2
+programs/vivid.nix	19	no	N1 generates LS_COLORS themes, looks
+programs/vscode/default.nix	251	yes	U1 H6 H7 H12 H14 H15 S7.1
+programs/vscode/haskell.nix	1	no	N5 programs/vscode/default.nix: old settings helper for the unpackaged Haskell IDE Engine
+programs/vscode/mkVscodeModule.nix	0	no	N5 programs/vscode/default.nix: internal builder imported for VS Code and its forks
+programs/vscode/mutableSettings.nix	0	no	N5 programs/vscode/mkVscodeModule.nix: shell helper that merges settings, imported there
+programs/vscodium.nix	50	yes	U1 H6 H7 H12 H14 H15 S7.1
+programs/w3m.nix	6	yes	U1 H2 H6 H15
+programs/wallust.nix	4	no	N1 generates desktop color schemes from a wallpaper
+programs/warp-terminal.nix	0	yes	U1 H6 H11 H12 H15 S7.1
+programs/watson.nix	3	no	N2 a person's time tracker
+programs/waveterm.nix	0	no	N1 graphical terminal emulator with themes and bookmarks
+programs/waybar.nix	255	no	N1 Wayland status bar
+programs/waylogout.nix	0	no	N1 graphical logout menu
+programs/wezterm.nix	115	no	N1 graphical terminal emulator
+programs/windsurf.nix	0	yes	U1 H6 H7 H12 H14 H15 S7.1
+programs/wiremix.nix	5	no	N1 TUI audio mixer for sound
+programs/wleave.nix	2	no	N1 graphical logout menu
+programs/wlogout.nix	43	no	N1 graphical logout menu
+programs/wlr-which-key.nix	3	no	N1 key hint popup for a Wayland desktop
+programs/wofi.nix	52	no	N1 Wayland application launcher
+programs/workstyle.nix	0	no	N1 renames Sway workspaces with window icons
+programs/worktrunk.nix	35	yes	U1 H4 H6 H11 H13 H16
+programs/xmobar.nix	3	no	N1 X11 status bar
+programs/xplr.nix	0	no	N1 interactive TUI file explorer
+programs/yambar.nix	2	no	N1 status panel
+programs/yarn/default.nix	4	yes	H6
+programs/yazi.nix	407	no	N1 interactive TUI file manager with themes and keymaps
+programs/yofi.nix	0	no	N1 Wayland menu launcher
+programs/yopass.nix	0	no	N2 client of Yopass, a web app with which people share secrets; the system module is N2 too
+programs/yt-dlp.nix	62	yes	U1 H2 H6
+programs/z-lua.nix	5	no	N1 cd shortcut helper for a person typing
+programs/zapfast.nix	2	no	N2 chat client with message and mention sounds
+programs/zapzap.nix	2	no	N2 WhatsApp desktop client
+programs/zathura.nix	166	no	N1 graphical document viewer
+programs/zed-editor.nix	208	yes	U1 H5 H6 H7 H12 H15 S7.1
+programs/zellij.nix	195	yes	U1 H2 H4 H5 H15
+programs/zk.nix	16	yes	U1 H5 H6
+programs/zoxide.nix	621	no	N1 cd command that learns from a person's folder history
+programs/zplug.nix	17	no	N1 zsh plugin manager
+programs/zsh/default.nix	846	yes	U1 H4 H5
+programs/zsh/history.nix	417	yes	H4
+programs/zsh/plugins/default.nix	235	yes	H4 H15
+programs/zsh/plugins/oh-my-zsh.nix	208	no	N1 plugin and theme framework for zsh
+programs/zsh/plugins/prezto.nix	12	no	N1 zsh framework of prompt and completion modules
+programs/zsh/plugins/zprof.nix	10	yes	H4
+programs/zsh/plugins/zsh-abbr.nix	22	no	N1 expands abbreviations while a person types
+services-modular/default.nix	30	yes	H2 H10
+services/activitywatch.nix	14	no	N2 tracks a person's time at the screen
+services/amberol.nix	0	no	N2 music player
+services/arrpc.nix	3	no	N2 Discord activity status for a chat client
+services/autorandr.nix	18	no	N1 switches monitor layouts when screens change
+services/autotiling.nix	1	no	N1 window tiling helper
+services/avizo.nix	8	no	N1 volume and brightness popups
+services/awww.nix	27	no	N1 wallpaper daemon
+services/batsignal.nix	16	no	N1 battery warnings on a desktop
+services/betterlockscreen.nix	1	no	N1 screen locker
+services/blanket.nix	2	no	N1 plays ambient sounds
+services/blueman-applet.nix	40	no	N1 Bluetooth tray applet
+services/borgmatic.nix	12	yes	U3 U31 H10
+services/cachix-agent.nix	6	no	N4 S10.3: Cachix Deploy agent that activates pushed systems; S10.3 spreads a change
+services/caffeine.nix	3	no	N1 stops the screen from blanking
+services/cbatticon.nix	2	no	N1 battery tray icon
+services/clipcat.nix	8	no	N1 clipboard history of a person's desktop
+services/cliphist.nix	77	no	N1 Wayland clipboard history
+services/clipman.nix	5	no	N1 Wayland clipboard history
+services/clipmenu.nix	3	no	N1 X11 clipboard history with a menu
+services/clipse.nix	10	no	N1 clipboard history TUI and listener
+services/colima.nix	26	yes	U1 U25 H5 H6 H7 H10
+services/comodoro.nix	0	no	N2 Pomodoro timer server for a person
+services/conky.nix	1	no	N1 system monitor drawn on the desktop
+services/copyq.nix	12	no	N1 graphical clipboard manager
+services/darkman.nix	22	no	N1 switches light and dark theme by daylight
+services/davmail.nix	2	no	N2 Exchange gateway for a person's mail and calendar
+services/devilspie2.nix	0	no	N1 window placement rules on X11
+services/dropbox.nix	5	no	N2 syncs a person's Dropbox files
+services/dunst.nix	115	no	N1 desktop notification popups
+services/dwm-status.nix	1	no	N1 status text for the dwm window manager
+services/easyeffects.nix	95	no	N1 audio effects for sound
+services/elephant.nix	15	no	N1 data provider for the Walker desktop launcher
+services/emacs.nix	89	yes	U1 H5 H10
+services/espanso.nix	21	no	N1 expands text that a person types
+services/etesync-dav.nix	1	no	N2 bridge for a person's contacts and calendars
+services/exo.nix	0	yes	U1 H10
+services/flameshot.nix	35	no	N1 screenshot tool with a GUI
+services/fluidsynth.nix	4	no	N1 MIDI synthesizer for sound
+services/fnott.nix	5	no	N1 desktop notification popups
+services/fusuma.nix	0	no	N1 touchpad gestures
+services/getmail.nix	0	no	N2 fetches a person's mail
+services/git-sync.nix	7	yes	H10
+services/glance.nix	28	no	N2 personal dashboard web page of feeds and widgets
+services/gnome-keyring.nix	96	yes	U37 H10 S7.1
+services/gpg-agent.nix	283	yes	H2 H4 H5 H10 S7.1
+services/grobi.nix	4	no	N1 switches display layouts
+services/gromit-mpx.nix	1	no	N1 draws annotations on the screen
+services/home-manager-auto-expire.nix	28	yes	U3 H10
+services/home-manager-auto-upgrade.nix	8	no	N4 S9.2: runs home-manager switch on a timer; agOS installs releases itself (S9.2)
+services/hound.nix	1	yes	U1 H6 H10
+services/hypridle.nix	224	no	N1 acts when a person is idle at Hyprland
+services/hyprlauncher.nix	1	no	N1 desktop application launcher
+services/hyprpaper.nix	106	no	N1 wallpaper daemon
+services/hyprpolkitagent.nix	60	no	N1 password dialog for a person on Hyprland
+services/hyprscratch.nix	0	no	N1 scratchpad windows on Hyprland
+services/hyprshell.nix	3	no	N1 window switcher and launcher
+services/hyprsunset.nix	28	no	N1 blue light filter
+services/imapnotify/accounts.nix	9	no	N5 services/imapnotify/default.nix: per-account mail notification options
+services/imapnotify/default.nix	23	no	N2 runs commands when a person's mail arrives
+services/jankyborders.nix	42	no	N1 window borders on macOS
+services/jellyfin-mpv-shim.nix	6	no	N2 media casting client
+services/kanshi.nix	66	no	N1 configures monitors when they change
+services/kbfs.nix	20	no	N2 mounts a person's Keybase chat and file share
+services/kdeconnect.nix	95	no	N1 links a person's phone with the desktop
+services/keybase.nix	24	no	N2 Keybase chat and identity service
+services/keynav.nix	0	no	N1 moves the mouse pointer by keyboard
+services/librespot.nix	0	no	N2 Spotify Connect speaker
+services/lieer.nix	4	no	N2 syncs a person's Gmail
+services/linux-wallpaperengine.nix	4	no	N1 animated wallpapers
+services/listenbrainz-mpd.nix	2	no	N2 reports the music that a person hears
+services/local-ai.nix	1	yes	U30 H10 S7.1
+services/lorri.nix	18	yes	U1 H10
+services/ludusavi.nix	4	no	N1 backs up game save files
+services/lxqt-policykit-agent.nix	1	no	N1 password dialog for a person
+services/macos-remap-keys/default.nix	2	no	N1 remaps keys on macOS
+services/macos-remap-keys/keytables.nix	0	no	N5 services/macos-remap-keys/default.nix: internal table of key codes
+services/mako.nix	119	no	N1 desktop notification popups
+services/mbsync.nix	27	no	N2 syncs a person's mail
+services/megasync.nix	1	no	N2 syncs a person's MEGA files
+services/mopidy.nix	11	no	N2 music player daemon
+services/mpd-discord-rpc.nix	4	no	N2 shows a person's music in Discord
+services/mpd-mpris.nix	21	no	N2 media controls for a music player
+services/mpd.nix	69	no	N2 music player daemon
+services/mpdris2-rs.nix	0	no	N2 media controls for a music player
+services/mpdris2.nix	13	no	N2 media controls for a music player
+services/mpdscribble.nix	6	no	N2 reports the music that a person hears
+services/mpris-proxy.nix	49	no	N1 Bluetooth media buttons
+services/muchsync.nix	0	no	N2 syncs a person's mail index between machines
+services/network-manager-applet.nix	56	no	N1 network tray applet
+services/nextcloud-client.nix	23	no	N2 syncs a person's Nextcloud files
+services/nix-gc.nix	799	yes	U3 H10
+services/notify-osd.nix	0	no	N1 desktop notification popups
+services/nvibrant.nix	1	no	N1 screen color vibrance on NVIDIA
+services/ollama.nix	265	yes	U1 H10 S10.4
+services/openlinkhub.nix	1	no	N1 controls Corsair lighting and fans of a desktop
+services/opensnitch-ui.nix	4	no	N1 GUI that asks a person about connections
+services/osmscout-server.nix	0	yes	U1 H10
+services/owncloud-client.nix	1	no	N2 syncs a person's ownCloud files
+services/pantalaimon.nix	0	no	N2 encryption proxy for a person's Matrix chat
+services/parcellite.nix	0	no	N1 graphical clipboard manager
+services/pass-secret-service.nix	12	yes	U37 H10 S7.1
+services/pasystray.nix	11	no	N1 sound tray applet
+services/pbgopy.nix	0	no	N1 shares the clipboard between a person's devices
+services/picom.nix	52	no	N1 X11 compositor
+services/pimsync.nix	0	no	N2 syncs a person's calendars and contacts
+services/pipewire.nix	925	no	N1 sound and video server settings of a desktop session
+services/pizauth.nix	1	yes	U1 U30 H2 H10 S7.1
+services/plan9port.nix	0	no	N1 font and message servers for Plan 9 graphical programs
+services/playerctld.nix	83	no	N1 media key control of players
+services/plex-mpv-shim.nix	1	no	N2 media casting client
+services/podman/assertions.nix	0	no	N5 services/podman/default.nix: internal platform check of the Podman modules
+services/podman/darwin.nix	7	no	N3 Podman virtual machines on macOS only, through launchd
+services/podman/default.nix	52	yes	U1 U25 H2 H6
+services/podman/linux/activation.nix	0	no	N5 services/podman/linux/install-quadlet.nix: internal cleanup script that it imports
+services/podman/linux/builds.nix	2	yes	U25 U30 H10 S7.1
+services/podman/linux/containers.nix	13	yes	U11 U30 H10 S7.1
+services/podman/linux/default.nix	0	no	N5 services/podman/default.nix: only imports the Linux parts
+services/podman/linux/images.nix	1	yes	U25 U30 H10 S7.1
+services/podman/linux/install-quadlet.nix	0	no	N5 services/podman/linux/containers.nix: internal writer of its unit files
+services/podman/linux/networks.nix	4	yes	U25 H10
+services/podman/linux/options.nix	4	no	N5 services/podman/linux/containers.nix: internal quadlet options and type checks
+services/podman/linux/podman-lib.nix	0	no	N5 services/podman/linux/containers.nix: internal function library
+services/podman/linux/services.nix	13	yes	U3 H10
+services/podman/linux/volumes.nix	4	yes	U25 H10
+services/polkit-gnome.nix	28	no	N1 password dialog for a person
+services/polybar.nix	24	no	N1 status bar
+services/poweralertd.nix	9	no	N1 power warnings on a desktop
+services/proton-pass-agent.nix	1	yes	U1 H4 H5 H10 S7.1
+services/protonmail-bridge.nix	18	no	N2 bridge for a person's mail
+services/psd.nix	12	no	N1 keeps a person's browser profile in memory to spare the disk
+services/pueue.nix	11	yes	U1 H6 H10
+services/pulseeffects.nix	0	no	N1 audio effects
+services/radicle.nix	15	yes	H5 H10
+services/random-background.nix	4	no	N1 changes the wallpaper
+services/recoll.nix	1	yes	U1 U3 H5 H6 H10
+services/redshift-gammastep/default.nix	0	no	N5 services/redshift-gammastep/gammastep.nix: only imports the two modules
+services/redshift-gammastep/gammastep.nix	39	no	N1 screen color temperature
+services/redshift-gammastep/lib/options.nix	8	no	N5 services/redshift-gammastep/gammastep.nix: shared options of the two modules
+services/redshift-gammastep/redshift.nix	21	no	N1 screen color temperature
+services/remmina.nix	14	no	N1 graphical remote desktop client
+services/rescrobbled.nix	2	no	N2 reports the music that a person hears
+services/restic.nix	225	yes	U1 U3 U30 U31 H10 S7.1
+services/rsibreak.nix	1	no	N1 reminds a person to take breaks
+services/safeeyes.nix	2	no	N1 reminds a person to rest their eyes
+services/screen-locker.nix	17	no	N1 locks the screen
+services/sctd.nix	0	no	N1 screen color temperature
+services/shikane.nix	11	no	N1 configures monitors
+services/shpool.nix	3	yes	U1 H6 H10
+services/signaturepdf.nix	0	no	N2 web app to sign and edit PDFs
+services/skhd.nix	57	no	N1 hotkeys on macOS
+services/snixembed.nix	4	no	N1 system tray proxy
+services/spotifyd.nix	11	no	N2 Spotify playback daemon
+services/ssh-agent.nix	178	yes	H4 H5 H10 S7.1
+services/ssh-tpm-agent.nix	4	yes	U1 H4 H5 H10 S7.1
+services/stalonetray.nix	2	no	N1 system tray
+services/status-notifier-watcher.nix	3	no	N1 system tray protocol service
+services/swayidle.nix	109	no	N1 acts when a person is idle
+services/swaync.nix	60	no	N1 notification center
+services/swayosd.nix	37	no	N1 volume and brightness popups
+services/sxhkd.nix	6	no	N1 X11 hotkeys
+services/syncthing.nix	321	yes	U36 H7 H10 S7.1
+services/syshud.nix	0	no	N1 volume and brightness popups
+services/systembus-notify.nix	18	no	N1 shows system messages as desktop popups
+services/taffybar.nix	2	no	N1 status bar
+services/tahoe-lafs.nix	0	yes	H10
+services/tailscale-systray.nix	34	no	N1 Tailscale tray icon
+services/taskwarrior-sync.nix	1	no	N2 syncs a person's tasks
+services/tldr-update.nix	2	yes	U3 H10
+services/tomat.nix	4	no	N2 Pomodoro timer server for a person
+services/trayer.nix	1	no	N1 system tray panel
+services/trayscale.nix	12	no	N1 graphical Tailscale client in the tray
+services/twmn.nix	0	no	N1 desktop notification daemon
+services/udiskie.nix	139	yes	U18 U20 H6 H10
+services/unclutter.nix	7	no	N1 hides an idle mouse pointer
+services/unison.nix	1	yes	U36 H10
+services/vdirsyncer.nix	22	no	N2 syncs a person's calendars and contacts
+services/volnoti.nix	2	no	N1 volume popup
+services/voxtype.nix	22	no	N1 a person dictates by voice
+services/walker.nix	14	no	N1 desktop application launcher
+services/way-displays.nix	2	no	N1 configures monitors
+services/wayle.nix	7	no	N1 desktop shell with bar and notifications
+services/wayvnc.nix	13	no	N4 S8: a VNC server for a wlroots desktop; boxes bring their own screen
+services/wbg.nix	0	no	N1 sets a wallpaper
+services/window-managers/awesome.nix	4	no	N1 X11 window manager
+services/window-managers/bspwm/default.nix	0	no	N1 X11 window manager
+services/window-managers/bspwm/options.nix	3	no	N5 services/window-managers/bspwm/default.nix: option declarations
+services/window-managers/default.nix	0	no	N5 services/window-managers/i3-sway/sway.nix: only imports the window manager modules
+services/window-managers/exwm.nix	0	no	N1 Emacs as a window manager
+services/window-managers/fluxbox.nix	0	no	N1 X11 window manager
+services/window-managers/herbstluftwm.nix	1	no	N1 X11 window manager
+services/window-managers/hyprland.nix	2	no	N5 services/window-managers/hyprland/default.nix: only imports it
+services/window-managers/hyprland/default.nix	322	no	N1 Wayland compositor for a desktop
+services/window-managers/hyprland/lib.nix	0	no	N5 services/window-managers/hyprland/default.nix: internal config writers
+services/window-managers/i3-sway/default.nix	0	no	N5 services/window-managers/i3-sway/sway.nix: only imports the i3 and Sway modules
+services/window-managers/i3-sway/i3.nix	36	no	N1 X11 tiling window manager
+services/window-managers/i3-sway/lib/functions.nix	0	no	N5 services/window-managers/i3-sway/sway.nix: internal config helpers
+services/window-managers/i3-sway/sway.nix	92	no	N1 Wayland compositor for a desktop
+services/window-managers/i3-sway/swaynag.nix	6	no	N1 error bar of the Sway desktop
+services/window-managers/labwc/default.nix	3	no	N1 Wayland window manager
+services/window-managers/labwc/function.nix	0	no	N5 services/window-managers/labwc/default.nix: internal XML writer
+services/window-managers/niri.nix	61	no	N1 scrolling Wayland compositor
+services/window-managers/river-classic.nix	0	no	N1 Wayland window manager
+services/window-managers/spectrwm.nix	0	no	N1 X11 window manager
+services/window-managers/wayfire.nix	2	no	N1 Wayland compositor
+services/window-managers/xmonad.nix	10	no	N1 X11 window manager
+services/wl-clip-persist.nix	23	no	N1 keeps the desktop clipboard
+services/wlsunset.nix	27	no	N1 screen color temperature
+services/wluma.nix	9	no	N1 adjusts screen brightness
+services/wob.nix	7	no	N1 progress bar overlay for volume and brightness
+services/wpaperd.nix	15	no	N1 wallpaper daemon
+services/xcape.nix	1	no	N1 turns modifier keys into other keys for a person
+services/xembed-sni-proxy.nix	2	no	N1 system tray proxy
+services/xidlehook.nix	5	no	N1 runs commands when a person is idle
+services/xscreensaver.nix	7	no	N1 screen saver
+services/xsettingsd.nix	15	no	N1 theme settings for X11 programs
+services/xsuspender.nix	0	no	N1 pauses desktop windows that have no focus
+services/yubikey-agent.nix	15	no	N1 SSH agent that needs a person to touch a YubiKey
+systemd.nix	999	yes	H5 H6 H10
+targets/darwin/copyapps.nix	82	no	N3 copies applications on macOS only
+targets/darwin/keybindings.nix	4	no	N3 macOS key bindings only
+targets/darwin/linkapps.nix	69	no	N3 links applications on macOS only
+targets/darwin/search.nix	4	no	N3 Safari search engine, macOS only
+targets/darwin/user-defaults/default.nix	98	no	N3 writes macOS defaults only
+targets/darwin/user-defaults/opts-allhosts.nix	342	no	N3 option declarations for macOS defaults
+targets/darwin/user-defaults/opts-currenthost.nix	0	no	N3 option declarations for macOS defaults
+targets/generic-linux.nix	117	no	N4 S8.7: fits a profile to another distribution; there, agOS comes as the image of a box
+targets/generic-linux/gpu/default.nix	39	no	N5 U27: the same driver libraries, for a distribution that is not NixOS
+targets/generic-linux/nixgl.nix	25	no	N5 U27: wraps programs to find the same driver libraries on a distribution that is not NixOS
+wayland.nix	26	no	N1 makes the tray target of a Wayland desktop
+xresources.nix	54	no	N1 X11 resources for the looks of programs
+xsession.nix	60	no	N1 X11 desktop session
