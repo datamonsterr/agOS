@@ -93,7 +93,9 @@ for (const { id, title, page } of goals) {
     '---', 'title: ' + JSON.stringify(title), 'description: ' + JSON.stringify(`Goal ${id}: ${title}. Its target, results and ideas.`),
     'goal: ' + id, 'kind: explanation', 'section: goals', 'tags: [goals, speed]',
     `sidebar: { order: ${id.slice(1)} }`, 'editUrl: https://github.com/datamonsterr/agOS/edit/main/' + file, '---', '',
+    // A number in a table stays on one line with its unit.
     // The charts and the table go here (MarkdownContent.astro): after what is measured, before the first section.
-    (read(file).replace(/^# .*?\n+/, '') + '\n').replace(/^(?=## )|(?![^])/m, '<goal-results></goal-results>\n\n'),
+    (read(file).replace(/^# .*?\n+/, '') + '\n').replace(/^(?=## )|(?![^])/m, '<goal-results></goal-results>\n\n')
+      .replace(/^ *\|.*/gm, row => row.replace(/(\d) (?=(ms|s|MB|GB|MiB|GiB)\b)/g, '$1\u00a0')),
   ].join('\n'));
 }
