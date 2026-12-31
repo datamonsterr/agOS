@@ -499,7 +499,7 @@ const wayOut = () => $('p', {}, 'If this stays, restart the computer. For the ca
 // The page is never empty: this needs no answer of the installer, and no other part of the page.
 function noView(title, error) {
   console.error(error?.stack || error);
-  const text = String(error?.message || error);
+  const text = error?.message === 'Failed to fetch' ? 'The program behind this page has stopped.' : String(error?.message || error);
   if (shown === null && main.dataset.trouble === title + text) return;
   shown = null;
   main.dataset.trouble = title + text;
