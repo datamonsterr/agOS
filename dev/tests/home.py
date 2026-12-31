@@ -458,28 +458,35 @@ runpy.run_path(os.environ["HOME_LINKS"])
         first = self.merge_system({".config/a.json": '{"k":"v1"}', ".config/b.json": '{"k":"v1"}'})
         second = self.merge_system({".config/a.json": '{"k":"v2"}', ".config/b.json": '{"k":"v2"}'})
         a, b = self.home / ".config/a.json", self.home / ".config/b.json"
-        for stop_at in range(1, 8):
+        a.parent.mkdir()
+        # Four renames: the list, each file, then the shorter list.
+        for stop_at in range(1, 5):
             with self.subTest(stop_at=stop_at):
+                a.write_text('{"k":"personal"}')
                 self.apply(first)
-                subprocess.run([sys.executable, "-IS", "-c", """
+                result = subprocess.run([sys.executable, "-IS", "-c", """
 import os, runpy, sys
-target = int(sys.argv[3])
+target = int(sys.argv.pop())
 seen = 0
 def intervene(op, args):
     global seen
-    if op in ("os.rename", "os.replace", "os.write"):
+    if op == "os.rename":
         seen += 1
         if seen == target:
             os._exit(77)
 sys.addaudithook(intervene)
-sys.argv = [os.environ["HOME_LINKS"], "link", sys.argv[2]]
 runpy.run_path(os.environ["HOME_LINKS"])
 """, "link", str(second), str(stop_at)], input="", text=True, cwd=self.home,
-                               env=dict(os.environ, HOME=str(self.home)),
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                                        env=dict(os.environ, HOME=str(self.home)), capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 77, result.stderr)
+                a.write_text(json.dumps({**json.loads(a.read_text()), "program": 2}))
                 self.apply(second)
-                self.assertEqual(json.loads(a.read_text(encoding="utf-8")), {"k": "v2"})
+                self.assertEqual(json.loads(a.read_text()), {"k": "v2", "program": 2})
                 self.assertEqual(json.loads(b.read_text(encoding="utf-8")), {"k": "v2"})
+                self.assertEqual(list(self.state.parent.iterdir()), [self.state.with_name("settings")])
+                self.apply(self.empty)
+                self.assertEqual(json.loads(a.read_text()), {"k": "personal", "program": 2})
+                self.assertFalse(b.exists())
 
     def test_h7_broken_new_vs_existing(self):
         broken_new = self.home / ".config/broken-new.json"
@@ -530,6 +537,31 @@ runpy.run_path(os.environ["HOME_LINKS"])
                 if mode == "temporary":
                     self.assertEqual(tmp.read_text(), "mine")
                     tmp.unlink()
+
+    def test_h7_a_save_after_a_cut_keeps_the_original_value_for_undo(self):
+        import json
+        target = self.home / "prefs"
+        first = self.merge_system({"prefs": '{"theme":"light"}'})
+        for later in (self.empty, self.merge_system({"prefs": '{"theme":"blue"}'})):
+            with self.subTest(later=later):
+                target.write_text('{"theme":"dark","n":1}')
+                self.apply(first)
+                # Kill the linker after the list is durable, before it has even opened the new file.
+                result = subprocess.run([sys.executable, "-IS", "-c", """
+import os, runpy, sys
+def cut(op, args):
+    if op == "open" and args[0] == "prefs.agos-new":
+        os._exit(77)
+sys.addaudithook(cut)
+runpy.run_path(os.environ["HOME_LINKS"])
+""", "link", later], env=dict(os.environ, HOME=str(self.home)), capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 77, result.stderr)
+                self.assertEqual(json.loads(target.read_text()), {"theme": "light", "n": 1})
+                target.write_text('{"theme":"light","n":2}')
+                self.apply(later, "check")
+                self.apply(later)
+                self.apply(self.empty)
+                self.assertEqual(json.loads(target.read_text()), {"theme": "dark", "n": 2})
 
     def test_h7_check_finds_unwritable_folders_before_switch(self):
         profile = self.merge_system({"dir/file": '{"theme":"new"}'})

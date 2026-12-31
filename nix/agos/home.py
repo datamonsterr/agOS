@@ -332,19 +332,20 @@ def previous():
         for path in saved.keys() | writing.keys():
             if any(part in ("", ".", "..") for part in path.split("/")):
                 raise ValueError("invalid path in settings list")
+        # A program save after a cut looks just like our rename. Keep both sets of
+        # keys, newest first, until we can restore the ones that are still ours.
+        for path, entry in writing.items():
+            if entry is not None:
+                saved[path] = [*entry, *saved.get(path, [])[1:]]
         for entry in saved.values():
-            created, owned = entry
-            if not isinstance(created, bool) or not isinstance(owned, str):
+            created, *owned = entry
+            if not isinstance(created, bool) or not owned or not all(isinstance(o, str) for o in owned):
                 raise ValueError("invalid entry in settings list")
-    # A cut may leave any subset of the files replaced. A rename changes the inode.
-    for path, (was, entry) in writing.items():
-        tmp = path + ".agos-new"
-        if plain(tmp):
-            if not check:
-                os.unlink(tmp)
-        elif stamp(plain(path)) != was:
-            remember(saved, path, entry)
     if writing and not check:
+        for path in writing:
+            tmp = path + ".agos-new"
+            if plain(tmp):
+                os.unlink(tmp)
         settle(writing)
     tmp = settings + ".new"
     info = plain(tmp)
@@ -358,8 +359,21 @@ def previous():
     return saved, writing
 
 
-def merge(proc, path, active, saved):
+def combine(proc, current, ours, owned):
     import json
+    request = dict(current=current, ours=ours, owned=owned)
+    proc.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
+    proc.stdin.flush()
+    reply = proc.stdout.readline()
+    if not reply:
+        raise OSError("compose merge stopped")
+    result = json.loads(reply)
+    if result is None:
+        raise ValueError("expected a JSON object with unique keys")
+    return result
+
+
+def merge(proc, path, active, saved):
     info = plain(path)
     if info:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -374,16 +388,11 @@ def merge(proc, path, active, saved):
     if active:
         with open(merge_root + "/" + path, encoding="utf-8") as f:
             ours = f.read()
-    created, owned = saved.get(path, (False, ""))
-    request = dict(current=current, ours=ours, owned=owned)
-    proc.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
-    proc.stdin.flush()
-    reply = proc.stdout.readline()
-    if not reply:
-        raise OSError("compose merge stopped")
-    result = json.loads(reply)
-    if result is None:
-        raise ValueError("expected a JSON object with unique keys")
+    created, *owned = saved.get(path, (False, ""))
+    restored = current
+    for newer in owned[:-1]:
+        restored = combine(proc, restored, "{}", newer)["text"]
+    result = combine(proc, restored, ours, owned[-1])
     entry = [created or not info, result["owned"]] if active else None
     text = result["text"]
     if not active and (not info or (created and text == "{}")):
@@ -473,7 +482,7 @@ def merge_settings(path):
                     record(saved, {})
                 break
             # Save both lists before the first rename, shorten only after the last is durable.
-            writing = {p: [stamp(info), entry] for p, (info, _, entry) in changes.items()}
+            writing = {p: entry for p, (_, _, entry) in changes.items()}
             record(saved, writing)
             todo = set()
             touched = set()
