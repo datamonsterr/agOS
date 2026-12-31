@@ -69,7 +69,7 @@ if [[ $what != nix && $what != docs ]]; then
   start - speed-judge slower_fails
   # It runs this script on a broken copy.
   [[ -n ${AGOS_NO_NESTING:-} ]] || start S1.3 every-failure-at-once setup/test-refuse.sh
-  mapfile -t scripts < <(grep -slE '^#!.*(sh|bash)$' dev/* setup/* nix/agos/*; ls dev/tests/*.sh boxes/*.sh nix/server.sh nix/tailscale.sh)
+  mapfile -t scripts < <(grep -slE '^#!.*(sh|bash)$' dev/* setup/* nix/agos/*; ls dev/tests/*.*sh boxes/*.sh nix/server.sh nix/tailscale.sh)
   # In CI, a job of its own runs the rules, also for a change of the docs.
   [[ $what == config ]] || start - rules dev/rules
   start - shellcheck shellcheck "${scripts[@]}"

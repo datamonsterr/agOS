@@ -2,20 +2,33 @@
 # system, so a box needs no image and no download.
 {
   lib,
+  pkgs,
   buildEnv,
   runCommand,
   writeShellScriptBin,
   writeText,
+  appimageTools,
   bash,
   bashInteractive,
   cacert,
   coreutils,
   dejavu_fonts,
+  gsettings-desktop-schemas,
+  gtk3,
+  libnotify,
+  libsecret,
   libx11,
+  libxcb-cursor,
+  libxcb-keysyms,
+  libxcb-wm,
+  libxscrnsaver,
+  libxxf86vm,
   makeFontsConf,
+  mesa,
   nix-ld,
   noto-fonts-color-emoji,
   openbox,
+  patchelf,
   podman,
   python3,
   removeReferencesTo,
@@ -38,6 +51,60 @@ let
     exec ${config}/bin/chromium --no-first-run --no-default-browser-check --password-store=basic \
       --ozone-platform=x11 --start-maximized "$@"
   '';
+  # Only the name of a package. The base system does not get it, because the config asks for it.
+  later = builtins.unsafeDiscardStringContext;
+  # Programs from npm, pip and AppImages expect the libraries of a normal desktop. This is the list that
+  # nixpkgs keeps for AppImages. Most of them come with "chromium" from the config, so here are only links
+  # to them. Without the browser, the links lead nowhere.
+  desktop = buildEnv {
+    name = "agos-box-desktop";
+    paths = map lib.getLib ([ gtk3 ] ++ appimageTools.defaultFhsEnvArgs.multiPkgs pkgs);
+    pathsToLink = [ "/lib" ];
+    ignoreCollisions = true;
+    derivationArgs.unsafeDiscardReferences.out = true;
+  };
+  # What Chromium does not need, and apps do: 3 MB.
+  more = buildEnv {
+    name = "agos-box-more-libraries";
+    paths = map lib.getLib [
+      libnotify
+      libsecret
+      libxcb-cursor
+      libxcb-keysyms
+      libxcb-wm
+      libxscrnsaver
+      libxxf86vm
+    ];
+    pathsToLink = [ "/lib" ];
+  };
+  # GTK ends an app that opens a file dialog without these.
+  schemas = lib.concatMapStringsSep ":" (p: later "${p}/share/gsettings-schemas/${p.name}") [
+    gtk3
+    gsettings-desktop-schemas
+  ];
+  # The Python of nixpkgs has a loader of its own, which does not find those libraries. So many packages
+  # from pip do not start. With the loader for programs from elsewhere, they do.
+  python = buildEnv {
+    name = "agos-box-python";
+    paths = [
+      python3
+      python3.pkgs.pip
+    ];
+    nativeBuildInputs = [ patchelf ];
+    postBuild = ''
+      real=$out/bin/python${python3.pythonVersion}
+      # This file forbids "pip install". A box may break.
+      rm $out/lib/python${python3.pythonVersion}/EXTERNALLY-MANAGED $out/bin/{python,python3,pip*} $real
+      cp ${python3}/bin/python${python3.pythonVersion} $real
+      chmod +w $real
+      patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 $real
+      ln -s $real $out/bin/python
+      ln -s $real $out/bin/python3
+      printf '#!/bin/sh\nexec %s -m pip "$@"\n' $real >$out/bin/pip
+      chmod +x $out/bin/pip
+      ln -s pip $out/bin/pip3
+    '';
+  };
   # Only this program of TigerVNC. The viewer in the same package brings 900 MB with it.
   screen = runCommand "agos-box-xvnc" { nativeBuildInputs = [ removeReferencesTo ]; } ''
     mkdir -p $out/bin
@@ -58,6 +125,7 @@ let
     name = "agos-box-tools";
     paths = [
       browser
+      python
       scrot
       screen
       socat
@@ -79,17 +147,21 @@ let
   environment = writeText "agos-box-environment" ''
     DISPLAY=:1
     BROWSER=chromium
-    HOME=/home/agent
+    HOME=/home/box
     USER=agent
     LANG=C.UTF-8
-    PATH=${tools}/bin:${config}/bin:${system}/bin
+    PATH=/home/box/.local/bin:/home/box/.nix-profile/bin:${tools}/bin:${config}/bin:${system}/bin
     NIX_REMOTE=daemon
+    NIX_PATH=nixpkgs=flake:nixpkgs
     NIX_LD=${system}/share/nix-ld/lib/ld.so
-    NIX_LD_LIBRARY_PATH=${system}/share/nix-ld/lib
+    NIX_LD_LIBRARY_PATH=${more}/lib:${desktop}/lib:${system}/share/nix-ld/lib
+    NPM_CONFIG_PREFIX=/home/box/.local
+    APPIMAGE_EXTRACT_AND_RUN=1
+    GIT_CONFIG_SYSTEM=/run/box/gitconfig
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
     NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
     TERMINFO_DIRS=${system}/share/terminfo
-    XDG_DATA_DIRS=${tools}/share:${config}/share:${system}/share
+    XDG_DATA_DIRS=/home/box/.nix-profile/share:${tools}/share:${config}/share:${system}/share:${schemas}
   '';
   fonts = makeFontsConf {
     fontDirectories = [
@@ -99,7 +171,7 @@ let
   };
   # The files that a program expects outside of the Nix store.
   skeleton = runCommand "agos-box-skeleton" { } ''
-    mkdir -p $out/{bin,usr/bin,lib64,etc/fonts,etc/ssl/certs,home/agent,nix/store,root,run,proc,sys,dev,tmp,var/tmp}
+    mkdir -p $out/{bin,usr/bin,lib64,etc/fonts,etc/ssl/certs,home/box/{.cache,.config,.local/{bin,share,state}},nix/store,root,run,proc,sys,dev,tmp,var/tmp}
     chmod 1777 $out/tmp $out/var/tmp
     ln -s ${lib.getExe bashInteractive} $out/bin/sh
     ln -s ${lib.getExe bashInteractive} $out/bin/bash
@@ -107,7 +179,10 @@ let
     ln -s ${nix-ld}/libexec/nix-ld $out/lib64/ld-linux-x86-64.so.2
     ln -s ${cacert}/etc/ssl/certs/ca-bundle.crt $out/etc/ssl/certs/ca-certificates.crt
     ln -s ${fonts} $out/etc/fonts/fonts.conf
-    printf 'root:x:0:0::/root:/bin/sh\nagent:x:1000:100::/home/agent:/bin/sh\n' >$out/etc/passwd
+    # "agos box add mesa" makes this a real one, for apps that draw with OpenGL.
+    ln -s ${later "${mesa}"} $out/run/opengl-driver
+    ln -s /run/current-system/etc/nix $out/etc/nix
+    printf 'root:x:0:0::/root:/bin/sh\nagent:x:1000:100::/home/box:/bin/sh\n' >$out/etc/passwd
     printf 'root:x:0:\nusers:x:100:\n' >$out/etc/group
     touch $out/etc/{hostname,hosts,resolv.conf}
     install -m 755 ${./start.sh} $out/start
@@ -122,6 +197,7 @@ runCommand "agos-box"
     code=$out/lib/agos-box
     mkdir -p $code $out/bin
     cp ${./__main__.py} $code/__main__.py
+    cp ${./apps.py} $code/apps.py
     cp ${./box.py} $code/box.py
     cp ${./screen.py} $code/screen.py
     cp ${./mcp.py} $code/mcp.py

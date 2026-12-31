@@ -5,6 +5,7 @@
   lib,
   pkgs,
   machine,
+  nixpkgsPath,
   ...
 }:
 let
@@ -215,6 +216,15 @@ in
     ];
     trusted-users = [ "agent" ];
   };
+  # "nixpkgs" means the version of this system, for "nix shell nixpkgs#gimp" and "nix-shell -p gimp". So
+  # they download only what the machine does not have.
+  nix.registry.nixpkgs.to = {
+    type = "github";
+    owner = "NixOS";
+    repo = "nixpkgs";
+    inherit (nixpkgsPath) rev narHash;
+  };
+  nix.nixPath = [ "nixpkgs=flake:nixpkgs" ];
 
   # The system updates Claude Code. By itself it would put a second one in the home folder.
   environment.etc."claude-code/managed-settings.json".text = builtins.toJSON {
