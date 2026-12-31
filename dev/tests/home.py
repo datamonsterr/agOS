@@ -424,7 +424,8 @@ def record(event, args):
         print(args[0])
 sys.addaudithook(record)
 runpy.run_path(os.environ["HOME_LINKS"])
-""", mode, str(candidate)], cwd=self.home, text=True, input="", capture_output=True, timeout=10)
+""", mode, str(candidate)], cwd=self.home, env=dict(os.environ, HOME=str(self.home)),
+                                        text=True, input="", capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), [str(candidate / "agos/compose")])
                 self.assertEqual((self.home / "prefs").exists(), mode == "link")
@@ -495,6 +496,12 @@ runpy.run_path(os.environ["HOME_LINKS"])
         self.assertIn("pre.json", self.apply(pre_sys, "check"))
         err = self.apply(pre_sys, "link", True)
         self.assertIn("pre.json", err)
+        self.assertEqual(pre.read_text(encoding="utf-8"), "{broken")
+        # The preflight has already reported this. Any more output would leave the switch unfinished.
+        result = subprocess.run([*command, "link", pre_sys], env=dict(os.environ, HOME=str(self.home), AGOS_REPAIR_HOME="1"),
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
         self.assertEqual(pre.read_text(encoding="utf-8"), "{broken")
 
     def test_h7_check_finds_unwritable_folders_before_switch(self):
@@ -600,7 +607,8 @@ def intervene(op, args):
         os.replace("edit", "one")
 sys.addaudithook(intervene)
 runpy.run_path(os.environ["HOME_LINKS"])
-""", "link", str(profile)], input="", text=True, cwd=self.home, capture_output=True, timeout=10)
+""", "link", str(profile)], input="", text=True, cwd=self.home, env=dict(os.environ, HOME=str(self.home)),
+                                capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), ["started"])
         self.assertEqual(json.loads((self.home / "one").read_text()), {"key": 1, "other": 3})

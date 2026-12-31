@@ -814,7 +814,8 @@ pub fn test_home() -> Home {
     h
 }' >"$state/err" 2>&1 || return
   grep -q '\.config/agos-test/h7-pre\.json' "$state/err" || return
-  in_vm '[[ -L ~/.config/agos-test/h7-after && $(cat ~/.config/agos-test/h7-pre.json) == "{broken" ]]'
+  in_vm '[[ -L ~/.config/agos-test/h7-after && $(cat ~/.config/agos-test/h7-pre.json) == "{broken" ]] &&
+    agos apply agos/config | grep -F "this config is live already"'
 }
 
 settings_merge_cut_repair() {
@@ -900,13 +901,22 @@ PY' || return
     echo edited >agos/config/asset/plain.txt
     agos apply agos/config
     test "$(cat ~/.config/agos-test/asset/plain.txt)" = edited
+    edited=$(realpath /run/current-system)
+    unused=$(realpath ~/.config/agos-test/asset)
+    test "$unused" != "$store"
     mv agos/config/asset agos/saved-asset
     sudo agos apply /run/current-system/agos/config
     test "$(cat ~/.config/agos-test/asset/plain.txt)" = edited
     agos undo
     test "$(realpath ~/.config/agos-test/asset)" = "$store"
     test "$(cat ~/.config/agos-test/asset/plain.txt)" = hello
-    sudo nix-collect-garbage -d >/dev/null
+    # Collect these snapshots only. The VM also sees every unrelated path in the host store.
+    sudo nix-env -p /nix/var/nix/profiles/system --delete-generations old
+    for path in "$store" "$raw"; do
+      if nix-store --delete "$path"; then echo "cleanup deleted $path"; exit 1; fi
+    done
+    nix-store --delete "$edited" "$unused"
+    test ! -e "$unused"
     test -d "$store"
     test -f "$store/raw.bin"
     test -f "$raw"
