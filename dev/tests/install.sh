@@ -112,10 +112,20 @@ installed() {
 }
 
 # The next release has a base for each way to start. This machine takes its own, and keeps its edited config.
+# With BIOS it has the firmware already, and works without that file. With UEFI the next firmware is another one.
 updates() { # MODE NEXT_BASE RELEASE_KEY
-  in_vm '! systemctl is-active agos-update.timer' && publish "$3/secret" "base-$1=$2" || return
+  local web=$state/web/download/v$next firmware news
+  in_vm '! systemctl is-active agos-update.timer' && pack "$3/secret" "base-$1=$2" || return
+  firmware=$(nix-store --query --requisites "$2" | grep -e -linux-firmware-for-pcs) || return
+  firmware=${firmware#/nix/store/}
+  if zstd -dqc "$web/agos.tar.zst" | tar -t | grep -F "${firmware%%-*}"; then echo "the large file has the firmware too"; return 1; fi
+  if [[ $1 == bios ]]; then rm "$web/firmware.tar.zst" || return; fi
+  send || return
   # The machine knows only the real key, which no test has.
-  in_vm 'cat >key && sudo mount --bind key /etc/agos/release.pub && sudo AGOS_RELEASES="file://$HOME/web" agos-update' <"$3/public" &&
+  in_vm 'cat >key && sudo mount --bind key /etc/agos/release.pub && sudo AGOS_RELEASES="file://$HOME/web" agos-update' <"$3/public" >"$state/updated" || { cat "$state/updated"; return 1; }
+  cat "$state/updated"
+  news=$(grep -c "has new firmware" "$state/updated")
+  [[ $1 == bios && $news == 0 || $1 == uefi && $news == 1 ]] &&
     [[ $(in_vm readlink /run/current-system/base) == "$2" ]] &&
     in_vm "test \$(cat /etc/agos/version) = $next && test \$(hostname) = desk && agos-check &&
       sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos apply ~/agos/config | grep 'live already'"

@@ -138,7 +138,16 @@
         dev-good = (devVm { environment.etc."agos/good".text = ""; }).toplevel;
         # For the tests of agos-update: the next release, and the key that signs it.
         dev-next = (devVm nextRelease).toplevel;
-        dev-next-uefi = uefi nextRelease;
+        # With other firmware, so that the machine must download it.
+        dev-next-uefi = uefi {
+          imports = [ nextRelease ];
+          hardware.firmware = lib.mkOverride 40 [
+            (pkgs.runCommand "linux-firmware-for-pcs" { passthru.compressFirmware = false; } ''
+              mkdir -p $out/lib/firmware
+              cp ${pkgs.wireless-regdb}/lib/firmware/regulatory.db* $out/lib/firmware/
+            '')
+          ];
+        };
         dev-next-bios = bios nextRelease;
         dev-release-key = dev.releaseKey;
         dev-lockout = (devVm { services.openssh.enable = lib.mkForce false; }).toplevel;

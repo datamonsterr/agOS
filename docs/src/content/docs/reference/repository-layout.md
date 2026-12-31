@@ -21,7 +21,8 @@ sidebar: { order: 3 }
 | `core/` | Forked NixOS core |
 | `nix/machine.nix` | Fleet fields to system settings |
 | `nix/installed.nix` | What a machine from the installer has more than one of the fleet |
-| `nix/installer-hardware.nix` | Drivers and firmware of the stick and of the machines that it installs |
+| `nix/installer-hardware.nix` | Drivers of the stick and of the machines that it installs |
+| `nix/firmware.nix` | The firmware for the parts of a PC, for the same two |
 | `nix/server.sh`, `nix/tailscale.sh` | Download, check and run the servers of the installer |
 | `installer/` | The list of tools to choose from, the config that it makes, and the installation on a disk |
 | `nix/agos/` | Activation, checks, command dispatch and updates |

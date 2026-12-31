@@ -1,7 +1,8 @@
 # What a computer that we have never seen needs to start. The stick and the machines that it installs have
 # the same list: what the stick can see, the new machine can start from.
 {
-  # All that NixOS puts on its own installer, with the firmware that may be given away.
+  imports = [ ./firmware.nix ];
+  # All that NixOS puts on its own installer.
   hardware.enableAllHardware = true;
   hardware.cpu.intel.updateMicrocode = true;
   hardware.cpu.amd.updateMicrocode = true;

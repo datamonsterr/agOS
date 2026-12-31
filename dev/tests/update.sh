@@ -5,13 +5,16 @@ builds=(dev-next dev-release-key)
 next=9.9.9
 
 # Makes a release where the updater of the VM looks, signed with this key.
-publish() { # KEY_FILE NAME=SYSTEM
+publish() { pack "$@" && send; } # KEY_FILE NAME=SYSTEM
+pack() {
   local web=$state/web
   rm -rf "$web"
   mkdir -p "$web/latest/download" "$web/download/v$next"
   echo "$next" >"$web/latest/download/version.txt"
-  ZSTD_CLEVEL=1 setup/pack.sh "$1" "$web/download/v$next/agos.tar.zst" "$2" &&
-    du -m "$web/download" && tar -C "$web" -c . | in_vm 'rm -rf ~/web && mkdir ~/web && tar -C ~/web -x'
+  ZSTD_CLEVEL=1 setup/pack.sh "$1" "$web/download/v$next/agos.tar.zst" "$2"
+}
+send() {
+  du -m "$state/web/download"/*/* && tar -C "$state/web" -c . | in_vm 'rm -rf ~/web && mkdir ~/web && tar -C ~/web -x'
 }
 update() {
   in_vm '{ python3 -m http.server 8099 --bind 127.0.0.1 --directory ~/web >/dev/null 2>&1 & }
@@ -26,7 +29,8 @@ stranger_is_refused() {
     [[ $(in_vm readlink /run/current-system) == "$before" ]] && ! in_vm test -e /var/lib/agos/failed-release
 }
 new_release_is_installed() {
-  publish "${built[1]}/secret" "vm=${built[0]}" && update && [[ $(in_vm cat /etc/agos/version) == "$next" ]] &&
+  # Only machines from the installer have firmware of ours.
+  publish "${built[1]}/secret" "vm=${built[0]}" && [[ ! -e $state/web/download/v$next/firmware.tar.zst ]] && update && [[ $(in_vm cat /etc/agos/version) == "$next" ]] &&
     [[ $(in_vm readlink /run/current-system/base) == "${built[0]}" ]] &&
     # Its config is the same, and no program has read Nix code.
     in_vm 'claude --version && cmp /run/current-system/agos/config/machines.blood ~/agos/config/machines.blood &&
