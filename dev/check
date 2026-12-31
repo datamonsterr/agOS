@@ -68,6 +68,7 @@ if [[ $what != nix && $what != docs ]]; then
   start - blood-check-test-lint bash -c 'r=0; for c in check test lint; do blood $c || r=1; done; exit $r'
   start S2.3 merge-core setup/test-merge-core.sh
   start - generated-json setup/generate.sh --check
+  start - base-settings setup/test-base-settings.sh
   start - evaluate-config setup/test-evaluate.sh
   start - coverage-tables setup/test-coverage.sh
   start S1.6 keep-only-faster-commits setup/test-try.sh

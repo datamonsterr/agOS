@@ -1,0 +1,10 @@
+namespace compose
+
+/// Our own chain of the firewall, for "iptables-restore --noflush". That changes all of it at once and
+/// nothing else, 20 times faster than a reload of the firewall.
+pub fn port_rules(ports: Vec<u64>) -> str {
+    let out = "*filter\n:agos-ports - [0:0]\n"
+    for port in ports { out.push("-A agos-ports -p tcp --dport $port -j ACCEPT\n") }
+    out.push("COMMIT\n")
+    out
+}

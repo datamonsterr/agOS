@@ -50,7 +50,7 @@ let
       sed -i "0,\|init=$system/init|s||init=$profile/init|" ${entry}
     fi
   '';
-  # The format is in compose/units.blood. A base system without a config opens no port.
+  # The format is in compose/ports.blood. A base system without a config opens no port.
   portRules = rules: pkgs.writeText "agos-ports" "*filter\n:agos-ports - [0:0]\n${rules}COMMIT\n";
   # RETURN opens nothing and tells agos-check that the list did not load. A successful restore
   # replaces the whole chain, including that rule, also on "agos apply" and undo.
@@ -77,6 +77,8 @@ in
     ln -s ${portRules ""} $out/agos/ports
     ln -s ${pkgs.writeShellScript "agos-setup-etc" setupEtc} $out/agos/setup-etc
   '';
+  # Once activation has set current-system, the links in /etc can follow it through later switches.
+  boot.postBootCommands = "ln -sfnT /run/current-system/etc /etc/static";
   # The services of the config, before those of the base.
   boot.extraSystemdUnitPaths = [ "/run/current-system/units" ];
   systemd.slices.agos.sliceConfig = memory;

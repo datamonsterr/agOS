@@ -37,7 +37,7 @@ EOF
       fleet=$(agos-evaluate --with-source agos/config)
       now=$(realpath /run/current-system)
       from=$(readlink "$now/base" || echo "$now")
-      work=$(mktemp -d -p /run parts-stage.XXXXXX)
+      work=$(mktemp -d)
       trap '\''rm -rf "$work"'\'' EXIT
       "$from/agos/compose" "$from" "$(</proc/sys/kernel/hostname)" <<<"$fleet" |
         xargs --no-run-if-empty sudo nix-store --add-root "$work/root" --realise >/dev/null
@@ -79,14 +79,16 @@ tools_only_change_starts_no_live_step() {
   tools_count=$(count_switch_execs "$tools_new") || return
   port_new=$(stage_config "$port_part" '["strace", "hello", "jq"]') || return
   port_count=$(count_switch_execs "$port_new") || return
-  echo "switch execve count: tools-only=$tools_count port-change=$port_count"
+  echo "--    switch execve count: tools-only=$tools_count port-change=$port_count"
   ((port_count > 0 && tools_count == 0))
 }
 
 part_goes_live_and_away_and_undo() {
   local part
   part="Part { services: [$(page one), $steady], files: [$part_file], open_ports: [8092] }"
-  in_vm 'systemd-run --quiet --user python3 -m http.server 8092 --directory /etc/agos'
+  # The process count left port 8092 open and took python3 out of the tools.
+  apply . >/dev/null || return
+  in_vm 'systemd-run --quiet --user python3 -m http.server 8092 --directory /etc/agos' || return
   closed 8092 && closed 8093 || return
   config_parts "$part" || return
   [[ $(outside 8082) == one ]] && outside 8092/version >/dev/null && closed 8093 || return
@@ -105,7 +107,7 @@ duplicate_port_is_refused() {
   before=$(system)
   ! config_parts 'Part { open_ports: [8092] }, Part { open_ports: [8092] }' >"$state/refused" 2>&1 || return
   cat "$state/refused"
-  grep -q '8092' "$state/refused" && grep -qE '0.*1' "$state/refused" || return
+  grep -q '8092' "$state/refused" && grep -qF 'parts[0]' "$state/refused" && grep -qF 'parts[1]' "$state/refused" || return
   [[ $(system) == "$before" && $(outside 8082) == one ]] && in_vm systemctl is-active steady
 }
 
@@ -132,6 +134,21 @@ idle_timer_service_not_started() {
     [[ $(systemctl show -P NInvocations idle-job.service) == 0 ]] && ! sudo test -e /var/lib/idle-job/runs'
 }
 
+# A timer job is "activating" for as long as its command runs.
+running_timer_service_restarts() {
+  local job='Service { name: "long-job", run: "exec sleep 600", when: .At { calendar: "2099-01-01 00:00:00" } }'
+  local part before now timer
+  part="Part { services: [$(page two), $steady, $(idle_job two), $job], files: [$part_file], open_ports: [8092] }"
+  config_parts "$part" || return
+  timer=$(in_vm systemctl show -P ActiveEnterTimestampMonotonic long-job.timer) || return
+  in_vm 'sudo systemctl start --no-block long-job.service' || return
+  before=$(in_vm systemctl show -P MainPID long-job.service) || return
+  [[ $before -gt 0 ]] || return
+  config_parts "${part/sleep 600/sleep 601}" || return
+  now=$(in_vm systemctl show -P MainPID long-job.service) || return
+  [[ $now -gt 0 && $now != "$before" && $(in_vm systemctl show -P ActiveEnterTimestampMonotonic long-job.timer) == "$timer" ]]
+}
+
 survives_restart() {
   halt
   up "$(<"$state/vm")" && make_outside || return
@@ -150,5 +167,6 @@ tests() {
   expect - "a second part with the same port is refused before anything changes" duplicate_port_is_refused
   expect - "the process ID of a service that did not change stays" unchanged_service_keeps_pid
   expect - "a service whose timer did not change is not started while it is idle" idle_timer_service_not_started
+  expect - "a changed job starts again while it runs and its timer stays" running_timer_service_restarts
   expect - "the part is still there after a restart" survives_restart
 }

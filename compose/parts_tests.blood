@@ -148,6 +148,7 @@ test "agos/live tracks no file, one file, a changed file, and a file that is gon
         let t_one = tree(BASE, one, index(), [])?
         let .Some(h1) = live_line(t_one, "ports")? else { assert false; return }
         assert h1.len() > 0
+        assert text_of(t_one, "agos/live")? == "ports $h1\n"
         assert text_of(t_one, "agos/live")?.lines().filter { l => !l.is_empty() }.len() == 1
 
         let same_with_tool = one.clone()

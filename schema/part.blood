@@ -29,8 +29,34 @@ pub fn PartInvalid.explain(p: PartInvalid) -> str {
 }
 
 pub fn PartInvalid.to_invalid(p: PartInvalid) -> Invalid {
-    .Area { text: p.explain() }
+    match p {
+        .DuplicatePort { name, port, first: "machine", second: "machine" } => .DuplicatePort { name: name.clone(), port }
+        .DuplicateFile { name, path, first: "machine", second: "machine" } => .DuplicateFile { name: name.clone(), path: path.clone() }
+        .DuplicateService { name, service, first: "machine", second: "machine" } => .DuplicateService { name: name.clone(), service: service.clone() }
+        _ => .Area { text: p.explain() }
+    }
 }
 
-/// Joins a machine and its parts into one Machine.
-pub fn join_parts(m: Machine) -> Machine { m.clone() }
+/// A package may occur more than once. The first one decides the order of the tools.
+pub fn join_parts(machine: Machine) -> Machine {
+    let m = machine.clone()
+    let parts = std.mem.take(mut m.parts)
+    for p in move parts {
+        m.packages.append_move(move p.packages)
+        m.services.append_move(move p.services)
+        m.files.append_move(move p.files)
+        m.open_ports.append_move(move p.open_ports)
+    }
+    let seen: Set<str> = Set.new()
+    m.packages.retain { p => seen.insert_str_view(p) }
+    m
+}
+
+/// Where a setting came from, in the order that join_parts puts it in.
+priv fn places(m: Machine, own: u64, count: Part -> u64) -> Vec<str> {
+    let names = Vec.filled(own, "machine")
+    for i in 0..m.parts.len() {
+        names.append_move(Vec.filled(count(m.parts[i]), "parts[$i]"))
+    }
+    names
+}
