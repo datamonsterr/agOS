@@ -10,7 +10,7 @@
     unitConfig.ConditionPathExists = "/.agos-remote/confirm";
     restartIfChanged = false;
     stopIfChanged = false;
-    path = [ "/run/current-system" ];
+    path = [ "/run/current-system/sw" ];
     serviceConfig = {
       Type = "oneshot";
       TimeoutStartSec = "infinity";

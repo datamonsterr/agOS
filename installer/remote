@@ -550,7 +550,7 @@ def on_agos(machine):
     ours = json.loads(raw) if raw else {}
     if not machine.record.get("back"):
         # Its own clock: this command may not have been there.
-        machine.remember(back=int(machine.ask("agent", 'date -d "$(uptime -s)" +%s')))
+        machine.remember(back=int(machine.ask("agent", "systemctl show --timestamp=unix --property=ActiveEnterTimestamp --value sshd.service").strip().lstrip("@")))
     left = []
     if ours and ours["id"] == machine.record.get("id") and not machine.record.get("finished"):
         if not ours["everything"]:

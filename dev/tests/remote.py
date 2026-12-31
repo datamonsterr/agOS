@@ -203,7 +203,7 @@ mkdir -p .goat2/worktrees .local/share/goat2-host/versions/old .codex .claude .c
 echo thread-1 >.goat2/threads.sqlite
 echo state >.local/share/goat2-host/state
 echo old-server >.local/share/goat2-host/versions/old/goat2-host
-(umask 077; echo codex-login >.codex/auth.json; echo claude-login >.claude/.credentials.json; echo gh-login >.config/gh/hosts.yml)
+(umask 077; echo codex-login >.codex/auth.json; echo claude-login >.claude/.credentials.json; printf 'github.com:\n    user: nobody\n    oauth_token: gh-login\n' >.config/gh/hosts.yml)
 git init -q --bare server.git
 git init -q -b main code/app
 cd code/app
@@ -239,7 +239,7 @@ sync
 # Below the home folder of agent, with the owner and the mode that it must have. The first part must be there at the first start.
 FIRST = {
     ".goat2/threads.sqlite": "thread-1", ".local/share/goat2-host/state": "state",
-    ".codex/auth.json": "codex-login", ".claude/.credentials.json": "claude-login", ".config/gh/hosts.yml": "gh-login", ".goat2/worktrees/task/draft": "draft",
+    ".codex/auth.json": "codex-login", ".claude/.credentials.json": "claude-login", ".config/gh/hosts.yml": "github.com:\n    user: nobody\n    oauth_token: gh-login", ".goat2/worktrees/task/draft": "draft",
 }  # fmt: skip
 REST = {
     "code/app/file": "two", "code/app/.env": "SECRET=1", "code/app/node_modules/pkg/index.js": "module", ".cache/checkout/notes": "work",
@@ -426,11 +426,16 @@ class Command:
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             for i, line in enumerate(self.lines):
-                if text in line:
+                if any(t in line + "\n" for t in ([text] if isinstance(text, str) else text)):
                     return self.times[i]
             assert self.process.poll() is None or self.reader.is_alive(), f"it ended without {text!r}:\n{self.text()}"
             time.sleep(0.2)
         raise AssertionError(f"no {text!r} after {seconds} s:\n{self.text()}")
+
+    def erasing(self, seconds):
+        """It shows most steps, but not one that takes less than 2 seconds."""
+        self.until("From here on", seconds)
+        self.until(("  Erase the disk\n", "  Make the file systems\n", "  base\n"), 60)
 
     def text(self):
         return "\n".join(self.lines)
@@ -628,7 +633,7 @@ def bios_install():
         sign_in()
         old = identity()
         command = Command("--erase", SERIAL["bios"], log="bios-install")
-        command.until("Make the file systems", 1500)
+        command.erasing(1500)
         command.kill()
         machine.cable(False)
         plan = command.text()
@@ -677,8 +682,7 @@ def gives_way(firmware):
         ssh("dat", NO_GOAT)
         old = identity()
         command = Command("--erase", SERIAL[firmware], log=f"{firmware}-way-back")
-        command.until("Erase the disk", 1800)
-        command.until("Make the file systems", 300)
+        command.erasing(1800)
         machine.cable(False)
         started = time.monotonic()
         while machine.console.read_text(errors="replace").count("agOS installer: in memory") < 2:
