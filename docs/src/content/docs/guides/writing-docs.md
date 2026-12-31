@@ -3,7 +3,7 @@ title: Add a page
 description: Add a Starlight page, choose search tags and check the published output.
 kind: how-to
 tags: [docs, contributing, search, architecture]
-sidebar: { order: 3 }
+sidebar: { order: 4 }
 ---
 
 Work under `docs/src/content/docs/`. Put a tutorial in `start/`, a procedure in `guides/`, an explanation in `architecture/` or a lookup table in `reference/`. The sidebar reads each folder automatically.

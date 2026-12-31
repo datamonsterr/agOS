@@ -37,7 +37,7 @@ jobs:
           code=false
           docs=false
           if [[ -n $files ]] && grep -qvE '^(README|AGENTS|CHANGELOG)\.md$|^docs/|^\.(agents|claude)/|^version\.txt$|^\.release-please-manifest\.json$' <<<"$files"; then code=true; fi
-          if grep -qE '^(README|SPEC|CHANGELOG)\.md$|^version\.txt$|^docs/|^\.github/workflows/docs\.yml$' <<<"$files"; then docs=true; fi
+          if grep -qE '^(SPEC|CHANGELOG)\.md$|^version\.txt$|^docs/|^\.github/workflows/docs\.yml$' <<<"$files"; then docs=true; fi
           echo "docs=$docs" | tee -a "$GITHUB_OUTPUT"
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
           parts=$(basename -as .sh dev/tests/*.sh | jq -Rnc '[inputs]')
@@ -71,13 +71,7 @@ jobs:
           cache: npm
           cache-dependency-path: docs/package-lock.json
       - run: npm ci --prefix docs
-      - run: npm run build --prefix docs
-      - run: |
-          for file in index.html pagefind/pagefind.js pagefind/pagefind-entry.json llms.txt llms-full.txt; do
-            test -s "docs/dist/$file"
-          done
-          filters=(docs/dist/pagefind/filter/*.pf_filter)
-          test "${#filters[@]}" -ge 3
+      - run: dev/check docs
 
   config:
     needs: rules

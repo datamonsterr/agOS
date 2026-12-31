@@ -10,7 +10,11 @@ sidebar: { order: 3 }
 
 | Path | Responsibility |
 | --- | --- |
-| `config/` | Blood schema, fleet, validation and tests |
+| `workspace.blood` | Blood toolchain and workspace members |
+| `config/` | Fleet and agent tools |
+| `schema/` | Machine fields, validation and tests |
+| `compose/` | Package lookup and system assembly in Blood |
+| `nix/index.json` | Revision, download URL and hash for the package index built by `setup/index.sh` |
 | `generated/fleet.json` | Output of `setup/generate.sh` |
 | `core/` | Forked NixOS core |
 | `nix/machine.nix` | Fleet fields to system settings |

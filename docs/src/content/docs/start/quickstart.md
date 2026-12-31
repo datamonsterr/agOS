@@ -6,7 +6,8 @@ tags: [vm, quickstart, nix, docker]
 sidebar: { order: 1 }
 ---
 
-Use a disposable Linux host with KVM and Nix. agOS runs in a VM today. There is no installer. Agents have passwordless sudo, so keep personal files and credentials out.
+> [!WARNING]
+> Use a disposable Linux host with KVM and Nix. agOS runs in a VM today. There is no installer. Agents have passwordless sudo, so keep personal files and credentials out.
 
 ## Boot and check
 

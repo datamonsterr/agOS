@@ -6,13 +6,17 @@ tags: [architecture, blood, nix, core, speed]
 sidebar: { order: 1 }
 ---
 
-A machine starts as a Blood value. `setup/generate.sh` runs the fleet program and writes `generated/fleet.json` only after it succeeds. `nix/machine.nix` maps each package name to a nixpkgs attribute and turns machine fields into NixOS settings.
+A machine starts as a Blood value. `agos evaluate config` runs the fleet in Blood’s test VM without a C compiler. `setup/generate.sh` uses the same evaluator and writes `generated/fleet.json` only on success.
 
-## Where the time goes
+## What belongs to the base
 
-The specification records a comparison of two evaluation paths. Nix took 3.67 s and JSON took 3.64 s. Changing the input format saved only 30 ms. Nix still had to evaluate the system.
+`flake.nix` clears the fleet package lists before Nix builds the base. The base still contains the machine’s boot settings, ports, memory limits and the tools needed to apply changes. Changing these settings requires a new base.
 
-The proposed split puts a shared base in CI and leaves machine-specific work to Blood. Today Nix still joins both parts. See the [specification](/agOS/project/specification/) for the remaining S3 work.
+## Why a tool change is faster
+
+The specification records 3.67 s for Nix input and 3.64 s for JSON. Both paths still evaluated the system. For a tool change, the Blood program in `compose/` now combines the base with indexed packages without evaluating Nix on the machine.
+
+`agos apply` uses the Nix store to fetch missing paths and import the result. A missing package can still cost a download. See [Apply and undo](/agOS/guides/apply-and-undo/) for the sequence.
 
 ## The switch
 

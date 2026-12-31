@@ -17,11 +17,15 @@ for (const line of spec.split('\n')) {
   const heading = line.match(/^## (S\d+)\. (.+)$/);
   if (heading) sections.push({ id: heading[1], title: plain(heading[2]), done: 0, total: 0 });
   if (line.startsWith('| **M')) {
-    const [, id, title, date, scope] = line.match(/^\| \*\*(M\d+) (.+)\*\* \| ([\d-]+) \| (.+) \|$/);
+    const match = line.match(/^\| \*\*(M\d+) (.+)\*\* \| ([\d-]+) \| (.+) \|$/);
+    if (!match) throw Error('Malformed milestone in SPEC.md: ' + line);
+    const [, id, title, date, scope] = match;
     milestones.push({ id, title, date, scope });
   }
   if (!/^\| S\d+\./.test(line)) continue;
-  const [, id, text, mark] = line.match(/^\| (S\d+\.\d+) \| (.+) \| (✅|⬜) \|$/);
+  const match = line.match(/^\| (S\d+\.\d+) \| (.+) \| (✅|⬜) \|$/);
+  if (!match) throw Error('Malformed criterion in SPEC.md: ' + line);
+  const [, id, text, mark] = match;
   const section = sections.at(-1);
   if (section.id !== id.split('.')[0]) throw Error('Wrong section for ' + id);
   const done = mark === '✅';

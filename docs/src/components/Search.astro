@@ -65,6 +65,8 @@
     refresh();
   }
   function drawFilters(counts: Record<string, Record<string, number>>, total: number) {
+    const focused = controls.contains(document.activeElement)
+      ? (document.activeElement as HTMLElement).dataset.filter : undefined;
     controls.replaceChildren();
     for (const [key, values] of Object.entries(facets)) {
       const row = element('div');
@@ -72,11 +74,13 @@
       row.setAttribute('aria-label', key);
       if (key === 'section') {
         const all = button('All ' + total, () => { filters = {}; refresh(); });
+        all.dataset.filter = 'all';
         all.setAttribute('aria-pressed', String(!Object.keys(filters).length));
         row.append(all);
       }
       for (const value of values) {
         const chip = button(value + ' ' + (counts[key]?.[value] ?? 0), () => toggle(key, value));
+        chip.dataset.filter = key + ':' + value;
         chip.setAttribute('aria-pressed', String(filters[key] === value));
         row.append(chip);
       }
@@ -84,6 +88,7 @@
     }
     if (filters.tag) controls.append(button('#' + filters.tag + ' ×', () => toggle('tag', filters.tag)));
     if (Object.keys(filters).length) controls.append(button('Clear filters', () => { filters = {}; refresh(); }));
+    if (focused) controls.querySelector<HTMLButtonElement>(`[data-filter="${focused}"]`)?.focus();
   }
   function emptyState() {
     for (const [label, queries] of [['Recent', recent], ['Try', suggestions]] as const) {
@@ -122,7 +127,9 @@
   function snippet(excerpt: string) {
     const p = element('p');
     for (const [i, part] of excerpt.split(/<\/?mark>/).entries()) {
-      p.append(i % 2 ? element('mark', part) : part);
+      const text = part.replaceAll('&lt;', '<').replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&amp;', '&');
+      p.append(i % 2 ? element('mark', text) : text);
     }
     return p;
   }
@@ -167,7 +174,6 @@
     const current = ++revision;
     const query = input.value.trim();
     const idle = !query && !Object.keys(filters).length;
-    input.focus();
     input.removeAttribute('aria-activedescendant');
     matches.replaceChildren();
     matches.scrollTop = 0;
@@ -210,6 +216,7 @@
   }
   function open() {
     if (!dialog.open) dialog.showModal();
+    input.focus();
     input.select();
     refresh();
   }

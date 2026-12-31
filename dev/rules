@@ -39,6 +39,18 @@ while read -r path; do
   [[ -e $path ]] || rule "The docs name $path, and it does not exist"
 done < <(grep -ohE '`(dev|setup|config|schema|compose|core|nix|boxes|generated|\.agents)/[A-Za-z0-9_./-]*' AGENTS.md README.md .agents/skills/{nixos,agent-machine}/SKILL.md "${pages[@]}" | tr -d '`' | sort -u)
 
+# Each command needs its own row in the CLI reference. Accept both agos NAME and agos-NAME.
+commands=$(awk -F'`' '/^\| `/ { sub(/^sudo /, "", $2); sub(/^agos /, "agos-", $2); sub(/ .*/, "", $2); print $2 }' docs/src/content/docs/reference/cli.md)
+for script in dev/* nix/agos/*.sh; do
+  [[ -f $script && $script != nix/agos/agos.sh ]] || continue
+  command=$script
+  if [[ $script == nix/agos/* ]]; then
+    command=agos-${script##*/}
+    command=${command%.sh}
+  fi
+  grep -Fxq "$command" <<<"$commands" || rule "Document $command in docs/src/content/docs/reference/cli.md"
+done
+
 # Goals.
 milestone=$(grep -oE '^\| \*\*M[0-9]+' SPEC.md | grep -oE 'M[0-9]+' | head -n 1)
 missing=$(dev/goals tests "$milestone" | grep '^none')

@@ -3,7 +3,7 @@ title: Inspect an update and rollback
 description: Check the update timer, apply a release and diagnose a failed switch.
 kind: how-to
 tags: [releases, updates, rollback, ci, nix]
-sidebar: { order: 2 }
+sidebar: { order: 3 }
 ---
 
 Release Please maintains a release pull request on main. Merging that request publishes the release. Compare the [changelog](/agOS/project/changelog/) with `cat /etc/agos/version` on the machine.
