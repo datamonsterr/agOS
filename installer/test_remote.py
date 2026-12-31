@@ -223,6 +223,16 @@ class Steps(unittest.TestCase):
                 self.assertEqual(copy.exists(), stays)
                 self.assertTrue(older.exists())
 
+    def test_another_linux_after_the_erase(self):
+        for record, says in ((dict(asked=1), "its disk was not erased"), (dict(erased=1), "files-1. Nothing here deletes them")):
+            with self.subTest(record=record):
+                machine = Fake(self.folder, dict(record, id="1", facts=ready(), files=str(self.folder / "files-1")), "linux", ["user"])
+                with self.assertRaises(remote.Stop) as stop:
+                    remote.wait_for_agos(machine)
+                self.assertIn(says, str(stop.exception))
+                self.assertEqual("not erased" in str(stop.exception), "asked" in record)
+                self.assertNotIn("erased", machine.record)
+
     def test_another_host_key_deletes_no_copy(self):
         (self.folder / "files-1").mkdir()
         machine = remote.Machine("user", "studio", self.folder)

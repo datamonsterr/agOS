@@ -600,8 +600,12 @@ def wait_for_agos(machine):
             return
         if what == "linux":
             # After an erase, this is another Linux, and the copy here has the only files of the old one.
-            machine.forget("asked", "erased", *["id"] * bool(machine.record.get("erased")))
+            erased, files = machine.record.get("erased"), machine.record.get("files")
+            machine.forget("asked", "erased", *["id"] * bool(erased))
             forget_installer(machine)
+            if erased:
+                raise Stop(f"{name} runs another Linux, and not agOS. This command had erased its disk before, so somebody installed that Linux since then. "
+                           f"The files of the old one are in {files}. Nothing here deletes them. Run the same command again to see a new plan")  # fmt: skip
             raise Stop(f"the old Linux of {name} is back, and its disk was not erased. Run the same command again to try once more")
         if what == "memory":
             now = json.loads(machine.ask("root", STATE))
