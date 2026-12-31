@@ -64,17 +64,19 @@ if [[ $what != nix && $what != docs ]]; then
   start S2.3 merge-core setup/test-merge-core.sh
   start - generated-json setup/generate.sh --check
   start - evaluate-config setup/test-evaluate.sh
+  start - installer-config python3 -B installer/test_config.py
   start S1.6 keep-only-faster-commits setup/test-try.sh
   start - speed-judge slower_fails
   # It runs this script on a broken copy.
   [[ -n ${AGOS_NO_NESTING:-} ]] || start S1.3 every-failure-at-once setup/test-refuse.sh
-  mapfile -t scripts < <(grep -slE '^#!.*(sh|bash)$' dev/* setup/* nix/agos/*; ls dev/tests/*.sh boxes/*.sh)
+  mapfile -t scripts < <(grep -slE '^#!.*(sh|bash)$' dev/* setup/* nix/agos/*; ls dev/tests/*.sh boxes/*.sh nix/server.sh nix/tailscale.sh)
   # In CI, a job of its own runs the rules, also for a change of the docs.
   [[ $what == config ]] || start - rules dev/rules
   start - shellcheck shellcheck "${scripts[@]}"
 fi
 if [[ $what != config && $what != docs ]]; then
-  start - nixfmt bash -c 'nixfmt --check flake.nix $(find nix boxes -name "*.nix")'
+  start - installer-bundle setup/test-bundle.sh
+  start - nixfmt bash -c 'nixfmt --check flake.nix $(find nix boxes installer -name "*.nix")'
   start - actionlint actionlint .github/workflows/*.yml
   start - zizmor zizmor --offline --quiet .github
   start S2.1 core-same-as-upstream same_as_upstream
