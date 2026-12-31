@@ -48,5 +48,5 @@ Machines with `auto_update` look for a new release every 10 minutes. They keep i
 `agos-check` passes, and go back if not. `sudo agos-update` does it now, and
 `sudo systemctl stop agos-update.timer` stops it until the next restart.
 
-[Specification](SPEC.md) · [Changelog](CHANGELOG.md) · MIT license. `core/` comes from
+[Documentation](https://datamonsterr.github.io/agOS/) · [Specification](SPEC.md) · [Changelog](CHANGELOG.md) · MIT license. `core/` comes from
 [NixOS](https://github.com/NixOS/nixpkgs), also MIT.

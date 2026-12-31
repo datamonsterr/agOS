@@ -107,15 +107,6 @@
             zizmor
           ];
         };
-        site = pkgs.runCommand "agos-site" { nativeBuildInputs = [ pkgs.mdbook ]; } ''
-          mkdir src
-          cp ${./README.md} src/README.md
-          cp ${./SPEC.md} src/SPEC.md
-          cp ${./CHANGELOG.md} src/CHANGELOG.md
-          printf '# agOS\n\n- [agOS](README.md)\n- [Specification](SPEC.md)\n- [Changelog](CHANGELOG.md)\n' >src/SUMMARY.md
-          printf '[book]\ntitle = "agOS"\n[output.html]\ngit-repository-url = "https://github.com/datamonsterr/agOS"\n' >book.toml
-          mdbook build --dest-dir $out
-        '';
       };
 
       devShells.${system}.default = pkgs.mkShellNoCC {

@@ -1,0 +1,20 @@
+{
+  "name": "agos-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync": "node scripts/sync.mjs",
+    "predev": "npm run sync",
+    "dev": "astro dev",
+    "prebuild": "npm run sync",
+    "build": "astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "astro": "^7.5.6",
+    "@astrojs/starlight": "^0.43.4",
+    "starlight-github-alerts": "^0.5.0",
+    "starlight-links-validator": "^0.28.1",
+    "starlight-llms-txt": "^0.12.0"
+  }
+}

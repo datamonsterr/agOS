@@ -2,6 +2,7 @@
 # Every check that needs no VM, at the same time. Prints all failures, not only the first.
 #   dev/check            all
 #   dev/check config     only the Blood config. Needs blood, jq and shellcheck
+#   dev/check docs       only the site. Needs Node 24 and dependencies in docs/
 #   dev/check nix        only Nix
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit
@@ -45,7 +46,19 @@ start() { # ID NAME COMMAND...
   { "$@" >"$out/$name" 2>&1; echo $? >"$out/$name.status"; } &
 }
 what=${1:-all}
-if [[ $what != nix ]]; then
+docs() {
+  local file
+  (cd docs && npm run build) || return
+  for file in index.html pagefind/pagefind.js pagefind/pagefind-entry.json llms.txt llms-full.txt; do
+    [[ -s docs/dist/$file ]] || { echo "Missing or empty docs/dist/$file"; return 1; }
+  done
+  local filters=(docs/dist/pagefind/filter/*.pf_filter)
+  ((${#filters[@]} >= 3)) || { echo "Expected at least three Pagefind filters"; return 1; }
+}
+if [[ $what == docs ]] || { [[ $what == all && -d docs/node_modules ]] && command -v npm >/dev/null; }; then
+  start - docs docs
+fi
+if [[ $what != nix && $what != docs ]]; then
   # One after the other: they share a cache, and a second one would wait for its lock.
   start - blood-check-test-lint bash -c 'r=0; for c in check test lint; do blood $c || r=1; done; exit $r'
   start S2.3 merge-core setup/test-merge-core.sh
@@ -60,13 +73,12 @@ if [[ $what != nix ]]; then
   [[ $what == config ]] || start - rules dev/rules
   start - shellcheck shellcheck "${scripts[@]}"
 fi
-if [[ $what != config ]]; then
+if [[ $what != config && $what != docs ]]; then
   start - nixfmt bash -c 'nixfmt --check flake.nix $(find nix boxes -name "*.nix")'
   start - actionlint actionlint .github/workflows/*.yml
   start - zizmor zizmor --offline --quiet .github
   start S2.1 core-same-as-upstream same_as_upstream
   start S2.2 packages-are-ready packages_are_ready
-  start - site nix build --no-link "path:$PWD#site"
   for name in $(jq -r '.[] | select(.role != "Test").name' generated/fleet.json); do start - "machine-$name" eval_machine "$name"; done
 fi
 wait

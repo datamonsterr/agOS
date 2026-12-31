@@ -1,0 +1,11 @@
+---
+import { milestones, totalCriteria, totalDone } from '../data/status.json';
+---
+<div class="board">
+  <header><strong>Milestones</strong><span>{totalDone} / {totalCriteria} criteria met</span></header>
+  {milestones.map(m => <div>
+    <strong>{m.id}</strong><span>{m.title}</span><time>{m.date}</time>
+    <progress aria-label={m.id} value={m.done} max={m.total}></progress>
+    <span>{m.done}/{m.total}</span>
+  </div>)}
+</div>

@@ -192,7 +192,7 @@ outside of it is root.
 
 | | Done when | |
 |---|---|---|
-| S9.1 | A pull request gets every failure at once, in 4 minutes or less. Docs start no build, and nothing is tested twice | ✅ |
+| S9.1 | A pull request gets every failure at once, in 4 minutes or less. Docs start no OS build, and nothing is tested twice | ✅ |
 | S9.2 | A machine with `auto_update` installs a release in 15 minutes or less, and goes back if `agos-check` fails | ⬜ |
 | S9.3 | Merging the release pull request makes the release, the changelog, the version in the README and the docs page | ⬜ |
 | S9.4 | Once a week, new nixpkgs and Blood versions arrive as tested pull requests | ⬜ |

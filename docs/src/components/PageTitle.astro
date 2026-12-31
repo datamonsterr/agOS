@@ -1,0 +1,17 @@
+---
+import PageTitle from '@astrojs/starlight/components/PageTitle.astro';
+const { entry } = Astro.locals.starlightRoute;
+const { kind, tags, template } = entry.data;
+const section = entry.data.section ?? entry.id.split('/')[0];
+const label = section ? section[0].toUpperCase() + section.slice(1) : '';
+---
+<PageTitle />
+{template !== 'splash' && <>
+  <span hidden data-pagefind-filter={`section:${label}`} data-pagefind-meta={`section:${label}`}></span>
+  <span hidden data-pagefind-filter={`kind:${kind}`} data-pagefind-meta={`kind:${kind}`}></span>
+  {tags.map(tag => <span hidden data-pagefind-filter={`tag:${tag}`}></span>)}
+  <span hidden data-pagefind-meta={`tags:${tags.join(',')}`}></span>
+  <div class="facets" data-pagefind-ignore>
+    <strong>{label}</strong><span>{kind}</span>{tags.map(tag => <span>#{tag}</span>)}
+  </div>
+</>}
