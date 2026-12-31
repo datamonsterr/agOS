@@ -62,6 +62,8 @@ boot_disk() {
   local start=$SECONDS efi=() as=()
   if [[ $1 == uefi ]]; then
     efi=(-drive "if=pflash,format=raw,readonly=on,file=$boot_test/firmware" -drive "if=pflash,format=raw,file=$state/vars")
+    # The boot menu adds this to its entry, so the serial port shows why a start hangs.
+    efi+=(-smbios "type=11,value=io.systemd.boot.kernel-cmdline-extra=console=ttyS0 systemd.show_status=true")
   fi
   if [[ $EUID == 0 ]]; then
     as=(setpriv --reuid=1000 --regid="$(stat -c %g /dev/kvm)" --clear-groups env HOME="$state")
@@ -75,7 +77,7 @@ boot_disk() {
     running || ((SECONDS - start < 5)) || break
     sleep 1
   done
-  tail -n 30 "$state/qemu.log" "$state/serial"
+  tail -n 120 "$state/qemu.log" "$state/serial"
   return 1
 }
 
