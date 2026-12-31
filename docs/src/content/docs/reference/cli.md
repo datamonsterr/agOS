@@ -36,6 +36,10 @@ sidebar: { order: 1 }
 | `dev/try [HOST]` | Test the latest commit and take it back unless it passes and improves speed |
 | `dev/goals [M1]` | Compare specification marks with recorded test results. With a milestone, also list what is not built and which branch works on it |
 | `dev/goals code` | Print the hash that ties a result to the code it tested |
+| `dev/goldfish plan ID` | Start the plan for a criterion or a goal in `.agos/plan.md` |
+| `dev/goldfish ask [worker]` | Check the plan and print the GOAT tasks of its reviewers. `WITHOUT=terra` or `WITHOUT=helium` replaces a model that has no quota left |
+| `dev/goldfish same` | Fail when a file changed since `ask` |
+| `dev/goldfish line BRANCH` | Read the text of a pull request, and fail when a criterion or a goal has no review. CI runs it |
 | `dev/why [RUN]` | Print every failure of the last CI run of this branch |
 | `dev/changed [REF]` | Print whether a change needs the system tests and the docs build |
 | `dev/rules` | Check repository rules and look for private data. Set `BASE` to compare with another version than `origin/main` |

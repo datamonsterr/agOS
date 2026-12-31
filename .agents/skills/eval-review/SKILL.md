@@ -8,8 +8,8 @@ description: Review a fix-eval/ pull request against a rubric, and pass or refus
 Who changes the ruler can make every number look good. So `eval/`, `dev/eval`, `nix/eval.nix` and `docs/goals/goals.json` change only on
 `fix-eval/` branches, and `dev/merge` merges those only after this review. No person is needed.
 
-**The reviewer is not the author.** The author starts a new agent, with a model from another company, and gives it only the number of the
-pull request and this skill: no reasons, and no hope for a result. All agents use one GitHub account, so GitHub cannot check this. That is
+**The reviewer is not the author.** The author starts a goldfish with a model from another company (`dev/goldfish` has their
+names), and gives it only the number of the pull request and this skill: no reasons, and no hope for a result. All agents use one GitHub account, so GitHub cannot check this. That is
 why both write down who they are.
 
 ## What the author writes in the pull request

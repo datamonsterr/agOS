@@ -3,6 +3,7 @@
 #   setup/update.sh nixpkgs
 #   setup/update.sh blood
 #   setup/update.sh claude-code
+#   setup/update.sh egm        by hand: these are instructions for agents, so somebody reads the difference first
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -64,5 +65,18 @@ case ${1:-} in
     mv nix/downloads.json.new nix/downloads.json
     echo "$version"
     ;;
-  *) sed -n '2,5p' "$0"; exit 2 ;;
+  egm)
+    # Only the reviewers and what they judge by, unchanged. SKILL.md is ours: theirs waits for a person at each step.
+    version=$(gh api repos/google/elephant-goldfish-model/releases/latest --jq .tag_name)
+    dir=$(mktemp -d)
+    trap 'rm -rf "$dir"' EXIT
+    git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$version" https://github.com/google/elephant-goldfish-model "$dir"
+    skill=$PWD/.agents/skills/egm
+    rm -rf "$skill"/{agents,resources,LICENSE}
+    (cd "$dir" && cp --parents LICENSE agents/{zoom_out,comprehension,design_critic,codebase_details,implementation_readiness}.md \
+      resources/document_standards/{zoom-out,feature-spec,implementation-readiness}-standard.md "$skill")
+    echo "$version $(git -C "$dir" rev-parse HEAD)" >"$skill/.version"
+    echo "$version"
+    ;;
+  *) sed -n '2,6p' "$0"; exit 2 ;;
 esac

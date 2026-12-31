@@ -142,7 +142,7 @@ programs/dircolors.nix	45	no	N1 sets LS_COLORS terminal file listing colors
 programs/direnv.nix	957	yes	U1 H1 H2 H4 H5 H6 H9
 programs/discocss.nix	0	no	N1 injects CSS into the Discord app to change its looks
 programs/discord.nix	42	no	N2 Discord chat client and its settings
-programs/distrobox.nix	27	no	N4 SPEC Parts rejects Distrobox host integration. The user unit runs distrobox-assemble on containers.ini
+programs/distrobox.nix	27	no	N4 Parts rejects Distrobox host integration. The user unit runs distrobox-assemble on containers.ini
 programs/docker-cli.nix	16	yes	H5 H6 S7.1
 programs/dprint.nix	4	yes	U1 H6
 programs/earthly.nix	0	yes	U1 H6

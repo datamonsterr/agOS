@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Goldfish read a plan before it is built: new agents that never saw the conversation. See the skill egm.
+#   dev/goldfish plan ID       starts .agos/plan.md, for a criterion (S3.4), a goal (G5) or any other text
+#   dev/goldfish ask [worker]  checks the plan, and prints the tasks for GOAT as JSON. "worker": may somebody
+#                              else build it from this plan alone?
+#   dev/goldfish same          fails when a file changed since "ask", because goldfish only read
+#   dev/goldfish line BRANCH   fails when the text of a pull request, which it reads, has no result. CI runs this
+# WITHOUT=terra or WITHOUT=helium: that model has no quota left, and Haiku takes its place.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+plan=.agos/plan.md skill=.agents/skills/egm
+sections=(Goal Today Change "Not chosen" Risks Test)
+section() { awk -v name="## $1" '/^## / { on = $0 == name; next } on && NF' "$plan"; }
+# All files as they are now, also new ones. Git's own index stays as it is.
+tree() {
+  local index
+  index=$(mktemp)
+  cp "$(git rev-parse --git-path index)" "$index"
+  GIT_INDEX_FILE=$index git add -A
+  GIT_INDEX_FILE=$index git write-tree
+  rm -f "$index"
+}
+
+check_plan() {
+  local name id file line words bad=0 found=0
+  wrong() { echo "$plan: $1" >&2; bad=1; }
+  [[ -s $plan ]] || { echo "There is no $plan. Start with: dev/goldfish plan ID" >&2; return 1; }
+  for name in "${sections[@]}"; do [[ -n $(section "$name") ]] || wrong "\"## $name\" is missing or empty"; done
+  words=$(wc -w <"$plan")
+  ((words <= 700)) || wrong "$words words, and at most 700 are allowed. The code will have the details"
+  while read -r id; do
+    grep -qxF -- "$(grep -E "^\| $id \|" SPEC.md || echo "$id is not in SPEC.md")" <(section Goal) || wrong "the criterion $id is not word for word as in SPEC.md"
+  done < <(section Goal | grep -oE '^\| S[0-9]+\.[0-9]+ ' | tr -d '| ')
+  while IFS=: read -r file line; do
+    found=1
+    [[ -f $file ]] && ((line >= 1 && line <= $(wc -l <"$file"))) || wrong "there is no $file:$line"
+  done < <(section Today | grep -oE '[A-Za-z0-9_./-]+:[0-9]+' | sort -u)
+  ((found)) || wrong "\"## Today\" names no file:line, so nobody can check it"
+  return "$bad"
+}
+
+task() { # NAME MODEL TASK
+  local model=$2 driver option value=medium
+  [[ $model != "${WITHOUT:-}" ]] || model=haiku
+  case $model in
+    terra) driver=codex model=gpt-6.1-terra option=reasoningEffort ;;
+    helium) driver=antigravity model=gemini-helium option=thought_level ;;
+    haiku) driver=claudeAgent model=claude-haiku-5-5 option=effort ;;
+  esac
+  jq -n --arg title "Goldfish: $1" --arg cwd "$PWD" --arg driver "$driver" --arg model "$model" --arg option "$option" --arg value "$value" \
+    --arg id "goldfish-$1-$(sha256sum <<<"$model $PWD $(<"$plan")" | cut -c1-12)" \
+    --arg task "$3 Mode: REVIEW. Target document: $PWD/$plan, all lines. Change no file, start no other agent, and run only commands that read. Read nothing else in $PWD/.agos/. Answer with the findings, the worst first, each with its severity and a file:line or a quote. No findings is a good answer too." \
+    '{$title, role: "review", $cwd, clientRequestId: $id, target: {$driver, $model, options: [{id: $option, $value}]}, $task}'
+}
+be() { echo "$PWD/$skill/agents/$1.md"; }
+by() { echo "$PWD/$skill/resources/document_standards/$1-standard.md"; }
+
+case ${1:-} in
+  plan)
+    what=${2:?usage: dev/goldfish plan ID}
+    [[ ! -s $plan ]] || { echo "$plan is there already. When it is an old one, delete it first" >&2; exit 1; }
+    goal=$what
+    if [[ $what =~ ^S[0-9]+\.[0-9]+$ ]]; then goal=$(grep -E "^\| $what \|" SPEC.md) || { echo "$what is not in SPEC.md" >&2; exit 1; }; fi
+    if [[ $what =~ ^G[0-9]+$ ]]; then
+      goal=$(jq -er --arg id "$what" '.[] | select(.id == $id) | "\(.id) \(.title): " + ([.metrics[] | "\(.key) \(.target) \(.unit)"] | join(", "))' docs/goals/goals.json) ||
+        { echo "$what is not in docs/goals/goals.json" >&2; exit 1; }
+    fi
+    mkdir -p .agos
+    { echo "# Plan"; for name in "${sections[@]}"; do printf '\n## %s\n\n' "$name"; [[ $name != Goal ]] || echo "$goal"; done; } >"$plan"
+    echo "Fill in $plan: how it works today with file:line, what changes, what you did not choose and why, what can go wrong, and the test that fails first"
+    ;;
+  ask)
+    check_plan
+    tree >.agos/goldfish-tree
+    if [[ ${2:-} == worker ]]; then
+      task worker terra "Read $(be implementation_readiness) and be that reviewer. Target Standard: $(by implementation-readiness)." | jq -s .
+      exit
+    fi
+    # Two personas for each: one alone finds less, and four agents for each plan cost twice as much.
+    {
+      task newcomer helium "You review one document twice. First read $(be comprehension) and be that reviewer: judge the document alone, before you open any other file of the repository. Then read $(be zoom_out) and be that one, with the code. Target Standard: $(by zoom-out)."
+      task critic terra "You review one document twice. First read $(be codebase_details) and be that reviewer: check only what the document says is there today, against the code in $PWD. Then read $(be design_critic) and be that one. Target Standard: $(by feature-spec)."
+    } | jq -s .
+    ;;
+  same)
+    [[ $(tree) == "$(cat .agos/goldfish-tree)" ]] || { echo "Files changed since the goldfish started. They may only read: look at git status"; exit 1; }
+    ;;
+  line)
+    # A criterion and a goal need a result. The text of the template is a comment, and no result.
+    [[ ${2:?usage: dev/goldfish line BRANCH} =~ ^(s[0-9]+\.[0-9]+-|goal/) ]] || exit 0
+    text=$(tr -d '\r' | sed -E 's/<!--.*-->//g; s/\*\*//g')
+    if [[ $text =~ (^|$'\n')Goldfish:\ ([0-9]+)\ findings?,\ ([0-9]+)\ taken ]] && ((BASH_REMATCH[3] <= BASH_REMATCH[2])); then exit; fi
+    if grep -qE '^Goldfish: none, .{15,}' <<<"$text"; then exit; fi
+    echo "This builds a criterion or a goal, and nobody else read the plan. Use the skill egm, and write into the pull request"
+    echo "\"Goldfish: 9 findings, 6 taken\", or \"Goldfish: none, \" and why there was nothing to decide. Then run this job again"
+    exit 1
+    ;;
+  *) sed -n '2,8p' "$0"; exit 2 ;;
+esac

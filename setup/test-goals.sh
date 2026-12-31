@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dev/goals decides when an agent is done, so it must not say yes too early. Works on a small repository
-# with its own SPEC.md and its own results.
+# with its own criteria, milestones and results.
 set -euo pipefail
 # One character for each mark, also where the language is not set.
 export LC_ALL=C.UTF-8
@@ -10,12 +10,12 @@ goals=$(cd "$(dirname "$0")/.." && pwd)/dev/goals
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 cd "$dir"
-mkdir -p dev nix/agos .github/workflows .agos
+mkdir -p dev docs nix/agos .github/workflows .agos
 cp "$goals" dev/
 # What reports an ID.
 echo 'start S1.1 a; start S1.2 b; expect S2.1 c' >dev/check
 echo 'echo "ok   S9.1 time"' >.github/workflows/ci.yml
-mkdir boxes docs && echo a | tee boxes/a.md boxes/b docs/a.md README.md >/dev/null
+mkdir boxes && echo a | tee boxes/a.md boxes/b docs/a.md README.md >/dev/null
 git init -q -b main . && git init -q --bare server && git remote add origin server
 failed=0
 now() { # NAME WANTED_EXIT WANTED_TEXT MARKS RESULTS ARGUMENTS...
@@ -24,6 +24,8 @@ now() { # NAME WANTED_EXIT WANTED_TEXT MARKS RESULTS ARGUMENTS...
   {
     echo '| **M0 a** | date | S1, S9.1 |'
     echo '| **M1 b** | date | S1.1, S2.1 to S2.2 |'
+  } >docs/milestones.md
+  {
     for id in S1.1 S1.2 S2.1 S2.2 S9.1; do echo "| $id | text of $id | ${marks:i++:1} |"; done
   } >SPEC.md
   rm -f .agos/*

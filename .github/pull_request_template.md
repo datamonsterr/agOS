@@ -7,4 +7,6 @@
 |---|---|---|
 |  |  |  |
 
+**Goldfish:** <!-- skill egm: 9 findings, 6 taken. And why not the others. Or: none, REASON -->
+
 **Not done, or not tested:** <!-- or: nothing -->
