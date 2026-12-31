@@ -8,11 +8,14 @@
   busybox-sandbox-shell,
   coreutils,
   curl,
+  diffutils,
   findutils,
   gawk,
   gnugrep,
   gnused,
   gnutar,
+  iproute2,
+  iptables,
   jq,
   nix,
   openssh,
@@ -46,6 +49,7 @@ rec {
       coreutils
       gnugrep
       gnused
+      iproute2
       openssh
       systemd
       util-linux
@@ -99,8 +103,10 @@ rec {
     name = "agos-activate";
     runtimeInputs = [
       coreutils
+      diffutils
       findutils
       gnugrep
+      iptables
       nix
       systemd
       util-linux

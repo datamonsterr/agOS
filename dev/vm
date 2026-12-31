@@ -92,11 +92,11 @@ up() { # VM KEY, or only VM to start the same disk again, from the default syste
   exit 1
 }
 
-# Everything that the base system is made of. The packages of a machine are not: compose adds them.
+# Everything that the base system is made of. What compose adds is not, see notInBase in flake.nix.
 base_key() {
   {
     find flake.nix flake.lock blood-toolchain.json version.txt boxes core nix schema compose -type f ! -name '*_tests.blood' -print0 | sort -z | xargs -0 sha256sum
-    jq -c 'map(del(.packages))' generated/fleet.json
+    jq -c 'map(del(.packages, .services, .files, .open_ports))' generated/fleet.json
   } | sha256sum
 }
 # Sends the config to the VM and makes it live there. Prints the results of the check.
@@ -104,11 +104,12 @@ apply() { # FOLDER [agos apply ARGUMENTS...]
   local folder=$1
   shift
   tar -C "$folder" -c workspace.blood config schema compose |
-    in_vm "rm -rf agos && mkdir agos && tar -C agos -xm && sudo rm -f /run/agos-activate.log && agos apply $* agos/config &&
+    in_vm "rm -rf agos && mkdir agos && tar -C agos -xm && sudo rm -f /run/agos-activate.log && s=\${EPOCHREALTIME/./} && agos apply $* agos/config &&
+      echo \"--    agos apply: \$(((\${EPOCHREALTIME/./} - s) / 1000)) ms\" &&
       if [[ -e /run/agos-activate.log ]]; then grep ^ok /run/agos-activate.log; else agos-check; fi"
 }
 
-fresh='' changed='' base_args=()
+fresh='' changed='' limit=3 base_args=()
 live() {
   local parts key
   key=$(base_key)
@@ -124,6 +125,7 @@ live() {
     elif [[ $(in_vm 'readlink /run/current-system/base || readlink /run/current-system') != "${parts[2]}" ]]; then
       know "${parts[2]}"
       base_args=(--base "${parts[2]}")
+      limit=15
     fi
     echo "$key" >"$state/base-key"
   fi
@@ -139,7 +141,7 @@ expect() { # ID NAME COMMAND...
   local name
   name=$(printf '%-5s %s' "$1" "$2")
   shift 2
-  if "$@" >"$state/out" 2>&1; then echo "ok   $name"; grep '^--    undo' "$state/out" || true; else echo "FAIL $name"; sed 's/^/      /' "$state/out" | tail -n 30; failed=1; fi
+  if "$@" >"$state/out" 2>&1; then echo "ok   $name"; grep '^--    ' "$state/out" || true; else echo "FAIL $name"; sed 's/^/      /' "$state/out" | tail -n 30; failed=1; fi
 }
 # "agos undo" in the VM, with a limit for its own time there.
 undo_within() { # SECONDS
@@ -216,6 +218,6 @@ if [[ ${1:-} == test ]]; then
   tests
 else
   live
-  if [[ -n $fresh ]]; then within S1.1 45 "boot and check a new VM"; elif [[ -n $changed ]]; then within S1.2 15 "edit to live"; fi
+  if [[ -n $fresh ]]; then within S1.1 45 "boot and check a new VM"; elif [[ -n $changed ]]; then within S1.2 "$limit" "edit to live"; fi
 fi
 exit "$failed"

@@ -15,6 +15,8 @@ pub fn Tree.new() -> Tree { Tree { leaves: Map.new(), opened: Set.new() } }
 
 pub fn Tree.put(mut t: Tree, path: str, move leaf: Leaf) { t.leaves.insert(path.clone(), move leaf) }
 
+pub fn Tree.put_text(mut t: Tree, path: str, text: str) { t.put(path, .File { bytes: std.bytes.of_str(text), run: false }) }
+
 pub fn is_dir(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let found = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
         std.sys.IoError { kind: .NotFound, .. } => return false
@@ -44,6 +46,18 @@ pub fn open(mut t: Tree, at: str, from: str) needs { std.sys.Fs } fails { std.sy
     let _ = t.opened.insert(at.clone())
     for e in std.sys.Fs.list(from)? {
         if !e.name.starts_with(".") { overlay(mut t, "$at/${e.name}", "$from/${e.name}")? }
+    }
+}
+
+/// Copies a folder of the base, to add something to it. Links stay the same links.
+pub fn copy(mut t: Tree, at: str, from: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(from)? {
+        let path = "$from/${e.name}"
+        match e.kind {
+            .Symlink => t.put("$at/${e.name}", .Link { to: std.sys.Fs.read_link(path)? })
+            .Dir => copy(mut t, "$at/${e.name}", path)?
+            _ => t.put("$at/${e.name}", .File { bytes: std.sys.Fs.read(path)?, run: false })
+        }
     }
 }
 
