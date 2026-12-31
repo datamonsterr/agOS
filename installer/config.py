@@ -39,6 +39,13 @@ def machine(answers, firmware):
     selected = [item for key, item in items.items() if key in wanted]
     packages = dict.fromkeys(p for item in selected for p in item["packages"])
     services = [item["service"] + "()" for item in selected if item["service"]]
+    old = answers.get("old_user", "agent")
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", old):
+        raise ValueError("invalid old username")
+    files = ""
+    if old != "agent":
+        alias = quote(f"L /home/{old} - - - - /home/agent\n")
+        files = f'\n        files: [File {{ path: "/etc/tmpfiles.d/agos-old-home.conf", text: {alias} }}]'
     tools = ",\n            ".join(quote(p) for p in packages)
     if tools:
         tools = "\n            " + tools + ",\n        "
@@ -55,7 +62,7 @@ pub fn machines() -> Vec<Machine> {{
         ssh_keys: [{", ".join(map(quote, keys))}]
         open_ports: []
         packages: [{tools}]
-        services: [{", ".join(services)}]
+        services: [{", ".join(services)}]{files}
         watchdog_secs: 0
         auto_update: false
         agent_memory_percent: 80

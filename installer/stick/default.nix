@@ -65,4 +65,4 @@ let
     ];
   };
 in
-live.config.system.build.stick // { inherit live; }
+live.config.system.build.stick // { inherit live packages; }

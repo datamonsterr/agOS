@@ -1,0 +1,34 @@
+# Action, path below the old home, reason. A single name with **/ matches at any depth.
+# first travels in memory. cache and replace stay in the private archive. Everything else comes back.
+cache	**/CACHEDIR.TAG	The program marks this directory as a cache (valid signature only).
+cache	.cache	Freedesktop caches fill again on use.
+cache	**/node_modules	The JavaScript package manager installs dependencies again.
+cache	.npm/_cacache	npm can download its packages again.
+cache	.local/share/pnpm/store	pnpm can download its packages again.
+cache	.cargo/registry/cache	Cargo can fetch crate archives again.
+cache	.gradle/caches	Gradle builds these files again.
+cache	.m2/repository	Maven caches dependencies here.
+replace	.local/share/goat2-host/versions	agOS checks and installs the selected GOAT server version.
+replace	.local/bin/goat2	GOAT installs its own launcher.
+replace	.local/bin/goat2-host	The installed server must match its launcher.
+replace	.local/bin/goat2-pen	GOAT installs the matching Pen program.
+replace	.config/systemd/user/goat2-host.service	agOS starts GOAT as a system service.
+replace	.config/systemd/user/goat2-host.service.d	Overrides of the old user service do not apply.
+replace	.config/systemd/user/*.wants/goat2-host.service	Do not start a second GOAT.
+replace	.local/bin/claude	agOS provides Claude Code.
+replace	.local/share/claude/versions	agOS provides the Claude Code program.
+replace	.local/bin/codex	agOS provides Codex.
+replace	.local/bin/opencode	agOS provides OpenCode.
+replace	.opencode/bin	agOS provides OpenCode.
+first	.goat2	GOAT host identity, history, worktrees and settings.
+first	.local/share/goat2-host	GOAT server state.
+first	.ssh	The user's SSH keys and settings.
+first	.config	User settings, sign-ins and own services.
+first	.codex	Codex sign-in and sessions.
+first	.claude	Claude sign-in and sessions.
+first	.claude.json	Claude account settings.
+first	.gemini	Gemini account settings.
+first	.local/share/opencode	OpenCode sign-in and sessions.
+first	.local/share/goat2-provider-tools	GOAT provider settings.
+first	.netrc	Private service credentials.
+first	.git-credentials	Git logins.

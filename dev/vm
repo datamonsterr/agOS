@@ -4,7 +4,7 @@
 #
 #   dev/vm          start the VM if needed, switch it to your code, check it
 #   dev/vm test [PART]  the tests in dev/tests/PART.sh, in a new VM. Without PART: all, each in a new
-#                       VM. CI runs the parts at the same time
+#                       VM. CI runs the parts at the same time. The longer remote test runs only by name
 #   dev/vm metric [N]   prints one number: milliseconds from edit to live, reached by 95% of N edits
 #                       (20). Prints none when an edit fails
 #   dev/vm edit     one such edit in the running VM. Prints its milliseconds, for dev/compare
@@ -190,7 +190,9 @@ if [[ ${1:-} == metric ]]; then
 fi
 
 if [[ ${1:-} == test && -z ${2:-} ]]; then
-  for part in dev/tests/*.sh; do "$0" test "$(basename "$part" .sh)" || failed=1; done
+  for part in dev/tests/*.sh; do
+    [[ $part == dev/tests/remote.sh ]] || "$0" test "$(basename "$part" .sh)" || failed=1
+  done
   exit "$failed"
 fi
 

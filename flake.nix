@@ -113,6 +113,18 @@
         base-uefi = uefi;
         base-bios = bios;
         inherit agos-install-system stick;
+        remote-system = import ./installer/over_ssh {
+          inherit
+            lib
+            pkgs
+            agos-install-system
+            bios
+            uefi
+            ;
+          inherit (stick) packages;
+          core = ./core;
+        };
+        remote-test-tools = import ./installer/over_ssh/test-tools.nix { inherit pkgs; };
         install-tools = pkgs.buildEnv {
           name = "install-tools";
           paths = with pkgs; [

@@ -65,6 +65,7 @@ if [[ $what != nix && $what != docs ]]; then
   start - generated-json setup/generate.sh --check
   start - evaluate-config setup/test-evaluate.sh
   start - installer-config python3 -B installer/test_config.py
+  start - remote-install python3 -B installer/test_remote.py
   start S1.6 keep-only-faster-commits setup/test-try.sh
   start - speed-judge slower_fails
   # It runs this script on a broken copy.
