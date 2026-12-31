@@ -2,17 +2,19 @@
 # A video of what an agent did. It decodes the video and looks at the pixels: dev/tests/record.py. dev/vm runs this.
 # shellcheck source=dev/tests/screen.sh
 . dev/tests/screen.sh # its page() and place()
-folder='~/.local/share/agos-box/live/*/record'
+folder='.local/share/agos-box/live/*/record' # in the home folder of the agent
 
 says() { as_agent "if agos box $1 >/tmp/said 2>&1; then exit 1; fi; cat /tmp/said; grep -F '$2' /tmp/said"; }
 says_what_to_do() {
   says "record stop" "First: record start" && says "record say hello" "First: record start" && says "look 1 1 9 9" "First: record start" &&
     as_agent 'agos box record start' && says "record start" "First end it" && says "record stop" "there was no step" &&
-    as_agent "! ls -d $folder"
+    as_agent "! ls -d ~/$folder"
 }
 # Ten steps, one failed action, and two places where no video can be.
 ten_steps() {
   as_agent 'agos box open "file://$PWD/record.html"; title start
+    # The title comes before the first picture.
+    for _ in $(seq 40); do ! place ab8012 >/dev/null 2>&1 || break; sleep 0.1; done
     button=$(place 12ab34) text=$(place ab1234) box=($(place 3412ab)) send=$(place ab8012)
     agos box record start "Ten steps"
     agos box open "file://$PWD/record.html?key=hunter1"; sleep 1
@@ -30,7 +32,7 @@ ten_steps() {
     says "record stop /demo.mp4" "Permission denied"
 }
 hides_what_was_typed() {
-  as_agent "cat $folder/steps; grep -c '\"say\"' $folder/steps | grep -x 10; ! grep hunter $folder/steps"
+  as_agent "cat ~/$folder/steps; grep -c '\"say\"' ~/$folder/steps | grep -x 10; ! grep hunter ~/$folder/steps"
 }
 stop() {
   as_agent 'request() { echo "{\"jsonrpc\": \"2.0\", \"id\": $1, \"method\": \"$2\", \"params\": ${3:-{\}}}"; }
@@ -46,7 +48,7 @@ costs_few_tokens() {
     ((more > 100 && more <= 1200))'
 }
 file_is_small() { as_agent 'size=$(stat -c %s demo.mp4); echo "$size bytes"; ((size > 20000 && size <= 2000000))'; }
-nothing_stays() { as_agent "! ls -d $folder && ! pgrep -af '[f]fmpeg|[v]ideo.py'"; }
+nothing_stays() { as_agent "! ls -d ~/$folder && ! pgrep -af '[f]fmpeg|[v]ideo.py'"; }
 shows() { as_agent "python3 ../record.py $1"; }
 
 tests() {
