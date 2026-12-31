@@ -6,7 +6,11 @@ cd "$(dirname "$0")/.." || exit
 broken=0
 rule() { echo "$1"; broken=1; }
 # Our own files: not the fork, and not the skill that comes with Blood.
-ours() { find . -type f -not -path './.git/*' -not -path './.agos/*' -not -path './core/*' -not -path './.agents/skills/blood/*' "$@"; }
+ours() {
+  find . \( -path './docs/node_modules' -o -path './docs/dist' -o -path './docs/.astro' -o \
+    -path './docs/src/content/docs/project' -o -path './docs/src/data' \) -prune -o \
+    -type f -not -path './.git/*' -not -path './.agos/*' -not -path './core/*' -not -path './.agents/skills/blood/*' "$@"
+}
 in_ours() { ours -not -path './dev/rules' -print0 | xargs -0 grep -nIE -- "$1"; }
 
 # The fork of NixOS only shrinks: areas move to Blood, not back.
@@ -26,13 +30,14 @@ found=$(grep -srnE '^(<{7}|>{7}) ' core config schema compose nix dev setup .git
 [[ -z $found ]] || rule "Conflict marks: $found"
 
 # Agents.
-[[ -z $(ours -name CLAUDE.md) ]] || rule "There is a CLAUDE.md. Claude reads AGENTS.md only without one"
+[[ -z $(ours -name CLAUDE.md -print) ]] || rule "There is a CLAUDE.md. Claude reads AGENTS.md only without one"
 for skill in .agents/skills/*/; do
   [[ -f .claude/skills/$(basename "$skill")/SKILL.md ]] || rule "Claude does not see $skill: link it in .claude/skills"
 done
+mapfile -d '' -t pages < <(ours \( -path './docs/src/content/docs/*.md' -o -path './docs/src/content/docs/*.mdx' \) -print0)
 while read -r path; do
   [[ -e $path ]] || rule "The docs name $path, and it does not exist"
-done < <(grep -ohE '`(dev|setup|config|schema|compose|core|nix|generated|\.agents)/[A-Za-z0-9_./-]*' AGENTS.md README.md .agents/skills/{nixos,agent-machine}/SKILL.md | tr -d '`' | sort -u)
+done < <(grep -ohE '`(dev|setup|config|schema|compose|core|nix|boxes|generated|\.agents)/[A-Za-z0-9_./-]*' AGENTS.md README.md .agents/skills/{nixos,agent-machine}/SKILL.md "${pages[@]}" | tr -d '`' | sort -u)
 
 # Goals.
 milestone=$(grep -oE '^\| \*\*M[0-9]+' SPEC.md | grep -oE 'M[0-9]+' | head -n 1)

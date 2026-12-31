@@ -23,6 +23,7 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.files.outputs.code }}
+      docs: ${{ steps.files.outputs.docs }}
       parts: ${{ steps.files.outputs.parts }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,8 +33,12 @@ jobs:
       - id: files
         name: Does this change more than docs?
         run: |
+          files=$(git diff --name-only origin/main...HEAD)
           code=false
-          if git diff --name-only origin/main...HEAD | grep -qvE '^(README|AGENTS|CHANGELOG)\.md$|^\.(agents|claude)/|^version\.txt$|^\.release-please-manifest\.json$'; then code=true; fi
+          docs=false
+          if [[ -n $files ]] && grep -qvE '^(README|AGENTS|CHANGELOG)\.md$|^docs/|^\.(agents|claude)/|^version\.txt$|^\.release-please-manifest\.json$' <<<"$files"; then code=true; fi
+          if grep -qE '^(README|SPEC|CHANGELOG)\.md$|^version\.txt$|^docs/|^\.github/workflows/docs\.yml$' <<<"$files"; then docs=true; fi
+          echo "docs=$docs" | tee -a "$GITHUB_OUTPUT"
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
           parts=$(basename -as .sh dev/tests/*.sh | jq -Rnc '[inputs]')
           echo "parts=$parts" | tee -a "$GITHUB_OUTPUT"
@@ -50,6 +55,29 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+
+  docs:
+    needs: rules
+    if: ${{ !cancelled() && needs.rules.outputs.docs == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - run: npm ci --prefix docs
+      - run: npm run build --prefix docs
+      - run: |
+          for file in index.html pagefind/pagefind.js pagefind/pagefind-entry.json llms.txt llms-full.txt; do
+            test -s "docs/dist/$file"
+          done
+          filters=(docs/dist/pagefind/filter/*.pf_filter)
+          test "${#filters[@]}" -ge 3
 
   config:
     needs: rules
@@ -128,7 +156,7 @@ jobs:
           retention-days: 7
 
   ci:
-    needs: [rules, config, nix, vm]
+    needs: [rules, config, nix, vm, docs]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2

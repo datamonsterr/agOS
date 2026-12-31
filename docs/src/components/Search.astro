@@ -1,0 +1,235 @@
+<button id="open-search" aria-haspopup="dialog">Search <kbd>Ctrl K</kbd></button>
+<dialog id="palette" aria-label="Search documentation">
+  <header>
+    <input type="search" aria-controls="matches" aria-describedby="notice" autofocus aria-label="Search documentation" placeholder="Search docs, S8.1, M0…" />
+    <button id="dismiss" aria-label="Close search">Esc</button>
+  </header>
+  <div id="filters"></div>
+  <div id="notice" role="status"></div>
+  <div id="matches"></div>
+</dialog>
+<script>
+  import criteria from '../data/criteria-index.json';
+  import { milestones, specTags } from '../data/status.json';
+
+  const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+  const trigger = document.querySelector<HTMLButtonElement>('#open-search')!;
+  const dialog = document.querySelector<HTMLDialogElement>('#palette')!;
+  const input = dialog.querySelector('input')!;
+  const controls = dialog.querySelector('#filters')!;
+  const notice = dialog.querySelector('#notice')!;
+  const matches = dialog.querySelector('#matches')!;
+  const facets = {
+    section: ['Start', 'Guides', 'Architecture', 'Reference', 'Project'],
+    kind: ['tutorial', 'how-to', 'explanation', 'reference', 'specification', 'changelog'],
+  };
+  const suggestions = ['agos box', 'dev/vm', 'config/machines.blood', 'S8.1', 'rollback', 'memory limits'];
+  const storageKey = base + ':recent';
+  let recent: string[] = [];
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey) ?? '[]');
+    if (Array.isArray(saved)) recent = saved.filter(q => typeof q === 'string').slice(0, 5);
+  } catch { /* Private browsing may disable storage. */ }
+
+  function save(queries: string[]) {
+    recent = queries;
+    try { localStorage.setItem(storageKey, JSON.stringify(recent)); } catch { /* Keep in memory. */ }
+  }
+
+  let filters: Record<string, string> = {};
+  let revision = 0;
+  let selected = 0;
+  function element<K extends keyof HTMLElementTagNameMap>(name: K, text = '') {
+    const node = document.createElement(name);
+    node.textContent = text;
+    return node;
+  }
+  function button(text: string, action: () => void) {
+    const node = element('button', text);
+    node.onclick = action;
+    return node;
+  }
+  function link(title: string, url: string) {
+    const node = element('a', title);
+    node.href = url;
+    node.onclick = () => {
+      const query = input.value.trim();
+      if (query) save([query, ...recent.filter(q => q !== query)].slice(0, 5));
+      dialog.close();
+    };
+    return node;
+  }
+  function toggle(key: string, value: string) {
+    if (filters[key] === value) delete filters[key];
+    else filters[key] = value;
+    refresh();
+  }
+  function drawFilters(counts: Record<string, Record<string, number>>, total: number) {
+    controls.replaceChildren();
+    for (const [key, values] of Object.entries(facets)) {
+      const row = element('div');
+      row.setAttribute('role', 'group');
+      row.setAttribute('aria-label', key);
+      if (key === 'section') {
+        const all = button('All ' + total, () => { filters = {}; refresh(); });
+        all.setAttribute('aria-pressed', String(!Object.keys(filters).length));
+        row.append(all);
+      }
+      for (const value of values) {
+        const chip = button(value + ' ' + (counts[key]?.[value] ?? 0), () => toggle(key, value));
+        chip.setAttribute('aria-pressed', String(filters[key] === value));
+        row.append(chip);
+      }
+      controls.append(row);
+    }
+    if (filters.tag) controls.append(button('#' + filters.tag + ' ×', () => toggle('tag', filters.tag)));
+    if (Object.keys(filters).length) controls.append(button('Clear filters', () => { filters = {}; refresh(); }));
+  }
+  function emptyState() {
+    for (const [label, queries] of [['Recent', recent], ['Try', suggestions]] as const) {
+      if (!queries.length) continue;
+      const row = element('div');
+      row.append(element('h2', label));
+      for (const query of queries) row.append(button(query, () => { input.value = query; refresh(); }));
+      if (label === 'Recent') row.append(button('Clear', () => { save([]); refresh(); }));
+      matches.append(row);
+    }
+  }
+  function quickJump(query: string) {
+    if (!query || (filters.tag && !specTags.includes(filters.tag)) || (filters.section && filters.section !== 'Project') ||
+        (filters.kind && filters.kind !== 'specification')) return;
+    const id = query.toUpperCase();
+    const milestone = milestones.find(m => m.id === id);
+    const rows = criteria.filter(c => milestone ? milestone.ids.includes(c.id) :
+      /^S\d+(\.\d+)?$/.test(id) ? c.section === id || c.id === id :
+      query.length >= 3 && (c.sectionTitle + ' ' + c.text).toUpperCase().includes(id));
+    if (!rows.length) return;
+    matches.append(element('h2', 'Specification criteria · ' + rows.length));
+    for (const c of rows) {
+      const item = link('', base + '/project/specification/#' + c.anchor);
+      item.append(element('strong', (c.done ? '✅ ' : '⬜ ') + c.id + ' '), c.text);
+      matches.append(item);
+    }
+  }
+
+  // Pagefind marks matches in excerpts. Treat all other indexed text as plain text.
+  function snippet(excerpt: string) {
+    const p = element('p');
+    for (const [i, part] of excerpt.split(/<\/?mark>/).entries()) {
+      p.append(i % 2 ? element('mark', part) : part);
+    }
+    return p;
+  }
+  type Hit = { url: string; title: string; excerpt: string };
+  type Page = Hit & { meta: Record<string, string>; sub_results: Hit[] };
+  function card(page: Page) {
+    const article = element('article');
+    const main = link(page.meta.title, page.url);
+    main.append(snippet(page.excerpt));
+    article.append(main, element('strong', page.meta.section), element('span', page.meta.kind));
+    for (const tag of page.meta.tags.split(',')) {
+      if (tag) article.append(button('#' + tag, () => toggle('tag', tag)));
+    }
+    for (const hit of page.sub_results) {
+      if (!hit.title || hit.title === page.meta.title) continue;
+      const sub = link(hit.title, hit.url);
+      sub.append(snippet(hit.excerpt));
+      article.append(sub);
+    }
+    return article;
+  }
+  async function loadIndex() {
+    const api = await import(/* @vite-ignore */ base + '/pagefind/pagefind.js');
+    await api.options({ baseUrl: base + '/' });
+    // Pagefind loads filter data lazily. Load all three before the first query.
+    const counts = await api.filters();
+    const total = Object.values<number>(counts.section).reduce((sum, n) => sum + n, 0);
+    return { api, counts, total };
+  }
+  let index: ReturnType<typeof loadIndex> | undefined;
+  function select(position: number) {
+    const links = matches.querySelectorAll('a');
+    if (!links.length) return;
+    links[selected]?.removeAttribute('aria-current');
+    selected = (position + links.length) % links.length;
+    links[selected].setAttribute('aria-current', 'true');
+    links[selected].id ||= 'match-' + selected;
+    input.setAttribute('aria-activedescendant', links[selected].id);
+    links[selected].scrollIntoView({ block: 'nearest' });
+  }
+  async function refresh() {
+    const current = ++revision;
+    const query = input.value.trim();
+    const idle = !query && !Object.keys(filters).length;
+    input.focus();
+    input.removeAttribute('aria-activedescendant');
+    matches.replaceChildren();
+    matches.scrollTop = 0;
+    notice.textContent = '';
+    if (idle) emptyState();
+    else quickJump(query);
+    select(0);
+    if (import.meta.env.DEV) {
+      notice.textContent = 'Full-text search needs the built index. Run npm run build && npm run preview.';
+      return;
+    }
+    try {
+      const { api, counts, total } = await (index ??= loadIndex());
+      if (current !== revision) return;
+      if (idle) {
+        drawFilters(counts, total);
+        return;
+      }
+      const result = await api.search(query || null, { filters: { ...filters } });
+      if (current !== revision) return;
+      // A filter-only search has no unfiltered term totals.
+      drawFilters(query ? result.totalFilters : counts, query ? result.unfilteredResultCount : total);
+      const pages: Page[] = await Promise.all(result.results.map((r: { data(): Promise<Page> }) => r.data()));
+      if (current !== revision) return;
+      const hadLinks = matches.querySelector('a');
+      notice.textContent = pages.length ? pages.length + ' matching pages' : 'No matching pages. Try another term or clear filters.';
+      matches.append(...pages.map(card));
+      if (!hadLinks) select(0);
+    } catch (error) {
+      if (current !== revision) return;
+      console.error(error);
+      index = undefined;
+      notice.textContent = 'Search index unavailable. Try a criterion ID, or run npm run build && npm run preview locally.';
+    }
+  }
+  function open() {
+    if (!dialog.open) dialog.showModal();
+    input.select();
+    refresh();
+  }
+  if (/Mac|iPhone|iPad/.test(navigator.platform)) trigger.querySelector('kbd')!.textContent = '⌘K';
+  trigger.onclick = open;
+  dialog.querySelector('#dismiss')!.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', e => {
+    const r = dialog.getBoundingClientRect();
+    if (e.target === dialog && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) dialog.close();
+  });
+  input.oninput = refresh;
+  document.addEventListener('keydown', e => {
+    if (e.isComposing) return;
+    if (dialog.open && e.key === 'Escape') {
+      e.preventDefault();
+      dialog.close();
+      return;
+    }
+    const editing = e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.matches('input, textarea, select'));
+    if ((e.key === '/' && !editing) || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k')) {
+      e.preventDefault();
+      open();
+    } else if (dialog.open && e.target === input) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        matches.querySelector<HTMLAnchorElement>('a[aria-current]')?.click();
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        select(selected + (e.key === 'ArrowDown' ? 1 : -1));
+      }
+    }
+  });
+</script>

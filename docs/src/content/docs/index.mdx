@@ -1,0 +1,37 @@
+---
+title: agOS
+description: Linux for a fleet of machines run by coding agents.
+template: splash
+kind: overview
+tags: [overview, quickstart]
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+import MilestoneBoard from '../../components/MilestoneBoard.astro';
+import status from '../../data/status.json';
+
+<div class="intro">
+  <strong>v{status.version} · VM only</strong>
+  <p>Linux for coding agents. Describe a machine in Blood, switch it live and roll back if its checks fail.</p>
+  <nav aria-label="Get started">
+    <a href="/agOS/start/quickstart/">Quickstart →</a>
+    <a href="/agOS/project/specification/">Specification</a>
+  </nav>
+</div>
+
+<div class="pipeline">
+  <code>core/ + nixpkgs → base</code>
+  <code>+ Blood config</code>
+  <code>→ live system</code>
+  <code>→ agos-check</code>
+  <strong>pass → keep<br/>fail → rollback</strong>
+</div>
+
+<CardGrid>
+  <LinkCard title="Start in a VM" href="/agOS/start/quickstart/" description="Boot, check and connect over SSH." />
+  <LinkCard title="agos box sandboxes" href="/agOS/guides/boxes/" description="Give a worktree its own screen." />
+  <LinkCard title="Architecture and speed" href="/agOS/architecture/overview/" description="Follow an edit from Blood to activation." />
+  <LinkCard title="CLI and schema reference" href="/agOS/reference/cli/" description="Look up commands and machine settings." />
+</CardGrid>
+
+<MilestoneBoard />

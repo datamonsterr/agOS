@@ -1,0 +1,31 @@
+---
+title: Run a graphical app in a box
+kind: how-to
+tags: [boxes, podman, screen, worktrees, cli]
+sidebar: { order: 1 }
+---
+
+On agOS, run these commands as the agent user in a Git worktree. The box mounts that directory at the same path, writable. Removing the box leaves edits in place.
+
+## Start and inspect
+
+```sh
+agos box run --detach -- xterm
+agos box list
+agos box shot
+```
+
+The first run starts a user systemd unit and rootless Podman. `boxes/start.sh` starts Xvnc on display `:1` and Openbox. The screenshot command prints the path to a 1440 × 900 PNG. Copy it out before removing the box.
+
+## Compare two screens
+
+```sh
+agos box --name second run --memory 4G --detach -- xterm
+agos box --name second shot
+```
+
+The extra name selects another box for the same files. Set memory on first start. The default is 2G. Outside Git you must supply a name and get no worktree mount.
+
+## Clean up
+
+Check `agos box list` first. Run `agos box --name second rm` for the extra screen and `agos box rm` for the default one. Avoid `rm --all` on a shared machine because it includes other agents’ boxes.

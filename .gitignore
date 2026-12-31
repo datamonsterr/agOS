@@ -2,3 +2,9 @@ result
 result-*
 .blood/
 .agos/
+docs/node_modules/
+docs/dist/
+docs/.astro/
+docs/src/content/docs/project/
+docs/src/data/status.json
+docs/src/data/criteria-index.json
