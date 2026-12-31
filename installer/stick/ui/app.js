@@ -364,8 +364,9 @@ function askView() {
   return page('Erase this computer and install agOS?', '', [
     state.notice && $('p', { class: 'notice' }, state.notice, '.'),
     $('p', {}, 'It gets the name ', name, ' and the software that you chose for this stick.'),
-    $('div', { class: 'list' }, diskRows(d => { form.disk = d.path; label(); start.focus(); }))],
-  [Object.assign(button('Change the configuration', change), { back: true }), start], usable.length === 1 ? 'Enter starts it.' : '');
+    $('div', { class: 'list' }, diskRows(d => { form.disk = d.path; label(); start.focus(); })),
+    usable.length === 1 && $('p', { class: 'help' }, 'Press Enter to erase it and install.')],
+  [Object.assign(button('Change the configuration', change), { back: true }), start]);
 }
 
 async function change() {

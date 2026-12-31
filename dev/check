@@ -65,6 +65,7 @@ if [[ $what != nix && $what != docs ]]; then
   start - generated-json setup/generate.sh --check
   start - evaluate-config setup/test-evaluate.sh
   start - installer-config python3 -B installer/test_config.py
+  start - downloaded-server setup/test-server.sh
   start S1.6 keep-only-faster-commits setup/test-try.sh
   start - stick-write-refuses setup/test-stick.sh
   start - installer-stick bash -c 'cd installer/stick && python3 -B -m unittest'

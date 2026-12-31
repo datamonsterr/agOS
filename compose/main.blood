@@ -1,15 +1,16 @@
 namespace compose
 
-/// compose BASE MACHINE <fleet.json
+/// compose BASE MACHINE <config.json
 ///     prints the store paths of the packages in the config. They must be there for the next step
-/// compose BASE MACHINE OUT <fleet.json
+/// compose BASE MACHINE OUT <config.json
 ///     writes the new system to OUT, for "nix-store --import", and prints its store path
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     try {
         let args = std.os.args()
-        if args.len() != 2 && args.len() != 3 { fail Wrong { text: "usage: compose BASE MACHINE [OUT] <fleet.json" } }
+        if args.len() != 2 && args.len() != 3 { fail Wrong { text: "usage: compose BASE MACHINE [OUT] <config.json" } }
         let base = args[0].clone()
-        let all = std.json.decode<Vec<fleet.Machine>>(std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?)?
+        let config = std.json.decode<Config>(std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?)?
+        let all = config.machines
         let built_for = std.json.decode<fleet.Machine>(std.sys.Fs.read_text("$base/agos/machine.json")?)?
         let index = Index { text: std.sys.Fs.read_text("$base/agos/packages")? }
         let .Some(at) = all.find_index({ m => m.name == args[1] }) else {
@@ -23,7 +24,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             for path in package_paths(all[at], index) { std.sys.Stdio.write_out("$path\n")? }
             return 0
         }
-        let new = system(base, all[at], index)?
+        let new = system(base, all[at], index, config.source)?
         std.sys.Fs.write(args[2], std.bytes.Bytes.into_vec(move new.archive))?
         std.sys.Stdio.write_out("${new.path}\n")?
         0
@@ -34,6 +35,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.Malformed { .. } => say("the config is not text")
     }
 }
+
+/// What "agos evaluate --with-source" gives us.
+@derive(std.Json)
+priv struct Config { machines: Vec<fleet.Machine>, source: Vec<Source> }
 
 priv struct Wrong { text: str }
 

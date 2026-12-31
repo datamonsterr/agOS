@@ -193,6 +193,7 @@ class Saved(unittest.TestCase):
             ('{"version": 1, "bundle": ["vim"]}', "does not know 'vim'"),
             ('{"version": 1, "bundle": ["ssh"]}', "ssh_keys has no key"),
             ('{"version": 1, "bundle": [], "name": "My PC"}', "a name has"),
+            ('{"version": 1, "bundle": [], "name": "vm"}', "the test machine"),
             ('{"version": 1, "bundle": [], "timezone": "../../x y"}', "timezone"),
             ('{"version": 1, "bundle": [], "ssh_keys": ["ssh-ed25519 AAAA"]}', "not an SSH public key"),
         ):
@@ -466,15 +467,21 @@ class Install(unittest.TestCase):
         self.assertEqual((key.read_text(), key.stat().st_mode & 0o777), ("tskey-test\n", 0o600))
 
     def test_a_wrong_configuration_erases_nothing(self):
-        def run(*command, text=None):
-            raise install.Failed("Europe/Berlinn is not a time zone")
-
-        for name, value in (("run", run), ("prepare", lambda *_: self.fail("the disk was erased"))):
+        """Neither one that config.py refuses, nor one that only the base system can refuse."""
+        for name, value in (("run", None), ("prepare", lambda *_: self.fail("the disk was erased"))):
             self.addCleanup(setattr, install, name, getattr(install, name))
             setattr(install, name, value)
-        with self.assertRaises(install.Failed) as error:
-            install.install({"bundle": []}, {}, self.shown, lambda name: None, None, print)
-        self.assertIn("Berlinn", str(error.exception))
+        for program in ("config.py", "agos-install-system --check"):
+
+            def run(*command, text=None, _program=program):
+                if _program in " ".join(command):
+                    raise install.Failed("Europe/Berlinn is not a time zone")
+                return ""
+
+            install.run = run
+            with self.assertRaises(install.Failed) as error:
+                install.install({"bundle": []}, {}, self.shown, lambda name: None, None, lambda line: None)
+            self.assertIn("Berlinn", str(error.exception))
 
 
 class Flow(unittest.TestCase):

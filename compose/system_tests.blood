@@ -24,7 +24,7 @@ priv fn index() -> Index { Index { text: "fd\t$FD\tfd\npython3\t$FD $RG\t\nripgr
 
 /// A small base system and two packages, which both have a manual.
 priv fn store() needs { std.sys.Fs } fails { std.sys.IoError } {
-    for dir in ["$BASE/bin", "$BASE/specialisation", "$RG/bin", "$RG/share/man/man1", "$RG/share/zsh", "$FD/bin", "$FD/share/man/man1"] {
+    for dir in ["$BASE/bin", "$BASE/agos", "$BASE/specialisation", "$RG/bin", "$RG/share/man/man1", "$RG/share/zsh", "$FD/bin", "$FD/share/man/man1"] {
         std.sys.Fs.make_dir_all(dir)?
     }
     std.sys.Fs.symlink("/nix/store/k/bzImage", "$BASE/kernel")?
@@ -36,7 +36,7 @@ priv fn store() needs { std.sys.Fs } fails { std.sys.IoError } {
     for (path, text) in [
         ("$ETC/sudoers.mode", "0440"), ("$ETC/systemd/system/sshd.service", ""),
         ("$BASE/activate", "system=$BASE\n"), ("$BASE/prepare-root", "etc=$ETC\n"), ("$BASE/init", "program"), ("$BASE/kernel-params", "quiet"),
-        ("$BASE/bin/switch", "$BASE/bin/x"), ("$RG/bin/rg", "rg"), ("$RG/bin/.rg-wrapped", ""), ("$RG/bin/both", ""),
+        ("$BASE/agos/ports", port_rules([22])), ("$BASE/bin/switch", "$BASE/bin/x"), ("$RG/bin/rg", "rg"), ("$RG/bin/.rg-wrapped", ""), ("$RG/bin/both", ""),
         ("$RG/share/man/man1/rg.1", ""), ("$FD/bin/fd", "fd"), ("$FD/bin/both", ""), ("$FD/share/man/man1/fd.1", ""),
     ] { std.sys.write_text(path, text)? }
 }
@@ -46,7 +46,7 @@ priv fn leaf_of(t: Tree, path: str) -> Leaf fails { NotFound } { t.leaves.get(pa
 test "a tool in the config is in the new system, and the rest is the base" {
     provide { std.sys.MemFs } {
         store()?
-        let t = tree(BASE, machine(["ripgrep", "fd"]), index())?
+        let t = tree(BASE, machine(["ripgrep", "fd"]), index(), [])?
         assert leaf_of(t, "tools/bin/rg")? == .Link { to: "$RG/bin/rg" }
         assert leaf_of(t, "tools/bin/fd")? == .Link { to: "$FD/bin/fd" }
         assert leaf_of(t, "agos/tools")? == .File { bytes: b"rg\nfd\n", run: false }
@@ -54,6 +54,9 @@ test "a tool in the config is in the new system, and the rest is the base" {
         assert leaf_of(t, "kernel")? == .Link { to: "/nix/store/k/bzImage" }
         assert leaf_of(t, "kernel-params")? == .Link { to: "$BASE/kernel-params" }
         assert leaf_of(t, "specialisation")? == .EmptyDir
+        // Nix waits for the disk for each file, so a config without services adds none.
+        for path in ["units", "agos/services"] { assert !t.leaves.contains(path) }
+        assert leaf_of(t, "agos/ports")? == .Link { to: "$BASE/agos/ports" }
     }
 }
 
@@ -63,17 +66,25 @@ test "a package can be one file, which is its program" {
         let file = "/nix/store/00000000000000000000000000000003-claude-1"
         std.sys.write_text(file, "program")?
         let more = Index { text: "claude-code\t$file\tclaude\n${index().text}" }
-        let t = tree(BASE, machine(["claude-code", "fd"]), more)?
+        let t = tree(BASE, machine(["claude-code", "fd"]), more, [])?
         assert leaf_of(t, "tools/bin/claude")? == .Link { to: file }
         assert leaf_of(t, "tools/bin/fd")? == .Link { to: "$FD/bin/fd" }
         assert leaf_of(t, "agos/tools")? == .File { bytes: b"claude\nfd\n", run: false }
     }
 }
 
+test "the system has the config that it was made from" {
+    provide { std.sys.MemFs } {
+        store()?
+        let t = tree(BASE, machine([]), index(), [Source { path: "home/git.blood", text: "namespace fleet" }])?
+        assert leaf_of(t, "agos/config/home/git.blood")? == .File { bytes: b"namespace fleet", run: false }
+    }
+}
+
 test "files that name the base name the new system, and init is a real file" {
     provide { std.sys.MemFs } {
         store()?
-        let t = tree(BASE, machine([]), index())?
+        let t = tree(BASE, machine([]), index(), [])?
         let own = self_path("agos-box")
         assert leaf_of(t, "activate")? is .File { bytes, .. } && std.bytes.to_str(bytes)? == "system=$own\n"
         assert leaf_of(t, "bin/switch")? is .File { bytes, .. } && std.bytes.to_str(bytes)? == "$own/bin/x"
@@ -84,7 +95,7 @@ test "files that name the base name the new system, and init is a real file" {
 test "a folder that two packages have is opened, and one that a single package has is a link" {
     provide { std.sys.MemFs } {
         store()?
-        let t = tree(BASE, machine(["ripgrep", "fd"]), index())?
+        let t = tree(BASE, machine(["ripgrep", "fd"]), index(), [])?
         assert leaf_of(t, "tools/share/man/man1/rg.1")? == .Link { to: "$RG/share/man/man1/rg.1" }
         assert leaf_of(t, "tools/share/man/man1/fd.1")? == .Link { to: "$FD/share/man/man1/fd.1" }
         assert leaf_of(t, "tools/share/zsh")? == .Link { to: "$RG/share/zsh" }
@@ -95,7 +106,7 @@ test "a folder that two packages have is opened, and one that a single package h
 test "the first package wins, and the insides of wrapped programs stay hidden" {
     provide { std.sys.MemFs } {
         store()?
-        let t = tree(BASE, machine(["fd", "ripgrep"]), index())?
+        let t = tree(BASE, machine(["fd", "ripgrep"]), index(), [])?
         assert leaf_of(t, "tools/bin/both")? == .Link { to: "$FD/bin/both" }
         assert !t.leaves.contains("tools/bin/.rg-wrapped")
     }
@@ -104,7 +115,7 @@ test "the first package wins, and the insides of wrapped programs stay hidden" {
 test "the new system keeps the base and its packages in the store, and no others" {
     provide { std.sys.MemFs } {
         store()?
-        let new = system(BASE, machine(["ripgrep"]), index())?
+        let new = system(BASE, machine(["ripgrep"]), index(), [])?
         let all = std.text.from_utf8_lossy(new.archive.view_of())
         assert all.contains(BASE) && all.contains(RG) && !all.contains(FD)
         assert references(new.archive.view_of(), [BASE, RG, FD]) == [RG, BASE]
@@ -166,7 +177,7 @@ test "a service is a unit that starts at boot, with the programs of its packages
         store()?
         let m = machine([])
         m.services = [fleet.Service { name: "app", run: "rg \"a b\" $$HOME 100%", packages: ["ripgrep"], open_ports: [80, 81] }]
-        let t = tree(BASE, m, index())?
+        let t = tree(BASE, m, index(), [])?
         let unit = text_of(t, "units/app.service")?
         assert unit.contains("\nEnvironment=\"PATH=$RG/bin:/run/current-system/sw/bin\"\n")
         assert unit.contains("\nExecStart=/bin/sh -c \"rg \\\"a b\\\" $$$$HOME 100%%\"\n")
@@ -190,7 +201,7 @@ test "a service finds a package that is one file, and a new version of it change
             let more = Index { text: "claude-code\t/nix/store/$name\tclaude\n${index().text}" }
             let m = machine([])
             m.services = [fleet.Service { name: "app", run: "claude", packages: ["claude-code"] }]
-            let t = tree(BASE, m, more)?
+            let t = tree(BASE, m, more, [])?
             let unit = text_of(t, "units/app.service")?
             assert unit.contains("PATH=/run/current-system/programs/$name:/run/current-system/sw/bin")
             assert leaf_of(t, "programs/$name/claude")? == .Link { to: "/nix/store/$name" }
@@ -205,7 +216,7 @@ test "a service with a time has a timer, and only that starts at boot" {
         store()?
         let m = machine([])
         m.services = [fleet.Service { name: "job", run: "x", when: .At { calendar: "daily" }, user: .Root }]
-        let t = tree(BASE, m, index())?
+        let t = tree(BASE, m, index(), [])?
         assert text_of(t, "units/job.timer")?.contains("\nOnCalendar=daily\n")
         let unit = text_of(t, "units/job.service")?
         assert unit.contains("Type=oneshot") && !unit.contains("Restart=") && !unit.contains("User=")
@@ -220,7 +231,7 @@ test "a file of a service is in /etc, next to those of the base, and a change of
         store()?
         let m = machine([])
         m.services = [fleet.web_page(80, "one")]
-        let t = tree(BASE, m, index())?
+        let t = tree(BASE, m, index(), [])?
         let own = self_path("agos-box")
         assert leaf_of(t, "etc/web-80/index.html")? == .Link { to: "$own/files/web-80/index.html" }
         assert text_of(t, "files/web-80/index.html")? == "one"
@@ -229,7 +240,7 @@ test "a file of a service is in /etc, next to those of the base, and a change of
         assert text_of(t, "etc/sudoers.mode")? == "0440"
         assert text_of(t, "prepare-root")? == "etc=$own/etc\n"
         m.services = [fleet.web_page(80, "two")]
-        assert text_of(tree(BASE, m, index())?, "units/web-80.service")? != text_of(t, "units/web-80.service")?
+        assert text_of(tree(BASE, m, index(), [])?, "units/web-80.service")? != text_of(t, "units/web-80.service")?
     }
 }
 
@@ -253,16 +264,22 @@ test "only ssh opens port 22" {
     provide { std.sys.MemFs } {
         store()?
         let m = machine([])
-        assert text_of(tree(BASE, m, index())?, "agos/ports")?.contains("--dport 22 -j ACCEPT")
+        m.open_ports = [80]
+        assert text_of(tree(BASE, m, index(), [])?, "agos/ports")? == port_rules([22, 80])
+        m.open_ports = []
         m.ssh = false
-        assert !text_of(tree(BASE, m, index())?, "agos/ports")?.contains("--dport 22")
+        assert text_of(tree(BASE, m, index(), [])?, "agos/ports")? == port_rules([])
+        // A generic base has it closed.
+        std.sys.write_text("$BASE/agos/ports", port_rules([]))?
+        assert leaf_of(tree(BASE, m, index(), [])?, "agos/ports")? == .Link { to: "$BASE/agos/ports" }
+        m.ssh = true
+        assert text_of(tree(BASE, m, index(), [])?, "agos/ports")? == port_rules([22])
     }
 }
 
 test "an installed system gets its own name, zone and copied SSH keys" {
     provide { std.sys.MemFs } {
         store()?
-        std.sys.Fs.make_dir_all("$BASE/agos")?
         std.sys.write_text("$BASE/agos/installed", "uefi")?
         std.sys.Fs.make_dir_all("$ETC/zoneinfo/Europe")?
         std.sys.write_text("$ETC/zoneinfo/Europe/Paris", "TZif")?
@@ -272,7 +289,7 @@ test "an installed system gets its own name, zone and copied SSH keys" {
         m.ssh_keys = ["one", "two"]
         m.timezone = "Europe/Paris"
         assert problems(BASE, m, built, index())? == []
-        let t = tree(BASE, m, index())?
+        let t = tree(BASE, m, index(), [])?
         assert text_of(t, "files/hostname")? == "box\n"
         assert leaf_of(t, "etc/localtime")? == .Link { to: "/etc/zoneinfo/Europe/Paris" }
         assert text_of(t, "etc/localtime.mode")? == "direct-symlink"
@@ -282,7 +299,7 @@ test "an installed system gets its own name, zone and copied SSH keys" {
         assert text_of(t, "etc/$keys.uid")? == "+0"
         assert text_of(t, "etc/$keys.gid")? == "+0"
         m.ssh = false
-        assert text_of(tree(BASE, m, index())?, "files/$keys")? == ""
+        assert text_of(tree(BASE, m, index(), [])?, "files/$keys")? == ""
         m.timezone = "Europe/Nowhere"
         assert problems(BASE, m, built, index())? == [.UnknownZone { machine: "box", zone: "Europe/Nowhere" }]
     }

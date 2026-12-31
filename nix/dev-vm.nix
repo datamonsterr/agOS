@@ -9,6 +9,13 @@
 let
   downloads = import ./downloads.nix { inherit lib; };
   keys = import "${nixpkgsPath}/nixos/tests/ssh-keys.nix" pkgs;
+  # For the releases that dev/tests/update.sh makes.
+  releaseKey = pkgs.runCommand "test-release-key" { nativeBuildInputs = [ pkgs.nix ]; } ''
+    mkdir $out
+    export HOME=$PWD NIX_CONFIG="extra-experimental-features = nix-command"
+    nix key generate-secret --key-name agos-test-1 >$out/secret
+    nix key convert-secret-to-public <$out/secret >$out/public
+  '';
 in
 {
   imports = [ (modulesPath + "/virtualisation/qemu-vm.nix") ];
@@ -33,6 +40,8 @@ in
   };
   # A public test key. It is safe here: dev/vm opens the SSH port only to the host itself.
   users.users.agent.openssh.authorizedKeys.keys = [ keys.snakeOilEd25519PublicKey ];
+  environment.etc."agos/release.pub".source = "${releaseKey}/public";
+  system.build.releaseKey = releaseKey;
   system.build.testKey = keys.snakeOilEd25519PrivateKey;
   # QEMU starts the kernel itself, and the disk has no place for GRUB. Its menu is still written.
   boot.loader.grub.device = lib.mkOverride 5 "nodev";

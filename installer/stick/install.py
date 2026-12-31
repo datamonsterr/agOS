@@ -142,6 +142,8 @@ def install(answers, secrets, shown, step, progress, log, seen=None):
         step("Check the configuration")
         pathlib.Path(f"{work}/answers.json").write_text(json.dumps(answers))
         log(run(sys.executable, f"{TOOLS}/config.py", f"{work}/answers.json", kind, f"{work}/agos", "--schema", f"{TOOLS}/schema"))
+        # Says all that is wrong at once, such as an unknown time zone or package.
+        run("agos-install-system", "--check", f"{work}/agos/config")
         device = prepare(shown, kind, step, seen)
         write_secrets(secrets, answers["bundle"])
         with subprocess.Popen(

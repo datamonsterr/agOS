@@ -72,6 +72,14 @@ service_runs() { # UNIT PORTS...
   journalctl --unit "$unit" --lines 10 --output cat --no-pager
   return 1
 }
+# A server that the machine downloads itself runs long before it answers. It writes how it is in its folder.
+says_how_it_is() { # UNIT
+  local state=/var/lib/${1%.service}/agos-state
+  [[ -e $state ]] || return 0
+  state=$(<"$state")
+  echo "-- ${1%.service}: $state"
+  [[ $state != failed* ]]
+}
 services_run() {
   local list=/run/current-system/agos/services unit ports pid pids=() failed=0
   [[ -e $list ]] || return 0
@@ -79,7 +87,7 @@ services_run() {
     # As for no_failed_service
     ! grep -qxF "$unit" <<<"${AGOS_KNOWN_FAILED:-none}" || continue
     # shellcheck disable=SC2086
-    service_runs "$unit" $ports &
+    { ran=0; service_runs "$unit" $ports || ran=1; says_how_it_is "$unit" && ((ran == 0)); } &
     pids+=($!)
   done <"$list"
   for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
@@ -133,12 +141,16 @@ wait
 [[ ${1:-} != --all ]] || run S4.4 runaway_program_dies
 
 failed=0
-[[ $(cat "$out"/*.result | wc -l) == "$started" ]] || { echo "FAIL -     some checks gave no result"; failed=1; }
 for result in "$out"/*.result; do
-  cat "$result"
-  if grep -q '^FAIL' "$result"; then
+  read -r line <"$result"
+  echo "$line"
+  started=$((started - 1))
+  if [[ $line == FAIL* ]]; then
     failed=1
     sed 's/^/      /' "${result%.result}.log" | tail -n 20
+  else
+    sed -n 's/^-- /      /p' "${result%.result}.log"
   fi
 done
+((started == 0)) || { echo "FAIL -     some checks gave no result"; failed=1; }
 exit "$failed"

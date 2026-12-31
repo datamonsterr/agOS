@@ -21,6 +21,8 @@ class Bad(Exception):
 def check_name(name):
     if not isinstance(name, str) or not NAME.fullmatch(name):
         raise Bad("a name has 1 to 63 of a-z, 0-9 and -, with no - at the start or end")
+    if name == "vm":
+        raise Bad('"vm" is the name of the test machine of agOS')
     return name
 
 

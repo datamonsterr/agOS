@@ -97,7 +97,8 @@ let
 in
 {
   imports = [
-    ../../nix/firmware.nix
+    # The same drivers as in the machines that it installs.
+    ../../nix/installer-hardware.nix
     (modulesPath + "/installer/cd-dvd/iso-image.nix")
     # iso-image.nix asks for this option, and our core does not have its module.
     { options.boot.loader.grub.memtest86.enable = lib.mkEnableOption "Memtest86+"; }
@@ -171,7 +172,6 @@ in
   system.stateVersion = "26.11";
   boot.loader.timeout = lib.mkForce 3;
   boot.kernelParams = [ "quiet" ];
-  hardware.enableAllHardware = true;
   # The disks of this computer are only looked at: nothing on them is opened or put together.
   services.lvm.enable = false;
   # What the installer makes, and what it can find on a disk.
