@@ -435,13 +435,13 @@ priv fn num_obj(key: str, raw: str) -> std.json.Value {
     }
 }
 
-test "H6 old home JSON without settings or folders still decodes" {
+test "old home JSON without settings or folders still decodes (H6)" {
     let old = "{\"git\":{\"name\":\"\",\"email\":\"\",\"signing\":\"Off\",\"ignore\":[],\"lfs\":false,\"settings\":[],\"folders\":[]},\"files\":[]}"
     let h = std.json.decode<Home>(old)?
     assert h.settings == [] && h.folders == []
 }
 
-test "H6 settings and folder paths reject bad paths and cross-list collisions" {
+test "settings and folder paths reject bad paths and cross-list collisions (H6)" {
     let m = sample()
     for bad in ["", "/abs", "a/", "a/../b", "a/./b", "a\nb", with_byte(0)] {
         m.home.settings = [settings_of(bad, .Json, false, jval("{}")?)]
@@ -519,7 +519,7 @@ test "H7 keep true refuses every format except Json by name" {
     }
 }
 
-test "H6 settings top value must be a table" {
+test "settings top value must be a table (H6)" {
     let m = sample()
     for raw in ["[]", "\"hi\"", "1", "true", "null"] {
         m.home.settings = [settings_of(".config/tool.json", .Json, false, jval(raw)?)]
@@ -529,7 +529,7 @@ test "H6 settings top value must be a table" {
     assert problems(m) == [.SettingsNotTable { name: "box", path: ".config/tool.json" }]
 }
 
-test "H6 duplicate key in a table is refused" {
+test "duplicate key in a table is refused (H6)" {
     let m = sample()
     m.home.settings = [settings_of(".config/tool.json", .Json, false, jval("{\"a\":1,\"a\":2}")?)]
     assert problems(m) == [.DuplicateSettingKey { name: "box", path: ".config/tool.json", key: "a" }]
@@ -541,7 +541,7 @@ test "H6 duplicate key in a table is refused" {
     assert problems(m) == []
 }
 
-test "H6 values that a format cannot write are refused" {
+test "values that a format cannot write are refused (H6)" {
     let m = sample()
 
     // INI: sections only, scalars only (no list, null, nested table, or line breaks).
@@ -610,7 +610,7 @@ test "H6 values that a format cannot write are refused" {
     }
 }
 
-test "H6 private keys and tokens in settings are refused, task-list is allowed" {
+test "private keys and tokens in settings are refused, task-list is allowed (H6)" {
     let m = sample()
     let secrets = [
         "PRIVATE KEY-----",
@@ -642,7 +642,7 @@ test "H6 private keys and tokens in settings are refused, task-list is allowed" 
     }
 }
 
-test "H6 settings explanations name the machine, path, and what to fix" {
+test "settings explanations name the machine, path, and what to fix (H6)" {
     let e1 = explain(.KeepNotJson { name: "box", path: ".config/a.toml", format: .Toml })
     assert e1.contains("\"box\"") && e1.contains(".config/a.toml") && std.text.ascii_lower_str(e1).contains("toml")
     let e2 = explain(.SettingsNotTable { name: "box", path: ".config/a.json" })
@@ -653,7 +653,7 @@ test "H6 settings explanations name the machine, path, and what to fix" {
     assert e4.contains("\"box\"") && e4.contains(".config/a.ini") && e4.contains("sec.list")
 }
 
-test "H6 several settings and folder problems are reported together" {
+test "several settings and folder problems are reported together (H6)" {
     let m = sample()
     m.home.settings = [
         settings_of(".config/bad.toml", .Toml, true, jval("{\"a\":1}")?),
@@ -671,7 +671,7 @@ test "H6 several settings and folder problems are reported together" {
     assert found.contains(.BadHomePath { name: "box", path: "../escape" })
 }
 
-test "H6 INI and Lines refuse keys and values that their readers lose" {
+test "INI and Lines refuse keys and values that their readers lose (H6)" {
     let m = sample()
     for key in ["", " x", "x ", "x=y", "x:y", "#x", ";x", "[x"] {
         m.home.settings = [settings_of("a", .Ini, false, jval("{\"s\":{\"$key\":1}}")?)]
@@ -702,7 +702,7 @@ test "H7 home paths cannot take over the settings state file" {
     }
 }
 
-test "H6 tokens are refused in all home text without printing them" {
+test "tokens are refused in all home text without printing them (H6)" {
     let m = sample()
     let token = "sk-1234567890abcdefghij"
     m.home.files = [file("rc", "use $token")]

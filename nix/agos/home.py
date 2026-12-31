@@ -280,9 +280,7 @@ def stamp(info):
 
 
 def can_write(path, tmp, interrupted=False):
-    folder = os.path.dirname(path) or "."
-    while kind(folder) != "folder":
-        folder = os.path.dirname(folder) or "."
+    folder = existing_parent(path)
     if not os.access(folder, os.R_OK | os.W_OK | os.X_OK):
         raise PermissionError(errno.EACCES, "folder is not writable for agent", folder)
     if kind(path) and not os.access(path, os.W_OK):
@@ -301,21 +299,6 @@ def stage(path, tmp, text, mode):
         os.fsync(f.fileno())
 
 
-def settle_settings(paths):
-    folders = set()
-    for path in paths:
-        folder = os.path.dirname(path)
-        while folder and kind(folder) != "folder":
-            folder = os.path.dirname(folder)
-        folders.add(folder or ".")
-    for folder in folders:
-        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-
-
 def record(saved, writing):
     import json
     tmp = settings + ".new"
@@ -325,7 +308,7 @@ def record(saved, writing):
         os.replace(tmp, settings)
     else:
         os.unlink(settings)
-    settle_settings([settings, *created])
+    settle([settings, *created])
 
 
 def remember(saved, path, entry):
@@ -360,7 +343,7 @@ def previous():
         elif stamp(plain(path)) != was:
             remember(saved, path, entry)
     if writing and not check:
-        settle_settings(writing)
+        settle(writing)
     tmp = settings + ".new"
     info = plain(tmp)
     if info:
@@ -429,9 +412,9 @@ def publish(path, info, text):
 
 
 def settings_changes(proc, todo, active, saved, writing):
-    global failed
     changes = {}
-    for path in sorted(todo):
+
+    def plan_setting(path):
         try:
             change = merge(proc, path, path in active, saved)
             if change:
@@ -443,9 +426,8 @@ def settings_changes(proc, todo, active, saved, writing):
                 print(f"agos-home: {message}", file=sys.stderr)
             else:
                 warn(message)
-        except OSError as e:
-            warn(f"~/{path}: {e}. Correct the error and run agos apply again")
-            failed = True
+
+    each(sorted(todo), plan_setting)
     return changes
 
 
@@ -471,7 +453,8 @@ def merge_settings(path):
         if writing and not check:
             record(saved, {})
         return
-    with subprocess.Popen(["/run/current-system/agos/compose", "merge"], stdin=subprocess.PIPE,
+    # At check time the running release may not know the merge command yet.
+    with subprocess.Popen([system + "/agos/compose", "merge"], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True, encoding="utf-8") as proc:
         for _ in range(5):
             changes = settings_changes(proc, todo, active, saved, writing)
@@ -495,7 +478,7 @@ def merge_settings(path):
                     remember(saved, path, entry)
                 else:
                     todo.add(path)
-            settle_settings(touched)
+            settle(touched)
             record(saved, {})
             writing = {}
             if not todo:

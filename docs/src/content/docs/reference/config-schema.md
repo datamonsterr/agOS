@@ -22,7 +22,7 @@ sidebar: { order: 2 }
 | `watchdog_secs` | 0 disables the watchdog. Otherwise at least 10 |
 | `auto_update` | Boolean controlling the update timer |
 | `agent_memory_percent` | Integer from 10 through 95 inclusive |
-| `home` | A `Home` from `schema/home.blood` with Git defaults for the machine and files for `agent`. Defaults to `empty_home()` |
+| `home` | A `Home` from `schema/home.blood` with Git defaults for the machine and files, settings and folders for `agent`. Defaults to `empty_home()` |
 | `parts` | List of `Part` values from `schema/part.blood`. Defaults to `[]` |
 
 ## Parts
@@ -63,9 +63,57 @@ pub fn box_home() -> Home {
 
 `home.files` takes `HomeFile { path, text, run }` entries. Set `run` to make a file executable. Everybody can read the store, so keep secrets out of the profile, including Git settings.
 
-Give each file a distinct path below the home folder. A path cannot contain empty, `.` or `..` parts or control characters. Files cannot be parents of other files. Leave `.gitconfig`, `.config/git/config` and `.local/state/agos/home` free for Git and agOS, including their parents and descendants. A nonempty `git.ignore` list also reserves `.config/git/ignore`.
+Give every file, settings file and folder its own path below the home folder. A path cannot contain empty, `.` or `..` parts or control characters. No entry can contain another. Leave `.gitconfig`, `.config/git/config`, `.local/state/agos/home`, `.local/state/agos/settings` and `.local/state/agos/settings.new` free for Git and agOS, including their parents and descendants. A nonempty `git.ignore` list also reserves `.config/git/ignore`.
 
-Each managed path in the home of `agent` links to a read-only file. Its text changes with the system. If a program replaces the link with a file, the next `agos apply` refuses the whole change. [Move the file aside or change the profile](/agOS/guides/apply-and-undo/#check-and-switch) before trying again.
+Each `HomeFile` in the home of `agent` links to a read-only file. Its text changes with the system. If a program replaces the link with a file, the next `agos apply` refuses the whole change. [Move the file aside or change the profile](/agOS/guides/apply-and-undo/#check-and-switch) before trying again.
+
+### Settings
+
+Use `home.settings` to write a program's settings from a `std.json.Value`. The outer value must be an object. Each key can occur once per object.
+
+```blood
+namespace fleet
+
+pub fn editor_home() -> Home {
+    let h = empty_home()
+    h.settings = [
+        Settings {
+            path: ".config/editor/preferences.json"
+            format: .Json
+            keep: true
+            value: .Object {
+                keys: std.buf.one("theme")
+                values: std.buf.one(.Str { value: "dark" })
+            }
+        },
+    ]
+    h
+}
+```
+
+With `keep: false` the whole file is a read-only link. Choose a format the program reads.
+
+| Format | What it writes |
+| --- | --- |
+| `.Json` | JSON with keys in the order given |
+| `.Yaml` | The JSON form of YAML |
+| `.Toml` | Values before nested tables in each table. Omit nulls |
+| `.Ini` | One section per top-level key. Values inside a section are text, numbers or booleans |
+| `.Lines { between: "=" }` | One `key=value` per line. A list repeats the key. Use `" "` for a space instead |
+
+INI and lines need nonempty keys and single-line text without leading or trailing spaces. INI keys cannot contain `=` or `:` or start with `#`, `;` or `[`. A line key cannot contain the separator.
+
+Use `keep: true` with `.Json` when the program writes the file too. In the example the profile sets `theme` and leaves other keys alone. Objects merge recursively. Lists and other values are replaced in full. The file keeps its permissions. A new one is private to `agent` (mode `0600`). Leave `PATH.agos-new` free next to it.
+
+On first use, a broken file, a link or a directory in the way stops the switch. If a file already in the profile breaks, agOS reports it and continues. A program that saves an older copy can overwrite the profile's keys. The next boot, switch or `agos apply` sets them again.
+
+Removing a key or undoing the change restores the previous value, or removes the key if it was absent. A value the program has since changed stays as it is. agOS saves the values it needs for undo in `~/.local/state/agos/settings` (mode `0600`). A release from before this feature leaves both the merged file and that list untouched on rollback. The next release that understands the list uses it to restore or reapply the keys.
+
+### Folders and binary files
+
+In a profile, set `h.folders = [Folder { path: ".config/editor/themes/night", from: "themes/night" }]` to link `~/.config/editor/themes/night` to a snapshot of `themes/night` in the config folder. Declare one `Folder` per theme or skill so an agent can add another beside it.
+
+`from` names a file or directory below the config folder. Relative links must resolve inside the copied directory. Bytes, executable bits and empty directories survive. Everybody can read the snapshot in the store, so keep credentials out of it. Run `agos apply` after editing the source. Updates and undo can reuse a generation's snapshot even after the source disappears.
 
 ### Git
 

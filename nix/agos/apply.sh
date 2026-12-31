@@ -13,6 +13,16 @@ if [[ ${1:-} == --evaluated ]]; then
   intact=${2:-}
 else
   fleet=$(agos-evaluate --with-source "${1:-.}")
+  if [[ $fleet == *'"folders":[{"path":'* ]]; then
+    # An update has only the saved Blood sources and the paths this system keeps in the store.
+    if [[ ${1:-.} -ef /run/current-system/agos/config && -f /run/current-system/agos/folders ]]; then
+      folders=$(</run/current-system/agos/folders)
+    else
+      folders=$(python3 -IS "$HOME_FOLDERS" "${1:-.}" "$(</proc/sys/kernel/hostname)" <<<"$fleet")
+    fi
+    # Keep the original number tokens in settings.
+    fleet="{\"folders\":$folders,${fleet#\{}"
+  fi
 fi
 # Not earlier. The caller evaluates, because "blood check" has compiled most of it already, in their cache.
 # With the cache of root, the first time takes 2.8 s and not 0.2 s.
@@ -73,20 +83,27 @@ if [[ $new != "$now" ]]; then
 fi
 live=$now
 [[ ! -e /run/agos-live ]] || live=$(</run/agos-live)
-repair=
-if [[ $live != "$now" || -e $now/agos/home || -e $new/agos/home ]]; then
-  if [[ $intact != "$now" || $live != "$now" || ! -e $new/agos/home || $(<"$now/agos/home") != "$(<"$new/agos/home")" ]]; then
-    agos-home check "$new" || {
-      status=$?
-      echo "agos apply: nothing changed on $(</proc/sys/kernel/hostname)" >&2
-      exit "$status"
-    }
-    repair=1
-  fi
+repair= limit=()
+# The program can change a key even when the whole system is the same. A release from before
+# merges leaves the list alone on undo, so the next release must also look for that list.
+if [[ -d $new/home/merge || -d $now/home/merge || -e ~agent/.local/state/agos/settings ]]; then
+  limit=(timeout 60)
+  repair=1
+elif [[ $live != "$now" ]]; then
+  repair=1
+elif [[ -e $now/agos/home || -e $new/agos/home ]]; then
+  [[ $intact == "$now" && -e $new/agos/home && $(<"$now/agos/home") == "$(<"$new/agos/home")" ]] || repair=1
+fi
+if [[ -n $repair ]]; then
+  "${limit[@]}" "$new/sw/bin/agos-home" check "$new" || {
+    status=$?
+    echo "agos apply: nothing changed on $(</proc/sys/kernel/hostname)" >&2
+    exit "$status"
+  }
 fi
 # A switch that was cut off is not finished, see agos-activate.
 if [[ $new == "$now" && $live == "$new" && $new == "$(realpath /nix/var/nix/profiles/system)" ]]; then
-  [[ -z $repair ]] || agos-home link /run/current-system
+  [[ -z $repair ]] || "${limit[@]}" "$now/sw/bin/agos-home" link /run/current-system
   echo "agos apply: this config is live already"
   exit 0
 fi

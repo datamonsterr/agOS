@@ -1,0 +1,51 @@
+"""Take the folders of this machine into the store as the caller, before sudo."""
+import json
+import mmap
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+# These files are public too. Look for the same keys as in schema/settings.blood without
+# copying a large file into memory or requiring its bytes to be text.
+secret = re.compile(rb"PRIVATE KEY-----|(?<![a-zA-Z0-9])(?:(?:sk-|ghp_|github_pat_|xox[bp]-)[\w-]{20}|AKIA[A-Z0-9]{16})")
+
+
+def check(path, root):
+    if path.is_symlink():
+        link = os.readlink(path)
+        target = path.resolve(strict=True)
+        # A link that leaves and re-enters by the old folder name breaks in the store.
+        relative = Path(os.path.normpath(path.relative_to(root).parent / link))
+        if relative.is_absolute() or ".." in relative.parts or not target.is_relative_to(root) or target in path.parents:
+            raise ValueError(f"link at {path} must stay inside the folder")
+    elif path.is_dir():
+        for entry in path.iterdir():
+            check(entry, root)
+    elif not path.is_file():
+        raise ValueError(f"{path} is not a plain file")
+    elif path.stat().st_size:
+        with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            if secret.search(data):
+                raise ValueError(f"remove the private key or token in {path} before putting it in the public store")
+
+
+config = Path(sys.argv[1]).resolve(strict=True)
+fleet = json.load(sys.stdin, parse_int=str, parse_float=str)
+names = {f["from"] for m in fleet["machines"] if m["name"] == sys.argv[2] for f in m["home"]["folders"]}
+folders = {}
+for name in sorted(names):
+    try:
+        if not name or os.path.isabs(name) or ".." in Path(name).parts:
+            continue
+        path = (config / name).resolve(strict=True)
+        if path == config or not path.is_relative_to(config):
+            continue
+        check(path, path)
+        folders[name] = subprocess.check_output(["nix-store", "--add", path], text=True).strip()
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as e:
+        # Compose reports each missing name together with other problems in the config.
+        print(f"agos apply: {name}: {e}", file=sys.stderr)
+print(json.dumps(folders))

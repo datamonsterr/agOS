@@ -21,12 +21,13 @@ class Home(unittest.TestCase):
 
     def system(self, *files):
         root = Path(tempfile.mkdtemp(dir=self.root))
+        (root / "agos").mkdir()
+        (root / "agos/compose").symlink_to(Path("/run/current-system/agos/compose").resolve())
         for path in files:
             dest = root / "home/files" / path
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.touch()
         if files:
-            (root / "agos").mkdir()
             (root / "agos/home").write_text("\n".join(sorted(files)) + "\n")
         return root
 
@@ -404,12 +405,29 @@ runpy.run_path(os.environ["HOME_LINKS"])
                         self.assertLessEqual(t, limit * scale)
 
     def merge_system(self, merges):
-        root = Path(tempfile.mkdtemp(dir=self.root))
+        root = self.system()
         for path, text in merges.items():
             dest = root / "home/merge" / path
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(text, encoding="utf-8")
         return root
+
+    def test_h7_first_upgrade_uses_the_new_compose(self):
+        # The running release may have no merge command. Check which binary actually ran.
+        candidate = self.merge_system({"prefs": '{"theme":"light"}'})
+        for mode in ("check", "link"):
+            with self.subTest(mode=mode):
+                result = subprocess.run([sys.executable, "-IS", "-c", """
+import os, runpy, sys
+def record(event, args):
+    if event == "subprocess.Popen":
+        print(args[0])
+sys.addaudithook(record)
+runpy.run_path(os.environ["HOME_LINKS"])
+""", mode, str(candidate)], cwd=self.home, text=True, input="", capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [str(candidate / "agos/compose")])
+                self.assertEqual((self.home / "prefs").exists(), mode == "link")
 
     def test_h7_merge_keeps_other_keys_and_modes(self):
         import json, stat
@@ -487,7 +505,10 @@ runpy.run_path(os.environ["HOME_LINKS"])
         for blocked in (folder, self.state.parent):
             blocked.chmod(0o500)
             try:
-                self.assertIn(blocked.name, self.apply(profile, "check", False))
+                proc = self.start(profile, "check")
+                _, error = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, 3, error)
+                self.assertIn(blocked.name, error)
                 self.assertFalse((folder / "file").exists())
                 self.assertFalse((self.state.parent / "settings").exists())
             finally:

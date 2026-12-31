@@ -369,7 +369,7 @@ priv fn non_finite(key: str, raw: str) -> std.json.Value {
     }
 }
 
-test "H6 json and yaml render nested tables, empty containers, escapes, unicode, exact numbers, and dotted keys" {
+test "json and yaml render nested tables, empty containers, escapes, unicode, exact numbers, and dotted keys (H6)" {
     let src = "{\"z.1\":1.0,\"exp\":1e3,\"big\":12345678901234567890,\"a b\":\"say \\\"hi\\\" \\\\ line1\\nline2\",\"uni\":\"café 雪\",\"empty_list\":[],\"empty_obj\":{},\"nested\":{\"flag\":true,\"none\":null}}"
     let v = parse_v(src)?
     let json = render_json(v)?
@@ -388,7 +388,7 @@ test "H6 json and yaml render nested tables, empty containers, escapes, unicode,
     assert (try render_yaml(non_finite("n", "Infinity"))).is_err()
 }
 
-test "H6 toml places plain values before tables, keeps order, quotes tricky keys and strings, and keeps number text" {
+test "toml places plain values before tables, keeps order, quotes tricky keys and strings, and keeps number text (H6)" {
     let src = "{\"nested\":{\"k\":\"v\"},\"after\":1.0,\"exp\":1e3,\"big\":12345678901234567890,\"a.b\":\"quote \\\" back \\\\ nl\\nend\",\"a b\":\"café 雪\",\"empty_list\":[],\"empty_tbl\":{},\"sub\":{\"deep\":{\"x\":true}}}"
     let out = render_toml(parse_v(src)?)?
     // Plain values must appear before the first table header, in their original order.
@@ -410,7 +410,7 @@ test "H6 toml places plain values before tables, keeps order, quotes tricky keys
     assert weird.contains("[\"my.sec\"]") && weird.contains("\"k c\"")
 }
 
-test "H6 toml refuses null, non-table roots, duplicate keys, and non-finite numbers" {
+test "toml refuses null, non-table roots, duplicate keys, and non-finite numbers (H6)" {
     assert (try render_toml(parse_v("{\"k\":null}")?)).is_err()
     assert (try render_toml(parse_v("{\"k\":[1,null]}")?)).is_err()
     assert (try render_toml(parse_v("[1]")?)).is_err()
@@ -418,7 +418,7 @@ test "H6 toml refuses null, non-table roots, duplicate keys, and non-finite numb
     assert (try render_toml(non_finite("n", "NaN"))).is_err()
 }
 
-test "H6 ini writes sections in order with scalars, exact numbers, unicode, and percent signs" {
+test "ini writes sections in order with scalars, exact numbers, unicode, and percent signs (H6)" {
     let src = "{\"sec\":{\"pct\":\"50%\",\"n\":1.0,\"exp\":1e3,\"big\":12345678901234567890,\"flag\":true,\"uni\":\"café 雪\",\"a b\":\"q \\\" \\\\ end\"},\"empty\":{}}"
     let out = render_ini(parse_v(src)?)?
     assert out.find("[sec]")? < out.find("[empty]")?
@@ -429,7 +429,7 @@ test "H6 ini writes sections in order with scalars, exact numbers, unicode, and 
     assert out.contains("q \" \\ end")
 }
 
-test "H6 ini refuses top-level values, lists, nested tables, null, line breaks, and closing brackets" {
+test "ini refuses top-level values, lists, nested tables, null, line breaks, and closing brackets (H6)" {
     for raw in [
         "{\"k\":\"v\"}",
         "{\"s\":{\"l\":[1,2]}}",
@@ -445,7 +445,7 @@ test "H6 ini refuses top-level values, lists, nested tables, null, line breaks, 
     }
 }
 
-test "H6 lines repeats keys for lists, keeps order, exact numbers, unicode, and refuses nested values" {
+test "lines repeats keys for lists, keeps order, exact numbers, unicode, and refuses nested values (H6)" {
     let src = "{\"font\":\"café 雪\",\"tag\":[\"a\",\"b\"],\"empty\":[],\"n\":1.0,\"exp\":1e3,\"big\":12345678901234567890,\"flag\":true,\"q\":\"\\\"\\\\\"}"
     let out = render_lines(parse_v(src)?, "=")?
     assert out.lines() == [
@@ -475,7 +475,7 @@ test "H6 lines repeats keys for lists, keeps order, exact numbers, unicode, and 
     assert (try render_lines(parse_v("{\"k\":\"v\"}")?, "\n")).is_err()
 }
 
-test "H6 and H7 home_leaves writes rendered files under files/ and merge parts under merge/" {
+test "home_leaves writes rendered files under files/ and merge parts under merge/ (H6, H7)" {
     let h = fleet.empty_home()
     h.settings = [
         fleet.Settings { path: ".config/a.json", format: .Json, keep: false, value: parse_v("{\"x\":1.0}")? },

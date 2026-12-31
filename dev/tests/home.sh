@@ -4,7 +4,7 @@ system() { in_vm readlink /run/current-system; }
 
 try=$state/try
 apply_home() {
-  local body=$1 extra=${2:-} service=${3:-}
+  local body=$1 extra=${2:-} service=${3:-} package=${4:-}
   rm -rf "$try"
   mkdir "$try"
   cp -r workspace.blood config schema compose "$try"
@@ -28,6 +28,9 @@ BLOOD
   if [[ -n $service ]]; then
     printf '\npub fn reader() -> Service { %s }\n' "$service" >>"$try/config/home_test.blood"
     sed -i '0,/open_ports: .*/s//&, services: [reader()]/' "$try/config/machines.blood"
+  fi
+  if [[ -n $package ]]; then
+    sed -i "s/\"uv\",/\"uv\", \"$package\",/" "$try/config/machines.blood"
   fi
   apply "$try"
 }
@@ -569,9 +572,9 @@ pub fn test_home() -> Home {
         },
     ]
     h
-}' || return
+}' "" "" ruby || return
   in_vm 'python3 - <<"PY"
-import configparser, json, pathlib, shutil, subprocess, tomllib
+import configparser, json, pathlib, subprocess, tomllib
 
 cfg = pathlib.Path.home() / ".config/agos-test"
 
@@ -588,18 +591,11 @@ assert jdata["nested"] == {"flag": True, "none": None}
 
 # YAML via a real YAML reader
 ytxt = (cfg / "h6.yaml").read_text(encoding="utf-8")
-try:
-    import yaml
-    ydata = yaml.safe_load(ytxt)
-except ImportError:
-    if shutil.which("ruby"):
-        raw = subprocess.check_output(
-            ["ruby", "-ryaml", "-rjson", "-e", "print JSON.generate(YAML.safe_load(STDIN.read))"],
-            input=ytxt, text=True,
-        )
-        ydata = json.loads(raw)
-    else:
-        raise AssertionError("no YAML reader (PyYAML or ruby) available in VM")
+raw = subprocess.check_output(
+    ["ruby", "-ryaml", "-rjson", "-e", "print JSON.generate(YAML.safe_load(STDIN.read))"],
+    input=ytxt, text=True,
+)
+ydata = json.loads(raw)
 assert ydata["z.1"] == 1.0 and ydata["a b"] == "q \" \\ \nend" and ydata["uni"] == "café 雪"
 assert ydata["empty_list"] == [] and ydata["empty_obj"] == {}
 assert ydata["nested"] == {"flag": True, "none": None}
@@ -687,8 +683,11 @@ for entry in state_dir.iterdir():
 # Program edits another key between two switches.
 data["other"] = 2
 data["prog"] = "x"
+data["theme"] = "mine"
 p.write_text(json.dumps(data), encoding="utf-8")
 PY' || return
+  # The mounted system, its list of links and the config are all identical.
+  in_vm 'agos apply agos/config && jq -e ".theme == \"light\" and .prog == \"x\"" .config/agos-test/h7.json' || return
   apply_home 'namespace fleet
 
 priv fn j(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
@@ -764,14 +763,14 @@ PY'
 }
 
 settings_merge_broken_file() {
-  local before
+  local before status=0
   before=$(system)
   in_vm '
     set -eu
     mkdir -p ~/.config/agos-test/h7-dir.json
     printf "{not json" >~/.config/agos-test/h7-broken-new.json
   ' || return
-  ! apply_home 'namespace fleet
+  apply_home 'namespace fleet
 
 priv fn j(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
 
@@ -782,7 +781,8 @@ pub fn test_home() -> Home {
         Settings { path: ".config/agos-test/h7-dir.json", format: .Json, keep: true, value: j("{\"a\":1}") },
     ]
     h
-}' >"$state/err" 2>&1 || return
+}' >"$state/err" 2>&1 || status=$?
+  [[ $status == 3 ]] || { cat "$state/err"; return 1; }
   grep -q '\.config/agos-test/h7-broken-new\.json' "$state/err" || return
   grep -q '\.config/agos-test/h7-dir\.json' "$state/err" || return
   [[ $(system) == "$before" ]] || return
@@ -836,9 +836,9 @@ pub fn test_home() -> Home {
     set -eu
     later=$(mktemp -d)
     mkdir -p "$later/home/merge/.config/agos-test"
+    ln -s /run/current-system/agos "$later/agos"
     printf "{\"theme\":\"blue\"}" >"$later/home/merge/.config/agos-test/h7-cut.json"
     agos-home link "$later"
-    sync -f ~
   ' || return
   halt
   up "$(<"$state/vm")" && [[ $(system) == "$before" ]] &&
@@ -857,7 +857,7 @@ folder_contents_roundtrip() {
 import os, pathlib, sys
 root = pathlib.Path(sys.argv[1])
 root.mkdir(parents=True)
-(root / "raw.bin").write_bytes(b"\x00\xffX" + b"e" * 32 + b"Y\n")
+(root / "raw.bin").write_bytes(b"\x00\xffX" + b"e" * 200000 + b"Y\n")
 run = root / "run.sh"
 run.write_text("#!/bin/sh\necho folder-ok\n", encoding="utf-8")
 run.chmod(0o755)
@@ -872,18 +872,23 @@ namespace fleet
 
 pub fn test_home() -> Home {
     let h = empty_home()
-    h.folders = [Folder { path: ".config/agos-test/asset", from: "asset" }]
+    h.folders = [
+        Folder { path: ".config/agos-test/asset", from: "asset" },
+        Folder { path: ".config/agos-test/raw", from: "asset/raw.bin" },
+    ]
     h
 }
 BLOOD
-  sed -i '0,/home: empty_home()/s//home: test_home()/' "$try/config/machines.blood"
+  sed -i '0,/open_ports: .*/s//&, home: test_home()/' "$try/config/machines.blood"
   apply "$try" || return
   in_vm 'sudo agos apply agos/config' >/dev/null || return
   in_vm 'python3 - <<"PY"
 import os, pathlib, subprocess
 p = pathlib.Path.home() / ".config/agos-test/asset"
 assert p.is_symlink(), "folder must be one symlink"
-assert (p / "raw.bin").read_bytes() == b"\x00\xffX" + b"e" * 32 + b"Y\n"
+assert (p / "raw.bin").read_bytes() == b"\x00\xffX" + b"e" * 200000 + b"Y\n"
+assert p.with_name("raw").is_symlink()
+assert p.with_name("raw").read_bytes() == (p / "raw.bin").read_bytes()
 assert os.access(p / "run.sh", os.X_OK)
 assert subprocess.check_output([str(p / "run.sh")], text=True).strip() == "folder-ok"
 assert not os.access(p / "plain.txt", os.X_OK)
@@ -894,9 +899,23 @@ PY' || return
   in_vm '
     set -eu
     store=$(realpath ~/.config/agos-test/asset)
+    raw=$(realpath ~/.config/agos-test/raw)
+    refs=$(nix-store --query --references "$(readlink /run/current-system)")
+    grep -Fx "$store" <<<"$refs"
+    grep -Fx "$raw" <<<"$refs"
+    echo edited >agos/config/asset/plain.txt
+    agos apply agos/config
+    test "$(cat ~/.config/agos-test/asset/plain.txt)" = edited
+    mv agos/config/asset agos/saved-asset
+    sudo agos apply /run/current-system/agos/config
+    test "$(cat ~/.config/agos-test/asset/plain.txt)" = edited
+    agos undo
+    test "$(realpath ~/.config/agos-test/asset)" = "$store"
+    test "$(cat ~/.config/agos-test/asset/plain.txt)" = hello
     sudo nix-collect-garbage -d >/dev/null
     test -d "$store"
     test -f "$store/raw.bin"
+    test -f "$raw"
   '
 }
 
@@ -928,18 +947,31 @@ pub fn test_home() -> Home {
   cp -r workspace.blood config schema compose "$try"
   mkdir -p "$try/config/esc"
   ln -s /etc/passwd "$try/config/esc/out"
+  ln -s ../machines.blood "$try/config/esc/out-relative"
+  ln -s nowhere "$try/config/dangling"
+  ln -s cycle "$try/config/cycle"
+  printf 'PRIVATE KEY-----' >"$try/config/private"
   cat >"$try/config/home_test.blood" <<'BLOOD'
 namespace fleet
 
 pub fn test_home() -> Home {
     let h = empty_home()
-    h.folders = [Folder { path: ".config/agos-test/esc", from: "esc" }]
+    h.folders = [
+        Folder { path: ".config/agos-test/esc", from: "esc" },
+        Folder { path: ".config/agos-test/dangling", from: "dangling" },
+        Folder { path: ".config/agos-test/cycle", from: "cycle" },
+        Folder { path: ".config/agos-test/private", from: "private" },
+    ]
     h
 }
 BLOOD
-  sed -i '0,/home: empty_home()/s//home: test_home()/' "$try/config/machines.blood"
+  sed -i '0,/open_ports: .*/s//&, home: test_home()/' "$try/config/machines.blood"
   ! apply "$try" >"$state/err" 2>&1 || return
-  grep -qE 'esc|out' "$state/err" || return
+  local name
+  for name in esc dangling cycle private; do
+    grep -Fq "folder from \"$name\"" "$state/err" || { cat "$state/err"; return 1; }
+  done
+  grep -Fq "private key or token" "$state/err" || return
   [[ $(system) == "$before" ]]
 }
 
@@ -1001,7 +1033,7 @@ tests() {
   expect H2 "a failed rollback names the missing link and the next apply repairs it" incomplete_rollback
   expect H2 "links inside a separate mount can be removed" home_on_another_disk
   expect H2 "home link changes can be retried and serialized" home_helpers
-  expect - "settings in JSON, YAML, TOML, INI and lines round-trip through real parsers" settings_formats_roundtrip
+  expect - "settings in JSON, YAML, TOML, INI and lines round-trip through real parsers (H6)" settings_formats_roundtrip
   expect H7 "merged JSON settings keep other keys, rights, exact numbers, and program edits" settings_merge_keeps_other_keys
   expect H7 "removing a merged key or undoing restores the old value and keeps program edits" settings_merge_undo_restores
   expect H7 "a broken file added by this change is refused, and one already in the profile is named" settings_merge_broken_file

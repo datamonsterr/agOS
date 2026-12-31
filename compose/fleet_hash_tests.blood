@@ -6,7 +6,7 @@ test "a config from before parts gives the same archive apart from agos/live" {
     m.open_ports = [8090]
     provide { std.sys.MemFs } {
         store()?
-        let t = tree(BASE, m, index(), [])?
+        let t = tree(BASE, m, index(), [], Map.new())?
         let _ = t.leaves.remove("agos/live")
         let hash = std.enc.hex_str(std.crypto.sha256(nar(t).view_of()))
         // Archive produced by 3ef3103, before compose wrote agos/live.

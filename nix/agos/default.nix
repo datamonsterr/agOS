@@ -67,12 +67,13 @@ rec {
     runtimeInputs = [
       activate
       evaluate
-      home
       coreutils
       findutils
       nix
+      python3
       util-linux
     ];
+    runtimeEnv.HOME_FOLDERS = "${./folders.py}";
     text = builtins.readFile ./apply.sh;
   };
   evaluate = writeShellApplication {
@@ -132,7 +133,6 @@ rec {
       coreutils
       findutils
       gnugrep
-      home
       loadPorts
       nix
       systemd
