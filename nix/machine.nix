@@ -14,6 +14,7 @@ let
     MemorySwapMax = "1G";
   };
   agos = pkgs.callPackage ./agos { packages = map package machine.packages; };
+  box = pkgs.callPackage ../boxes { };
 in
 {
   environment.etc."agos/version".source = ../version.txt;
@@ -40,6 +41,23 @@ in
     };
   };
 
+  # Throws away the boxes that nobody needs, and after a power cut what is left of them.
+  systemd.user.services.agos-box-clean = {
+    description = "Throw away old boxes";
+    unitConfig.ConditionPathExists = "%h/.local/share/agos-box";
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${lib.getExe box} clean";
+    };
+  };
+  systemd.user.timers.agos-box-clean = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnStartupSec = "1s";
+      OnUnitActiveSec = "5min";
+    };
+  };
+
   networking.hostName = machine.name;
   system.stateVersion = machine.state_version;
   environment.systemPackages = [
@@ -48,6 +66,7 @@ in
     agos.check
     agos.activate
     agos.update
+    box
   ]
   ++ map package machine.packages;
 
