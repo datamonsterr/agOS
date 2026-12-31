@@ -27,7 +27,7 @@ let step = 0; // of the form
 let zones = [];
 let sizes = { ready: false };
 // The answers of the form. They stay when somebody goes back.
-const form = { name: null, zone: null, zoneChanged: false, disk: null, bundle: null, keys: null, tailscale: '' };
+const form = { name: null, zone: null, zoneChanged: false, disk: null, bundle: null, keys: null, reading: null, tailscale: '' };
 
 // Parts that more than one page has.
 
@@ -43,6 +43,8 @@ function page(title, text, body, buttons, note = '') {
   scroller.addEventListener('scroll', more);
   new ResizeObserver(more).observe(scroller);
   for (const child of scroller.children) new ResizeObserver(more).observe(child);
+  // An answer makes what was wrong old.
+  for (const change of ['input', 'change']) node.addEventListener(change, () => node.say(''));
   node.say = (message, wrong = true) => { noteLine.textContent = message.slice(0, 1).toUpperCase() + message.slice(1); noteLine.classList.toggle('wrong', wrong && !!message); };
   return node;
 }
@@ -279,14 +281,12 @@ function accessView() {
   const parts = [];
   let user;
   if (ssh) {
-    const first = !form.keys;
     form.keys ??= new Map();
     for (const key of form.keys.values()) keyRow(key, list);
-    if (first) {
-      const files = new Map(state.stick_keys.map(k => [k.key, k.file]));
-      const keys = [...new Set([...files.keys(), ...state.chosen_keys])];
-      if (keys.length) api('keys/show', { keys }).then(found => found.forEach(k => keyRow({ ...k, file: files.get(k.key) }, list))).catch(error => node.say(error.message));
-    }
+    const files = new Map(state.stick_keys.map(k => [k.key, k.file]));
+    const keys = [...new Set([...files.keys(), ...state.chosen_keys])];
+    form.reading ??= keys.length ? api('keys/show', { keys }) : Promise.resolve([]);
+    form.reading.then(found => found.forEach(k => keyRow({ ...k, file: files.get(k.key) }, list))).catch(error => { form.reading = null; node.say(error.message); });
     user = $('input', { type: 'text', spellcheck: false, id: 'github' });
     const typed = $('input', { type: 'text', spellcheck: false, id: 'typed', placeholder: 'ssh-ed25519 AAAA…' });
     const get = button('Get keys', async () => {
@@ -308,7 +308,10 @@ function accessView() {
     parts.push($('h2', {}, 'Tailscale'), secretField('Auth key, if you have one', form.tailscale, value => { form.tailscale = value; },
       'Without it, the screen of the machine shows a link to sign in after the first start.').node);
   }
-  const node = page('Who can reach it?', '', parts, [back(() => move(-1)), go('Continue', () => {
+  const node = page('Who can reach it?', '', parts, [back(() => move(-1)), go('Continue', async () => {
+    // Enter can come before the keys of the stick are here.
+    await form.reading;
+    if (!node.isConnected) return;
     if (ssh && ![...form.keys.values()].some(k => k.on)) { user.focus(); throw Error('SSH needs a key. Add one, or go back and turn SSH off'); }
     move(1);
   })]);
@@ -370,7 +373,7 @@ function askView() {
 }
 
 async function change() {
-  Object.assign(form, { name: null, zone: null, zoneChanged: false, disk: null, bundle: null, keys: null });
+  Object.assign(form, { name: null, zone: null, zoneChanged: false, disk: null, bundle: null, keys: null, reading: null });
   step = 0;
   await api('change', {});
 }
@@ -393,7 +396,7 @@ function sticksView() {
 function agosView() {
   return page('This computer has agOS already', 'Nothing was changed.', [
     $('p', { class: 'hero' }, 'Pull out the stick. The computer restarts by itself.')],
-  [Object.assign(button('Install it again', () => api('again', {})), { back: true })]);
+  [Object.assign(button('Install it again', () => api('again', {})), { back: true })], 'Press Tab for this.');
 }
 
 // The install and its end.
@@ -530,6 +533,8 @@ function show() {
   }));
   document.getElementById('hint').textContent = state.screen === 'form' ? 'Arrows or Tab move, Space selects, Enter goes on, Esc goes back' : '';
   // With one disk, Enter goes on. With more, somebody has to choose first.
+  // On a computer that has agOS, Enter does nothing: two of them would erase it.
+  if (state.screen === 'agos') return;
   const open = node.querySelector('input[name=disk]') && !node.querySelector('input[name=disk]:checked');
   (open ? node.querySelector('input[name=disk]') : node.querySelector('#go:enabled') || node.querySelector('button:enabled'))?.focus();
 }

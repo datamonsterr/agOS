@@ -27,9 +27,13 @@ build() {
 }
 
 # Says why a device is not a USB stick that nobody uses. Prints what it is when it is one. With --tree, the
-# partitions are inside their disk: a plain list has their mounts somewhere else.
+# partitions are inside their disk: a plain list has their mounts somewhere else. The second line is for sticks
+# that are equal in all that a person sees: the kernel counts every disk that comes.
 look() { # DEVICE
-  lsblk --json --tree --bytes --output NAME,PATH,TYPE,TRAN,RM,HOTPLUG,SIZE,VENDOR,MODEL,SERIAL,LABEL,MOUNTPOINTS "$1" | jq -er --arg device "$1" '
+  local json count
+  json=$(lsblk --json --tree --bytes --output NAME,PATH,TYPE,TRAN,RM,HOTPLUG,SIZE,VENDOR,MODEL,SERIAL,LABEL,PTUUID,MOUNTPOINTS "$1") || return 1
+  count=$(cat "${AGOS_SYS:-/sys}/block/${1##*/}/diskseq" 2>/dev/null) || true
+  jq -er --arg device "$1" --arg count "$count" '
     def all: ., (.children[]? | all);
     .blockdevices[0] as $d
     | [$d | all | .mountpoints[]? // empty] as $mounts
@@ -39,8 +43,8 @@ look() { # DEVICE
       elif any($d.children[]?; .type != "part" or .children) then "no: something uses the partitions of \($device)"
       elif any($mounts[]; test("^/(run/)?media/|^/mnt/") | not) then "no: this computer uses \($device), at \($mounts | join(" "))"
       elif $d.size < 4000000000 then "no: \($device) is smaller than 4 GB"
-      else "\($d.path): \($d.vendor // "" | gsub("^ +| +$"; "")) \($d.model // "a disk without a name"), \($d.size / 1000000000 | round) GB\($d.serial // "" | if . == "" then "" else ", serial \(.)" end). On it: \([$d | all | .label // empty] | unique | if . == [] then "nothing with a name" else join(", ") end)"
-      end'
+      else "\($d.path): \($d.vendor // "" | gsub("^ +| +$"; "")) \($d.model // "a disk without a name"), \($d.size / 1000000000 | round) GB\($d.serial // "" | if . == "" then "" else ", serial \(.)" end). On it: \([$d | all | .label // empty] | unique | if . == [] then "nothing with a name" else join(", ") end)\nnumber \($count), partition table \($d.ptuuid)"
+      end' <<<"$json"
 }
 stop() { echo "dev/stick: $*" >&2; exit 1; }
 
@@ -50,7 +54,7 @@ write() { # DEVICE
   what=$(look "$device") || stop "lsblk says nothing about $device"
   [[ $what != no:* ]] || stop "${what#no: }"
   [[ -s $image ]] || stop "there is no $image. Run dev/stick first"
-  echo "$what"
+  echo "${what%%$'\n'*}"
   read -rp "Everything on it will be erased. Type ${device##*/} to go on: " answer || true
   [[ $answer == "${device##*/}" ]] || stop "nothing was written"
   # Somebody can have changed sticks while this waited.

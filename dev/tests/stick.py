@@ -132,8 +132,8 @@ class Vm:
         self.ask("screendump", filename=str(file), format="png")
         return file
 
-    def picture(self, what, *texts, seconds=60):
-        """Waits until all these texts can be read on the screen, and keeps a picture of that."""
+    def picture(self, what, *texts, seconds=60, without=None):
+        """Waits until all these texts can be read on the screen, and `without` cannot, and keeps a picture."""
         self.number += 1
         end = time.monotonic() + seconds
         while True:
@@ -143,6 +143,8 @@ class Vm:
             seen = read(self.look(what))
             self.ask("cont")
             missing = [text for text in texts if not any(plain(text) in plain(way) for way in seen)]
+            if without and any(plain(without) in plain(way) for way in seen):
+                missing.append(f"no {without}")
             if not missing:
                 return
             assert self.process.poll() is None, "QEMU ended"
@@ -318,10 +320,11 @@ def first():
         machine.picture("check-again", "Is this computer ready?", "Online, 10.0.2.15")
         machine.key("ret")
         machine.picture("machine", "Name it, and choose its disk", "Test disk")
-        # The list of time zones opens over the page, and closes.
+        # The list of time zones opens over the page, goes to what somebody types, and closes.
         machine.key("up", times=3)
         machine.key("spc")
-        machine.picture("time-zones", "Asia/")
+        machine.type("asia/to")
+        machine.picture("time-zones", "Asia/Tokyo")
         machine.key("esc")
         # The name: select all of it, and type another one.
         machine.key("up")
@@ -333,6 +336,17 @@ def first():
         chosen = choose_software(machine)
         machine.key("ret")
         machine.picture("access", "Who can reach it?", "laptop")
+        # Without its only key it cannot go on. With the key again, the page does not say so any more.
+        to_key = 6 + 2 * ("tailscale" in chosen)
+        machine.key("up", times=to_key)
+        machine.key("spc")
+        machine.key("down", times=to_key)
+        machine.key("ret")
+        machine.picture("access-no-key", "SSH needs a key")
+        machine.key("up")
+        machine.key("spc")
+        machine.picture("access-again", "Who can reach it?", "laptop", without="SSH needs a key")
+        machine.key("down", times=to_key)
         machine.key("ret")
         machine.picture("summary", "Ready to install", "lab-1", "SSH with 1 key")
         started = time.monotonic()
@@ -356,8 +370,9 @@ def again():
         machine.number = 50
         machine.wait_for("screen agos", 180, also=["screen countdown", "screen working"])
         machine.picture("has-agos", "This computer has agOS already", "Pull out the stick")
+        machine.key("ret", "spc", "ret")
         time.sleep(40)
-        assert "screen working" not in machine.log()
+        assert not {"screen ask", "screen working"} & set(machine.log().splitlines())
         machine.pull_out()
         works(machine, "lab-1")
     remove_disk("first")
@@ -365,7 +380,8 @@ def again():
 
 def second():
     new_disk("second")
-    with vm("second", "bios") as machine:
+    # This firmware starts only the first disk that it finds. On a real computer, a person chooses the stick.
+    with vm("second", "bios", stick_first=True) as machine:
         powered_on = time.monotonic()
         machine.picture("menu", "Install agOS", "with safe graphics")
         machine.wait_for("screen countdown", 240, also=["screen form", "screen ask"])

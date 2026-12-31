@@ -30,7 +30,7 @@ The stick then has a small drive with the name AGOS-STICK, which every system ca
 
 Turn Secure Boot off in the firmware settings. Then start the computer from the stick, with its boot menu key: often F12, F11, F9 or Esc. If the screen stays black, start again and choose **safe graphics**.
 
-The installer first looks at the disks, and reads places on each one that looks empty. With a slow disk this takes a minute, and the page says so.
+The installer first looks at the disks, and reads places on each one that looks empty. With a slow disk this takes a minute, and the page says so. A disk counts as empty when it has no partition, no file system, and nothing at its start, at its end and at 2,000 places between.
 
 ## Answer the questions
 
@@ -64,7 +64,7 @@ Only one disk in a computer can have agOS, because the system finds its partitio
 
 ![The ten seconds before an install without a question](../../../assets/install/countdown.png)
 
-The next machine gets the next free name: after `agos-1` comes `agos-2`. Choose **Change the configuration** to see the questions again.
+The next machine gets the next free name: after `agos-1` comes `agos-2`. The stick remembers them in `machines.json`. When this file is damaged, it asks you for a name, and keeps the file as `machines.damaged-1.json`. Choose **Change the configuration** to see the questions again.
 
 On the last page there are two choices, and both are off:
 

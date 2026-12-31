@@ -34,6 +34,7 @@ class Flow:
         self.answers = None  # of the stick, or of the page
         self.secrets = {}
         self.machines = []
+        self.damaged = False  # the list of them, so only a person knows which name is free
         self.keys = []
         self.writable = False
         self.disks = []
@@ -100,13 +101,18 @@ class Flow:
         }
 
     def name(self, disk=None):
-        """The next free one. A machine that this stick has installed before keeps its name."""
-        if disk and disk["serial"]:
-            for machine in self.machines:
-                if machine.get("serial") == disk["serial"]:
-                    return machine["name"]
+        """The next free one. A machine that this stick has installed before keeps its name. Some cheap disks all
+        have the same serial, so it says nothing when two machines have it, or when the network has that name."""
+        if self.damaged:
+            return ""
+        before = self.names_before(disk) if disk else []
+        if len(before) == 1 and before[0] not in self.taken:
+            return before[0]
         wanted = (self.answers or {}).get("name", "agos-1")
         return saved.next_name(wanted, {m["name"] for m in self.machines} | self.taken)
+
+    def names_before(self, disk):
+        return [m["name"] for m in self.machines if disk["serial"] and m.get("serial") == disk["serial"]]
 
     def show(self, screen, **values):
         with self.lock:
@@ -153,7 +159,7 @@ class Flow:
         with self.lock:
             self.answers, self.problem = found["answers"], found["problem"]
             self.machines, self.secrets = found["machines"], found["secrets"]
-            self.keys, self.writable = found["keys"], found["writable"]
+            self.keys, self.writable, self.damaged = found["keys"], found["writable"], found["damaged"]
             self.kept["ever"] = bool(found["secrets"])
         self.look_at_disks()
         if self.two_sticks():
@@ -161,7 +167,7 @@ class Flow:
         if not self.watching:
             self.watching = True
             threading.Thread(target=self.watch_network, daemon=True).start()
-        if self.answers:
+        if self.answers and not self.damaged:
             self.go_on()
         else:
             self.show("form")
@@ -221,13 +227,16 @@ class Flow:
                 self.changed.wait(left)
             if self.screen != "countdown":
                 return
+            # Another try after a failure then has the same name.
+            self.answers = {**self.answers, "name": self.name(self.disk)}
             self.show("working", steps=[], percent=0, text="", error=None)
-        self.install({**self.answers, "name": self.name(self.disk), "disk": self.disk["path"]}, self.disks)
+        self.install({**self.answers, "disk": self.disk["path"]}, self.disks)
 
     def look_for_names(self):
         self.say("Looking for machines that have this name already")
         near = itertools.islice(saved.names_like(self.answers["name"]), 12)
-        self.taken = self.machine.names_in_use(list(near))
+        before = [name for disk in self.disks for name in self.names_before(disk)]
+        self.taken = self.machine.names_in_use(list(dict.fromkeys([*near, *before])))
 
     # Network.
 
@@ -307,6 +316,8 @@ class Flow:
 
     def again(self):
         """A machine that has agOS is only installed again when a person says so."""
+        if self.screen == "agos":
+            self.look_for_names()
         with self.lock:
             if self.screen != "agos":
                 raise saved.Bad("there is nothing to install again")
@@ -335,7 +346,7 @@ class Flow:
             if disk and same:
                 if answers["name"] in {m["name"] for m in self.machines} and answers["name"] != name:
                     raise saved.Bad(f"{answers['name']} is the name of another machine of this stick")
-                other = next((d for d in now if d["agos"] and d is not disk), None)
+                other = next((d for d in now if d["labels"] and d is not disk), None)
                 if other:
                     raise saved.Bad(disks.also_has_agos(other))
                 if disk["too_small"]:
@@ -343,6 +354,7 @@ class Flow:
             if "tailscale_key" in given:
                 self.secrets["tailscale_key"] = given["tailscale_key"].strip()
             self.answers, self.disks, self.raid, self.sticks = answers, now, raid, sticks
+            self.damaged = False
             if not disk or not same:
                 self.show("ask", notice=OTHER_DISKS)
                 return

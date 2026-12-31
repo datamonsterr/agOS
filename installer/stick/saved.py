@@ -74,12 +74,11 @@ def check(answers, known):
 
 
 def names_like(name):
-    """agos-1, agos-2 and so on."""
-    stem = re.sub(r"-?\d+$", "", name)[:55].rstrip("-") or "agos"
+    """agos-1, agos-2 and so on. Only upward: this stick may not know the machines before this one."""
+    stem, last = re.fullmatch(r"(.*?)-?(\d{0,6})", name).groups()
     yield name
-    for number in itertools.count(1):
-        if f"{stem}-{number}" != name:
-            yield f"{stem}-{number}"
+    for number in itertools.count(int(last or 0) + 1 if stem else 1):
+        yield f"{stem[:55].rstrip('-') or 'agos'}-{number}"
 
 
 def next_name(name, taken):
@@ -101,6 +100,28 @@ def read_json(folder, name):
     if problem:
         raise problem
     return None
+
+
+def read_machines(folder):
+    """The machines that this stick has installed. When a part of the list is missing, a name could be given
+    twice. So it is all of them, or an error."""
+    found = read_json(folder, "machines.json")
+    if found is None:
+        return []
+    machines = found.get("machines") if isinstance(found, dict) else None
+    if not isinstance(machines, list) or not all(isinstance(m, dict) and isinstance(m.get("name"), str) for m in machines):
+        raise Bad("it is damaged or half written")
+    return machines
+
+
+def keep_damaged(folder, name):
+    """Under another name, because a person may still be able to read it."""
+    stem, end = os.path.splitext(name)
+    for path in (f"{folder}/{name}", f"{folder}/{name}.new"):
+        if os.path.exists(path):
+            free = next(f for n in itertools.count(1) if not os.path.exists(f := f"{folder}/{stem}.damaged-{n}{end}"))
+            os.rename(path, free)
+    sync_folder(folder)
 
 
 def scrub(path):
@@ -151,17 +172,12 @@ class Stick:
 
     def load(self, known):
         """The answers, the names in use, the secrets, the keys, and why the answers cannot be used."""
-        result = {"answers": None, "machines": [], "secrets": {}, "keys": [], "problem": None, "writable": False}
+        result = {"answers": None, "machines": [], "secrets": {}, "keys": [], "problem": None, "writable": False, "damaged": False}
         try:
             with self.mount(False) as root:
                 folder = f"{root}/agos"
                 result["writable"] = True
                 result["keys"] = pub_files(root) + pub_files(folder)
-                try:
-                    machines = read_json(folder, "machines.json") or {}
-                    result["machines"] = [m for m in machines.get("machines", []) if isinstance(m.get("name"), str)]
-                except (Bad, AttributeError, TypeError) as error:
-                    result["problem"] = f"machines.json on the stick: {error}"
                 try:
                     secrets = read_json(folder, "secrets.json")
                     result["secrets"] = secrets if isinstance(secrets, dict) else {}
@@ -173,6 +189,11 @@ class Stick:
                         result["answers"] = check(answers, known)
                 except Bad as error:
                     result["problem"] = f"answers.json on the stick: {error}"
+                try:
+                    result["machines"] = read_machines(folder)
+                except Bad as error:
+                    result["damaged"] = True
+                    result["problem"] = f"machines.json on the stick: {error}, so give this machine a name that no other one has"
         except OSError as error:
             result["problem"] = f"The stick cannot keep a configuration: {error}"
         return result
@@ -182,10 +203,11 @@ class Stick:
         with self.mount(True) as root:
             folder = f"{root}/agos"
             try:
-                old = (read_json(folder, "machines.json") or {}).get("machines", [])
-            except (Bad, AttributeError):
+                old = read_machines(folder)
+            except Bad:
+                keep_damaged(folder, "machines.json")
                 old = []
-            rest = [m for m in old if m.get("name") != machine["name"]]
+            rest = [m for m in old if m["name"] != machine["name"]]
             write(folder, "machines.json", dump({"version": 1, "machines": [*rest, machine]}))
 
     def save(self, answers, secrets):

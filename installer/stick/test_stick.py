@@ -274,6 +274,10 @@ class Saved(unittest.TestCase):
         self.assertEqual(saved.next_name("agos-1", set()), "agos-1")
         self.assertEqual(saved.next_name("box", {"box"}), "box-1")
         self.assertEqual(saved.next_name("7", {"7"}), "agos-1")
+        # Not a name before it: the machines before this one can be on another stick.
+        self.assertEqual(saved.next_name("lab-7", {"lab-7"}), "lab-8")
+        saved.check_name(saved.next_name("9" * 63, {"9" * 63}))
+        saved.check_name(saved.next_name("a" + "9" * 62, {"a" + "9" * 62}))
         saved.check_name(saved.next_name("a" * 63, {"a" * 63}))
 
     def test_keys_on_the_stick(self):
@@ -284,6 +288,20 @@ class Saved(unittest.TestCase):
 
 
 class Net(unittest.TestCase):
+    def test_its_own_name_is_not_in_use(self):
+        """The router still knows the name that this machine had, with the address that it has now."""
+        known = {"lab-1": "10.0.0.2", "lab-2.lan": "10.0.0.9"}
+
+        def ask(name, _):
+            if name not in known:
+                raise OSError("no such name")
+            return [(None, None, None, "", (known[name], 0))]
+
+        self.addCleanup(setattr, net.socket, "getaddrinfo", net.socket.getaddrinfo)
+        self.addCleanup(setattr, net, "own_addresses", getattr(net, "own_addresses", None))
+        net.socket.getaddrinfo, net.own_addresses = ask, lambda: {"10.0.0.2"}
+        self.assertEqual(net.names_in_use(["lab-1", "lab-2", "lab-3"]), {"lab-2"})
+
     def test_wifi_file(self):
         self.assertEqual(net.psk_file("Home 5G", "secret-word"), ("Home 5G.psk", "[Security]\nPassphrase=secret-word\n"))
         self.assertEqual(net.psk_file("Nhà", " a\\bcdefg")[0], "=" + "Nhà".encode().hex() + ".psk")
@@ -439,11 +457,10 @@ class Install(unittest.TestCase):
 
     def look(self, *found):
         disks.scan = lambda: [STICK, *found]
-        disk, left_over = install.look_once_more(self.shown)
-        return disk["path"], left_over
+        return install.look_once_more(self.shown)["path"]
 
     def test_looks_at_the_disk_once_more(self):
-        self.assertEqual(self.look(disk("sda", model="A", serial="S1")), ("/dev/sda", []))
+        self.assertEqual(self.look(disk("sda", model="A", serial="S1")), "/dev/sda")
         for now in (
             [],
             [disk("sda", model="A", serial="S2")],
@@ -489,10 +506,11 @@ class Install(unittest.TestCase):
             self.assertEqual(erased, [])
             self.assertIn("Old, 1.0 TB, has agOS too", says)
         self.assertEqual(self.erased(WINDOWS | {"path": "/dev/sdd"})[0], ["/dev/sda"])
-        # This one was cut off, so it was given up already.
-        self.assertEqual(self.erased(cut_off("sdc"))[0], ["/dev/sdc1", "/dev/sdc2", "/dev/sda"])
-        # And this one has something else too.
-        self.assertEqual(self.erased(cut_off("sdc", {"fstype": "ext4"}))[0], [])
+        # An install that was cut off has the labels too. Nothing but the chosen disk is ever written.
+        for other in (cut_off("sdc", model="Old"), cut_off("sdc", {"fstype": "ext4"}, model="Old")):
+            erased, says = self.erased(other)
+            self.assertEqual(erased, [])
+            self.assertRegex(says, "Old, .+ Take that disk out, or install on it")
 
     def test_erases_only_its_own_partitions(self):
         self.assertEqual(self.erased(chosen=disk("sda", parts=[{}, {}]))[0], ["/dev/sda1", "/dev/sda2", "/dev/sda"])
@@ -557,7 +575,7 @@ class Flow(unittest.TestCase):
         self.addCleanup(setattr, disks, "plan", real)
         disks.plan = lambda *a: {**(p := real(*a)), **({"seconds": p["seconds"] / 50} if "seconds" in p else {})}
 
-    def flow(self, *found, answers=None, secrets=None, machines=(), online=True, half=None):
+    def flow(self, *found, answers=None, secrets=None, machines=(), online=True, half=None, history=None):
         folder = pathlib.Path(self.root) / "agos"
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir()
@@ -567,7 +585,7 @@ class Flow(unittest.TestCase):
             (folder / "answers.json").write_text(half)
         if secrets:
             (folder / "secrets.json").write_text(json.dumps(secrets))
-        (folder / "machines.json").write_text(json.dumps({"machines": [{"name": n} for n in machines]}))
+        (folder / "machines.json").write_text(history or json.dumps({"machines": [{"name": n} for n in machines]}))
         self.machine = Computer(self.root, *found)
         self.machine.online = online
         run = flow.Flow(self.machine, BUNDLE)
@@ -716,6 +734,66 @@ class Flow(unittest.TestCase):
         run.machine.stick.save = broken
         run.keep(False, False)
         self.assertEqual((run.state()["kept"]["erase"], run.state()["kept"]["error"]), (True, "it is gone"))
+
+    def test_another_disk_with_half_an_install(self):
+        """Nothing but the chosen disk is ever written, so a person must take it out, or choose it."""
+        run = self.flow(WINDOWS, cut_off("sdc", model="Old"), answers={})
+        shown = self.wait(run, "ask")
+        with self.assertRaisesRegex(saved.Bad, "Old, .+ Take that disk out, or install on it"):
+            self.begin(run, {"disk": "/dev/sda"})
+        self.assertEqual(self.machine.installed, [])
+        self.assertEqual(len(shown["disks"]), 2)
+        self.begin(run, {"disk": "/dev/sdc"})
+        self.wait(run, "done")
+
+    def test_try_again_keeps_the_name(self):
+        run = self.flow(WINDOWS, answers={"name": "lab-1"}, machines=["lab-1"])
+        self.wait(run, "ask")
+        self.machine.breaks = "no space"
+        self.begin(run, {"disk": "/dev/sda"})
+        self.wait(run, "failed")
+        self.machine.breaks = None
+        # Now the network has the name that this machine got, from the failed try.
+        run.taken = {"lab-2"}
+        self.begin(run, {"disk": "/dev/sda"})
+        self.wait(run, "done")
+        self.assertEqual(self.machine.installed[0][0]["name"], "lab-2")
+
+    def test_try_again_after_an_install_without_a_person(self):
+        run = None
+        real = Computer.__init__
+        self.addCleanup(setattr, Computer, "__init__", real)
+        Computer.__init__ = lambda computer, *args: (real(computer, *args), setattr(computer, "breaks", "no space"))[0]
+        run = self.flow(NVME, answers={"name": "lab-1"}, machines=["lab-1"])
+        self.wait(run, "failed")
+        self.machine.breaks = None
+        run.begin({"disk": run.state()["disk"]["path"]}, None)
+        self.wait(run, "done")
+        self.assertEqual(self.machine.installed[0][0]["name"], "lab-2")
+
+    def test_a_damaged_list_of_machines(self):
+        for damaged in ('{"machines": [{"name": "lab-1"}, {"na', '["lab-1"]', '{"machines": null}'):
+            with self.subTest(damaged):
+                run = self.flow(NVME, answers={"name": "lab-1"}, history=damaged)
+                shown = self.wait(run, "form")
+                self.assertRegex(shown["problem"], "machines.json .+ damaged")
+                self.assertEqual((shown["name"], self.machine.installed), ("", []))
+                self.begin(run, {"name": "lab-7", "disk": shown["disks"][0]["path"], "bundle": []})
+                self.wait(run, "done")
+                folder = pathlib.Path(self.root, "agos")
+                self.assertEqual((folder / "machines.damaged-1.json").read_text(), damaged)
+                self.assertEqual([m["name"] for m in json.loads((folder / "machines.json").read_text())["machines"]], ["lab-7"])
+
+    def test_a_serial_that_repeats(self):
+        """Cheap disks and virtual machines can all have the same one."""
+        serial = "1"
+        one = {**WINDOWS, "serial": serial}
+        run = self.flow(one, answers={"name": "lab-1"}, history=json.dumps({"machines": [{"name": "agos-3", "serial": serial}]}))
+        # The test network knows agos-3.
+        self.assertEqual(self.wait(run, "ask")["disks"][0]["name"], "lab-1")
+        twice = [{"name": "lab-1", "serial": serial}, {"name": "lab-2", "serial": serial}]
+        run = self.flow(one, answers={"name": "lab-1"}, history=json.dumps({"machines": twice}))
+        self.assertEqual(self.wait(run, "ask")["disks"][0]["name"], "lab-3")
 
     def test_two_sticks(self):
         run = self.flow(NVME, answers={})

@@ -56,8 +56,7 @@ def unmount():
 def look_once_more(shown, seen=None):
     """A name such as /dev/sda can belong to another disk by now, and a disk can have new partitions. So this
     is the disk that was shown, with nothing new on it, it is inside this computer, and nothing uses it. Or
-    nothing is erased. `seen` has all the disks that were shown: another one also needs a new question.
-    Returns the disk, and the partitions of other disks that must lose their label."""
+    nothing is erased. `seen` has all the disks that were shown: another one also needs a new question."""
     found = disks.scan()
     inside = disks.internal(found)
     now = next((d for d in inside if d["path"] == shown["path"]), None)
@@ -65,23 +64,22 @@ def look_once_more(shown, seen=None):
         raise Changed(f"{shown['path']} is not the same {shown['model']}, {shown['size']}, any more. Nothing was erased")
     if seen is not None and disks.changed(seen, inside):
         raise Changed("The disks of this computer have changed. Nothing was erased")
-    others, left_over = disks.same_labels(now["device"], found)
-    if others:
+    if others := disks.same_labels(now["device"], found):
         raise Failed(f"{disks.also_has_agos(others[0])}. Nothing was erased")
     raw = next(d for d in found if d["path"] == now["device"])
     if holder := disks.in_use(raw):
         raise Failed(f"{holder}. Nothing was erased")
-    return raw, left_over
+    return raw
 
 
 def prepare(shown, kind, step, seen=None):
-    """`shown` is one of disks.internal(), as somebody has seen it."""
+    """`shown` is one of disks.internal(), as somebody has seen it. Nothing but this disk is ever written."""
     step("Erase the disk")
     unmount()
-    disk, left_over = look_once_more(shown, seen)
+    disk = look_once_more(shown, seen)
     device = os.path.realpath(disk["path"])
     # The partitions first: a new file system at the same place would find the old one.
-    for path in [*left_over, *(p["path"] for p in disk.get("children") or []), device]:
+    for path in [*(p["path"] for p in disk.get("children") or []), device]:
         run("wipefs", "--all", "--force", path)
     run("sfdisk", "--wipe", "always", "--wipe-partitions", "always", device, text=GPT[kind])
     if kind == "bios":

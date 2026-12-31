@@ -36,6 +36,11 @@ def addresses_in(links):
     return [a["local"] for link in links for a in link.get("addr_info", []) if a.get("family") == "inet"]
 
 
+def own_addresses():
+    out = subprocess.run(["ip", "-json", "address", "show"], capture_output=True, text=True)
+    return {a["local"] for link in json.loads(out.stdout or "[]") for a in link.get("addr_info", []) if "local" in a}
+
+
 def probe():
     """Asks the package cache without encryption, because that needs a right clock. Gives its time.
     Another answer comes from a network that wants a sign-in first."""
@@ -82,12 +87,13 @@ def first_zone(zones, country):
 
 
 def names_in_use(names):
-    """Of these names, the ones that the network knows. Some networks have an answer for every name, and
-    then theirs say nothing."""
+    """Of these names, the ones that the network knows for another machine. Some networks have an answer for
+    every name, and then theirs say nothing."""
+    own = own_addresses()
 
     def known(name):
         try:
-            return bool(socket.getaddrinfo(name, None))
+            return any(address[0].split("%")[0] not in own for *_, address in socket.getaddrinfo(name, None))
         except OSError:
             return False
 
