@@ -13,6 +13,7 @@ sidebar: { order: 1 }
 | `setup/generate.sh` | Evaluate the fleet and write `generated/fleet.json` |
 | `setup/index.sh FILE` | Write the package index for the official cache |
 | `setup/update.sh nixpkgs` | Update the pinned nixpkgs and package index. Use `setup/update.sh blood` for Blood |
+| `setup/pack.sh KEY FILE MACHINE=SYSTEM...` | Pack the finished base systems of machines into the signed file of a release |
 | `setup/github.sh` | Apply repository settings as admin. Add `--check` to inspect only |
 | `setup/blood.sh DIR` | Download and verify the pinned Linux x86-64 toolchain |
 | `setup/generate.sh --check` | Compare generated JSON with the checked-in fleet |

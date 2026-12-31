@@ -67,7 +67,10 @@ in
   # The tools of the config. After what a user installed, and before the base system.
   environment.profiles = lib.mkOrder 1400 [ "/run/current-system/tools" ];
 
-  environment.etc."agos/version".source = ../version.txt;
+  system.nixos.label = lib.trim (builtins.readFile ../version.txt);
+  environment.etc."agos/version".text = config.system.nixos.label;
+  # Who may sign a release. setup/github.sh makes the key.
+  environment.etc."agos/release.pub".source = lib.mkDefault ./release.pub;
   # The updater installs a release only if agos-check passes on it, and goes back if not.
   systemd.services.agos-update = {
     description = "Install the newest agOS release";

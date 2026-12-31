@@ -4,6 +4,8 @@
   "initial-version": "0.1.0",
   "bump-minor-pre-major": true,
   "always-update": true,
+  "draft": true,
+  "force-tag-creation": true,
   "include-component-in-tag": false,
   "packages": {
     ".": { "extra-files": ["README.md"] }
