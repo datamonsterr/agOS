@@ -1,0 +1,42 @@
+---
+import goals from '../data/goals.json';
+import { day, show } from '../../scripts/goals.mjs';
+import GoalChart from './GoalChart.astro';
+import GoalStatus from './GoalStatus.astro';
+const goal = goals.find(g => g.id === Astro.props.id);
+const metric = key => goal.metrics.find(m => m.key === key);
+---
+<div class="goal-results not-content" data-pagefind-ignore>
+  <p>
+    <GoalStatus status={goal.status} lost={goal.lost} measured={goal.measured} />
+    <span>{goal.id}, due <time datetime={goal.due}>{day(goal.due)}</time></span>
+    {goal.spec.map(s => <a href={'/agOS/project/specification/#' + s.toLowerCase().replace('.', '-')}>{s}</a>)}
+  </p>
+  {goal.metrics.map(m => <section>
+    <header>
+      <h2>{m.label}</h2>
+      <GoalStatus status={m.status} lost={m.lost} measured={m.latest?.time} />
+    </header>
+    <p class="value">
+      <strong>{m.latest ? show(m.latest.value, m.unit) : '–'}</strong>{' '}
+      <span>target {show(m.target, m.unit)}</span>
+    </p>
+    {m.latest && <GoalChart metric={m} />}
+  </section>)}
+</div>
+{goal.recent.length > 0 && <div class="goal-table" role="region" aria-label="Last results" tabindex="0" data-pagefind-ignore>
+  <table>
+    <caption>The last {goal.recent.length} results. Only those of the reference computer are in the charts.</caption>
+    <thead><tr><th>Date</th><th>Metric</th><th>Value</th><th>Computer</th><th>Commit</th><th>Note</th></tr></thead>
+    <tbody>
+      {goal.recent.map(r => <tr>
+        <td><time datetime={r.time}>{day(r.time)}</time></td>
+        <td>{metric(r.metric).label}</td>
+        <td>{show(r.value, r.unit)}</td>
+        <td>{r.host}</td>
+        <td><a href={'https://github.com/datamonsterr/agOS/commit/' + r.commit}>{r.commit.slice(0, 7)}</a></td>
+        <td>{r.note}</td>
+      </tr>)}
+    </tbody>
+  </table>
+</div>}

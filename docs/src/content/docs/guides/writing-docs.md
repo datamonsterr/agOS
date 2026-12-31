@@ -26,6 +26,12 @@ sidebar: { order: 4 }
 
 For a new section, add its folder to the sidebar in `docs/astro.config.mjs`, the section enum in `docs/src/content.config.ts` and the filter list in `docs/src/components/Search.astro`.
 
+## Goals and their charts
+
+The [Goals](/agOS/goals/) pages come from `docs/goals/`: targets in `goals.json`, one line for each measurement in `results.jsonl`, and a page for each goal.
+Only append to `results.jsonl`. The build refuses a broken line and names it. The status rules and their tests are in `docs/scripts/goals.mjs`.
+A merge to `main` builds the site again, so a new result is in the charts a few minutes later.
+
 ## Check the output
 
 ```sh

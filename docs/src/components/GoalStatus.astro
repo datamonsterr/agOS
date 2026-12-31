@@ -1,0 +1,18 @@
+---
+import { words } from '../../scripts/goals.mjs';
+const { status, lost, measured } = Astro.props;
+---
+<span class="goal-status">
+  <span data-status={status}>{words[status]}</span>
+  {lost && <span title="It was met before, with the same eval">Lost</span>}
+  {measured && <span hidden data-measured={measured} title="Measured more than 14 days ago"></span>}
+</span>
+<script>
+  import { isOld } from '../../scripts/goals.mjs';
+  // The site is built when something changes, so only the browser knows what is old today.
+  for (const flag of document.querySelectorAll<HTMLElement>('[data-measured]')) {
+    if (!isOld(flag.dataset.measured!)) continue;
+    flag.textContent = 'Old';
+    flag.hidden = false;
+  }
+</script>

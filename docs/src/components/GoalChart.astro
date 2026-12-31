@@ -1,0 +1,64 @@
+---
+// A line over time, made at build time. x is in percent and y in pixels, so it fits every width and its text keeps its size.
+import { day, show } from '../../scripts/goals.mjs';
+const { metric, small = false } = Astro.props;
+const { history, target, unit, label } = metric;
+
+const height = small ? 48 : 200;
+const top = small ? 6 : 38; // Above it are the labels of the breaks.
+const bottom = height - (small ? 4 : 1);
+const highest = Math.max(target, ...history.map(r => r.value)) || 1;
+const y = value => bottom - (bottom - top) * value / highest;
+
+const times = history.map(r => Date.parse(r.time));
+const [start, end] = [times[0], times.at(-1)];
+const x = time => start === end ? 50 : 3 + 94 * (time - start) / (end - start);
+const points = history.map((r, i) => ({ ...r, x: x(times[i]), y: y(r.value) }));
+const pairs = points.slice(1).map((to, i) => ({ from: points[i], to }));
+
+let row = 0;
+let before = -100;
+const breaks = pairs.filter(p => p.to.newEval).map(({ from, to }) => {
+  const at = (from.x + to.x) / 2;
+  row = at - before < 25 ? 1 - row : 0; // Two labels that are near each other need two rows.
+  before = at;
+  return { at, row, anchor: at < 12 ? 'start' : at > 88 ? 'end' : 'middle' };
+});
+
+// Round steps, without those that would touch the label of the target.
+const power = 10 ** Math.floor(Math.log10(highest));
+const step = [0.2, 0.5, 1, 2, 5].map(n => n * power).find(n => highest / n <= 4);
+const ticks = Array.from({ length: Math.floor(highest / step) + 1 }, (_, i) => i * step)
+  .filter(value => value === target || Math.abs(y(value) - y(target)) > 16);
+const number = value => value.toLocaleString('en', { maximumFractionDigits: 3 });
+const text = r => `${show(r.value, unit)}, ${day(r.time)}, commit ${r.commit.slice(0, 7)}${r.note ? '. ' + r.note : ''}`;
+---
+<div class:list={['goal-chart', { small }]} role={small ? undefined : 'group'} aria-label={small ? undefined : `${label}, over time`}>
+  <svg width="100%" height={height} aria-hidden="true">
+    <rect class="met" x="0" width="100%" y={y(target)} height={bottom - y(target)} />
+    {!small && ticks.filter(value => value !== target).map(value => <>
+      <line class="grid" x1="0" x2="100%" y1={y(value)} y2={y(value)} />
+      <text x="-8" y={y(value)} dy=".35em" text-anchor="end">{number(value)}</text>
+    </>)}
+    <line class="target" x1="0" x2="100%" y1={y(target)} y2={y(target)} />
+    {!small && <text class="target" x="-8" y={y(target)} dy=".35em" text-anchor="end">{number(target)}</text>}
+    {breaks.map(b => <>
+      <line class="break" x1={b.at + '%'} x2={b.at + '%'} y1={small ? 0 : 16 + 14 * b.row} y2={bottom} />
+      {!small && <text x={b.at + '%'} y={12 + 14 * b.row} text-anchor={b.anchor}>new eval</text>}
+    </>)}
+    {pairs.filter(p => !p.to.newEval).map(({ from, to }) =>
+      <line class="series" x1={from.x + '%'} y1={from.y} x2={to.x + '%'} y2={to.y} />)}
+    {points.map(p => <circle cx={p.x + '%'} cy={p.y} r={small ? 3 : 4.5} />)}
+  </svg>
+  {!small && <>
+    {points.map(p => <button type="button" aria-label={text(p)} style={`left:${p.x}%;top:${p.y}px`}>
+      <span class={p.x < 34 ? 'right' : p.x > 66 ? 'left' : 'middle'} aria-hidden="true">
+        <strong>{show(p.value, unit)}</strong> {p.commit.slice(0, 7)}, {day(p.time)}{p.note && <em>{p.note}</em>}
+      </span>
+    </button>)}
+    <p class="dates" aria-hidden="true">
+      <span>{day(start)}</span>{day(start) !== day(end) && <span>{day(end)}</span>}
+    </p>
+    <p class="key" aria-hidden="true"><span class="target">Target</span><span class="met">Met</span></p>
+  </>}
+</div>

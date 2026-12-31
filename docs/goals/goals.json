@@ -1,0 +1,35 @@
+[
+  { "id": "G1", "title": "Ten agents at once", "page": "G1-ten-agents", "due": "2027-02-21", "spec": ["S6.1", "S4.4"],
+    "metrics": [
+      { "key": "slowdown", "label": "Commands of 10 agents, against 1", "unit": "x", "target": 3 },
+      { "key": "ssh", "label": "New SSH login under load, p95", "unit": "ms", "target": 1000 },
+      { "key": "kills", "label": "Processes killed for memory", "unit": "count", "target": 0, "of": "max" }] },
+  { "id": "G2", "title": "Act and see", "page": "G2-act-and-see", "due": "2027-01-31", "spec": ["S8.2"],
+    "metrics": [
+      { "key": "see", "label": "Click until the picture shows the result, p95", "unit": "ms", "target": 100 },
+      { "key": "shot", "label": "One screenshot, p95", "unit": "ms", "target": 50 }] },
+  { "id": "G3", "title": "Test an app by hand", "page": "G3-manual-test", "due": "2027-02-21", "spec": ["S8.3", "S8.4"],
+    "metrics": [
+      { "key": "one", "label": "One whole test, p95", "unit": "ms", "target": 2500 },
+      { "key": "three", "label": "Three tests at once, all done, p95", "unit": "ms", "target": 4000 }] },
+  { "id": "G4", "title": "Edit to live", "page": "G4-edit-to-live", "due": "2027-01-31", "spec": ["S3.1"],
+    "metrics": [
+      { "key": "edit", "label": "Saved config until checked and live, p95", "unit": "ms", "target": 1000 }] },
+  { "id": "G5", "title": "Box ready", "page": "G5-box-ready", "due": "2027-01-31", "spec": ["S8.1"],
+    "metrics": [
+      { "key": "one", "label": "One box, p95", "unit": "ms", "target": 300 },
+      { "key": "ten", "label": "Each of ten boxes at once, p95", "unit": "ms", "target": 3000 }] },
+  { "id": "G6", "title": "Clean up", "page": "G6-clean-up", "due": "2027-01-31", "spec": ["S8.5", "S6.3"],
+    "metrics": [
+      { "key": "rm", "label": "Throw away a used box, p95", "unit": "ms", "target": 200 },
+      { "key": "ten", "label": "Each of ten boxes at once, p95", "unit": "ms", "target": 2000 },
+      { "key": "worktree", "label": "Worktree deleted until its box is gone, p95", "unit": "ms", "target": 5000 },
+      { "key": "left", "label": "Things that are left", "unit": "count", "target": 0, "of": "max" }] },
+  { "id": "G7", "title": "Idle", "page": "G7-idle", "due": "2027-02-21", "spec": ["S2.5"],
+    "metrics": [
+      { "key": "memory", "label": "Memory without file cache", "unit": "MB", "target": 100, "of": "median" },
+      { "key": "cpu", "label": "Busy processor time", "unit": "%", "target": 0.1, "of": "median" }] },
+  { "id": "G8", "title": "Boot to work", "page": "G8-boot", "due": "2027-02-21", "spec": ["S5.4", "S10.2"],
+    "metrics": [
+      { "key": "ready", "label": "Kernel start until a box runs a command, p95", "unit": "ms", "target": 6000 }] }
+]

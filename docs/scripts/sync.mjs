@@ -1,8 +1,9 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { parseGoals, parseResults, summarize } from './goals.mjs';
 
 const read = file => readFileSync(new URL('../../' + file, import.meta.url), 'utf8').trim();
 const src = new URL('../src/', import.meta.url);
-for (const dir of ['content/docs/project', 'data']) mkdirSync(new URL(dir, src), { recursive: true });
+for (const dir of ['content/docs/project', 'content/docs/goals', 'data']) mkdirSync(new URL(dir, src), { recursive: true });
 function write(file, value) {
   writeFileSync(new URL(file, src), (typeof value === 'string' ? value : JSON.stringify(value, null, 2)) + '\n');
 }
@@ -73,3 +74,25 @@ const anchored = spec.replace(/^\| (S\d+\.\d+) \|/gm, (_, id) =>
 projectPage('specification', 'SPEC.md', 'Milestones, acceptance criteria and design decisions.',
   specTags.join(', '), 1, anchored);
 projectPage('changelog', 'CHANGELOG.md', 'Changes in each agOS release.', 'releases, changelog', 2, read('CHANGELOG.md'));
+
+const goals = parseGoals(read('docs/goals/goals.json'));
+for (const { id, spec: ids } of goals) {
+  for (const s of ids) if (!criteria.some(c => c.id === s)) throw Error(`docs/goals/goals.json, ${id}: SPEC.md has no ${s}`);
+}
+const goalPages = readdirSync(new URL('../goals/', import.meta.url)).filter(file => file.endsWith('.md'));
+for (const file of goalPages) {
+  if (!goals.some(g => g.page + '.md' === file)) throw Error(`docs/goals/${file} belongs to no goal in goals.json`);
+}
+write('data/goals.json', summarize(goals, parseResults(read('docs/goals/results.jsonl'), goals)));
+// A page that got another name must not stay.
+const goalsOut = new URL('content/docs/goals/', src);
+for (const file of readdirSync(goalsOut)) if (/^g\d.*\.md$/.test(file)) rmSync(new URL(file, goalsOut));
+for (const { id, title, page } of goals) {
+  const file = `docs/goals/${page}.md`;
+  write(`content/docs/goals/${page.toLowerCase()}.md`, [
+    '---', 'title: ' + JSON.stringify(title), 'description: ' + JSON.stringify(`Goal ${id}: ${title}. Its target, results and ideas.`),
+    'goal: ' + id, 'kind: explanation', 'section: goals', 'tags: [goals, speed]',
+    `sidebar: { order: ${id.slice(1)} }`, 'editUrl: https://github.com/datamonsterr/agOS/edit/main/' + file, '---', '',
+    read(file).replace(/^# .*?\n+/, ''),
+  ].join('\n'));
+}

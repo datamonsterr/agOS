@@ -3,10 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test": "node --test scripts/*.test.mjs",
     "sync": "node scripts/sync.mjs",
     "predev": "npm run sync",
     "dev": "astro dev",
-    "prebuild": "npm run sync",
+    "prebuild": "npm test && npm run sync",
     "build": "astro build",
     "preview": "astro preview"
   },

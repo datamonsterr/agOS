@@ -1,0 +1,9 @@
+---
+import MarkdownContent from '@astrojs/starlight/components/MarkdownContent.astro';
+import GoalResults from './GoalResults.astro';
+const { goal } = Astro.locals.starlightRoute.entry.data;
+---
+<MarkdownContent>
+  {goal && <GoalResults id={goal} />}
+  <slot />
+</MarkdownContent>
