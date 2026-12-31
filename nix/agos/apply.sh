@@ -20,12 +20,24 @@ fi
 work=$(mktemp -d -p /run agos-apply.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 
-# From here on alone, because the base must stay the same until the end.
+compose() { "$from/agos/compose" "$from" "$(</proc/sys/kernel/hostname)" "$@" <<<"$fleet"; }
+# Downloads what the machine does not have yet, and keeps it from a cleanup until the end.
+get_packages() {
+  now=$(realpath /run/current-system)
+  from=${base:-$(readlink "$now/base" || echo "$now")}
+  compose >"$work/packages"
+  xargs --no-run-if-empty nix-store --add-root "$work/root" --realise <"$work/packages" >/dev/null
+}
+get_packages
+got=$from
+# From here on alone, because the base must stay the same until the end. A download can take minutes, so
+# it comes before. When the base has changed since, the same names can be other packages.
 exec 9>/run/agos-activate.lock
 flock 9
 now=$(realpath /run/current-system)
-[[ -n $base ]] || base=$(readlink "$now/base" || echo "$now")
-new=$("$base/agos/compose" "$base" "$(</proc/sys/kernel/hostname)" "$work/system" <<<"$fleet")
+from=${base:-$(readlink "$now/base" || echo "$now")}
+[[ $from == "$got" ]] || get_packages
+new=$(compose "$work/system")
 if [[ $new == "$now" && $new == "$(realpath /nix/var/nix/profiles/system)" ]]; then
   echo "agos apply: this config is live already"
   exit 0

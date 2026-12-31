@@ -4,6 +4,23 @@
 #   setup/update.sh blood
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# The list of all packages is too big for Git, so it is a file of a release that is not for machines.
+publish_index() {
+  local tag dir
+  tag=packages-$(cut -c1-12 core/UPSTREAM)
+  dir=$(mktemp -d)
+  if ! gh release download "$tag" --dir "$dir" 2>/dev/null; then
+    setup/index.sh "$dir/packages.tsv"
+    nix shell --inputs-from . nixpkgs#zstd -c zstd -q -19 -T0 --rm "$dir/packages.tsv"
+    gh release create "$tag" --prerelease --title "Package list for nixpkgs ${tag#packages-}" \
+      --notes "For machines that run agOS. Made by setup/index.sh." "$dir/packages.tsv.zst"
+  fi
+  jq -n --arg rev "$(<core/UPSTREAM)" --arg hash "$(nix hash file "$dir/packages.tsv.zst")" \
+    --arg url "https://github.com/$(gh repo view --json nameWithOwner --jq .nameWithOwner)/releases/download/$tag/packages.tsv.zst" \
+    '{$rev, $url, $hash}' >nix/index.json
+  rm -r "$dir"
+}
 case ${1:-} in
   nixpkgs)
     fetched() { nix flake prefetch --json "github:NixOS/nixpkgs/$1" | jq -er .storePath; }
@@ -14,6 +31,7 @@ case ${1:-} in
     setup/merge-core.sh "$old" "$new" >&2
     # Last: after a conflict, core/ still belongs to the old version.
     echo "$rev" >core/UPSTREAM
+    publish_index >&2
     jq -r '.nodes.nixpkgs.locked | "\(.rev[:12]) (\(.lastModified | todate[:10]))"' flake.lock
     ;;
   blood)

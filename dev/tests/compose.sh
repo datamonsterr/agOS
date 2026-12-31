@@ -14,6 +14,9 @@ packages() {
   apply "$try"
 }
 tool_is_live() { packages '["hello", "git"]' && in_vm 'hello && git --version && ! type -P rg'; }
+new_package_is_downloaded() {
+  in_vm '! type -P figlet' && packages '["hello", "git", "figlet"]' && in_vm 'figlet agOS'
+}
 same_config_does_nothing() { packages '["hello", "git"]' | grep "live already"; }
 undo_is_fast() {
   packages '["hello", "git", "jq"]' || return
@@ -68,6 +71,7 @@ tests() {
   expect - "a tool in the config is live, and one that is not there is gone (S3.1)" tool_is_live
   expect - "the same config again does nothing (S3.1)" same_config_does_nothing
   expect - "agos apply leaves no file of root in the folder" folder_stays_mine
+  expect - "a package that the machine does not have is downloaded (S3.8)" new_package_is_downloaded
   expect S3.3 "undo takes 1 s or less" undo_is_fast
   expect S3.3 "undo goes back step by step" undo_goes_back_in_steps
   expect S3.2 "a package that does not exist is refused, with the closest names" unknown_tool_is_refused

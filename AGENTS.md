@@ -40,7 +40,7 @@ between runs, and run `dev/vm down` when you finish.
 | `compose/` | Makes the system from the base, the config and the package index |
 | `core/` | Our fork of the NixOS core, in the layout of nixpkgs. It only shrinks, as areas move to Blood |
 | `boxes/` | `agos box`: a place with a screen for each worktree, where agents try things |
-| `nix/` | Builds the base system: the core, the packages that a config can name (`nix/packages`), and the `agos-*` commands (`nix/agos/`) |
+| `nix/` | Builds the base system: the core, the list of packages that a config can name (`nix/index.json`, and `nix/packages` for the few that are not in the official cache), and the `agos-*` commands (`nix/agos/`) |
 | `dev/` | The loop, the goals and the rules. CI runs these scripts, so put checks here |
 | `setup/` | Blood, the updates from upstream, and the settings of the GitHub repository |
 
