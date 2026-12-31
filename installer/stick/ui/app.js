@@ -224,12 +224,15 @@ function machineView() {
   const zone = $('select', {}, zones.map(z => $('option', { value: z }, z.replaceAll('_', ' '))));
   zone.value = form.zone;
   zone.addEventListener('change', () => { form.zone = zone.value; form.zoneChanged = true; });
-  return page('Name and time zone', '', [
+  const node = page('Name and time zone', '', [
     $('div', { class: 'two' }, $('label', { class: 'field' }, 'Name', name), $('label', { class: 'field' }, 'Time zone', zone)),
   ], [back(() => move(-1)), go('Continue', () => {
     if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(form.name)) { name.focus(); throw Error('A name has a-z, 0-9 and -, with no - at the start or end'); }
     move(1);
   })]);
+  // The guess from the network can come later than this page. An open list stays as it is.
+  node.update = () => { if (!form.zoneChanged && document.activeElement !== zone) zone.value = form.zone = state.zone; };
+  return node;
 }
 
 const WHOLE_DISK = 'agOS uses the whole disk. Everything on it is erased. It cannot share a disk with another system.';

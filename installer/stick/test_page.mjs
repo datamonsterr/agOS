@@ -55,7 +55,7 @@ function open(chosen = null, gone = {}, name = 'Software', disks = [], no_choice
   document.getElementById = id => document.querySelector(`#${id}`);
   const context = vm.createContext({ document, console, AbortSignal, performance, Element, setTimeout() {}, fetch: () => new Promise(() => {}), ResizeObserver: class { observe() {} } });
   vm.runInContext(read('ui/app.js'), context);
-  const state = { screen: 'form', view: 'form', chosen, bundle, presets, disks, no_choice, raid: false, stick_keys: [], chosen_keys: [] };
+  const state = { screen: 'form', view: 'form', chosen, bundle, presets, disks, no_choice, raid: false, stick_keys: [], chosen_keys: [], name: 'agos-1', zone: 'UTC' };
   const run = code => vm.runInContext(code, context);
   // The page asks for its state all the time, and each answer is a new one.
   const answer = () => { context.answer = structuredClone(state); run('state = answer; shown?.node.update?.()'); };
@@ -69,6 +69,7 @@ function open(chosen = null, gone = {}, name = 'Software', disks = [], no_choice
     start: () => main.querySelectorAll('input[name=start]').map((input, i) => input.checked && presets.start[i].id).filter(Boolean),
     own: () => main.querySelector('.own').textContent,
     disk: () => run('form.disk'),
+    now(change) { Object.assign(state, change); answer(); },
     text: selector => main.querySelectorAll(selector).map(node => node.textContent),
     title: () => main.querySelector('h1').textContent,
     item: id => main.querySelector(`input[name=${id}]`),
@@ -140,6 +141,17 @@ test('what its maker has taken away is off, and the start option stays', () => {
   assert.equal(page.item('codex').disabled, true);
   page.choose('goat');
   assert.deepEqual([page.start(), page.chosen()], [['goat'], without(items('goat'), 'codex')]);
+});
+
+test('the time zone of the network can come after the page, and never replaces a choice', () => {
+  const page = open(null, {}, 'Machine');
+  const zone = document.querySelector('select');
+  page.now({ zone: 'Asia/Tokyo' });
+  assert.equal(zone.value, 'Asia/Tokyo');
+  zone.value = 'Europe/Paris';
+  zone.fire('change');
+  page.now({ zone: 'Asia/Seoul' });
+  assert.equal(zone.value, 'Europe/Paris');
 });
 
 const disk = (path, content = null, more = {}) => ({ path, device: path, model: `Model ${path}`, serial: '', size: '500 GB', kind: 'SSD', content, partitions: content ? [{ name: 'p1', size: '1 GB', holds: 'NTFS', label: 'Photos' }] : [], refused: null, ...more });
