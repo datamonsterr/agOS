@@ -242,12 +242,12 @@ FIRST = {
     ".codex/auth.json": "codex-login", ".claude/.credentials.json": "claude-login", ".config/gh/hosts.yml": "github.com:\n    user: nobody\n    oauth_token: gh-login", ".goat2/worktrees/task/draft": "draft",
 }  # fmt: skip
 REST = {
-    "code/app/file": "two", "code/app/.env": "SECRET=1", "code/app/node_modules/pkg/index.js": "module", ".cache/checkout/notes": "work",
+    "code/app/file": "two", "code/app/.env": "SECRET=1", ".cache/checkout/notes": "work",
     ".cache/.env.local": "hidden", "odd names/a\nb": "x", "odd names/link": None, "odd names/2": "hard", "of-root": "root",
 }  # fmt: skip
-NOT_BACK = [".cache/pip/file", "site/node_modules/pkg/index.js", "tagged/entry", ".local/share/goat2-host/versions/old/goat2-host"]
+NOT_BACK = [".cache/pip/file", "code/app/node_modules/pkg/index.js", "site/node_modules/pkg/index.js", "tagged/entry", ".local/share/goat2-host/versions/old/goat2-host"]
 KEPT = {
-    "home/dat/.cache/pip/file": "cached", "home/dat/site/node_modules/pkg/index.js": "module", "home/dat/tagged/entry": "x",
+    "home/dat/.cache/pip/file": "cached", "home/dat/code/app/node_modules/pkg/index.js": "module", "home/dat/site/node_modules/pkg/index.js": "module", "home/dat/tagged/entry": "x",
     "home/dat/.local/share/goat2-host/versions/old/goat2-host": "old-server", "srv/data/file": "served", "opt/tool/run": "tool", "home/other/file": "theirs",
     "var/lib/docker/volumes/db/_data/table": "table", "root/bin/mine": "mine", "usr/local/bin/local": "local", "usr/src/fix/fix": "fix",
     "var/spool/cron/crontabs/dat": None, "etc/fstab": None,
@@ -520,6 +520,7 @@ def private_copy(text):
         assert content is None or (out / name).read_text().strip() == content, name
     shutil.rmtree(out)
     names_files(text)
+    assert "LOST       what 1 container wrote outside of a volume: db." in text, text
 
 
 def names_files(text):
@@ -537,6 +538,19 @@ NO_GOAT = "rm -rf ~/.goat2 ~/.local/share/goat2-host ~/.local/bin/goat2* && git 
 
 # agOS keeps its config here, so this old file cannot come back.
 TAKEN = "mkdir -p ~/agos/config && echo of the old Linux >~/agos/config/machines.blood"
+# A container that exists, for the plan.
+CONTAINER = """sudo sh -c 'mkdir -p /var/lib/docker/containers/0123 && echo "{\\"Name\\": \\"/db\\"}" >/var/lib/docker/containers/0123/config.v2.json'"""
+
+
+def local_clock(zone):
+    """A computer that also has Windows keeps its clock in local time, so the installer finds it wrong by hours."""
+    ssh("dat", f"sudo timedatectl set-timezone {zone} && sudo timedatectl set-local-rtc 1")
+    assert abs(clock_error()) > 6 * 3600
+
+
+def clock_error():
+    """How far the clock of the computer is from UTC, in seconds."""
+    return int(ssh("dat", "sudo cat /sys/class/rtc/rtc0/since_epoch")) - time.time()
 
 
 def identity(user="dat"):
@@ -564,7 +578,7 @@ def looks(firmware):
         nothing_of_ours()
 
 
-def comes_back(name, firmware, act=lambda machine, command: None, breaking=None):
+def comes_back(name, firmware, act=lambda machine, command: None, breaking=None, zone=None, after=lambda: None):
     """`act` spoils an install before the erase, and the old Linux must be there again by itself."""
     with vm(name, firmware, disk(firmware, name)) as machine:
         wait_for("dat", 300)
@@ -572,6 +586,9 @@ def comes_back(name, firmware, act=lambda machine, command: None, breaking=None)
         ssh("dat", NO_GOAT)
         if breaking:
             ssh("dat", "sudo bash -s", breaking)
+        if zone:
+            local_clock(zone)
+            clock = clock_error()
         before = manifest()
         boot = ssh("dat", "cat /proc/sys/kernel/random/boot_id")
         command = Command("--erase", SERIAL[firmware], log=name)
@@ -583,6 +600,8 @@ def comes_back(name, firmware, act=lambda machine, command: None, breaking=None)
             time.sleep(3)
         print(f"--    {name}: the old Linux is back after {time.monotonic() - started:.0f} s")
         same(before, manifest())
+        if zone:
+            assert abs(clock_error() - clock) < 60, "the installer has changed the clock of the computer"
         # GRUB has forgotten the installer.
         assert "next_entry=agos-remote" not in ssh("dat", "sudo grub-editenv /boot/grub/grubenv list")
         if name == "killed":
@@ -596,14 +615,31 @@ def comes_back(name, firmware, act=lambda machine, command: None, breaking=None)
             text = command.end(900, 1)
             assert "old Linux" in text and "nothing was erased" in text, text
             assert "custom.cfg" not in ssh("dat", "ls /boot/grub")
+        after()
 
 
 def killed():
     def act(machine, command):
-        command.until("Check the network and the clock", 1800)
+        # The clock is right from here on.
+        command.until("Copy the files that come first", 1800)
         command.kill()
 
-    comes_back("killed", "bios", act)
+    # The clock goes back by 7 hours in the installer. It must not wait for these.
+    comes_back("killed", "bios", act, zone="Asia/Ho_Chi_Minh")
+
+
+def check_fails():
+    """The last check before the erase says no. The same command must work again after that."""
+    def act(machine, command):
+        command.until("Copy the files that come first", 1800)
+        ssh("root", "printf '#!/bin/sh\necho the last check says no >&2\nexit 1\n' >/tmp/no && chmod 755 /tmp/no && mount --bind /tmp/no $(readlink -f $(command -v agos-install-system))")
+
+    def again():
+        text = Command(log="check-fails").end(300)
+        assert f"--erase {SERIAL['uefi']}" in text and "Nothing was changed" in text, text
+
+    # Here the clock goes forward by 7 hours, and nobody has been here for so long.
+    comes_back("check-fails", "uefi", act, zone="America/Phoenix", after=again)
 
 
 def no_network():
@@ -655,6 +691,7 @@ def bios_install():
         wait_for("dat", 300)
         sign_in()
         ssh("dat", TAKEN)
+        ssh("dat", CONTAINER)
         old = identity()
         command = Command("--erase", SERIAL["bios"], log="bios-install")
         command.erasing(1500)
@@ -676,6 +713,7 @@ def uefi_install():
         wait_for("dat", 300)
         sign_in()
         ssh("dat", TAKEN)
+        ssh("dat", CONTAINER)
         # More than the memory holds beside the installer, so it comes back when agOS runs.
         big = ssh("dat", "head -c 3500000000 /dev/urandom | tee ~/big | sha256sum")
         old = identity()
@@ -738,7 +776,7 @@ def gives_way(firmware):
 PARTS = {
     "bios-plan": lambda: looks("bios"), "uefi-plan": lambda: looks("uefi"),
     "bios-install": bios_install, "uefi-install": uefi_install,
-    "killed": killed, "no-network": no_network, "hang": hang, "broken-image": broken_image, "little-memory": little_memory,
+    "killed": killed, "check-fails": check_fails, "no-network": no_network, "hang": hang, "broken-image": broken_image, "little-memory": little_memory,
     "bios-way-back": lambda: gives_way("bios"), "uefi-way-back": lambda: gives_way("uefi"),
 }  # fmt: skip
 

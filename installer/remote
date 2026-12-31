@@ -39,6 +39,7 @@ PROGRAM = ["over_ssh/live.py", "over_ssh/files.py", "over_ssh/plan.py", "files.t
 LIVE = "python3 -B /.agos-remote/program/live.py"
 LOOK = "if [ -e /etc/agos-installer.json ]; then echo memory; elif [ -e /etc/agos/version ]; then echo agos; else echo linux; fi"
 BOOT = "cat /proc/sys/kernel/random/boot_id"
+STATE = "cat /.agos-remote/state.json"
 LOST = "the connection was lost"
 BLOCK = 1 << 20
 
@@ -69,6 +70,7 @@ class Machine:
         self.record = json.loads(self.note.read_text()) if self.note.exists() else {}
         # Where it has answered. The port can be another one than that of its old Linux.
         self.address, self.standard_port = None, False
+        self.watch = None
 
     @property
     def note(self):
@@ -79,6 +81,10 @@ class Machine:
         new = self.folder / "machine.new"
         new.write_text(json.dumps(self.record, indent=1))
         new.replace(self.note)
+
+    def forget(self, *names):
+        self.record = {k: v for k, v in self.record.items() if k not in names}
+        self.remember()
 
     @property
     def facts(self):
@@ -135,8 +141,10 @@ class Machine:
                     if done.returncode == 0 and answer and answer[0] in ("memory", "agos", "linux") and (answer[0] != "linux" or who == self.user):
                         return answer[0], who
                     if b"HOST IDENTIFICATION HAS CHANGED" in done.stderr:
+                        kept = copies(self)
                         raise Stop(f"another machine answers at {address or self.host}: its SSH host key is not the one that we know. Nothing was sent to it. "
-                                   f"If that is right, delete {self.folder}")  # fmt: skip
+                                   f"If that is right, move {self.folder} to another place"
+                                   + f". Do not delete it: it has the only copy of the files of the other machine, {', '.join(kept)}" * bool(kept))  # fmt: skip
                     reasons.append(last_lines(done.stderr))
         self.address, self.standard_port = None, False
         return None, next((r for r in reasons if r), "no answer")
@@ -148,6 +156,11 @@ class Machine:
             if what or time.monotonic() > end:
                 return what, who
             time.sleep(every)
+
+
+def copies(machine):
+    """The files of what was on this machine before."""
+    return [f"{f} ({plan.name_of(sum(a.stat().st_size for a in f.iterdir()))})" for f in sorted(machine.folder.glob("files-*"))]
 
 
 def last_lines(data, count=3):
@@ -380,19 +393,58 @@ def forget_installer(machine):
 
 def back_to_linux(machine, reason):
     """The installer has said that it cannot go on. Nothing is erased."""
-    machine.run("root", "touch /.agos-remote/abort")
-    say(f"{reason}. The old Linux of {machine.facts['name']} starts again")
+    name = machine.facts["name"]
+    for _ in range(5):
+        done = live(machine, "leave", 60)
+        if done.returncode == 0:
+            machine.forget("erased", "asked")
+            break
+        if done.returncode != 255:
+            raise Stop(f"{reason}. But {name} does not go back: {last_lines(done.stderr).removeprefix('FAILED: ')}. Run the same command again to follow it")
+        time.sleep(3)
+    # Without this, it goes back after 150 seconds.
+    if machine.watch:
+        machine.watch.close()
+    say(f"{reason}. The old Linux of {name} starts again")
     time.sleep(15)
     machine.address = None
     what, _ = machine.wait([machine.user], 600)
-    if what == "linux":
-        forget_installer(machine)
-    end = "Its old Linux is back" if what == "linux" else "Its old Linux does not answer yet"
-    raise Stop(f"{reason}. {end}, and nothing was erased")
+    if what != "linux":
+        raise Stop(f"{reason}. {name} goes back to its old Linux, and that does not answer yet")
+    forget_installer(machine)
+    machine.forget("erased", "asked")
+    raise Stop(f"{reason}. Its old Linux is back, and nothing was erased")
+
+
+def begin_install(machine, serial, phase):
+    """A lost connection says nothing about the machine: it may erase its disk already. So this asks again."""
+    machine.remember(asked=time.time())
+    end = time.monotonic() + 300
+    while True:
+        done = live(machine, f"install {shlex.quote(serial)}", 120)
+        if done.returncode == 0:
+            return
+        if done.returncode != 255:
+            reason = last_lines(done.stderr).removeprefix("FAILED: ")
+            if phase == "ready":
+                back_to_linux(machine, reason)
+            raise Stop(f"{reason}. {machine.facts['name']} stays in the installer, so do not restart it")
+        machine.address = None
+        what, _ = machine.look(["root", "agent", machine.user])
+        if what in ("agos", "linux"):
+            return
+        if time.monotonic() > end:
+            raise Stop(f"the connection to {machine.facts['name']} was lost when the erase should begin, so nobody knows here whether it did. If it did, agOS "
+                       "comes up by itself. If not, the old Linux does. Run the same command again to see")  # fmt: skip
+        time.sleep(3)
 
 
 def live(machine, command, seconds=3600, **how):
-    return subprocess.run(machine.command("root", f"{LIVE} {command}", talk="stdin" in how), timeout=seconds, capture_output=True, **how)
+    """Code 255 is a connection that broke, or no answer in time."""
+    try:
+        return subprocess.run(machine.command("root", f"{LIVE} {command}", talk="stdin" in how), timeout=seconds, capture_output=True, **how)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess([], 255, b"", LOST.encode())
 
 
 def follow_steps(command, stdin=subprocess.DEVNULL):
@@ -462,7 +514,7 @@ def copy_files(machine, watch):
 
 def in_memory(machine, serial):
     """Everything between the start of the installer and the restart into agOS."""
-    watch = Watch(machine)
+    watch = machine.watch = Watch(machine)
     try:
         now = watch.state()
         if not now:
@@ -470,6 +522,7 @@ def in_memory(machine, serial):
         name = machine.facts["name"]
         if now["id"] != machine.record.get("id"):
             raise Stop(f"another computer has started this installer on {name}. Go on from there, or restart the machine to get its old Linux back")
+        note_erase(machine, now)
         if now["phase"] in ("erasing", "done"):
             say(f"The install runs: {now['step']}")
         else:
@@ -482,22 +535,20 @@ def in_memory(machine, serial):
                 raise Stop(f"--erase {serial} is not the serial number of the plan. {name} waits in the installer")
             prepare(machine, watch, now)
             say(f"Erase the disk {serial}. From here on, {name} needs no connection")
-            done = live(machine, f"install {shlex.quote(serial)}")
-            if done.returncode:
-                reason = last_lines(done.stderr).removeprefix("FAILED: ")
-                if now["phase"] == "ready":
-                    back_to_linux(machine, reason)
-                raise Stop(f"{reason}. {name} stays in the installer, so do not restart it")
-            machine.remember(erased=time.time())
+            begin_install(machine, serial, now["phase"])
         last = None
         while True:
             now = watch.now
+            if now["error"]:
+                # It can be from an earlier try, that this one has cleared.
+                now = json.loads(machine.run("root", STATE).stdout or b"null") or dict(now, error="")
+            note_erase(machine, now)
             if now["step"] != last:
                 last = now["step"]
                 say(last)
             if now["phase"] == "ready" and now["error"]:
                 back_to_linux(machine, now["error"])
-            if now["phase"] == "failed":
+            if now["phase"] == "failed" and now["error"]:
                 log = machine.run("root", "tail -n 25 /.agos-remote/log").stdout.decode(errors="replace")
                 raise Stop(f"{log}\nthe install failed: {now['error']}. The disk is erased, and {name} stays in the installer: do not restart it. "
                            "Run the same command again to try once more")  # fmt: skip
@@ -506,6 +557,12 @@ def in_memory(machine, serial):
             time.sleep(0.5)
     finally:
         watch.close()
+
+
+def note_erase(machine, now):
+    """Only the machine knows this. From here on, its old Linux is gone, and its files are only here."""
+    if now["phase"] != "ready" and not machine.record.get("erased"):
+        machine.remember(erased=time.time())
 
 
 def prepare(machine, watch, now):
@@ -542,9 +599,12 @@ def wait_for_agos(machine):
         if what == "agos":
             return
         if what == "linux":
+            # After an erase, this is another Linux, and the copy here has the only files of the old one.
+            machine.forget("asked", "erased", *["id"] * bool(machine.record.get("erased")))
+            forget_installer(machine)
             raise Stop(f"the old Linux of {name} is back, and its disk was not erased. Run the same command again to try once more")
         if what == "memory":
-            now = json.loads(machine.ask("root", "cat /.agos-remote/state.json"))
+            now = json.loads(machine.ask("root", STATE))
             if now["phase"] in ("recovery", "failed"):
                 raise Stop(f"agOS did not answer on {name}, so the installer is back in its memory: ssh root@{machine.host}. Your files are in {machine.record['files']}. "
                            "Look at /dev/disk/by-label/agos-root there for the reason, or run the same command again to install once more")  # fmt: skip
@@ -630,8 +690,8 @@ def main():
 
 
 def work(machine, args):
-    known = bool(machine.record.get("erased")) and not machine.record.get("finished")
-    what, who = machine.wait(["root", "agent"] if known else [machine.user, "root", "agent"], 1)
+    known = bool(machine.record.get("erased") or machine.record.get("asked")) and not machine.record.get("finished")
+    what, who = machine.wait(["root", "agent", machine.user] if known else [machine.user, "root", "agent"], 1)
     if not what:
         if "Host key verification failed" in who:
             who += f". Log in once by hand and compare the host key: ssh {machine.user}@{machine.host}"
@@ -642,15 +702,23 @@ def work(machine, args):
             raise Stop(f"cannot log in as {machine.user}@{machine.host}: {who}")
     if what == "linux":
         system, sums = get_system() if args.erase or os.environ.get("AGOS_REMOTE_SYSTEM") else (None, None)
+        if known:
+            # Nobody here has seen how that ended, or somebody has put a Linux there again. So this is not the copy of
+            # a disk that is still there.
+            machine.forget("erased", "asked", "id")
         facts = make_plan(machine, system)
+        useless = None if machine.record.get("finished") else machine.record.get("id")
+        for copy in copies(machine):
+            if not useless or f"files-{useless} " not in copy:
+                print(f"Kept       {copy}: the files of what was on this machine before. Nothing here deletes them")
         if not args.erase:
             print(f"\nNothing was changed. To erase that disk and install agOS:\n  installer/remote {machine.user}@{machine.host} --erase {facts['serial']}")
             return
         if args.erase != facts["serial"]:
             raise Stop(f"--erase {args.erase} is not the serial number of its disk, {facts['serial']}. Nothing was changed")
-        # The disk still has all of it, so a copy from an earlier try has no use.
-        for old in machine.folder.glob("files-*"):
-            shutil.rmtree(old)
+        if useless and (machine.folder / f"files-{useless}").exists():
+            # From a try that has erased nothing, so the disk still has all of it.
+            shutil.rmtree(machine.folder / f"files-{useless}")
         pin(machine, facts)
         machine.record = {}
         machine.remember(facts=facts, id=secrets.token_hex(8))
