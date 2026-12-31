@@ -1,4 +1,4 @@
-"""Exercise agos-home with disposable home folders. Use --time on the host for speed limits."""
+"""Exercise agos-home with disposable home folders. Use --time to enforce the speed limits."""
 import fcntl
 import os
 from pathlib import Path
@@ -25,6 +25,9 @@ class Home(unittest.TestCase):
             dest = root / "home/files" / path
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.touch()
+        if files:
+            (root / "agos").mkdir()
+            (root / "agos/home").write_text("\n".join(sorted(files)) + "\n")
         return root
 
     def start(self, system, mode="link"):
@@ -50,6 +53,52 @@ class Home(unittest.TestCase):
         self.apply(self.empty)
         self.assertFalse((a / "b").is_symlink())
 
+    def test_check_needs_write_access_only_where_a_link_changes(self):
+        locked = self.home / "locked"
+        locked.mkdir()
+        initial = self.system("locked/current")
+        self.apply(initial)
+        locked.chmod(0o500)
+        try:
+            self.apply(initial, "check")
+            for profile in (self.empty, self.system("locked/current", "locked/new/file")):
+                with self.subTest(profile=profile):
+                    proc = self.start(profile, "check")
+                    _, error = proc.communicate(timeout=10)
+                    self.assertEqual(proc.returncode, 3, error)
+                    self.assertIn("locked", error)
+                    self.assertIn("agos apply", error)
+            self.assertTrue((locked / "current").is_symlink())
+        finally:
+            locked.chmod(0o700)
+
+    def test_check_refuses_a_read_only_list_folder(self):
+        self.state.parent.mkdir(parents=True)
+        self.state.parent.chmod(0o500)
+        try:
+            proc = self.start(self.system("doc"), "check")
+            _, error = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 3, error)
+            self.assertIn(".local/state/agos", error)
+            self.assertFalse((self.home / "doc").is_symlink())
+        finally:
+            self.state.parent.chmod(0o700)
+
+    def test_removal_below_a_regular_file_has_nothing_to_do(self):
+        self.apply(self.system("tool/rc"))
+        tool = self.home / "tool"
+        (tool / "rc").unlink()
+        tool.rmdir()
+        tool.write_text("mine")
+        self.assertEqual(self.apply(self.empty), "")
+        self.assertNotIn("tool", self.state.read_text())
+        self.assertEqual(tool.read_text(), "mine")
+
+    def test_one_warning_per_blocked_link(self):
+        (self.home / "block").write_text("mine")
+        message = self.apply(self.system("block/wanted"))
+        self.assertEqual(message.count("block/wanted"), 1, message)
+
     def test_restore_precedes_shorter_list(self):
         self.apply(self.system("a", "b"))
         (self.home / "a").unlink()
@@ -65,22 +114,163 @@ class Home(unittest.TestCase):
         # Run the real linker and intervene at the exact syscall.
         return subprocess.run([sys.executable, "-IS", "-c", """
 import errno, os, runpy, sys
-event = sys.argv[2]
-def intervene(operation, args):
-    if operation == "os.rename" and args[1] == ".local/state/agos/home" and event == "full":
-        raise OSError(errno.ENOSPC, "disk full", args[1])
-    if operation in ("os.rename", "os.remove") and args[0] == "doc" and event in ("save", "twice"):
+event = sys.argv.pop()
+if event == "sync":
+    fsync = os.fsync
+    def record(fd):
+        print(os.readlink(f"/proc/self/fd/{fd}"), flush=True)
+        fsync(fd)
+    os.fsync = record
+def intervene_at_take(frame, why, arg):
+    if why != "call" or frame.f_code.co_name != "take":
+        return
+    if event == "backup":
+        with open("doc.agos-old", "x") as f:
+            f.write("personal")
+    if event in ("save", "twice", "save-cut"):
         with open("edit", "w") as f:
             f.write("saved")
         os.replace("edit", "doc")
-    elif operation == "os.link" and event == "twice":
+def intervene(operation, args):
+    if operation == "os.rename" and args[1] == ".local/state/agos/home":
+        if event == "stage-cut":
+            os._exit(77)
+        if event == "full":
+            raise OSError(errno.ENOSPC, "disk full", args[1])
+        if event == "sync":
+            print("publish", flush=True)
+    if operation == "subprocess.Popen" and event == "sync":
+        raise AssertionError("the linker must not sync the whole filesystem")
+    if operation == "os.rename" and args[0] == "doc" and event == "mount" and os.path.dirname(args[1]):
+        raise OSError(errno.EXDEV, "different filesystem", args[1])
+    if operation == "os.link" and args[1] == "doc" and event == "save-cut":
+        os._exit(77)
+    if operation == "os.link" and args[1] == "doc" and event == "twice":
         with open("doc", "w") as f:
             f.write("newer")
     elif operation == "os.remove" and event == "cut":
         os._exit(77)
+sys.setprofile(intervene_at_take)
 sys.addaudithook(intervene)
 runpy.run_path(os.environ["HOME_LINKS"])
-""", "link", event], input=wanted, cwd=self.home, text=True, capture_output=True, timeout=10)
+""", "link", self.system(*wanted.splitlines()), event], cwd=self.home, env=dict(os.environ, HOME=str(self.home)),
+                              text=True, capture_output=True, timeout=10)
+
+    def test_removal_does_not_cross_a_mount(self):
+        self.apply(self.system("doc"))
+        out = self.interrupt("mount")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertFalse((self.home / "doc").is_symlink())
+
+    def test_syncs_changed_folders_before_forgetting_old_links(self):
+        (self.home / "keep").mkdir()
+        self.apply(self.system("keep/link"))
+        out = self.interrupt("sync", "new/f")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        steps = out.stdout.splitlines()
+        first, last = [i for i, step in enumerate(steps) if step == "publish"]
+        self.assertIn(str(self.state.parent), steps[first + 1:last])
+        self.assertIn(str(self.home / "keep"), steps[first + 1:last])
+        self.assertIn(str(self.state.parent), steps[last + 1:])
+
+    def test_a_cut_after_unlink_still_needs_the_folder_to_reach_disk(self):
+        (self.home / "keep").mkdir()
+        self.apply(self.system("keep/link"))
+        (self.home / "keep/link").unlink()
+        out = self.interrupt("sync")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        steps = out.stdout.splitlines()
+        self.assertIn(str(self.home / "keep"), steps[:steps.index("publish")])
+
+    def test_cut_during_save_leaves_a_visible_copy_and_a_warning(self):
+        self.apply(self.system("doc"))
+        self.assertEqual(self.interrupt("save-cut").returncode, 77)
+        message = self.apply(self.empty, success=None)
+        self.assertIn("doc.agos-old", message)
+        self.assertEqual((self.home / "doc.agos-old").read_text(), "saved")
+        self.assertIn("doc", self.state.read_text().splitlines())
+
+    def test_cut_before_the_first_save_is_cleaned_up(self):
+        self.assertEqual(self.interrupt("stage-cut", "doc").returncode, 77)
+        self.assertFalse((self.home / "doc").is_symlink())
+        self.apply(self.empty)
+        self.assertEqual(list(self.state.parent.iterdir()), [])
+
+    def test_check_accepts_our_interrupted_removal_inside_a_folder(self):
+        self.apply(self.system("tool/rc"))
+        self.assertEqual(self.interrupt("cut", "tool").returncode, 77)
+        profile = self.system("tool")
+        self.apply(profile, "check")
+        self.apply(profile)
+        self.assertTrue((self.home / "tool").is_symlink())
+
+    def test_personal_files_survive_staging_removal_and_a_cut(self):
+        self.state.parent.mkdir(parents=True)
+        personal = self.home / "precious"
+        personal.write_text("mine")
+        trap = self.state.with_name("home.new")
+        trap.symlink_to(personal)
+        backup = self.home / "doc.agos-old"
+        backup.write_text("also mine")
+        initial = self.system("doc")
+        self.apply(initial)
+        self.assertTrue(trap.is_symlink())
+        self.assertEqual(personal.read_text(), "mine")
+        self.assertEqual(backup.read_text(), "also mine")
+        self.assertEqual(self.interrupt("stage-cut", "other").returncode, 77)
+        self.apply(initial)
+        self.assertEqual(set(self.state.parent.iterdir()), {self.state, trap})
+        for mode in ("check", "link"):
+            self.assertIn("doc.agos-old", self.apply(self.empty, mode, False))
+            self.assertTrue((self.home / "doc").is_symlink())
+            self.assertIn("doc", self.state.read_text().splitlines())
+        backup.rename(self.home / "safe")
+        self.apply(self.empty)
+        self.assertFalse((self.home / "doc").is_symlink())
+        self.assertTrue(trap.is_symlink())
+        self.assertEqual(personal.read_text(), "mine")
+        self.assertEqual((self.home / "safe").read_text(), "also mine")
+
+    def test_staging_never_takes_over_a_declared_path(self):
+        self.apply(self.system("doc", "doc.agos-old"))
+        other = self.home / "doc.agos-old"
+        before = other.lstat().st_ino
+        self.apply(self.system("doc.agos-old"))
+        self.assertFalse((self.home / "doc").is_symlink())
+        self.assertEqual(other.lstat().st_ino, before)
+        self.assertEqual(os.readlink(other), "/run/current-system/home/files/doc.agos-old")
+
+    def test_a_file_saved_at_the_temporary_name_wins_the_race(self):
+        self.apply(self.system("doc"))
+        out = self.interrupt("backup")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("doc.agos-old", out.stderr)
+        self.assertEqual((self.home / "doc.agos-old").read_text(), "personal")
+        self.assertTrue((self.home / "doc").is_symlink())
+        self.assertIn("doc", self.state.read_text().splitlines())
+
+    def test_a_full_length_name_can_still_be_removed(self):
+        name = "雪" * 85
+        self.apply(self.system(name))
+        self.apply(self.empty, "check")
+        self.apply(self.empty)
+        self.assertFalse((self.home / name).is_symlink())
+
+    def test_cut_during_removal_keeps_personal_files(self):
+        self.apply(self.system("doc", "other"))
+        trap = self.state.with_name("home.new")
+        trap.write_text("not a journal")
+        backup = self.home / "doc.agos-old"
+        backup.write_text("personal")
+        self.assertEqual(self.interrupt("cut").returncode, 77)
+        message = self.apply(self.empty, success=False)
+        self.assertIn("doc.agos-old", message)
+        self.assertTrue((self.home / "doc").is_symlink())
+        self.assertIn("doc", self.state.read_text().splitlines())
+        self.assertEqual(trap.read_text(), "not a journal")
+        self.assertEqual(backup.read_text(), "personal")
+        self.assertFalse((self.home / "other.agos-old").is_symlink())
+        self.assertEqual(set(self.state.parent.iterdir()), {self.state, trap})
 
     def test_full_disk_before_new_links_and_after_restore(self):
         self.apply(self.system("a", "b"))
@@ -95,6 +285,7 @@ runpy.run_path(os.environ["HOME_LINKS"])
             self.assertFalse((self.home / "c").is_symlink())
             self.assertEqual(b.is_symlink(), wanted == "c")
             self.assertIn("b", self.state.read_text().splitlines())
+            self.assertEqual(list(self.state.parent.iterdir()), [self.state])
 
     def test_save_or_cut_during_removal(self):
         for event in ("save", "twice", "cut"):
@@ -109,9 +300,10 @@ runpy.run_path(os.environ["HOME_LINKS"])
                 else:
                     self.assertEqual(doc.read_text(), "newer" if event == "twice" else "saved")
                     if event == "twice":
-                        saved = [p for p in self.state.parent.iterdir() if p.read_text() == "saved"]
+                        saved = [p for p in self.home.iterdir() if p.is_file() and p.read_text() == "saved"]
                         self.assertEqual(len(saved), 1)
                         self.assertIn(saved[0].name, out.stderr)
+                        saved[0].rename(self.home / "kept")
                     doc.unlink()
 
     def test_foreign_list(self):
@@ -166,6 +358,15 @@ runpy.run_path(os.environ["HOME_LINKS"])
         self.apply(self.empty)
         self.assertEqual(os.readlink(file), target + "\n")
 
+    def test_invalid_system_or_list_cannot_remove_links_or_escape_home(self):
+        self.apply(self.system("doc"))
+        broken = self.system("would-be")
+        (broken / "agos/home").write_text("../outside\n")
+        for target in (broken / "agos/home", broken):
+            self.apply(target, success=False)
+            self.assertTrue((self.home / "doc").is_symlink())
+            self.assertFalse((self.root / "outside").is_symlink())
+
     def test_target_chosen_under_the_lock(self):
         current = self.root / "current"
         current.symlink_to(self.system("before"))
@@ -195,10 +396,12 @@ runpy.run_path(os.environ["HOME_LINKS"])
                 self.apply(target, mode)
                 times.append((time.monotonic() - start) * 1000)
                 self.assertTrue(all((self.home / p).is_symlink() == (target == system) for p in paths))
-            print("200 files", pattern, "add %.1f ms, check %.1f ms, remove %.1f ms" % tuple(times), flush=True)
+            print("\n--    200 files", pattern, "add %.1f ms, check %.1f ms, remove %.1f ms" % tuple(times), flush=True)
             if measure:
+                scale = int(os.environ.get("AGOS_TIME_PERCENT", "100")) / 100
                 with self.subTest(pattern=pattern):
-                    self.assertTrue(all(t <= limit for t, limit in zip(times, (300, 50, 300))), times)
+                    for t, limit in zip(times, (300, 50, 300)):
+                        self.assertLessEqual(t, limit * scale)
 
 
 measure = sys.argv[1:2] == ["--time"]

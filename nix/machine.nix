@@ -98,7 +98,10 @@ in
   systemd.services.agos-home = {
     description = "Link the home files of the running system";
     wantedBy = [ "multi-user.target" ];
-    before = [ "sshd.service" ];
+    before = [
+      "network.target"
+      "sshd.service"
+    ];
     serviceConfig = {
       Type = "oneshot";
       User = "agent";

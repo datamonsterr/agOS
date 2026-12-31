@@ -1,6 +1,7 @@
 # The agos-* commands on each machine.
 {
   lib,
+  writeScriptBin,
   writeShellApplication,
   runCommand,
   patchelf,
@@ -87,17 +88,11 @@ rec {
     runtimeEnv.SCHEMA = lib.sourceFilesBySuffices ../../schema [ ".blood" ];
     text = builtins.readFile ./evaluate.sh;
   };
-  home = writeShellApplication {
-    name = "agos-home";
-    runtimeInputs = [
-      coreutils
-      findutils
-      python3
-      util-linux
-    ];
-    runtimeEnv.HOME_LINKS = "${./home.py}";
-    text = builtins.readFile ./home.sh;
-  };
+  home = writeScriptBin "agos-home" ''
+    #!${lib.getExe python3} -IS
+    RUNUSER = "${lib.getExe' util-linux "runuser"}"
+    ${builtins.readFile ./home.py}
+  '';
   undo = writeShellApplication {
     name = "agos-undo";
     runtimeInputs = [ activate ];

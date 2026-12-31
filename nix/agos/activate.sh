@@ -87,7 +87,10 @@ switch() {
   # Services can read their settings from the home folder as soon as they start.
   home_errors=
   if [[ -n $home ]]; then
-    home_errors=$(agos-home link /run/current-system 2>&1) || [[ $what == --undo ]] || failed=1
+    home_errors=$(timeout 60 agos-home link /run/current-system 2>&1) || {
+      [[ -n $home_errors ]] || home_errors="agos-home: could not finish linking home files. Run agos apply again"
+      [[ $what == --undo ]] || failed=1
+    }
     report_home
   fi
   for job in "${jobs[@]}"; do wait "$job" || failed=1; done
