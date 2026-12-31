@@ -19,6 +19,11 @@ refuse() { # NAME WORDS
   echo "ok   $1"
 }
 want "the config of this repository" '.[0].name == "vm"'
+# As a service calls it.
+if ! env -i PATH="$PATH" XDG_CACHE_HOME="$XDG_CACHE_HOME" bash nix/agos/evaluate.sh "$work/config" >"$work/out" 2>&1; then
+  echo "FAIL without HOME"; head -c 1000 "$work/out"; exit 1
+fi
+echo "ok   without HOME"
 for i in 1 2; do
   packages "[\"tool$i\"]"
   want "an edit ($i)" ".[0].packages == [\"tool$i\"]"

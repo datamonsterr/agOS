@@ -81,6 +81,9 @@ priv fn add_services(mut t: Tree, base: str, m: fleet.Machine, index: Index) nee
         list.push("\n")
     }
     if list != "" { t.put_text("agos/services", list) }
+    // The base always has sshd, and this turns it off. A closed port is not enough: Tailscale lets everything of
+    // its network in, before our firewall.
+    if !m.ssh { t.put("units/sshd.service", .Link { to: "/dev/null" }) }
     // The base opens port 22, or no port. Only another answer than that needs a file.
     let ports: Vec<u64> = []
     if m.ssh { ports.push(22) }

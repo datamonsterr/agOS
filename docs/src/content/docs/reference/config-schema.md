@@ -15,7 +15,7 @@ sidebar: { order: 2 }
 | `boot` | `.Bios { disk: "/dev/vda" }` in the VM, or `.Uefi` |
 | `state_version` | NixOS release at first installation. Keep it fixed |
 | `timezone` | A name from `/etc/zoneinfo`, such as `Asia/Ho_Chi_Minh`. Defaults to `UTC` |
-| `ssh` | Open TCP port 22 for keys. Defaults to true. When off, the local SSH check still runs |
+| `ssh` | Open TCP port 22 for keys. Defaults to true. When off, no SSH server runs |
 | `ssh_keys` | Public key strings. The shape check requires an `ssh-`, `ecdsa-` or `sk-` prefix, a space followed by `AAAA` and at least 80 bytes |
 | `open_ports` | Unique integers 1–65535 except 22. Use `ssh` for port 22. Listed ports face every network |
 | `packages` | Indexed package names from the first column of `agos search WORD` |

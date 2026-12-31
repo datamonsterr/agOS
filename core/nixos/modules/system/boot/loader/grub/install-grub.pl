@@ -438,11 +438,34 @@ $conf .= "$extraConfig\n";
 # Generate the menu entries.
 $conf .= "\n";
 
+# agOS: a power cut must always find a menu with its kernels. So the new files are on the disk before the
+# menu names them, and the new menu is on the disk before the old files go.
+sub syncBoot { system("sync", "-f", $bootPath) == 0 or die "cannot sync $bootPath\n"; }
+
 my %copied;
 make_path("$bootPath/kernels", { mode => 0755 }) if $copyKernels;
 
+# agOS: for a full partition. Never what the machine runs, or what the menu starts now without a choice.
+sub removeOldKernels {
+    syncBoot();
+    my %keep = %copied;
+    my ($default) = (readFile("$bootPath/grub/grub.cfg") // "") =~ /^menuentry .*?\{\n(.*?)^\}/ms;
+    $keep{"$bootPath/kernels/$_"} = 1 foreach ($default // "") =~ m{/kernels/(\S+)}g;
+    foreach my $file ("kernel", "initrd") {
+        next unless (Cwd::abs_path("/run/booted-system/$file") // "") =~ m{^/nix/store/(.*)};
+        my $name = $1 =~ s{/}{-}gr;
+        $keep{"$bootPath/kernels/$name"} = 1;
+    }
+    foreach my $fn (glob "$bootPath/kernels/*") {
+        next if defined $keep{$fn};
+        print STDERR "$bootPath is full, removing $fn\n";
+        unlink $fn;
+    }
+}
+
+# Returns nothing when an older generation has no space.
 sub copyToKernelsDir {
-    my ($path) = @_;
+    my ($path, $current) = @_;
     return $grubStore->path . substr($path, length("/nix/store")) unless $copyKernels;
     $path =~ /\/nix\/store\/(.*)/ or die;
     my $name = $1; $name =~ s/\//-/g;
@@ -452,7 +475,19 @@ sub copyToKernelsDir {
     # kernels or initrd if this script is ever interrupted.
     if (! -e $dst) {
         my $tmp = "$dst.tmp";
-        copy $path, $tmp or die "cannot copy $path to $tmp: $!\n";
+        if (! copy($path, $tmp)) {
+            my $error = $!;
+            unlink $tmp;
+            die "cannot copy $path to $tmp: $error\n" unless $error == ENOSPC;
+            # agOS: only the old ones go, and what an older generation needs comes back if there is space.
+            removeOldKernels();
+            if (! copy($path, $tmp)) {
+                $error = $!;
+                unlink $tmp;
+                return if $error == ENOSPC && !$current;
+                die "cannot copy $path to $tmp: $error\n";
+            }
+        }
         rename $tmp, $dst or die "cannot rename $tmp to $dst: $!\n";
     }
     $copied{$dst} = 1;
@@ -463,8 +498,14 @@ sub addEntry {
     my ($name, $path, $options, $current) = @_;
     return unless -e "$path/kernel" && -e "$path/initrd";
 
-    my $kernel = copyToKernelsDir(Cwd::abs_path("$path/kernel"));
-    my $initrd = copyToKernelsDir(Cwd::abs_path("$path/initrd"));
+    my %before = %copied;
+    my $kernel = copyToKernelsDir(Cwd::abs_path("$path/kernel"), $current);
+    my $initrd = $kernel && copyToKernelsDir(Cwd::abs_path("$path/initrd"), $current);
+    if (! $initrd) {
+        print STDERR "warning: $bootPath is full, so \"$name\" leaves the boot menu\n";
+        %copied = %before;
+        return;
+    }
 
     # Include second initrd with secrets
     if (-e -x "$path/append-initrd-secrets") {
@@ -497,7 +538,7 @@ sub addEntry {
         umask $oldUmask;
     }
 
-    my $xen = -e "$path/xen.gz" ? copyToKernelsDir(Cwd::abs_path("$path/xen.gz")) : undef;
+    my $xen = -e "$path/xen.gz" ? copyToKernelsDir(Cwd::abs_path("$path/xen.gz"), 1) : undef;
 
     # FIXME: $confName
 
@@ -622,7 +663,10 @@ if ($extraPrepareConfig ne "") {
 # write the GRUB config.
 my $confFile = "$bootPath/grub/grub.cfg";
 my $tmpFile = $confFile . ".tmp";
-writeFile($tmpFile, $conf);
+if (! eval { writeFile($tmpFile, $conf); 1 }) {
+    removeOldKernels();
+    writeFile($tmpFile, $conf);
+}
 
 
 # check whether to install GRUB EFI or not
@@ -664,7 +708,9 @@ if (get("useOSProber") eq "true") {
 }
 
 # Atomically switch to the new config
+syncBoot();
 rename $tmpFile, $confFile or die "cannot rename $tmpFile to $confFile: $!\n";
+syncBoot();
 
 
 # Remove obsolete files from $bootPath/kernels.
