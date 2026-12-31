@@ -52,6 +52,7 @@ for server in goat2 t3code orca; do
     *) state="stopped. Start it with sudo systemctl start $server" ;;
   esac
   printf '%-7s %s\n' "$server" "$state"
+  [[ $server != t3code || $state != running ]] || echo "        For the code that its web page asks for, run t3 pair"
 done
 login() {
   local command=$1

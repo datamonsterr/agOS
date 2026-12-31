@@ -113,7 +113,7 @@ EOF
 all_there_after_a_power_cut() {
   config 8090 "$file" "$(page last), $steady, $clock, $long" >/dev/null || return
   halt
-  up "$(<"$state/vm")" && make_outside && [[ $(outside 8081) == last ]] && in_vm 'agos-check && cat /etc/app/app.conf && systemctl is-active clock.timer steady' &&
+  up "$(<"$state/vm")" && make_outside && [[ $(outside 8081) == last ]] && in_vm 'agos-check && cat /etc/app/app.conf && systemctl is-active clock.timer && systemctl is-active steady' &&
     in_vm 'systemd-run --quiet --user python3 -m http.server 8090 --directory /etc/agos' && outside 8090/version
 }
 nothing_is_left() {

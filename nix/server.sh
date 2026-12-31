@@ -43,9 +43,13 @@ esac
 name=$1
 link=$HOME/.local/bin/${program##*/}
 downloads=$STATE_DIRECTORY/download
+# The hash of each file of this version. It is there only after all of them were on the disk.
+files=$STATE_DIRECTORY/files-${url##*/}
 state() { echo "$*" >"$STATE_DIRECTORY/agos-state.new" && mv "$STATE_DIRECTORY/agos-state.new" "$STATE_DIRECTORY/agos-state"; }
 matches() { echo "$2  $1" | sha256sum --check --status 2>/dev/null; }
 
+hashes() { (cd "$1" && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
+installed() { [[ -x $program && -e $files ]]; }
 # Goes on where the last try stopped, also after a restart. There is no limit for the whole download: a slow
 # line gets there. It stops only when nothing comes for a minute.
 fetch() { curl --proto '=https' -fsSL --connect-timeout 15 --speed-limit 1 --speed-time 60 -C - -o "$1" "$url/$1"; }
@@ -62,8 +66,10 @@ install_server() (
   set -e
   mkdir -p "$downloads" "$HOME/.local/bin" "$HOME/.local/share"
   cd "$downloads"
-  if [[ ! -x $program ]]; then
+  if ! installed; then
     get "$file" "$hash"
+    # What a power cut left, or a file that is damaged.
+    rm -rf "$folder" "$files"
     if [[ $name == goat2 ]]; then
       get "$installer" "$installer_hash"
       sh "$installer" --archive "$file" --sha256 "$hash" --version "${url##*/}" --no-service
@@ -72,10 +78,13 @@ install_server() (
       mkdir tree
       tar -xzf "$file" --strip-components=1 -C tree
       "tree/${program#"$folder/"}" --version </dev/null >/dev/null
-      # Something without its program can only be broken.
-      rm -rf "$folder"
+      sync -f tree
       mv -T tree "$folder"
     fi
+    hashes "$folder" >"$files.new"
+    sync -f "$folder"
+    mv "$files.new" "$files"
+    sync -f "$files"
   fi
   if [[ ! $link -ef $program ]]; then
     if [[ -e $link && $(readlink "$link") != "${folder%"${url##*/}"}"* ]]; then echo "$link is there already, and agOS did not make it" >&2; exit 1; fi
@@ -83,16 +92,31 @@ install_server() (
   fi
   rm -rf "$downloads"
 )
-reason=
-while [[ ! -x $program || ! $link -ef $program ]]; do
+reason='' offline='' waiting=''
+while ! installed || [[ ! $link -ef $program ]]; do
   install_server >"$STATE_DIRECTORY/log" 2>&1 &
   while kill -0 "$!" 2>/dev/null; do
     size=$(stat -c %s "$downloads/$file" 2>/dev/null || echo 0)
-    state "downloading, $((size / 1000000)) of $mb MB${reason:+. The last try: $reason}"
+    if [[ $size == "$waiting" ]]; then state "waiting for the network"
+    else state "downloading, $((size / 1000000)) of $mb MB${reason:+. The last try: $reason}"; fi
     sleep 1
   done
-  if wait "$!"; then break; fi
-  # The machine can start before its network does.
+  code=0
+  wait "$!" || code=$?
+  ((code != 0)) || break
+  waiting=
+  # curl found no name or no connection. The machine starts some seconds before its network does.
+  if ((code == 6 || code == 7)); then
+    offline=${offline:-$SECONDS}
+    if ((SECONDS - offline < 120)); then
+      waiting=$(stat -c %s "$downloads/$file" 2>/dev/null || echo 0)
+      state "waiting for the network"
+      sleep 2
+      continue
+    fi
+  else
+    offline=
+  fi
   reason=$(tail -n 1 "$STATE_DIRECTORY/log")
   state "failed: $reason"
   echo "$reason" >&2
@@ -110,8 +134,16 @@ until answers >/dev/null 2>&1; do
   kill -0 "$server" 2>/dev/null || break
   sleep 1
 done
-if kill -0 "$server" 2>/dev/null; then state running; fi
+if kill -0 "$server" 2>/dev/null; then
+  state running
+  # Orca does not sync the keys that it makes at its first start. Empty after a power cut, they stop it for ever.
+  sync -f "$HOME" || true
+fi
 code=0
 wait "$server" || code=$?
 state "failed: ${program##*/} ended with code $code after $((SECONDS - started)) s"
+if ((SECONDS - started < 60)) && ! hashes "$folder" | cmp -s - "$files"; then
+  rm "$files"
+  state "failed: a file of ${program##*/} is damaged, so the next try downloads it again"
+fi
 exit 1
