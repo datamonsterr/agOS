@@ -8,7 +8,7 @@
   bases,
   packages,
   installer,
-  # Store paths that only their maker may give away.
+  # What only its maker may give away.
   forbidden,
   ...
 }:
@@ -65,25 +65,7 @@ let
         mkfs.vfat --invariant -F 16 -n AGOS-STICK $out
         mcopy -s -m -i $out agos ::
       '';
-  # The paths that these need, in the format of "nix-store --load-db". Not closureInfo of nixpkgs: for a
-  # recipe it also takes what the recipe makes. So Claude Code would be on the stick, and its license does
-  # not allow that.
-  closure =
-    name: roots:
-    pkgs.runCommand name
-      {
-        __structuredAttrs = true;
-        exportReferencesGraph.closure = roots;
-        nativeBuildInputs = [ pkgs.jq ];
-        inherit forbidden;
-      }
-      ''
-        mkdir $out
-        jq -r '.forbidden as $no | .closure | sort_by(.path)[] | select(.path | IN($no[]) | not) | .path' \
-          "$NIX_ATTRS_JSON_FILE" >$out/store-paths
-        jq -r '.forbidden as $no | .closure | sort_by(.path)[] | select(.path | IN($no[]) | not)
-          | (.path, .narHash, .narSize, "", (.references | length), .references[])' "$NIX_ATTRS_JSON_FILE" >$out/registration
-      '';
+  closure = pkgs.callPackage ./closure.nix { } forbidden;
   # What stays the same after an edit of the installer or of the base system. It takes minutes to
   # compress, so it is in a file of its own.
   heavy = closure "agos-stick-heavy" (

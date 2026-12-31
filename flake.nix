@@ -140,6 +140,7 @@
         base-uefi = uefi { };
         base-bios = bios { };
         inherit agos-install-system stick;
+        stick-closure-test = pkgs.callPackage ./installer/stick/test-closure.nix { };
         install-tools = pkgs.buildEnv {
           name = "install-tools";
           paths = with pkgs; [

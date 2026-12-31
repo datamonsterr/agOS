@@ -94,6 +94,7 @@ if [[ $what != nix && $what != docs ]]; then
 fi
 if [[ $what != config && $what != docs ]]; then
   start - installer-bundle setup/test-bundle.sh
+  start - stick-without-downloads nix build --quiet --no-link "path:$PWD#stick-closure-test"
   start - nixfmt bash -c 'nixfmt --check flake.nix $(find nix boxes installer -name "*.nix")'
   start - actionlint actionlint .github/workflows/*.yml
   start - zizmor zizmor --offline --quiet .github
