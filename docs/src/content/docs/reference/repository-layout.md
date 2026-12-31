@@ -20,6 +20,10 @@ sidebar: { order: 3 }
 | `generated/fleet.json` | Output of `setup/generate.sh` |
 | `core/` | Forked NixOS core |
 | `nix/machine.nix` | Fleet fields to system settings |
+| `nix/installed.nix` | What a machine from the installer has more than one of the fleet |
+| `nix/installer-hardware.nix` | Drivers and firmware of the stick and of the machines that it installs |
+| `nix/server.sh`, `nix/tailscale.sh` | Download, check and run the servers of the installer |
+| `installer/` | The list of tools to choose from, the config that it makes, and the installation on a disk |
 | `nix/agos/` | Activation, checks, command dispatch and updates |
 | `boxes/__main__.py` | Box command parsing and dispatch |
 | `boxes/box.py` | Box lifetime, screenshots and viewer |
