@@ -2,7 +2,8 @@
 
 **Must:** a changed config is checked and live in a second, so an agent changes the machine instead of working around it.
 
-**Measured:** `edit`: p95 from the saved file until the new system passed `agos-check`, over 20 edits. Each edit adds or removes a tool.
+**Measured:** `edit`: p95 from the saved file until the new system passed `agos-check`, over 20 edits.
+Each edit writes the list of tools in a new order with `hello` in it, and `hello` must run afterwards.
 
 ## Why this target
 
