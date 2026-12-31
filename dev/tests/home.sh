@@ -544,7 +544,7 @@ pub fn test_home() -> Home {
             path: ".config/agos-test/h6.json"
             format: .Json
             keep: false
-            value: j("{\"z.1\":1.0,\"exp\":1e3,\"big\":12345678901234567890,\"a b\":\"q \\\" \\\\ \\nend\",\"uni\":\"café 雪\",\"empty_list\":[],\"empty_obj\":{},\"nested\":{\"flag\":true,\"none\":null}}")
+            value: j("{\"z.1\":1.0,\"exp\":1e3,\"big\":12345678901234567890,\"a b\":\"q \\\" \\\\ \\nend\",\"uni\":\"café 雪\",\"empty_list\":[],\"empty_obj\":{},\"nested\":{\"flag\":true,\"none\":null,\"problems\":[1]}}")
         },
         Settings {
             path: ".config/agos-test/h6.yaml"
@@ -587,7 +587,7 @@ assert jkeys == ["z.1", "exp", "big", "a b", "uni", "empty_list", "empty_obj", "
 jdata = json.loads(subprocess.check_output(["jq", ".", str(cfg / "h6.json")], text=True))
 assert jdata["a b"] == "q \" \\ \nend" and jdata["uni"] == "café 雪"
 assert jdata["empty_list"] == [] and jdata["empty_obj"] == {}
-assert jdata["nested"] == {"flag": True, "none": None}
+assert jdata["nested"] == {"flag": True, "none": None, "problems": [1]}
 
 # YAML via a real YAML reader
 ytxt = (cfg / "h6.yaml").read_text(encoding="utf-8")
@@ -969,6 +969,7 @@ pub fn test_home() -> Home {
         Folder { path: ".config/agos-test/dangling", from: "dangling" },
         Folder { path: ".config/agos-test/cycle", from: "cycle" },
         Folder { path: ".config/agos-test/private", from: "private" },
+        Folder { path: ".config/agos-test/pasted", from: "sample-PRIVATE KEY-----" },
     ]
     h
 }
@@ -980,6 +981,8 @@ BLOOD
     grep -Fq "folder from \"$name\"" "$state/err" || { cat "$state/err"; return 1; }
   done
   grep -Fq "private key or token" "$state/err" || return
+  grep -Fq ".config/agos-test/pasted" "$state/err" || return
+  if grep -Fq "sample-PRIVATE KEY-----" "$state/err"; then echo "the diagnostic printed the secret"; return 1; fi
   [[ $(system) == "$before" ]]
 }
 

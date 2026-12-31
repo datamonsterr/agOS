@@ -43,7 +43,10 @@ pub fn problems(base: str, machine: fleet.Machine, built_for: fleet.Machine, ind
     }
     check_base(base, m, built_for, mut found)?
     for f in m.home.folders {
-        if !folders.contains(f.from) { found.push(.BadFolder { machine: m.name.clone(), from: f.from.clone() }) }
+        // The schema already reported a pasted secret without printing it.
+        if !folders.contains(f.from) && !fleet.secret(f.from) {
+            found.push(.BadFolder { machine: m.name.clone(), from: f.from.clone() })
+        }
     }
     found
 }

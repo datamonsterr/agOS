@@ -23,7 +23,7 @@ priv fn token(text: str, prefix: str) -> bool {
     false
 }
 
-priv fn secret(text: str) -> bool {
+pub fn secret(text: str) -> bool {
     if text.contains("PRIVATE KEY-----") { return true }
     if text.len() < 20 { return false }
     for prefix in ["sk-", "ghp_", "github_pat_", "xoxb-", "xoxp-", "AKIA"] {

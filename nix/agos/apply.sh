@@ -21,7 +21,7 @@ else
       folders=$(python3 -IS "$HOME_FOLDERS" "${1:-.}" "$(</proc/sys/kernel/hostname)" <<<"$fleet")
     fi
     # Keep the original number tokens in settings.
-    fleet="{\"folders\":$folders,${fleet#\{}"
+    fleet="${fleet%\}},\"folders\":$folders}"
   fi
 fi
 # Not earlier. The caller evaluates, because "blood check" has compiled most of it already, in their cache.
@@ -47,7 +47,7 @@ get_packages() {
   from=${base:-$(readlink "$now/base" || echo "$now")}
   compose >"$work/packages"
   # An older base system does not know this field, and would go on.
-  [[ $fleet != *'"problems":['* ]] || { echo "agos apply: the config is wrong, see agos evaluate" >&2; exit 1; }
+  [[ $fleet != '{"problems":['* ]] || { echo "agos apply: the config is wrong, see agos evaluate" >&2; exit 1; }
   # What the cache may not have, such as Claude Code, has a recipe here: a download from its maker.
   mapfile -t paths <"$work/packages"
   ((${#paths[@]})) || return 0

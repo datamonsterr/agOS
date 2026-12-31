@@ -38,7 +38,7 @@ names = {f["from"] for m in fleet["machines"] if m["name"] == sys.argv[2] for f 
 folders = {}
 for name in sorted(names):
     try:
-        if not name or os.path.isabs(name) or ".." in Path(name).parts:
+        if not name or os.path.isabs(name) or ".." in Path(name).parts or secret.search(os.fsencode(name)):
             continue
         path = (config / name).resolve(strict=True)
         if path == config or not path.is_relative_to(config):

@@ -66,8 +66,9 @@ if [[ -n $machines && -n $with_source ]]; then
   source=$(find . -name '*.blood' ! -name answer_tests.blood -printf '%P\0' | sort -z |
     while read -r -d '' file; do jq --raw-input --slurp --arg path "$file" '{$path, text: .}' "$file"; done |
     jq --slurp --compact-output --arg problems "$problems" \
-      '{source: .} + if $problems == "" then {} else {problems: ($problems | rtrimstr("\n") | split("\n"))} end')
-  printf '{"machines":%s,%s\n' "$machines" "${source#\{}"
+      '(if $problems == "" then {} else {problems: ($problems | rtrimstr("\n") | split("\n"))} end) + {source: .}')
+  # Keep problems first so apply can distinguish them from a program's own settings.
+  printf '%s,"machines":%s}\n' "${source%\}}" "$machines"
 elif [[ -n $problems ]]; then
   echo "${problems%$'\n'}" >&2
   exit 1
