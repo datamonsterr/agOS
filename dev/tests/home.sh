@@ -4,7 +4,7 @@ system() { in_vm readlink /run/current-system; }
 
 try=$state/try
 apply_home() {
-  local body=$1 extra=${2:-}
+  local body=$1 extra=${2:-} service=${3:-}
   rm -rf "$try"
   mkdir "$try"
   cp -r workspace.blood config schema compose "$try"
@@ -25,6 +25,10 @@ pub fn machines() -> Vec<Machine> {
 BLOOD
   fi
   sed -i '0,/open_ports: .*/s//&, home: test_home()/' "$try/config/machines.blood"
+  if [[ -n $service ]]; then
+    printf '\npub fn reader() -> Service { %s }\n' "$service" >>"$try/config/home_test.blood"
+    sed -i '0,/open_ports: .*/s//&, services: [reader()]/' "$try/config/machines.blood"
+  fi
   apply "$try"
 }
 
@@ -262,29 +266,36 @@ same_home_repairs_links() {
   '
 }
 
-failed_switch_restores_links() {
-  local before
-  before=$(system)
-  # Nothing blocks the name at check time. Only the attempt to write the link fails.
-  in_vm 'mkdir -m 500 ~/.config/agos-test/locked' || return
-  ! apply_home 'namespace fleet
+with_reader() { # PATH VALUE COMMAND
+  apply_home "namespace fleet
 
 pub fn test_home() -> Home {
     let h = empty_home()
-    h.files = [
-        HomeFile { path: ".config/agos-test/added", text: "", run: false },
-        HomeFile { path: ".config/agos-test/note.txt/rc", text: "", run: false },
-        HomeFile { path: ".config/agos-test/locked/child", text: "", run: false },
-    ]
+    h.files = [HomeFile { path: \"reader/$1\", text: \"$2\", run: false }]
     h
-}' >"$state/err" 2>&1 || return
+}" "" "Service { name: \"home-reader\", run: \"cat ~/reader/$1 >seen || touch missed; $3\" }"
+}
+
+reader_saw() {
+  in_vm "cd /var/lib/home-reader && for _ in {1..50}; do
+    if grep -qx '$1' seen; then test ! -e missed && systemctl is-active home-reader; exit; fi
+    sleep 0.05
+  done; exit 1"
+}
+
+failed_switch_restores_links() {
+  local before
+  with_reader note first 'exec sleep infinity' && reader_saw first || return
+  before=$(system)
+  with_reader other second 'exec sleep infinity' && reader_saw second || return
+  in_vm 'agos undo && test ! -L reader/other' && reader_saw first && [[ $(system) == "$before" ]] || return
+  # The failing service has already read the new file when the machine goes back.
+  ! with_reader note/rc third 'cat seen; exit 1' >"$state/err" 2>&1 || return
   cat "$state/err"
-  grep -q 'locked/child' "$state/err" && grep -q 'back on' "$state/err" || return
-  [[ $(system) == "$before" ]] && in_vm '
-    set -eu
-    cd ~/.config/agos-test
-    [[ ! -e added && ! -L added && ! -L locked/child ]]
-    [[ -L note.txt && $(cat note.txt) == v2 && -x ~/.local/bin/agos-test-run ]]
+  grep -q 'third' "$state/err" && grep -Fq "back on $before" "$state/err" || return
+  [[ $(system) == "$before" ]] && reader_saw first && in_vm '
+    [[ -L reader/note && $(cat reader/note) == first && ! -L reader/note/rc &&
+       $(cat /run/agos-live) == "$(readlink /run/current-system)" ]]
   '
 }
 
@@ -462,7 +473,6 @@ tests() {
   expect H2 "a file written before is not touched and apply is refused with its path" existing_file_blocks_apply
   expect H2 "a changed home file text is live" changed_text_is_live
   expect H2 "applying a live config repairs missing links" same_home_repairs_links
-  expect H2 "a failed switch restores removed links and takes back new ones" failed_switch_restores_links
   expect H2 "a removed home file is gone" removed_file_is_gone
   expect H2 "agos undo brings back the old home state" undo_restores_old_state
   expect H2 "agos undo goes on when a path is in the way" undo_continues_when_blocked
@@ -471,6 +481,7 @@ tests() {
   expect H3 "a shared profile function works with one machine overriding part of it" shared_profile_override
   expect H2 "only a folder that we made gives way to a file on undo and apply" directory_to_file
   expect H2 "a file comes back after a power cut that left a folder in its place" directory_cut
+  expect H2 "a service reads its home file at start, on undo and after a failed switch" failed_switch_restores_links
   expect H2 "home link changes can be retried and serialized" home_helpers
   timed "home profiles"
 }
