@@ -1,9 +1,11 @@
 """Which file goes where. The plan asks this on the running old Linux, and the installer on its frozen disk."""
 
+import bisect
 import collections
 from fnmatch import fnmatchcase
 import os
 import stat
+import struct
 
 SIGNATURE = b"Signature: 8a477f597d28d172789f06886806bc55"
 ACTIONS = ("first", "home", "again", "kept", "gone")
@@ -25,6 +27,62 @@ def is_cache(folder):
             return file.read(len(SIGNATURE)) == SIGNATURE
     except FileNotFoundError:
         return False
+
+
+def index_of(top):
+    """The files that Git has in the checkout `top`, as sorted bytes. `top` is (root, path on the old Linux).
+    ValueError when this is not sure: then all of it counts as work."""
+    root, path = top
+    folder = path + "/.git"
+    if os.path.isfile(root + folder):
+        with open(root + folder) as file:
+            words = file.read().strip()
+        if not words.startswith("gitdir: "):
+            raise ValueError(folder)
+        # A worktree. Git writes the path as the old Linux sees it.
+        folder = os.path.normpath(os.path.join(path, words[8:]))
+    if not os.path.isfile(root + folder + "/HEAD"):
+        raise ValueError(folder)
+    try:
+        with open(root + folder + "/index", "rb") as file:
+            data = file.read()
+    except FileNotFoundError:
+        return []
+    kind, version, count = struct.unpack(">4sII", data[:12])
+    if kind != b"DIRC" or version not in (2, 3, 4):
+        raise ValueError(folder)
+    names, name, at = [], b"", 12
+    for _ in range(count):
+        start = at
+        mode, flags = struct.unpack(">I", data[at + 24:at + 28])[0], struct.unpack(">H", data[at + 60:at + 62])[0]
+        # Another kind of hash, or a folder instead of its files: read as this, the modes are not modes.
+        if mode not in (0o100644, 0o100755, 0o120000, 0o160000) or flags & 0x4000 and version == 2:
+            raise ValueError(folder)
+        at += 64 if flags & 0x4000 else 62
+        if version == 4:
+            byte = data[at]
+            at += 1
+            cut = byte & 127
+            while byte & 128:
+                byte = data[at]
+                at += 1
+                cut = ((cut + 1) << 7) | (byte & 127)
+            name = name[:len(name) - cut]
+        else:
+            name = b""
+        end = data.index(b"\0", at)
+        name += data[at:end]
+        at = end + 1 if version == 4 else start + (end - start) // 8 * 8 + 8
+        names.append(name)
+    # What comes after them. "link" says that another file has the rest.
+    while at + 8 <= len(data) - 20:
+        extension, size = struct.unpack(">4sI", data[at:at + 8])
+        if extension == b"link":
+            raise ValueError(folder)
+        at += 8 + size
+    if at != len(data) - 20:
+        raise ValueError(folder)
+    return sorted(names)
 
 
 class Rules:
@@ -49,8 +107,7 @@ class Rules:
         for pattern, action in self.patterns:
             if path.count("/") == pattern.count("/") and fnmatchcase(path, pattern):
                 return action
-        # What is in a folder that travels in memory stays together: GOAT and its worktrees, for example.
-        return self.names.get(name, above) if inside and above == "home" else above
+        return self.names.get(name, above) if inside and above in ("home", "first") else above
 
 
 def walk(root, rules, devices=None, skip=OURS):
@@ -59,22 +116,40 @@ def walk(root, rules, devices=None, skip=OURS):
     if devices is None:
         devices = {os.lstat(root or "/").st_dev}
 
-    def rescued(path):
-        """Work is never lost because of the folder that it is in."""
-        return "home" if path.startswith(rules.home + "/") else "kept"
+    indexes = {}
 
-    def visit(folder, action, inside, checkout):
+    def made_again(path, checkout):
+        """Whether Git has nothing in this folder, so that only a program has made it."""
+        if not checkout:
+            return True
+        if checkout not in indexes:
+            try:
+                indexes[checkout] = index_of((root, checkout))
+            except (OSError, ValueError, IndexError, struct.error):
+                indexes[checkout] = None
+        names = indexes[checkout]
+        if names is None:
+            return False
+        start = os.fsencode(path[len(checkout) + 1:]) + b"/"
+        at = bisect.bisect_left(names, start)
+        return at == len(names) or not names[at].startswith(start)
+
+    def visit(folder, action, inside, checkout, work):
+        """`checkout` is the Git checkout that this is in. `work` is what happens to work in here: it is never
+        lost because of the folder that it is in."""
         try:
             entries = sorted(os.scandir(root + folder or "/"), key=lambda e: e.name)
         except (FileNotFoundError, NotADirectoryError):
             return  # It went away, on a running system.
         names = {e.name for e in entries}
         if ".git" in names or {"HEAD", "objects", "refs"} <= names:
-            checkout = True
-        if checkout and action in ("again", "gone"):
-            action = rescued(folder + "/")
-        if inside and action == "home" and not checkout and "CACHEDIR.TAG" in names and is_cache(root + folder):
-            action = rules.names.get("CACHEDIR.TAG", action)
+            checkout = folder
+        if action in ("first", "home", "kept"):
+            work = action
+        elif checkout:
+            action = work
+        if inside and action in ("first", "home") and checkout != folder and "CACHEDIR.TAG" in names and is_cache(root + folder) and made_again(folder, checkout):
+            action, checkout = rules.names.get("CACHEDIR.TAG", action), None
         for entry in entries:
             path = f"{folder}/{entry.name}"
             if path in skip:
@@ -83,18 +158,29 @@ def walk(root, rules, devices=None, skip=OURS):
                 info = entry.stat(follow_symlinks=False)
             except FileNotFoundError:
                 continue
-            here = rules.action(path, entry.name, action, inside)
-            if here in ("again", "gone") and (checkout or entry.name == ".env" or entry.name.startswith(".env.")):
-                here = rescued(path)
+            here, below = rules.action(path, entry.name, action, inside), checkout
+            if here in ("again", "gone"):
+                if entry.name == ".env" or entry.name.startswith(".env."):
+                    here = work
+                elif checkout:
+                    # Only a name such as node_modules is a sign of a program here.
+                    if here == "again" and action != "again" and entry.name in rules.names and stat.S_ISDIR(info.st_mode) and made_again(path, checkout):
+                        below = None
+                    else:
+                        here = work
+                elif action == "first":
+                    # Not a build: somebody has installed a provider or a plugin with it, and nothing does it again.
+                    here = work if entry.name in rules.names else here
             if stat.S_ISDIR(info.st_mode):
                 if info.st_dev not in devices:
                     continue
+                home = path == rules.home
                 yield here, path, info
-                yield from visit(path, here, inside or path == rules.home, checkout)
+                yield from visit(path, here, inside or home, below, "home" if home else work)
             elif not stat.S_ISSOCK(info.st_mode):
                 yield here, path, info
 
-    yield from visit("", "kept", False, False)
+    yield from visit("", "kept", False, None, "kept")
 
 
 def group(action, path, rules):

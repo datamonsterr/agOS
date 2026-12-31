@@ -5,7 +5,8 @@
 #   again    not put back: a program gets it again. It stays in the private copy on your computer
 #   kept     outside the home folder. Not put back, and in the private copy. This is what happens without a line
 #   gone     in no copy. The plan lists it with its size
-# A Git checkout, and a file named .env, is never "again" or "gone", also when it is inside such a folder.
+# A Git checkout, and a file named .env, is never "again" or "gone", also when it is inside such a folder. In a
+# checkout, node_modules and a folder that is marked as a cache are "again" when Git has no file in them.
 again	**/CACHEDIR.TAG	The program itself marks this folder as a cache.
 again	**/node_modules	npm, pnpm and yarn install it again.
 again	.cache	The folder for what a program can make again.
