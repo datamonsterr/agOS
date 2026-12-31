@@ -153,6 +153,8 @@ in
     helpLine = lib.mkForce "";
   };
 
+  # It would write the clock of the computer, which the old Linux can keep in local time.
+  services.timesyncd.enable = false;
   networking.useNetworkd = true;
   # The program writes the settings of the network, with the words of the old Linux for the DHCP server.
   networking.useDHCP = false;
@@ -180,6 +182,9 @@ in
       PermitRootLogin = "prohibit-password";
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
+      # The owner's computer also asks for the users of the other systems, to see which one answers. That must not
+      # lock it out: "go back" would not arrive.
+      PerSourcePenalties = "no";
       # A lost connection must end what it started, or the way back would wait.
       ClientAliveInterval = 10;
       ClientAliveCountMax = 3;

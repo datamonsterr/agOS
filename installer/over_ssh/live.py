@@ -77,6 +77,18 @@ def step(text):
     print(f"step {text}", file=sys.stderr, flush=True)
 
 
+def claim(who):
+    """"erase", or "return" for the way back to the old Linux. Never both: only the first one can make this link."""
+    with contextlib.suppress(FileExistsError):
+        os.symlink(who, f"{WORK}/decided")
+    return decided() == who
+
+
+def decided():
+    with contextlib.suppress(FileNotFoundError):
+        return os.readlink(f"{WORK}/decided")
+
+
 def available():
     with open("/proc/meminfo") as file:
         return next(int(line.split()[1]) * 1024 for line in file if line.startswith("MemAvailable"))
@@ -182,7 +194,8 @@ def wait_for_network(correct=True, seconds=90):
         try:
             now = net.probe()
             if correct:
-                net.correct_clock(now)
+                # Its old Linux can keep its clock in local time, and must find it as it was.
+                net.correct_clock(now, keep=False)
             return
         except net.NoNetwork as error:
             if time.monotonic() > end:
@@ -410,8 +423,16 @@ def chosen_disk(serial):
     return found[0]
 
 
+def leave():
+    """return.sh sees this, and restarts the machine."""
+    if not claim("return"):
+        raise Failed("the erase has begun")
+
+
 def ready_to_erase(serial):
     now = state()
+    if decided() == "return":
+        raise Failed("the old Linux is coming back already")
     if now["phase"] in ("erasing", "done"):
         raise Failed(f"an install runs already: {now['step']}")
     if not now["got"]:
@@ -431,7 +452,11 @@ def ready_to_erase(serial):
 
 
 def begin(serial):
+    """Again after a lost connection, it changes nothing."""
+    if state()["phase"] in ("erasing", "done") or subprocess.run(["systemctl", "is-active", "--quiet", "agos-install.service"]).returncode == 0:
+        return
     ready_to_erase(serial)
+    state(error="")
     subprocess.run(["systemctl", "reset-failed", "agos-install.service"], capture_output=True)
     run("systemd-run", "--unit=agos-install", "--collect", "--property=OOMScoreAdjust=-900", f"--property=StandardOutput=append:{WORK}/log",
         f"--property=StandardError=append:{WORK}/log", f"--setenv=PATH={os.environ['PATH']}",
@@ -441,24 +466,26 @@ def begin(serial):
 
 def ended():
     """Also when something has killed the install, somebody must hear of it."""
-    if state()["phase"] == "erasing":
-        state(phase="failed", error="the install has ended without a reason. Maybe memory was full")
+    now = state()
+    if now["phase"] != "done" and not now["error"]:
+        phase = "failed" if decided() == "erase" else now["phase"]
+        state(phase=phase, error="the install has ended without a reason. Maybe memory was full")
 
 
 def erase(serial):
-    """In a unit of its own. Once the file "erasing" is there, nothing may restart the machine before the end."""
+    """In a unit of its own. Once it has claimed the disk, nothing may restart the machine before the end."""
     try:
         ready_to_erase(serial)
         step("Check the configuration")
         run("agos-install-system", "--check", f"{WORK}/config/config")
+        if not claim("erase"):
+            raise Failed("the old Linux is coming back already")
     except Exception as error:  # noqa: BLE001 - whatever it was, nothing is erased
         state(error=str(error))
         raise
     os.umask(0o022)
     import install
 
-    with open(f"{WORK}/erasing", "w"):
-        pass
     state(phase="erasing", error="", started=time.time())
     # A restart by the watchdog would find an empty disk.
     subprocess.run(["busctl", "set-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
@@ -500,8 +527,10 @@ def extract(name, home, root):
 def more():
     """What makes it this machine, and the way back to this installer."""
     import install
+    import net
 
     root, home = install.ROOT, f"{install.ROOT}/home/agent"
+    net.keep_clock()
     machine, archives = facts(), state()["archives"]
     step("Put the files back")
     os.makedirs(f"{root}/var/lib/agos", exist_ok=True)
@@ -598,7 +627,9 @@ def watch():
     last = None
     while True:
         if not RECOVERY:
-            os.utime(f"{WORK}/alive")
+            with open("/proc/uptime") as up, open(f"{WORK}/alive.new", "w") as file:
+                file.write(up.read().split(".")[0])
+            os.replace(f"{WORK}/alive.new", f"{WORK}/alive")
         now = state()
         now.update(recovery=RECOVERY, id=facts()["id"])
         # Also without a change: it finds out that nobody listens any more.
@@ -608,7 +639,7 @@ def watch():
 
 
 def main():
-    commands = dict(early=early, adopt=adopt, watch=watch, get=get, pack=pack, put=put, accept=accept, install=begin, erase=erase, ended=ended)
+    commands = dict(early=early, adopt=adopt, watch=watch, get=get, pack=pack, put=put, accept=accept, leave=leave, install=begin, erase=erase, ended=ended)
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
     try:

@@ -53,14 +53,19 @@ def probe():
         raise NoNetwork(f"{CACHE} did not say what time it is") from error
 
 
-def correct_clock(right):
+def correct_clock(right, keep=True):
     """A computer with an empty battery starts in a year in which no certificate is valid. True if it was
-    wrong."""
+    wrong. With `keep`, the computer also has it after a restart."""
     wrong = abs(time.time() - right) > 60
     if wrong:
         time.clock_settime(time.CLOCK_REALTIME, right)
-        subprocess.run(["hwclock", "--systohc", "--utc"], capture_output=True)
+        if keep:
+            keep_clock()
     return wrong
+
+
+def keep_clock():
+    subprocess.run(["hwclock", "--systohc", "--utc"], capture_output=True)
 
 
 def zone_of_network(zones):
