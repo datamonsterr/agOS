@@ -25,9 +25,11 @@ lap=${EPOCHREALTIME/./} total=$lap
 # Prints the time since the last call. With an ID and a limit in seconds, it is a test too.
 within() { # ID LIMIT NAME
   local ms=$(((${EPOCHREALTIME/./} - total) / 1000)) status=ok
-  # Fast and broken is not fast.
-  ((ms <= $2 * 1000 && ! failed)) || { status=FAIL; failed=1; }
-  printf '%-4s %-5s %s (%d ms, limit %d s)\n' "$status" "$1" "$3" "$ms" "$2"
+  # The limits are for the reference box. The computers of GitHub can be half as fast, so CI gives them
+  # twice the time, and dev/compare finds what got slower. Fast and broken is not fast.
+  local limit=$(($2 * ${AGOS_TIME_PERCENT:-100} / 100))
+  ((ms <= limit * 1000 && ! failed)) || { status=FAIL; failed=1; }
+  printf '%-4s %-5s %s (%d ms, limit %d s)\n' "$status" "$1" "$3" "$ms" "$limit"
 }
 timed() { local now=${EPOCHREALTIME/./}; printf -- '--    %s: %d.%d s\n' "$1" $(((now - lap) / 1000000)) $(((now - lap) / 100000 % 10)); lap=$now; }
 running() { [[ -e $state/pid ]] && kill -0 "$(<"$state/pid")" 2>/dev/null; }
