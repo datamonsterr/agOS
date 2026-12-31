@@ -75,6 +75,11 @@
         ) [ ./nix/installed.nix ]).config.system.build.toplevel;
       uefi = installed "Uefi";
       bios = installed { Bios.disk = "nodev"; };
+      agos-install-system = pkgs.callPackage ./installer/system.nix { inherit uefi bios; };
+      stick = import ./installer/stick {
+        inherit lib pkgs agos-install-system uefi;
+        core = ./core;
+      };
     in
     {
       nixosConfigurations = lib.mapAttrs (_: settings: ours settings [ ]) fleet;
@@ -102,7 +107,7 @@
         inherit (pkgs) blood;
         base-uefi = uefi;
         base-bios = bios;
-        agos-install-system = pkgs.callPackage ./installer/system.nix { inherit uefi bios; };
+        inherit agos-install-system stick;
         install-tools = pkgs.buildEnv {
           name = "install-tools";
           paths = with pkgs; [
@@ -127,6 +132,17 @@
         # For the tests of agos-activate: a good change, and one that locks you out.
         dev-good = (devVm { environment.etc."agos/good".text = ""; }).toplevel;
         dev-lockout = (devVm { services.openssh.enable = lib.mkForce false; }).toplevel;
+        # For dev/stick test. The same QEMU as for dev/vm.
+        stick-test-tools = pkgs.buildEnv {
+          name = "agos-stick-test-tools";
+          paths = [
+            pkgs.qemu_kvm
+            pkgs.OVMF.fd
+            pkgs.e2fsprogs.bin
+            pkgs.mtools
+            pkgs.python3
+          ];
+        };
         # Everything that the scripts in dev/ need.
         tools = pkgs.buildEnv {
           name = "agos-tools";
