@@ -68,7 +68,7 @@ class Machine:
 
     def program(self, name, text):
         path = self.root / "bin" / name
-        path.write_text(f"#!/usr/bin/env bash\n{text}\n")
+        path.write_text(f"#!{shutil.which('bash')}\n{text}\n")
         path.chmod(0o755)
 
     def adapt(self, source, values):

@@ -89,7 +89,7 @@
       nixosConfigurations = lib.mapAttrs (_: settings: ours settings [ ]) fleet;
 
       # Two machines and the test VM, built from our core and from the NixOS that it came from. We changed the two
-      # programs that write the boot menu (setup/test-boot.py says why), so the other one gets them too.
+      # programs that write the boot menu (setup/test-boot.py says why), so both get them, and in the same order.
       coreTest =
         lib.mapAttrs
           (
@@ -100,9 +100,9 @@
                 "${loader}/systemd-boot/systemd-boot.nix"
                 "${loader}/grub/grub.nix"
               ];
-              ourPrograms = lib.optionalAttrs (core != ./core) {
+              ourPrograms = {
                 disabledModules = map (file: "${core}/${file}") programs;
-                imports = map (file: ./core + "/${file}") programs;
+                imports = map (file: import (./core + "/${file}")) programs;
               };
               build =
                 extra:
@@ -150,7 +150,11 @@
         boot-tools = pkgs.buildEnv {
           name = "boot-tools";
           paths = with pkgs; [
+            bash
+            coreutils
             gcc
+            gnugrep
+            gnused
             python3
             strace
             (perl.withPackages (p: [
