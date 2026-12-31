@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# The image for a USB stick that installs agOS, see installer/stick/. Building it needs Nix. With only
+# Docker, "dev/remote HOST dev/stick" makes it there and brings it here.
+#
+#   dev/stick                build it: .agos/agos-stick.iso
+#   dev/stick write DEVICE   erase a USB stick and write the image on it
+#   dev/stick test [PART...] install virtual machines from it and look at every screen, in 30 minutes.
+#                            Too long for a pull request, so run it by hand after a change in installer/
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=.agos/agos-stick.iso
+mkdir -p .agos
+
+build() {
+  local built
+  built=$(nix build --no-link --print-out-paths --log-format raw "path:$PWD#stick")
+  # A release on GitHub takes no bigger file.
+  local size limit=$((2 * 1024 * 1024 * 1024))
+  size=$(stat -c %s "$built"/iso/*.iso)
+  ((size < limit)) || { echo "dev/stick: the image has $((size / 1000000)) MB, and the limit is $((limit / 1000000))" >&2; return 1; }
+  if [[ $built != "$(cat "$image.from" 2>/dev/null)" || ! -e $image ]]; then
+    cp --reflink=auto --no-preserve=all "$built"/iso/*.iso "$image.new"
+    mv "$image.new" "$image"
+    echo "$built" >"$image.from"
+  fi
+  echo "$image: $((size / 1000000)) MB"
+}
+
+# Says why a device is not a USB stick that nobody uses. Prints what it is when it is one.
+look() { # DEVICE
+  lsblk --json --bytes --output PATH,TYPE,TRAN,RM,HOTPLUG,SIZE,VENDOR,MODEL,LABEL,MOUNTPOINTS "$1" | jq -er --arg device "$1" '
+    def all: ., (.children[]? | all);
+    .blockdevices[0] as $d
+    | [$d | all | .mountpoints[]? // empty] as $mounts
+    | if $d.type != "disk" then "no: \($device) is not a whole disk"
+      elif $d.tran != "usb" or ($d.rm or $d.hotplug | not) then "no: \($device) is not a USB stick"
+      elif any($mounts[]; test("^/(run/)?media/|^/mnt/") | not) then "no: this computer uses \($device), at \($mounts | join(" "))"
+      elif $d.size < 4000000000 then "no: \($device) is smaller than 4 GB"
+      else "\($d.path): \($d.vendor // "" | gsub("^ +| +$"; "")) \($d.model // "a disk without a name"), \($d.size / 1000000000 | round) GB. On it: \([$d | all | .label // empty] | unique | if . == [] then "nothing with a name" else join(", ") end)"
+      end'
+}
+
+write() { # DEVICE
+  local device what answer size
+  device=$(realpath -e "$1")
+  what=$(look "$device")
+  [[ $what != no:* ]] || { echo "dev/stick: ${what#no: }" >&2; return 1; }
+  [[ -s $image ]] || { echo "dev/stick: there is no $image. Run dev/stick first" >&2; return 1; }
+  echo "$what"
+  read -rp "Everything on it will be erased. Type ${device##*/} to go on: " answer || true
+  [[ $answer == "${device##*/}" ]] || { echo "dev/stick: nothing was written" >&2; return 1; }
+  local as=()
+  [[ $EUID == 0 ]] || as=(sudo)
+  lsblk -nro MOUNTPOINT "$device" | grep . | while read -r mount; do "${as[@]}" umount "$(printf '%b' "$mount")"; done || true
+  "${as[@]}" dd if="$image" of="$device" bs=4M oflag=direct conv=fsync status=progress
+  # Some sticks lie about their size, or lose what they get.
+  size=$(stat -c %s "$image")
+  "${as[@]}" dd if="$device" bs=4M iflag=direct,count_bytes count="$size" status=none | cmp - "$image" ||
+    { echo "dev/stick: the stick has other bytes than the image. Take another stick" >&2; return 1; }
+  echo "Ready. Pull it out, and start a computer from it"
+}
+
+case ${1:-build} in
+  build) build ;;
+  write) write "${2:?usage: dev/stick write DEVICE}" ;;
+  test)
+    shift
+    build
+    tools=$(nix build --no-link --print-out-paths "path:$PWD#stick-test-tools")
+    PATH=$tools/bin:$PATH AGOS_OVMF=$tools/FV exec python3 dev/tests/stick.py "$image" "$@"
+    ;;
+  *) sed -n '2,9p' "$0"; exit 2 ;;
+esac

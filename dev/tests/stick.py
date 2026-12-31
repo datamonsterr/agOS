@@ -1,0 +1,346 @@
+"""Installs virtual machines from the real image, on a USB stick that QEMU makes. It uses the page as a
+person does: with the keyboard, and by looking at the screen. "dev/stick test" runs it.
+
+    first    UEFI, an empty disk, all answers by keyboard. It restarts by itself, with the stick still in
+    again    the same machine, started from the stick once more: nothing is erased
+    second   BIOS, an empty disk, no input at all
+    data     UEFI, a disk with files: one key
+
+The parts use one stick, so each needs the ones before it. Pictures of all screens are in .agos/screens/."""
+
+import base64
+import contextlib
+import json
+import os
+import pathlib
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+IMAGE = pathlib.Path(sys.argv[1])
+SHARED = pathlib.Path("/agos")
+# Not in .agos/: dev/remote would copy the disks back.
+WORK = pathlib.Path(os.environ.get("AGOS_IMAGES") or (SHARED if SHARED.is_dir() else pathlib.Path("/tmp")) / f"stick-test-{pathlib.Path.cwd().name}")
+SCREENS = pathlib.Path(".agos/screens")
+FIRMWARE = os.environ["AGOS_OVMF"]
+STICK = WORK / "stick.img"
+KEY = WORK / "key"
+MEMORY = 3400
+BUNDLE = json.loads(pathlib.Path("installer/bundle.json").read_text())
+# "ssh" installs almost nothing, for a quick look. The default is what an owner gets.
+CHOICE = os.environ.get("AGOS_BUNDLE", "default")
+failed = False
+
+# The image has nothing for this test. systemd takes units from the firmware of a virtual machine: one says
+# on the serial port what the installer does, and one gives a console for a look after a failure.
+UNITS = {
+    "systemd.extra-unit.test-log.service": "[Unit]\nAfter=agos-installer.service\n[Service]\nRestart=always\n"
+    "ExecStart=/bin/sh -c 'exec /run/current-system/sw/bin/journalctl -b -f -n all -o cat -u agos-installer >/dev/ttyS0'\n",
+    "systemd.extra-unit.test-console.service": "[Unit]\nAfter=agos-installer.service\n[Service]\nRestart=always\n"
+    "ExecStart=/bin/sh -l\nStandardInput=tty-force\nStandardOutput=tty\nTTYPath=/dev/ttyS1\n",
+    "systemd.unit-dropin.multi-user.target": "[Unit]\nWants=test-log.service test-console.service\n",
+}
+KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "+": "shift-equal", "=": "equal", "@": "shift-2", "_": "shift-minus", ":": "shift-semicolon"}
+
+
+class Vm:
+    def __init__(self, name, firmware, stick_first=False, stick=True, port=2222):
+        self.name, self.port, self.number = name, port, 0
+        self.console = WORK / f"{name}.log"
+        self.console.unlink(missing_ok=True)
+        for old in ("qmp", "shell"):
+            (WORK / f"{name}.{old}").unlink(missing_ok=True)
+        disk = WORK / f"{name}.qcow2"
+        command = [
+            "qemu-system-x86_64", "-name", name, "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "4", "-m", str(MEMORY),
+            "-display", "none", "-vga", "std", "-global", "VGA.xres=1024", "-global", "VGA.yres=768",
+            "-qmp", f"unix:{WORK}/{name}.qmp,server,nowait",
+            "-serial", f"file:{self.console}", "-serial", f"unix:{WORK}/{name}.shell,server,nowait",
+            "-netdev", f"user,id=net,hostfwd=tcp:127.0.0.1:{port}-:22", "-device", "virtio-net-pci,netdev=net,romfile=",
+            "-drive", f"file={disk},if=none,id=disk,discard=unmap,cache=unsafe",
+            "-device", "ahci,id=sata", "-device", f"ide-hd,bus=sata.0,drive=disk,serial=TEST-{name},model=Test disk" + ("" if firmware == "uefi" else ",bootindex=" + ("2" if stick_first else "1")),
+            "-device", "qemu-xhci,id=usb", "-device", "usb-kbd,bus=usb.0",
+        ]  # fmt: skip
+        if stick:
+            # A stick, and not a CD: the firmware and Linux take other ways to it.
+            order = ",bootindex=1" if stick_first else "" if firmware == "uefi" else ",bootindex=2"
+            command += ["-drive", f"file={STICK},if=none,id=stick,format=raw,cache=writethrough", "-device", f"usb-storage,bus=usb.0,drive=stick,id=stick,removable=on{order}"]
+        if firmware == "uefi":
+            settings = WORK / f"{name}.fd"
+            if not settings.exists():
+                shutil.copyfile(f"{FIRMWARE}/OVMF_VARS.fd", settings)
+            command += ["-drive", f"if=pflash,format=raw,readonly=on,file={FIRMWARE}/OVMF_CODE.fd", "-drive", f"if=pflash,format=raw,file={settings}"]
+        for unit, text in UNITS.items():
+            (WORK / unit).write_text(f"io.systemd.credential.binary:{unit}={base64.b64encode(text.encode()).decode()}")
+            command += ["-smbios", f"type=11,path={WORK / unit}"]
+        self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+        self.qmp = self.connect(f"{WORK}/{name}.qmp")
+        self.replies = self.qmp.makefile("r")
+        self.replies.readline()
+        self.ask("qmp_capabilities")
+
+    def connect(self, path):
+        for _ in range(100):
+            with contextlib.suppress(OSError):
+                link = socket.socket(socket.AF_UNIX)
+                link.connect(path)
+                return link
+            time.sleep(0.1)
+        raise AssertionError(f"QEMU did not start: {self.process.poll()}")
+
+    def ask(self, command, **arguments):
+        self.qmp.sendall(json.dumps({"execute": command, "arguments": arguments}).encode() + b"\n")
+        while True:
+            reply = json.loads(self.replies.readline())
+            if "error" in reply:
+                raise AssertionError(f"{command}: {reply['error']['desc']}")
+            if "return" in reply:
+                return reply["return"]
+
+    def key(self, *names, times=1):
+        for _ in range(times):
+            for name in names:
+                self.ask("send-key", keys=[{"type": "qcode", "data": part} for part in name.split("-")], **{"hold-time": 20})
+                time.sleep(0.06)
+
+    def type(self, text):
+        for letter in text:
+            self.key(f"shift-{letter.lower()}" if letter.isupper() else KEYS.get(letter, letter))
+
+    def picture(self, what, wait=1.0):
+        time.sleep(wait)
+        self.number += 1
+        self.ask("screendump", filename=str(SCREENS.resolve() / f"{self.name}-{self.number:02}-{what}.png"), format="png")
+
+    def log(self):
+        return self.console.read_text(errors="replace") if self.console.exists() else ""
+
+    def wait_for(self, line, seconds, also=()):
+        """A line of the installer's own log."""
+        end = time.monotonic() + seconds
+        while True:
+            lines = self.log().splitlines()
+            if line in lines:
+                return
+            for bad in also:
+                assert bad not in lines, f"{bad}, and not {line}:\n" + "\n".join(lines[-25:])
+            assert self.process.poll() is None, "QEMU ended"
+            assert time.monotonic() < end, f"no {line!r} after {seconds} s:\n" + "\n".join(lines[-25:])
+            time.sleep(0.5)
+
+    def ssh(self, command, timeout=120):
+        return subprocess.run(
+            ["ssh", "-i", KEY, "-p", str(self.port), "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "StrictHostKeyChecking=no",
+             "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "agent@127.0.0.1", command],
+            capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+
+    def wait_for_ssh(self, seconds=150):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                if self.ssh("true", 10).returncode == 0:
+                    return
+            time.sleep(1)
+        raise AssertionError(f"no login after {seconds} s: {self.ssh('true').stderr}")
+
+    def pull_out(self):
+        self.ask("device_del", id="stick")
+
+    def shell(self, command, seconds=20):
+        """For a look at an installer that failed."""
+        with contextlib.suppress(OSError):
+            link = self.connect(f"{WORK}/{self.name}.shell")
+            link.settimeout(seconds)
+            link.sendall(f"\n{command}; echo END-$((1+1))\n".encode())
+            text = b""
+            with contextlib.suppress(TimeoutError):
+                while b"END-2" not in text:
+                    text += link.recv(65536)
+            return text.decode(errors="replace")
+
+    def stop(self):
+        with contextlib.suppress(Exception):
+            self.ask("quit")
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            self.process.wait(10)
+        self.process.kill()
+
+
+@contextlib.contextmanager
+def vm(name, *args, **kwargs):
+    machine = Vm(name, *args, **kwargs)
+    try:
+        yield machine
+    except BaseException:
+        machine.picture("failed", 0)
+        print(machine.shell("journalctl -b --no-pager -o cat -n 60; lsblk -f; ls -l /dev/agos-install"))
+        raise
+    finally:
+        machine.stop()
+
+
+def new_disk(name, size="24G"):
+    for old in WORK.glob(f"{name}.*"):
+        old.unlink()
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", WORK / f"{name}.qcow2", size], check=True)
+
+
+def on_stick(*command):
+    """mtools on the third partition of the stick."""
+    start = int(json.loads(subprocess.run(["sfdisk", "--json", STICK], capture_output=True, text=True, check=True).stdout)["partitiontable"]["partitions"][2]["start"])
+    tool, *rest = command
+    return subprocess.run([tool, "-i", f"{STICK}@@{start * 512}", *rest], capture_output=True, text=True, check=True).stdout
+
+
+def saved(name):
+    return json.loads(on_stick("mtype", f"::agos/{name}"))
+
+
+def works(machine, name):
+    """The installed system: its name, its own check, and its configuration."""
+    machine.wait_for_ssh()
+    done = machine.ssh("hostname; sudo -n id -u; ls -l /home/agent/agos /home/agent/agos/config")
+    assert done.stdout.startswith(f"{name}\n0\n"), done
+    check = machine.ssh("agos-check")
+    print("\n".join(f"     {line}" for line in check.stdout.splitlines()))
+    assert check.returncode == 0, check.stdout + check.stderr
+    apply = machine.ssh("agos apply ~/agos/config", 300)
+    assert "live already" in apply.stdout, apply
+    return done.stdout
+
+
+def choose_software(machine):
+    """From the button Continue, up through the list. The arrows go to each button and each choice."""
+    if CHOICE == "default":
+        return [i["id"] for g in BUNDLE for i in g["items"] if i["default"]]
+    machine.key("up")  # Back
+    for group in reversed(BUNDLE):
+        machine.key("up", times=len(group["items"]) + 1)  # the button None
+        machine.key("ret")
+        if group is BUNDLE[0]:
+            machine.key("down", "spc")
+            machine.picture("software-chosen")
+        else:
+            machine.key("up")  # All
+    assert BUNDLE[0]["items"][0]["id"] == "ssh"
+    return ["ssh"]
+
+
+def first():
+    shutil.copyfile(IMAGE, STICK)
+    KEY.unlink(missing_ok=True)
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test@laptop", "-f", KEY], check=True)
+    on_stick("mcopy", f"{KEY}.pub", "::test.pub")
+    new_disk("first")
+    with vm("first", "uefi") as machine:
+        time.sleep(8)
+        machine.picture("menu", 0)
+        machine.wait_for("screen form", 180)
+        machine.picture("check", 8)
+        machine.key("ret")
+        machine.picture("machine", 2)
+        # The name: select all of it, and type another one.
+        machine.key("up", times=4)
+        machine.key("ctrl-a")
+        machine.type("lab-1")
+        machine.picture("machine-named")
+        machine.key("ret")
+        machine.picture("software", 3)
+        chosen = choose_software(machine)
+        machine.key("ret")
+        machine.picture("access", 2)
+        machine.key("ret")
+        machine.picture("summary", 2)
+        started = time.monotonic()
+        machine.key("ret")
+        machine.wait_for("screen working", 20)
+        machine.picture("working", 15)
+        machine.wait_for("screen done", 1500, also=["screen failed"])
+        print(f"--    first: installed in {time.monotonic() - started:.0f} s")
+        machine.picture("done")
+        # The stick is still in, so the firmware has to choose the disk by itself.
+        works(machine, "lab-1")
+        machine.picture("first-start", 5)
+    answers = saved("answers.json")
+    assert (answers["name"], sorted(answers["bundle"]), len(answers["ssh_keys"])) == ("lab-1", sorted(chosen), 1), answers
+    assert [m["name"] for m in saved("machines.json")["machines"]] == ["lab-1"]
+    assert "secrets.json" not in on_stick("mdir", "-b", "::agos")
+
+
+def again():
+    with vm("first", "uefi", stick_first=True) as machine:
+        machine.number = 50
+        machine.wait_for("screen agos", 180, also=["screen countdown", "screen working"])
+        machine.picture("has-agos", 5)
+        time.sleep(40)
+        assert "screen working" not in machine.log()
+        machine.pull_out()
+        works(machine, "lab-1")
+
+
+def second():
+    new_disk("second")
+    with vm("second", "bios") as machine:
+        time.sleep(4)
+        machine.picture("menu", 0)
+        machine.wait_for("screen countdown", 240, also=["screen form", "screen ask"])
+        machine.picture("countdown", 4)
+        started = time.monotonic()
+        machine.wait_for("screen working", 30)
+        machine.picture("working", 20)
+        machine.wait_for("screen done", 1500, also=["screen failed"])
+        print(f"--    second: installed in {time.monotonic() - started:.0f} s")
+        machine.picture("done")
+        machine.pull_out()
+        works(machine, "lab-2")
+        machine.picture("first-start", 5)
+    assert [m["name"] for m in saved("machines.json")["machines"]] == ["lab-1", "lab-2"]
+
+
+def data():
+    new_disk("data")
+    raw = WORK / "data.raw"
+    with raw.open("wb") as file:
+        file.truncate(24 << 30)
+    subprocess.run(["sfdisk", "-q", raw], input="label: gpt\nsize=16MiB, type=E3C9E316-0B5C-4DB8-817D-F92DF00215AE\ntype=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n", text=True, check=True)
+    subprocess.run(["mkfs.ext4", "-q", "-F", "-E", f"offset={17 << 20}", raw, "1000000"], check=True)
+    subprocess.run(["qemu-img", "convert", "-O", "qcow2", raw, WORK / "data.qcow2"], check=True)
+    raw.unlink()
+    with vm("data", "uefi") as machine:
+        machine.wait_for("screen ask", 180, also=["screen countdown", "screen form"])
+        machine.picture("ask", 5)
+        time.sleep(15)
+        assert "screen working" not in machine.log()
+        machine.key("ret")
+        machine.wait_for("screen done", 1500, also=["screen failed"])
+        machine.picture("done")
+        works(machine, "lab-3")
+        machine.picture("first-start", 5)
+
+
+def main():
+    global failed
+    parts = {f.__name__: f for f in (first, again, second, data)}
+    chosen = sys.argv[2:] or list(parts)
+    SCREENS.mkdir(parents=True, exist_ok=True)
+    WORK.mkdir(parents=True, exist_ok=True)
+    for name in chosen:
+        start = time.monotonic()
+        try:
+            parts[name]()
+            status = "ok  "
+        except Exception as error:
+            status, failed = "FAIL", True
+            print(f"{type(error).__name__}: {error}")
+        print(f"{status} -     stick: {name} ({time.monotonic() - start:.0f} s)", flush=True)
+        if failed:
+            break
+    if not failed and "data" in chosen:
+        shutil.rmtree(WORK)
+    sys.exit(failed)
+
+
+main()

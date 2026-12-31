@@ -1,0 +1,371 @@
+"""What the stick does, from the start to the restart. The page only shows the state of this, so an install
+that needs no answer also works when there is no picture."""
+
+import collections
+import datetime
+import itertools
+import os
+import threading
+import time
+import traceback
+
+import disks
+import net
+import saved
+
+GIB = 1 << 30
+LONGEST_LOG = 20000
+
+
+class Flow:
+    """`machine` is the computer: see Machine in __main__.py, and the one in the tests."""
+
+    def __init__(self, machine, bundle):
+        self.machine = machine
+        self.bundle = bundle
+        self.known = {item["id"] for group in bundle for item in group["items"]}
+        self.lock = threading.RLock()
+        self.changed = threading.Condition(self.lock)
+        self.screen = "starting"
+        self.problem = None  # why the saved configuration is not used
+        self.answers = None  # of the stick, or of the page
+        self.secrets = {}
+        self.machines = []
+        self.keys = []
+        self.writable = False
+        self.disks = []
+        self.raid = False
+        self.network = {"state": "waiting", "error": None}
+        self.clock_corrected = False
+        self.zone = "UTC"
+        self.taken = set()
+        self.deadline = None
+        self.disk = None
+        self.unattended = False
+        self.steps = []
+        self.percent, self.text = 0, ""
+        self.error = None
+        self.log = collections.deque(maxlen=LONGEST_LOG)
+        self.done = None
+        self.kept = {"secrets": False, "erase": False, "error": None}
+
+    # What the page sees.
+
+    def state(self):
+        with self.lock:
+            left = None if self.deadline is None else max(0, round(self.deadline - time.monotonic()))
+            answers = self.answers or {}
+            return {
+                "screen": self.screen,
+                "problem": self.problem,
+                "checks": self.checks(),
+                "disks": [{**d, "name": self.name(d)} for d in self.disks],
+                "raid": self.raid,
+                "name": self.name(),
+                "zone": answers.get("timezone") or self.zone,
+                "bundle": self.bundle,
+                "chosen": answers.get("bundle"),
+                "chosen_keys": answers.get("ssh_keys", []),
+                "stick_keys": self.keys,
+                "machines": [m["name"] for m in self.machines],
+                "seconds": left,
+                "disk": self.disk,
+                "steps": self.steps,
+                "percent": self.percent,
+                "text": self.text,
+                "error": self.error,
+                "done": self.done,
+                "kept": self.kept,
+                "writable": self.writable,
+                "unattended": self.unattended,
+            }
+
+    def checks(self):
+        memory = self.machine.memory()
+        return {
+            # The graphics card can take a part of 4 GB, so a machine with 4 GB never shows all of it.
+            "memory": {"gb": round(memory / GIB, 1), "state": "ok" if memory >= 3.2 * GIB else "little" if memory >= 1.8 * GIB else "bad"},
+            "firmware": self.machine.firmware,
+            "network": {**self.network, "addresses": self.machine.addresses() if self.network["state"] == "ok" else []},
+            "clock": {"time": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d %H:%M"), "corrected": self.clock_corrected},
+        }
+
+    def name(self, disk=None):
+        """The next free one. A machine that this stick has installed before keeps its name."""
+        if disk and disk["serial"]:
+            for machine in self.machines:
+                if machine.get("serial") == disk["serial"]:
+                    return machine["name"]
+        wanted = (self.answers or {}).get("name", "agos-1")
+        return saved.next_name(wanted, {m["name"] for m in self.machines} | self.taken)
+
+    def show(self, screen, **values):
+        with self.lock:
+            self.screen, self.deadline = screen, None
+            for key, value in values.items():
+                setattr(self, key, value)
+            self.changed.notify_all()
+        print(f"screen {screen}", flush=True)
+
+    def note(self, line):
+        for secret in self.secret_words():
+            line = line.replace(secret, "***")
+        self.log.append(line)
+        print(line, flush=True)
+
+    def secret_words(self):
+        wifi = self.secrets.get("wifi") or {}
+        return [w for w in (wifi.get("password"), self.secrets.get("tailscale_key")) if w]
+
+    # From the start to the first question.
+
+    def start(self):
+        found = self.machine.stick.load(self.known)
+        with self.lock:
+            self.answers, self.problem = found["answers"], found["problem"]
+            self.machines, self.secrets = found["machines"], found["secrets"]
+            self.keys, self.writable = found["keys"], found["writable"]
+        self.look_at_disks()
+        threading.Thread(target=self.watch_network, daemon=True).start()
+        if self.answers:
+            self.go_on()
+        else:
+            self.show("form")
+
+    def look_at_disks(self):
+        found, raid = self.machine.scan()
+        with self.lock:
+            self.disks, self.raid = found, raid
+
+    def go_on(self):
+        """The saved configuration, on this machine."""
+        self.look_at_disks()
+        with self.lock:
+            self.unattended = True
+        decided = disks.plan(self.disks, self.answers["erase_without_asking"])
+        if decided.get("why") == "agos":
+            self.show("agos")
+            self.machine.restart(lambda: None, lambda: self.screen != "agos")
+            return
+        if decided.get("why") == "no-disk":
+            self.show("no-disk")
+            return
+        if not self.wait_for_network(20) and not self.saved_wifi():
+            self.show("network")
+            with self.lock:
+                self.changed.wait_for(lambda: self.network["state"] == "ok" or self.screen != "network")
+                if self.screen != "network":
+                    return
+        self.look_for_names()
+        if decided["do"] == "ask":
+            self.show("ask")
+            return
+        self.show("countdown", disk=decided["disk"])
+        with self.lock:
+            self.deadline = time.monotonic() + decided["seconds"]
+            while self.screen == "countdown" and (left := self.deadline - time.monotonic()) > 0:
+                self.changed.wait(left)
+            if self.screen != "countdown":
+                return
+        self.install({**self.answers, "name": self.name(self.disk), "disk": self.disk["path"]})
+
+    def look_for_names(self):
+        near = itertools.islice(saved.names_like(self.answers["name"]), 12)
+        self.taken = self.machine.names_in_use(list(near))
+
+    # Network.
+
+    def watch_network(self):
+        """Goes on for ever: a cable can come at any time."""
+        guessed = False
+        while True:
+            if not self.machine.has_address():
+                now = {"state": "none", "error": None}
+            else:
+                try:
+                    right = self.machine.probe()
+                    self.clock_corrected = self.machine.correct_clock(right) or self.clock_corrected
+                    now = {"state": "ok", "error": None}
+                except net.NoNetwork as error:
+                    now = {"state": "bad", "error": str(error)}
+            with self.lock:
+                if now != self.network:
+                    self.network = now
+                    self.changed.notify_all()
+            if now["state"] == "ok" and not guessed:
+                guessed = True
+                threading.Thread(target=self.guess_zone, daemon=True).start()
+            time.sleep(10 if now["state"] == "ok" else 1)
+
+    def guess_zone(self):
+        """On its own: nothing waits for this answer."""
+        self.zone = self.machine.zone() or self.zone
+
+    def wait_for_network(self, seconds):
+        with self.lock:
+            return self.changed.wait_for(lambda: self.network["state"] == "ok", seconds)
+
+    def saved_wifi(self):
+        wifi = self.secrets.get("wifi")
+        if not wifi:
+            return False
+        try:
+            self.machine.connect(wifi["ssid"], wifi.get("password", ""))
+        except (net.NoNetwork, saved.Bad, KeyError) as error:
+            self.note(f"The Wi-Fi of the stick: {error}")
+            return False
+        return self.wait_for_network(20)
+
+    def join_wifi(self, ssid, password):
+        self.machine.connect(ssid, password)
+        with self.lock:
+            self.secrets["wifi"] = {"ssid": ssid, "password": password}
+        if not self.wait_for_network(15):
+            raise net.NoNetwork(self.network["error"] or f"{ssid} has no internet")
+
+    # Answers of a person.
+
+    def stop(self):
+        with self.lock:
+            if self.screen == "countdown":
+                self.show("ask")
+
+    def change(self):
+        """Back to the questions, with the answers of the stick filled in."""
+        with self.lock:
+            if self.screen not in ("ask", "countdown", "network", "no-disk", "agos", "failed"):
+                raise saved.Bad("this cannot be changed now")
+            self.show("form", unattended=False)
+
+    def look_again(self):
+        """After somebody has added a disk or changed the firmware settings."""
+        self.look_at_disks()
+        if self.screen == "no-disk" and any(not d["too_small"] for d in self.disks):
+            threading.Thread(target=self.go_on, daemon=True).start()
+
+    def again(self):
+        """A machine that has agOS is only installed again when a person says so."""
+        with self.lock:
+            if self.screen != "agos":
+                raise saved.Bad("there is nothing to install again")
+            self.show("ask")
+
+    def begin(self, given):
+        """Checks the answers of the page and starts. `given` can have only a disk: the rest is saved."""
+        self.look_at_disks()
+        with self.lock:
+            if self.screen not in ("form", "ask", "failed"):
+                raise saved.Bad("an install runs already")
+            base = {} if self.screen == "form" else self.answers or {}
+            erase = (self.answers or {}).get("erase_without_asking", False)
+            disk = next((d for d in self.disks if d["path"] == given.get("disk")), None)
+            if not disk:
+                raise saved.Bad("this disk is not there any more")
+            answers = saved.check({"version": 1, "name": self.name(disk), **base, "erase_without_asking": erase, **given}, self.known)
+            if self.screen == "ask":
+                answers["name"] = self.name(disk)
+            if answers["name"] in {m["name"] for m in self.machines} and answers["name"] != self.name(disk):
+                raise saved.Bad(f"{answers['name']} is the name of another machine of this stick")
+            if disk["too_small"]:
+                raise saved.Bad(f"this disk has {disk['size']}, and agOS needs 20 GB")
+            if "tailscale_key" in given:
+                self.secrets["tailscale_key"] = given["tailscale_key"].strip()
+            self.answers = answers
+            self.show("working", disk=disk, steps=[], percent=0, text="", error=None)
+        threading.Thread(target=self.install, args=({**answers, "disk": disk["path"]},), daemon=True).start()
+
+    # The install.
+
+    def step(self, name):
+        with self.lock:
+            for old in self.steps:
+                old["done"] = True
+            self.steps = [*self.steps, {"name": name, "done": False}]
+            self.text = ""
+        self.note(f"step {name}")
+
+    def progress(self, percent, text):
+        with self.lock:
+            self.percent, self.text = percent, text
+
+    def install(self, answers):
+        self.show("working", steps=[], percent=0, text="", error=None)
+        self.log.clear()
+        started = time.monotonic()
+        try:
+            local = self.machine.install(answers, dict(self.secrets), self.disk, self.step, self.progress, self.note)
+        except Exception as error:  # Whatever it is, the owner must see it.
+            if not isinstance(error, self.machine.expected):
+                self.note(traceback.format_exc())
+            self.failed(error)
+            return
+        minutes = (time.monotonic() - started) / 60
+        self.note(f"{answers['name']} is ready after {minutes:.1f} minutes")
+        self.answers = {k: v for k, v in answers.items() if k != "disk"}
+        record = {
+            "name": answers["name"],
+            "installed": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d"),
+            "disk": f"{self.disk['model']}, {self.disk['size']}",
+            "serial": self.disk["serial"],
+        }
+        error = None
+        try:
+            self.machine.stick.installed(record)
+            if not self.unattended:
+                self.machine.stick.save(self.answers, None)
+        except OSError as problem:
+            error = str(problem)
+        with self.lock:
+            self.machines = [*(m for m in self.machines if m["name"] != record["name"]), record]
+            for old in self.steps:
+                old["done"] = True
+            done = {
+                "name": answers["name"],
+                "addresses": self.machine.addresses(),
+                "minutes": round(minutes, 1),
+                "bundle": answers["bundle"],
+                "tailscale_key": bool(self.secrets.get("tailscale_key")),
+                "restarts": local,
+            }
+            self.show("done", percent=100, done=done, kept={**self.kept, "error": error})
+            if local:
+                self.deadline = time.monotonic() + 30
+        self.machine.restart(lambda: None if self.deadline is None else self.deadline - time.monotonic(), lambda: False)
+
+    def failed(self, error):
+        self.note(f"failed: {error}")
+        saved_log = True
+        try:
+            self.machine.stick.log("\n".join(self.log) + "\n")
+        except OSError:
+            saved_log = False
+        line = str(error)
+        for secret in self.secret_words():
+            line = line.replace(secret, "***")
+        self.show("failed", error={"text": line, "saved": saved_log})
+
+    def stay(self):
+        """Somebody reads the last page, so it gets more time."""
+        with self.lock:
+            if self.screen == "done" and self.deadline is not None:
+                self.deadline = max(self.deadline, time.monotonic() + 30)
+
+    def keep(self, secrets, erase):
+        """The two choices for the other machines. Written at once: the stick can go at any moment."""
+        with self.lock:
+            if self.screen != "done":
+                raise saved.Bad("nothing is installed yet")
+            self.answers["erase_without_asking"] = erase
+            try:
+                self.machine.stick.save(self.answers, self.secrets if secrets else None)
+                self.kept = {"secrets": secrets, "erase": erase, "error": None}
+            except OSError as error:
+                self.kept = {**self.kept, "error": str(error)}
+        self.stay()
+
+    def restart_now(self):
+        with self.lock:
+            if self.screen == "working":
+                raise saved.Bad("an install runs")
+        os.sync()
+        self.machine.reboot()

@@ -1,0 +1,164 @@
+"""The installer of the USB stick: python3 installer/stick. It needs root, and shows its page on
+http://127.0.0.1:7878, which only this computer can open."""
+
+import http.server
+import json
+import mimetypes
+import os
+import subprocess
+import threading
+
+import disks
+import flow
+import install
+import net
+import saved
+import sizes
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PORT = 7878
+ZONES = os.environ.get("AGOS_ZONES", "/etc/zoneinfo/zone.tab")
+
+
+class Machine:
+    """This computer. The tests have another one."""
+
+    expected = (install.Failed, saved.Bad, net.NoNetwork, OSError)
+
+    def __init__(self):
+        self.stick = saved.Stick(saved.mounted)
+        self.firmware = install.firmware()
+
+    def memory(self):
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+
+    def scan(self):
+        subprocess.run(["udevadm", "settle", "--timeout=10"], check=False)
+        return disks.internal(disks.scan()), disks.raid_hides_disks(disks.pci_classes())
+
+    def zone(self):
+        return net.zone_of_network(disks.read(ZONES))
+
+    addresses = staticmethod(net.addresses)
+    has_address = staticmethod(net.has_address)
+    probe = staticmethod(net.probe)
+    correct_clock = staticmethod(net.correct_clock)
+    names_in_use = staticmethod(net.names_in_use)
+    connect = staticmethod(net.connect)
+    install = staticmethod(install.install)
+
+    def restart(self, left, stopped):
+        install.restart_when_pulled(self.stick_disk(), left, stopped)
+
+    def stick_disk(self):
+        """Its name in /sys/block."""
+        source = install.run("findmnt", "-no", "SOURCE", "/iso").strip()
+        return (install.run("lsblk", "-no", "PKNAME", source).split() or [os.path.basename(source)])[0]
+
+    def reboot(self):
+        install.restart(install.lock_in_memory())
+
+
+def zone_names():
+    names = (line.split("\t")[2] for line in disks.read(ZONES).splitlines() if line and line[0] != "#")
+    return sorted({*names, "UTC"})
+
+
+class Page(http.server.BaseHTTPRequestHandler):
+    flow = None
+    sizes = None
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_):
+        """Nothing: a request can have a password in it."""
+
+    def answer(self, body, kind="application/json", status=200):
+        if kind == "application/json":
+            body = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/api/state":
+            return self.answer(self.flow.state())
+        if path == "/api/wifi":
+            return self.answer(net.wifi())
+        if path == "/api/zones":
+            return self.answer(zone_names())
+        if path == "/api/sizes":
+            return self.answer(self.sizes.known())
+        if path == "/api/log":
+            return self.answer("\n".join(self.flow.log).encode(), "text/plain; charset=utf-8")
+        file = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css"}.get(path)
+        if not file:
+            return self.answer({"error": "not found"}, status=404)
+        with open(f"{HERE}/ui/{file}", "rb") as page:
+            return self.answer(page.read(), f"{mimetypes.guess_type(file)[0]}; charset=utf-8")
+
+    def do_POST(self):
+        # Another page in a browser cannot send this kind without asking first.
+        if self.headers.get("Content-Type") != "application/json":
+            return self.answer({"error": "not JSON"}, status=415)
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        try:
+            return self.answer(self.act(self.path, json.loads(body or b"{}")) or {})
+        except (saved.Bad, net.NoNetwork) as error:
+            return self.answer({"error": str(error)}, status=400)
+        except (KeyError, TypeError, ValueError) as error:
+            return self.answer({"error": f"This page sent something wrong: {error!r}"}, status=400)
+
+    def act(self, path, given):
+        run = self.flow
+        match path:
+            case "/api/wifi/scan":
+                net.scan_wifi()
+            case "/api/wifi":
+                run.join_wifi(given["ssid"], given["password"])
+            case "/api/keys/github":
+                return net.github_keys(given["user"].strip())
+            case "/api/keys/show":
+                return [net.show_key(key) for key in given["keys"]]
+            case "/api/disks":
+                run.look_again()
+            case "/api/install":
+                run.begin(given)
+            case "/api/stop":
+                run.stop()
+            case "/api/change":
+                run.change()
+            case "/api/again":
+                run.again()
+            case "/api/stay":
+                run.stay()
+            case "/api/keep":
+                run.keep(given["secrets"] is True, given["erase"] is True)
+            case "/api/restart":
+                run.restart_now()
+            case _:
+                raise saved.Bad("not found")
+        return None
+
+
+def serve(run, counted, port=PORT):
+    Page.flow, Page.sizes = run, counted
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Page)
+    server.daemon_threads = True
+    return server
+
+
+def main():
+    with open(f"{install.TOOLS}/bundle.json") as file:
+        bundle = json.load(file)
+    run = flow.Flow(Machine(), bundle)
+    server = serve(run, sizes.Sizes(bundle, os.environ["AGOS_BASE"]))
+    threading.Thread(target=run.start, daemon=True).start()
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
