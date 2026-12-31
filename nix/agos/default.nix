@@ -42,6 +42,7 @@ rec {
     runtimeInputs = [
       coreutils
       gnugrep
+      gnused
       openssh
       systemd
       util-linux

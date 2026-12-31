@@ -38,7 +38,9 @@ esac
 if ! grep -q '^#   dev/vm edit' "$base/dev/vm"; then echo "The other version has no dev/vm edit, so there is nothing to compare"; exit; fi
 stop() { (cd "$base" && dev/vm down); }
 trap stop EXIT
-for dir in . "$base"; do (cd "$dir" && dev/vm) >.agos/compare.log 2>&1 || { tail -n 30 .agos/compare.log; exit 1; }; done
+(cd "$base" && dev/vm) >.agos/compare.log 2>&1 &
+dev/vm || exit 1
+wait $! || { echo "The other version:"; tail -n 30 .agos/compare.log; exit 1; }
 pairs=()
 for ((i = 0; i < ${PAIRS:-8}; i++)); do
   # Who starts changes, because the second one may find something in the cache.

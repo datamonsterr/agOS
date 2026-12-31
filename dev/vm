@@ -106,8 +106,8 @@ edit_to_live() {
   total=${EPOCHREALTIME/./}
   (cd "$edit" && sed -i "0,/open_ports: \\[.*\\]/s//open_ports: [$new]/" config/machines.blood && setup/generate.sh &&
     system=$(build dev-system) && in_vm sudo "$system/bin/switch-to-configuration" test && in_vm agos-check &&
-    in_vm "sudo iptables -S | grep -w $new") >"$state/out" 2>&1 ||
-    { tail -n 30 "$state/out" >&2; return 1; }
+    in_vm "sudo iptables -S | grep -w $new") >"$state/edit.log" 2>&1 ||
+    { tail -n 30 "$state/edit.log" >&2; return 1; }
 }
 
 case ${1:-loop} in
