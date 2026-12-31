@@ -11,7 +11,7 @@ cd "$dir"
 head -c 9000960 /dev/urandom >.agos/agos-stick.iso
 # Like lsblk: without --tree, the partitions are beside their disk.
 cat >bin/lsblk <<'SH'
-#!/bin/bash
+#!/usr/bin/env bash
 cd "$(dirname "$0")/.."
 case "$*" in
   *--json*--tree*) if [[ -e asked && -e later.json ]]; then cat later.json; else cat disk.json; fi; touch asked ;;
