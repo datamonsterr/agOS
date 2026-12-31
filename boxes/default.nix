@@ -73,6 +73,12 @@ let
     TERMINFO_DIRS=${system}/share/terminfo
     XDG_DATA_DIRS=${tools}/share:${config}/share:${system}/share
   '';
+  fonts = makeFontsConf {
+    fontDirectories = [
+      dejavu_fonts
+      noto-fonts-color-emoji
+    ];
+  };
   # The files that a program expects outside of the Nix store.
   skeleton = runCommand "agos-box-skeleton" { } ''
     mkdir -p $out/{bin,usr/bin,lib64,etc/fonts,etc/ssl/certs,home/agent,nix/store,root,run,proc,sys,dev,tmp,var/tmp}
@@ -82,7 +88,7 @@ let
     ln -s ${coreutils}/bin/env $out/usr/bin/env
     ln -s ${nix-ld}/libexec/nix-ld $out/lib64/ld-linux-x86-64.so.2
     ln -s ${cacert}/etc/ssl/certs/ca-bundle.crt $out/etc/ssl/certs/ca-certificates.crt
-    ln -s ${makeFontsConf { fontDirectories = [ dejavu_fonts noto-fonts-color-emoji ]; }} $out/etc/fonts/fonts.conf
+    ln -s ${fonts} $out/etc/fonts/fonts.conf
     printf 'root:x:0:0::/root:/bin/sh\nagent:x:1000:100::/home/agent:/bin/sh\n' >$out/etc/passwd
     printf 'root:x:0:\nusers:x:100:\n' >$out/etc/group
     touch $out/etc/{hostname,hosts,resolv.conf}
