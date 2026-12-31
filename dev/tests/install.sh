@@ -116,6 +116,10 @@ installed() {
     sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT'
 }
 
+made_space() {
+  in_vm 'sudo bash -c "grep \"/boot is full\" /run/agos-activate.log && [[ -z \$(find /boot -name junk.efi) ]]" ||
+    { sudo find /boot -type f -size +100k -exec ls -l {} +; sudo cat /run/agos-activate.log; exit 1; }'
+}
 # The next release has a base for each way to start. This machine takes its own, and keeps its edited config.
 # With BIOS it has the firmware already, and works without that file. With UEFI the next firmware is another one.
 updates() { # MODE NEXT_BASE RELEASE_KEY
@@ -137,7 +141,7 @@ updates() { # MODE NEXT_BASE RELEASE_KEY
   news=$(grep -c "has new firmware" "$state/updated")
   [[ $1 == bios && $news == 0 || $1 == uefi && $news == 1 ]] &&
     [[ $(in_vm readlink /run/current-system/base) == "$2" ]] &&
-    in_vm 'sudo grep "/boot is full" /run/agos-activate.log && ! sudo find /boot -name junk.efi | grep .' &&
+    made_space &&
     in_vm "test \$(cat /etc/agos/version) = $next && test \$(hostname) = desk && agos-check &&
       sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos apply ~/agos/config | grep 'live already'"
 }
