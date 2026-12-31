@@ -175,6 +175,28 @@ def look_at_tailscale(problems):
     return dict(tailscale=True, tailnet=tailnet, tailnet_address=address)
 
 
+def look_at_containers(root=""):
+    """The names of all containers, also of those that do not run. What they wrote outside of a volume is in no copy."""
+    found = set()
+    folder = f"{root}/var/lib/docker/containers"
+    for one in listed(folder):
+        try:
+            found.add(json.loads(read(f"{folder}/{one}/config.v2.json"))["Name"].lstrip("/"))
+        except (ValueError, KeyError):
+            if os.path.isdir(f"{folder}/{one}"):
+                found.add(one[:12])
+    for store in listed(f"{root}/var/lib/containers/storage"):
+        if store.endswith("-containers"):
+            try:
+                found |= {(one.get("names") or [one["id"][:12]])[0] for one in json.loads(read(f"{root}/var/lib/containers/storage/{store}/containers.json") or "[]")}
+            except (ValueError, KeyError):
+                found.add("some of Podman")
+    # Containers of containerd without Docker, such as those of Kubernetes. It knows only the running ones.
+    tasks = f"{root}/run/containerd/io.containerd.runtime.v2.task"
+    found |= {f"{space}/{one[:12]}" for space in listed(tasks) if space != "moby" for one in listed(f"{tasks}/{space}")}
+    return sorted(found)
+
+
 def facts(user, rules):
     problems = []
     home = pwd.getpwnam(user)
@@ -192,7 +214,7 @@ def facts(user, rules):
     zone = os.path.realpath("/etc/localtime").partition("/zoneinfo/")[2] or read("/etc/timezone")
     return dict(
         disks, **look_at_keys(home.pw_dir), **look_at_network(), **look_at_grub(problems), **look_at_tailscale(problems),
-        version=1, user=user, uid=home.pw_uid, gid=home.pw_gid, home=home.pw_dir, home_is_folder=os.path.isdir(home.pw_dir) and not os.path.islink(home.pw_dir),
+        version=1, containers=look_at_containers(), user=user, uid=home.pw_uid, gid=home.pw_gid, home=home.pw_dir, home_is_folder=os.path.isdir(home.pw_dir) and not os.path.islink(home.pw_dir),
         name=os.uname().nodename.split(".")[0], arch=os.uname().machine,
         system=re.sub(r'.*^PRETTY_NAME="?([^"\n]*).*', r"\1", read("/etc/os-release"), flags=re.S | re.M),
         firmware="uefi" if os.path.isdir("/sys/firmware/efi") else "bios",

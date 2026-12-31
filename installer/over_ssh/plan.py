@@ -101,6 +101,10 @@ def describe(facts):
         if files[action]:
             lines.append(f"Files      {title}, {name_of(total(facts, action))}: {what}")
             lines += [f"             {name_of(size):>8}  {name}" for name, size, _ in files[action]]
+    if facts["containers"]:
+        names = facts["containers"]
+        lines.append(f"LOST       what {len(names)} container{'s' * (len(names) > 1)} wrote outside of a volume: {', '.join(names[:8])}{', ...' * (len(names) > 8)}. "
+                     "It is in no copy. To keep it, use 'docker cp' or 'podman cp' first")  # fmt: skip
     if facts["others"]:
         lines.append(f"Untouched  {', '.join(facts['others'])}. agOS does not mount them")
     if facts["restricted_keys"]:
