@@ -1,0 +1,430 @@
+namespace compose
+
+priv fn tricky_value() -> str {
+    "q ' \" $$VAR $$(echo bad) \\ ! % \n café 雪"
+}
+
+priv fn unquote_posix_word(src: str, home: str) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    if src.is_empty() { return .None }
+    while i < src.len() {
+        let b = src.byte(i)
+        if b == '\'' {
+            i += 1
+            while i < src.len() && src.byte(i) != '\'' {
+                out.push_byte(src.byte(i))
+                i += 1
+            }
+            if i >= src.len() { return .None }
+            i += 1
+        } else if b == '"' {
+            i += 1
+            while i < src.len() && src.byte(i) != '"' {
+                let c = src.byte(i)
+                if c == '\\' {
+                    i += 1
+                    if i >= src.len() { return .None }
+                    let e = src.byte(i)
+                    if e == '"' || e == '\\' || e == '$' || e == '`' {
+                        out.push_byte(e)
+                    } else {
+                        out.push_byte('\\')
+                        out.push_byte(e)
+                    }
+                    i += 1
+                } else if c == '$' {
+                    if src[i..].starts_with("$$HOME") && (i + 5 == src.len() || src.byte(i + 5) == '/' || src.byte(i + 5) == '"') {
+                        out.push_str(home)
+                        i += 5
+                    } else if src[i..].starts_with("$${HOME}") {
+                        out.push_str(home)
+                        i += 7
+                    } else {
+                        return .None
+                    }
+                } else if c == '`' {
+                    return .None
+                } else {
+                    out.push_byte(c)
+                    i += 1
+                }
+            }
+            if i >= src.len() { return .None }
+            i += 1
+        } else if b == '$' && i + 1 < src.len() && src.byte(i + 1) == '\'' {
+            i += 2
+            while i < src.len() && src.byte(i) != '\'' {
+                let c = src.byte(i)
+                if c == '\\' {
+                    i += 1
+                    if i >= src.len() { return .None }
+                    match src.byte(i) {
+                        '\\' => out.push_byte('\\')
+                        '\'' => out.push_byte('\'')
+                        '"' => out.push_byte('"')
+                        'n' => out.push_byte('\n')
+                        'r' => out.push_byte('\r')
+                        't' => out.push_byte('\t')
+                        _ => return .None
+                    }
+                } else {
+                    out.push_byte(c)
+                }
+                i += 1
+            }
+            if i >= src.len() { return .None }
+            i += 1
+        } else if b == '\\' {
+            i += 1
+            if i >= src.len() { return .None }
+            out.push_byte(src.byte(i))
+            i += 1
+        } else if b == '$' && src[i..].starts_with("$$HOME") && (i + 5 == src.len() || src.byte(i + 5) == '/') {
+            out.push_str(home)
+            i += 5
+        } else if b == '$' && src[i..].starts_with("$${HOME}") {
+            out.push_str(home)
+            i += 7
+        } else if b == '$' || b == '`' || b == ';' || b == '!' || b == '\n' || b == ' ' || b == '\t' {
+            return .None
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    (try out.to_str()).ok()
+}
+
+priv fn unquote_fish_word(src: str, home: str) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    if src.is_empty() { return .None }
+    while i < src.len() {
+        let b = src.byte(i)
+        if b == '\'' {
+            i += 1
+            while i < src.len() && src.byte(i) != '\'' {
+                let c = src.byte(i)
+                if c == '\\' {
+                    i += 1
+                    if i >= src.len() { return .None }
+                    let e = src.byte(i)
+                    if e == '\'' || e == '\\' {
+                        out.push_byte(e)
+                    } else {
+                        out.push_byte('\\')
+                        out.push_byte(e)
+                    }
+                } else {
+                    out.push_byte(c)
+                }
+                i += 1
+            }
+            if i >= src.len() { return .None }
+            i += 1
+        } else if b == '"' {
+            i += 1
+            while i < src.len() && src.byte(i) != '"' {
+                let c = src.byte(i)
+                if c == '\\' {
+                    i += 1
+                    if i >= src.len() { return .None }
+                    let e = src.byte(i)
+                    if e == '"' || e == '\\' || e == '$' {
+                        out.push_byte(e)
+                    } else if e == 'n' {
+                        out.push_byte('\n')
+                    } else {
+                        out.push_byte('\\')
+                        out.push_byte(e)
+                    }
+                    i += 1
+                } else if c == '$' {
+                    if src[i..].starts_with("$$HOME") && (i + 5 == src.len() || src.byte(i + 5) == '/' || src.byte(i + 5) == '"') {
+                        out.push_str(home)
+                        i += 5
+                    } else {
+                        return .None
+                    }
+                } else {
+                    out.push_byte(c)
+                    i += 1
+                }
+            }
+            if i >= src.len() { return .None }
+            i += 1
+        } else if b == '\\' {
+            i += 1
+            if i >= src.len() { return .None }
+            out.push_byte(src.byte(i))
+            i += 1
+        } else if b == '$' && src[i..].starts_with("$$HOME") && (i + 5 == src.len() || src.byte(i + 5) == '/') {
+            out.push_str(home)
+            i += 5
+        } else if b == '$' || b == ';' || b == '\n' || b == ' ' || b == '\t' {
+            return .None
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    (try out.to_str()).ok()
+}
+
+priv fn find_assignment(text: str, prefix: str) -> Option<str> {
+    let at = text.find(prefix) catch { NotFound => return .None }
+    .Some(text[at + prefix.len()..].trim())
+}
+
+// Parse one double-quoted assignment value in systemd environment.d format ($$ is literal $).
+priv fn parse_env_d_value(src: str, home: str) -> Option<str> {
+    let s = src.trim()
+    if s.is_empty() { return .None }
+    if s.byte(0) != '"' { return .None }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 1
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '"' {
+            if i + 1 != s.len() { return .None }
+            return (try out.to_str()).ok()
+        }
+        if b == '\\' {
+            i += 1
+            if i >= s.len() { return .None }
+            match s.byte(i) {
+                '\\' => out.push_byte('\\')
+                '"' => out.push_byte('"')
+                'n' => out.push_byte('\n')
+                'r' => out.push_byte('\r')
+                't' => out.push_byte('\t')
+                _ => return .None
+            }
+            i += 1
+        } else if b == '$' {
+            if i + 1 < s.len() && s.byte(i + 1) == '$' {
+                out.push_byte('$')
+                i += 2
+            } else if s[i..].starts_with("$$HOME") && (i + 5 == s.len() || s.byte(i + 5) == '/' || s.byte(i + 5) == '"') {
+                out.push_str(home)
+                i += 5
+            } else if s[i..].starts_with("$${HOME}") {
+                out.push_str(home)
+                i += 7
+            } else {
+                return .None
+            }
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    .None
+}
+
+priv fn find_path_ref(text: str) -> Option<u64> {
+    let a = try text.find("$$PATH")
+    if a is .Ok(at) { return .Some(at) }
+    let b = try text.find("$${PATH}")
+    b.ok()
+}
+
+test "H4 empty shell writes nothing for bash, zsh and fish" {
+    for kind in [fleet.ShellKind.Bash, fleet.ShellKind.Zsh, fleet.ShellKind.Fish] {
+        assert shell_rc(fleet.empty_shell(), kind) == ""
+    }
+}
+
+test "H4 bash and zsh aliases quote quotes, dollar, backslash, bang, percent, newline and unicode" {
+    let want = tricky_value()
+    let sh = fleet.empty_shell()
+    sh.aliases = [fleet.Alias { name: "tricky", command: want.clone() }]
+    for kind in [fleet.ShellKind.Bash, fleet.ShellKind.Zsh] {
+        let out = shell_rc(sh, kind)
+        let .Some(rhs) = find_assignment(out, "alias tricky=") else {
+            assert false
+            continue
+        }
+        assert unquote_posix_word(rhs, "/home/agent") == .Some(want.clone())
+    }
+}
+
+test "H4 fish aliases quote quotes, dollar, backslash, bang, percent, newline and unicode" {
+    let want = tricky_value()
+    let sh = fleet.empty_shell()
+    sh.aliases = [fleet.Alias { name: "tricky", command: want.clone() }]
+    let out = shell_rc(sh, .Fish)
+    let rhs: Option<str> = match find_assignment(out, "alias tricky=") {
+        .Some(w) => .Some(w)
+        .None => find_assignment(out, "alias tricky ")
+    }
+    let .Some(word) = rhs else {
+        assert false
+        return
+    }
+    assert unquote_fish_word(word, "/home/agent") == .Some(want)
+}
+
+test "H4 start lines go only to their own shell" {
+    let sh = fleet.empty_shell()
+    sh.start = [
+        fleet.StartLines { shell: .Bash, text: "echo BASH_ONLY" },
+        fleet.StartLines { shell: .Zsh, text: "echo ZSH_ONLY" },
+        fleet.StartLines { shell: .Fish, text: "echo FISH_ONLY" },
+    ]
+    let b = shell_rc(sh, .Bash)
+    let z = shell_rc(sh, .Zsh)
+    let f = shell_rc(sh, .Fish)
+    assert b.contains("BASH_ONLY") && !b.contains("ZSH_ONLY") && !b.contains("FISH_ONLY")
+    assert z.contains("ZSH_ONLY") && !z.contains("BASH_ONLY") && !z.contains("FISH_ONLY")
+    assert f.contains("FISH_ONLY") && !f.contains("BASH_ONLY") && !f.contains("ZSH_ONLY")
+}
+
+test "H5 empty shell env and environment.d write nothing" {
+    for kind in [fleet.ShellKind.Bash, fleet.ShellKind.Zsh, fleet.ShellKind.Fish] {
+        assert shell_env(fleet.empty_shell(), kind) == ""
+    }
+    assert env_d(fleet.empty_shell()) == ""
+}
+
+test "H5 bash and zsh env quote tricky values, expand leading tilde and prepend path in order" {
+    let want = tricky_value()
+    let sh = fleet.empty_shell()
+    sh.env = [
+        fleet.EnvVar { name: "TRICKY", value: want.clone() },
+        fleet.EnvVar { name: "TILDE", value: "~/sub/dir with space" },
+    ]
+    sh.path = ["~/first bin", "/opt/second/bin"]
+    for kind in [fleet.ShellKind.Bash, fleet.ShellKind.Zsh] {
+        let out = shell_env(sh, kind)
+        let .Some(tricky_at) = (try out.find("TRICKY=")).ok() else {
+            assert false
+            continue
+        }
+        let .Some(tilde_at) = (try out.find("TILDE=")).ok() else {
+            assert false
+            continue
+        }
+        let tricky_raw = out[tricky_at + "TRICKY=".len()..tilde_at].trim()
+        let tricky_word = if tricky_raw.ends_with("\nexport") {
+            tricky_raw[..tricky_raw.len() - "\nexport".len()].trim()
+        } else {
+            tricky_raw
+        }
+        assert unquote_posix_word(tricky_word, "/home/agent") == .Some(want.clone())
+
+        let tilde_line = out[tilde_at + "TILDE=".len()..].lines()[0]
+        assert unquote_posix_word(tilde_line, "/home/agent") == .Some("/home/agent/sub/dir with space")
+
+        let .Some(p1) = (try out.find("first bin")).ok() else {
+            assert false
+            continue
+        }
+        let .Some(p2) = (try out.find("/opt/second/bin")).ok() else {
+            assert false
+            continue
+        }
+        let .Some(p_old) = find_path_ref(out) else {
+            assert false
+            continue
+        }
+        assert p1 < p2 && p2 < p_old
+    }
+}
+
+test "H5 fish env quotes tricky values, expands leading tilde and prepends path in order" {
+    let want = tricky_value()
+    let sh = fleet.empty_shell()
+    sh.env = [
+        fleet.EnvVar { name: "TRICKY", value: want.clone() },
+        fleet.EnvVar { name: "TILDE", value: "~/sub/dir with space" },
+    ]
+    sh.path = ["~/first bin", "/opt/second/bin"]
+    let out = shell_env(sh, .Fish)
+    let .Some(tricky_at) = (try out.find("TRICKY ")).ok() else {
+        assert false
+        return
+    }
+    let .Some(tilde_at) = (try out.find("TILDE ")).ok() else {
+        assert false
+        return
+    }
+    let tricky_raw = out[tricky_at + "TRICKY ".len()..tilde_at].trim()
+    let tricky_word = if tricky_raw.ends_with("\nset -gx") {
+        tricky_raw[..tricky_raw.len() - "\nset -gx".len()].trim()
+    } else {
+        tricky_raw
+    }
+    assert unquote_fish_word(tricky_word, "/home/agent") == .Some(want)
+
+    let tilde_line = out[tilde_at + "TILDE ".len()..].lines()[0]
+    assert unquote_fish_word(tilde_line, "/home/agent") == .Some("/home/agent/sub/dir with space")
+
+    let .Some(p1) = (try out.find("first bin")).ok() else {
+        assert false
+        return
+    }
+    let .Some(p2) = (try out.find("/opt/second/bin")).ok() else {
+        assert false
+        return
+    }
+    let .Some(p_old) = find_path_ref(out) else {
+        assert false
+        return
+    }
+    assert p1 < p2 && p2 < p_old
+}
+
+test "H5 environment.d keeps tricky values literal with double-dollar escaping" {
+    let want = tricky_value()
+    let sh = fleet.empty_shell()
+    sh.env = [
+        fleet.EnvVar { name: "TRICKY", value: want.clone() },
+        fleet.EnvVar { name: "TILDE", value: "~/sub/dir with space" },
+    ]
+    sh.path = ["~/first bin", "/opt/second/bin"]
+    let out = env_d(sh)
+    let .Some(tricky_at) = (try out.find("TRICKY=")).ok() else {
+        assert false
+        return
+    }
+    let .Some(tilde_at) = (try out.find("TILDE=")).ok() else {
+        assert false
+        return
+    }
+    let tricky_raw = out[tricky_at + "TRICKY=".len()..tilde_at].trim()
+    assert parse_env_d_value(tricky_raw, "/home/agent") == .Some(want)
+
+    let tilde_line = out[tilde_at + "TILDE=".len()..].lines()[0]
+    assert parse_env_d_value(tilde_line, "/home/agent") == .Some("/home/agent/sub/dir with space")
+
+    let .Some(p1) = (try out.find("first bin")).ok() else {
+        assert false
+        return
+    }
+    let .Some(p2) = (try out.find("/opt/second/bin")).ok() else {
+        assert false
+        return
+    }
+    let .Some(p_old) = find_path_ref(out) else {
+        assert false
+        return
+    }
+    assert p1 < p2 && p2 < p_old
+}
+
+test "H9 empty projects writes no direnv whitelist" {
+    assert direnv_whitelist(fleet.empty_shell(), "/home/agent") == ""
+}
+
+test "H9 direnv whitelist expands tilde and ends every prefix with a slash" {
+    let sh = fleet.empty_shell()
+    sh.projects = ["~/dev", "~/dev/sub/", "/srv/work"]
+    let out = direnv_whitelist(sh, "/home/agent")
+    assert out.contains("\"/home/agent/dev/\"")
+    assert out.contains("\"/home/agent/dev/sub/\"")
+    assert out.contains("\"/srv/work/\"")
+    assert !out.contains("\"/home/agent/dev\"")
+    assert !out.contains("\"/srv/work\"")
+}

@@ -63,4 +63,15 @@ pub enum Invalid {
     SettingsNotTable { name: str, path: str }
     DuplicateSettingKey { name: str, path: str, key: str }
     BadSettingValue { name: str, path: str, key: str }
+    NoShellPackage { name: str, shell: ShellKind }
+    NoDirenv { name: str, package: str }
+    BadProjectFolder { name: str, folder: str }
+    BadAliasName { name: str, alias: str }
+    BadCommandName { name: str, command: str }
+    ReservedCommandName { name: str, command: str }
+    BadEnvName { name: str, variable: str }
+    ReservedEnvName { name: str, variable: str }
+    /// `kind` is "alias", "command", or "env".
+    DuplicateShellName { name: str, kind: str, item: str }
+    BadShellPath { name: str, path: str }
 }

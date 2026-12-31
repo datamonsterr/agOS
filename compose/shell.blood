@@ -1,0 +1,13 @@
+namespace compose
+
+/// Interactive shell startup lines (aliases and start lines) for one shell.
+priv fn shell_rc(s: fleet.Shell, kind: fleet.ShellKind) -> str { "" }
+
+/// Non-interactive environment and PATH setup for one shell.
+priv fn shell_env(s: fleet.Shell, kind: fleet.ShellKind) -> str { "" }
+
+/// Environment file for systemd --user (environment.d).
+priv fn env_d(s: fleet.Shell) -> str { "" }
+
+/// Trusted project directory list for direnv, with every entry ending in "/".
+priv fn direnv_whitelist(s: fleet.Shell, home: str) -> str { "" }

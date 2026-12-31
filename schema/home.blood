@@ -8,6 +8,36 @@ pub struct Home {
     pub files: Vec<HomeFile>
     pub settings: Vec<Settings> = []
     pub folders: Vec<Folder> = []
+    pub shell: Shell = empty_shell()
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum ShellKind { Bash, Zsh, Fish }
+
+@derive(std.Json, Eq, Show)
+pub struct Alias { pub name: str, pub command: str }
+
+@derive(std.Json, Eq, Show)
+pub struct Script { pub name: str, pub text: str }
+
+@derive(std.Json, Eq, Show)
+pub struct StartLines { pub shell: ShellKind, pub text: str }
+
+@derive(std.Json, Eq, Show)
+pub struct EnvVar { pub name: str, pub value: str }
+
+@derive(std.Json, Eq, Show)
+pub struct Shell {
+    pub aliases: Vec<Alias> = []
+    pub commands: Vec<Script> = []
+    pub start: Vec<StartLines> = []
+    pub env: Vec<EnvVar> = []
+    pub path: Vec<str> = []
+    pub projects: Vec<str> = []
+}
+
+pub fn empty_shell() -> Shell {
+    Shell { aliases: [], commands: [], start: [], env: [], path: [], projects: [] }
 }
 
 @derive(std.Json, Eq, Show)

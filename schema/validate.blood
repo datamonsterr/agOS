@@ -278,5 +278,18 @@ pub fn explain(problem: Invalid) -> str {
         .SettingsNotTable { name, path } => "machine \"$name\": settings in \"$path\" must be a table (JSON object) at the top level"
         .DuplicateSettingKey { name, path, key } => "machine \"$name\": settings in \"$path\" has the key \"$key\" twice in the same table"
         .BadSettingValue { name, path, key } => "machine \"$name\": change the key or value at \"$key\" in \"$path\". This format cannot write it"
+        .NoShellPackage { name, shell } => {
+            let pkg = match shell { .Bash => "bash", .Zsh => "zsh", .Fish => "fish" }
+            "machine \"$name\": shell.start has $shell, so add \"$pkg\" to packages"
+        }
+        .NoDirenv { name, package } => "machine \"$name\": shell.projects uses direnv, so add \"$package\" to packages"
+        .BadProjectFolder { name, folder } => "machine \"$name\": shell project folder \"$folder\" must start with \"~/\" or \"/\", and cannot be \"~\", \"/\", or the home folder itself, with no line breaks or control characters"
+        .BadAliasName { name, alias } => "machine \"$name\": shell alias \"$alias\": use A-Z, a-z, 0-9, _, ., +, -, and do not start with \"-\" or \".\""
+        .BadCommandName { name, command } => "machine \"$name\": shell command \"$command\": use A-Z, a-z, 0-9, _, ., +, -, and do not start with \"-\" or \".\""
+        .ReservedCommandName { name, command } => "machine \"$name\": shell command \"$command\": names \"agos\" and \"agos-*\" are reserved for agOS"
+        .BadEnvName { name, variable } => "machine \"$name\": shell env \"$variable\": start with A-Z, a-z, or _, and use only A-Z, a-z, 0-9, and _"
+        .ReservedEnvName { name, variable } => "machine \"$name\": shell env \"$variable\" is reserved; use shell.path for PATH and remove BASH_ENV, ENV, LD_PRELOAD, and LD_LIBRARY_PATH"
+        .DuplicateShellName { name, kind, item } => "machine \"$name\": shell $kind \"$item\" is listed twice"
+        .BadShellPath { name, path } => "machine \"$name\": shell path \"$path\" must be non-empty with no \":\", line breaks, or control characters"
     }
 }
