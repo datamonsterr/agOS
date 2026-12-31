@@ -10,9 +10,18 @@ The local consoles log in as `agent` on boot, and again after `exit`. Anyone wit
 
 ## Connect
 
-With SSH selected, use `ssh agent@ADDRESS` with the private half of a key you listed. Without SSH, port 22 is closed from outside. The machine still checks its own SSH server over loopback.
+With SSH selected, use `ssh agent@ADDRESS` with the private half of a key you listed. Without SSH, no SSH server runs.
 
 If there is no address, connect Ethernet or use `iwctl` to join Wi-Fi. With Tailscale selected, the machine deletes the installer key after sign-in or an explicit rejection. If it cannot reach Tailscale, it keeps the key and retries. With a rejected or missing key, open the link on the console. To request a new one, run `tailscale up --operator=agent`.
+
+## Know who can reach it
+
+From your own network and the internet, the firewall lets in port 22 with SSH selected, and the `open_ports` of the config. Nothing else.
+
+**Inside your tailnet, this firewall does not count.** Tailscale puts its own rule before it, which lets in all that comes from the tailnet. Two things protect the machine there:
+
+- The [access rules of your tailnet](https://tailscale.com/kb/1018/acls). The default lets each of your devices reach every port of the others. Limit them if other people or devices share your tailnet.
+- What the programs listen on. GOAT 2, T3 Code and Orca listen only on `127.0.0.1`, so nobody reaches them from the tailnet. A program that you or an agent starts on `0.0.0.0` is open to all of the tailnet.
 
 ## Start work
 

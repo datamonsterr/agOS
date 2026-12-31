@@ -52,7 +52,12 @@ switch() {
   local -A gone=() restart=()
   start=("${start[@]##*/}")
   mapfile -t systems <"$live"
+  # A link to /dev/null turns off a service of the base, such as sshd.
+  for unit in "$new"/units/*.service; do [[ ! $unit -ef /dev/null ]] || gone[${unit##*/}]=1; done
   for from in "${systems[@]}"; do
+    for unit in "$from"/units/*.service; do
+      [[ ! $unit -ef /dev/null || -e $new/units/${unit##*/} ]] || start+=("${unit##*/}")
+    done
     for unit in "$from"/units/{*.service,*.timer,*.wants/*}; do
       [[ -e $new/units/${unit#"$from/units/"} ]] || gone[${unit##*/}]=1
     done

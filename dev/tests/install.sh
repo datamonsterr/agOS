@@ -26,7 +26,9 @@ refused 'no such time zone "Asia/Nowhere"' 's|Asia/Ho_Chi_Minh|Asia/Nowhere|'
 refused 'type_mismatch' 's/ssh: true/ssh: 1/'
 refused 'add a key to ssh_keys' 's/ssh_keys: .*/ssh_keys: []/'
 if [[ $1 == bios ]]; then refused 'there is no disk' 's/virtio-agos-target/virtio-other/'; fi
-agos-install-system --check "$config"
+# As a service calls it: without HOME, and here without anything else.
+install=$(type -P agos-install-system)
+env -i "$install" --check "$config"
 cmp -n 1048576 "$disk" /dev/zero
 if [[ $1 == bios ]]; then
   sgdisk -n 1:0:+1M -t 1:ef02 -n 2:0:+1G -t 2:8300 -n 3:0:0 -t 3:8300 "$disk"
@@ -46,7 +48,7 @@ if agos-install-system /mnt "$config" >/tmp/no-boot 2>&1; then exit 1; fi
 grep -F "/mnt/boot is not mounted" /tmp/no-boot
 test ! -e /mnt/nix
 mount --mkdir "$boot" /mnt/boot
-agos-install-system /mnt "$config"
+env -i "$install" /mnt "$config"
 # A retry on the same mounts must leave a bootable machine with the same system.
 if [[ $1 == bios ]]; then
   profile() { readlink "/mnt/nix/var/nix/profiles/$(readlink /mnt/nix/var/nix/profiles/system)"; }
@@ -88,6 +90,8 @@ installed() {
     agos hello | grep -F "on desk"
     git --version
     git-lfs --version
+    if grep NixOS /etc/issue; then exit 1; fi
+    grep "agOS $(cat /etc/agos/version)" /etc/issue
     test "$(date +%Z)" = +07
     test "$(stat -c %a:%u:%g /etc/ssh/authorized_keys.d/agent)" = 444:0:0
     test -w ~/agos/config/machines.blood
@@ -122,14 +126,37 @@ updates() { # MODE NEXT_BASE RELEASE_KEY
   if zstd -dqc "$web/agos.tar.zst" | tar -t | grep -F "${firmware%%-*}"; then echo "the large file has the firmware too"; return 1; fi
   if [[ $1 == bios ]]; then rm "$web/firmware.tar.zst" || return; fi
   send || return
+  # The update has no space in /boot until it removes this file, which no system needs.
+  in_vm 'sudo bash -es' <<<"mode=$1
+"'size=$(($(df -B1 --output=avail /boot | tail -n 1) - 8000000))
+    if [[ $mode == bios ]]; then fallocate -l "$size" /boot/kernels/junk.efi; else head -c "$size" /dev/zero >/boot/EFI/nixos/junk.efi; fi
+    df -h /boot' || return
   # The machine knows only the real key, which no test has.
   in_vm 'cat >key && sudo mount --bind key /etc/agos/release.pub && sudo AGOS_RELEASES="file://$HOME/web" agos-update' <"$3/public" >"$state/updated" || { cat "$state/updated"; return 1; }
   cat "$state/updated"
   news=$(grep -c "has new firmware" "$state/updated")
   [[ $1 == bios && $news == 0 || $1 == uefi && $news == 1 ]] &&
     [[ $(in_vm readlink /run/current-system/base) == "$2" ]] &&
+    in_vm 'sudo grep "/boot is full" /run/agos-activate.log && ! sudo find /boot -name junk.efi | grep .' &&
     in_vm "test \$(cat /etc/agos/version) = $next && test \$(hostname) = desk && agos-check &&
       sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos apply ~/agos/config | grep 'live already'"
+}
+
+# Tailscale lets everything of its network in, with a rule before ours. This is another computer behind such a rule.
+# What refuses it at once has no program behind it, because our firewall gives no answer.
+peer='peer() { sudo ip netns exec peer timeout 5 bash -c "</dev/tcp/192.0.2.1/$1 && echo open" 2>&1; }'
+add_peer() {
+  in_vm 'set -e
+    sudo ip netns add peer
+    sudo ip link add ve-peer type veth peer name eth0 netns peer
+    sudo ip addr add 192.0.2.1/30 dev ve-peer
+    sudo ip link set ve-peer up
+    sudo ip -n peer addr add 192.0.2.2/30 dev eth0
+    sudo ip -n peer link set eth0 up
+    sudo iptables -I INPUT -i ve-peer -j ACCEPT
+    '"$peer"'
+    for _ in {1..20}; do [[ $(peer 22) != open ]] || break; sleep 0.5; done
+    [[ $(peer 22) == open ]]'
 }
 
 # An established session survives closing the port. Verify both firewall families before reopening.
@@ -142,6 +169,17 @@ rotate_key() {
     sed -i "s/ssh: true/ssh: false/" machines.blood
     agos apply
     test ! -s /etc/ssh/authorized_keys.d/agent
+    # Also not at the next start.
+    sudo systemctl start multi-user.target
+    if systemctl is-active sshd; then exit 1; fi
+    '"$peer"'
+    # With AGOS_SERVERS=1, also the ports of the servers.
+    for port in 22 $(ss -Hltn | grep -E "127\.0\.0\.1:|\[::1\]:" | awk "{ print \$4 }" | sed "s/.*://" | sort -u); do
+      answer=$(peer "$port") || true
+      echo "port $port from the tailnet: $answer"
+      grep -q "Connection refused" <<<"$answer"
+    done
+    if sudo ss -Hltnp | grep -vE "127\.[0-9.]+(%lo)?:|\[::1\]:|tailscaled"; then echo "this listens to the network"; exit 1; fi
     for fw in iptables ip6tables; do
       if sudo "$fw" -C agos-ports -p tcp --dport 22 -j ACCEPT; then exit 1; fi
     done
@@ -285,6 +323,7 @@ disk_tests() (
   fi
   expect - "the $mode installation has its config and takes an edit" installed
   expect - "a new release brings its $mode base, and the config stays" updates "$mode" "$next_base" "$release_key"
+  expect - "another computer in the tailnet gets past the firewall" add_peer
   expect - "change SSH keys and access without a new base" rotate_key
   halt
   if ! boot_disk "$mode"; then echo "FAIL -     restart $mode"; exit 1; fi
