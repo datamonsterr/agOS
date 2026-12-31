@@ -6,7 +6,7 @@ person does: with the keyboard, and by reading the screen. "dev/stick test" runs
     second   BIOS, an empty disk, no input at all
     data     UEFI, a disk with files: one key
 
-The parts use one stick, so each needs the ones before it. Pictures of all screens are in .agos/screens/,
+The parts use one stick, so the others need the first one. When it fails, they do not run. Pictures of all screens are in .agos/screens/,
 and the results for dev/goals in .agos/vm-stick-PART."""
 
 import base64
@@ -34,7 +34,7 @@ BUNDLE = json.loads(pathlib.Path("installer/bundle.json").read_text())
 # "ssh" installs almost nothing, for a quick look. The default is what an owner gets.
 CHOICE = os.environ.get("AGOS_BUNDLE", "default")
 FIRST_START = ("Connect with your SSH key", "Run agos hello to see this again")
-failed = False
+broken = set()
 results = []
 
 # The image has nothing for this test. systemd takes units from the firmware of a virtual machine: one says
@@ -223,9 +223,13 @@ def vm(name, *args, **kwargs):
         machine.stop()
 
 
-def new_disk(name, size="24G"):
+def remove_disk(name):
     for old in WORK.glob(f"{name}.*"):
         old.unlink()
+
+
+def new_disk(name, size="24G"):
+    remove_disk(name)
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", WORK / f"{name}.qcow2", size], check=True)
 
 
@@ -352,6 +356,7 @@ def again():
         assert "screen working" not in machine.log()
         machine.pull_out()
         works(machine, "lab-1")
+    remove_disk("first")
 
 
 def second():
@@ -375,9 +380,12 @@ def second():
         assert minutes <= 15, f"{minutes:.1f} minutes"
         proves("S10.1 empty-machine-in-15-minutes")
     assert [m["name"] for m in saved("machines.json")["machines"]] == ["lab-1", "lab-2"]
+    remove_disk("second")
 
 
 def data():
+    # The next free one, also when the part before this one has failed.
+    name = f"lab-{len(saved('machines.json')['machines']) + 1}"
     new_disk("data")
     raw = WORK / "data.raw"
     with raw.open("wb") as file:
@@ -393,16 +401,17 @@ def data():
         assert "screen working" not in machine.log()
         machine.key("ret")
         machine.wait_for("screen done", 1500, also=["screen failed"])
-        machine.picture("done", "lab-3 is ready", "Pull out the stick")
-        works(machine, "lab-3")
+        machine.picture("done", f"{name} is ready", "Pull out the stick")
+        works(machine, name)
         machine.picture("first-start", *FIRST_START)
-        for part in ("again", "second"):
-            assert "FAIL" not in pathlib.Path(f".agos/vm-stick-{part}").read_text(), f"run {part} again"
+    remove_disk("data")
+    # The criterion is about all kinds of machines.
+    others = [pathlib.Path(f".agos/vm-stick-{part}") for part in ("again", "second")]
+    if all(file.exists() and "FAIL" not in file.read_text() for file in others):
         proves("S10.7 stick-installs-the-next-machine")
 
 
 def main():
-    global failed
     parts = {f.__name__: f for f in (first, again, second, data)}
     chosen = sys.argv[2:] or list(parts)
     SCREENS.mkdir(parents=True, exist_ok=True)
@@ -411,10 +420,12 @@ def main():
         start, now = time.monotonic(), time.time()
         results.clear()
         try:
+            assert name == "first" or "first" not in broken, "it needs the part first"
             parts[name]()
             status = "ok  "
         except Exception as error:
-            status, failed = "FAIL", True
+            status = "FAIL"
+            broken.add(name)
             print(f"{type(error).__name__}: {error}")
         results.append(f"{status} -     stick: {name} ({time.monotonic() - start:.0f} s)")
         print("\n".join(results), flush=True)
@@ -422,11 +433,9 @@ def main():
         file = pathlib.Path(f".agos/vm-stick-{name}")
         file.write_text("\n".join(results) + "\n")
         os.utime(file, (now, now))
-        if failed:
-            break
-    if not failed and "data" in chosen:
+    if not broken and "data" in chosen:
         shutil.rmtree(WORK)
-    sys.exit(failed)
+    sys.exit(bool(broken))
 
 
 main()
