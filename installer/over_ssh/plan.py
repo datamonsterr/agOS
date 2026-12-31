@@ -11,8 +11,8 @@ RESERVE = 1536 * MIB
 # The image, before anybody has made it.
 IMAGE = 2600 * MIB
 KERNEL = 100 * MIB
-# What a config needs beside the image, twice: as it comes, and as it travels.
-DOWNLOADS = 2560 * MIB
+# What a config needs on the old disk beside the image, twice: as it comes, and as it travels. Seen: 2.7 GB without GOAT.
+DOWNLOADS = 4096 * MIB
 SMALLEST_DISK = 20 * GB
 
 
