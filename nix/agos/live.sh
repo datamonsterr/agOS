@@ -140,6 +140,7 @@ prepare_session() { # NEW BACK FROM...
   local new=$1 back=$2 from result user_hooks=() environment=home/shell/environment.conf
   shift 2
   session_reload=${changes[session]-} session_env='' session_ready='' session_steps='' session_verify=()
+  if [[ -e /run/agos-steps && -f $new/home/steps ]]; then session_steps=1; fi
   if [[ -n $back ]]; then session_deadline=$((SECONDS + 5)); fi
   user_state=() user_shadow=() user_restore=()
   for from in "$@"; do
@@ -247,11 +248,15 @@ switch_session() { # NEW FROM...
 
 start_steps() {
   local name names=()
-  [[ -n $session_steps ]] || return 0
+  if [[ -z $session_steps ]]; then
+    [[ ! -e /run/agos-steps ]] || rm -f /run/agos-steps
+    return
+  fi
   if [[ -e ~agent/.config/systemd/user/agos-steps.service || -L ~agent/.config/systemd/user/agos-steps.service ]]; then return 0; fi
   [[ -n $session_uid ]] || session_uid=$(id -u agent) || return 1
   while read -r name _; do names+=("$name"); done <"$new/home/steps"
   if user_ctl --no-block start agos-steps.service; then
+    rm -f /run/agos-steps
     say "steps run: ${names[*]}, see agos check"
   else
     say "could not start the home steps, see agos check"

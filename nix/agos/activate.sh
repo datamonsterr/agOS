@@ -324,6 +324,10 @@ switch() {
 keep() { # SYSTEM NIX-ENV-ARGUMENTS...
   local system=$1
   shift
+  # A cut after changing the default can leave its step list looking unchanged.
+  if [[ -f $system/home/steps ]] && ! same_text "$system" "$default" home/steps; then
+    : >/run/agos-steps || return 1
+  fi
   if ! same_menu "$system"; then
     timeout 60 "$system/bin/switch-to-configuration" boot &&
       nix-env --profile "$profile" "$@" &&

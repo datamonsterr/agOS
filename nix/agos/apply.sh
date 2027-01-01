@@ -240,7 +240,7 @@ if [[ -n $repair || -f $start && ( ! -f $previous || $(<"$start") != "$(<"$previ
   }
 fi
 # A switch that was cut off is not finished, see agos-activate.
-if [[ $new == "$now" && $live == "$new" && $new == "$(realpath /nix/var/nix/profiles/system)" &&
+if [[ $new == "$now" && $live == "$new" && ! -e /run/agos-steps && $new == "$(realpath /nix/var/nix/profiles/system)" &&
       ( ! -d $new/home/units || ! -f $new/agos/live || $(<"$new/agos/live") != *"session "* ) ]]; then
   [[ -z $repair ]] || AGOS_REPAIR_HOME=$repair timeout 60 "$now/sw/bin/agos-home" link /run/current-system
   echo "agos apply: this config is live already"
