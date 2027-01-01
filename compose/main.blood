@@ -25,7 +25,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             for path in package_paths(all[at], index) { std.sys.Stdio.write_out("$path\n")? }
             return 0
         }
-        let new = system(base, all[at], index, config.source)?
+        let others: Vec<str> = []
+        for m in all { if m.name != args[1] { others.push(m.name.clone()) } }
+        let new = system(base, all[at], index, config.source, others)?
         std.sys.Fs.write(args[2], std.bytes.Bytes.into_vec(move new.archive))?
         std.sys.Stdio.write_out("${new.path}\n")?
         0

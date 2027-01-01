@@ -146,6 +146,29 @@ in
     };
   };
 
+  # After a restart in the trial of a change. Before it, agos-guard starts itself.
+  systemd.services.agos-guard = {
+    description = "Go back when nobody can log in";
+    wantedBy = [ "multi-user.target" ];
+    after = [
+      "network.target"
+      "sshd.service"
+    ];
+    unitConfig.ConditionPathExists = "/var/lib/agos/trial.json";
+    unitConfig.StartLimitIntervalSec = 0;
+    # A switch must not stop who watches it.
+    restartIfChanged = false;
+    stopIfChanged = false;
+    serviceConfig = {
+      ExecStart = "${lib.getExe' agos.guard "agos-guard"} watch";
+      Restart = "on-failure";
+      RestartSec = 1;
+      OOMScoreAdjust = -900;
+    };
+  };
+  # The network that it logs in from has no DHCP.
+  networking.dhcpcd.denyInterfaces = [ "agos-guard" ];
+
   # How agents hear about boxes.
   environment.etc."claude-code/CLAUDE.md".source = ../boxes/for-agents.md;
   # Codex runs a command without a question, because nobody is there to answer. The settings of the user
@@ -183,6 +206,7 @@ in
     agos.main
     agos.apply
     agos.evaluate
+    agos.guard
     agos.home
     agos.undo
     agos.check
@@ -225,12 +249,14 @@ in
   # Access: SSH with a key. Agents are root on their own machine.
   services.openssh = {
     enable = true;
+    # Only root writes there. It has a key only during the trial of a change, see agos/guard.py.
+    authorizedKeysFiles = [ "/run/agos-guard/keys/%u" ];
     settings = {
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
       PermitRootLogin = "no";
       # agos-check tries logins that must fail. Without this, sshd blocks the machine itself after some.
-      PerSourcePenaltyExemptList = "127.0.0.1,::1";
+      PerSourcePenaltyExemptList = "127.0.0.1,::1,198.51.100.2";
     };
   };
   users.mutableUsers = false;

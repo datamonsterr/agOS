@@ -1,7 +1,8 @@
 # Switches this machine to a system and keeps it only if agos-check passes.
 #   agos-activate SYSTEM     a store path
 #   agos-activate --undo     the system before. It passed the check once, so there is no new check
-# Until the check passes, a restart still starts the old system.
+#   agos-activate --back SYSTEM   only for agos-guard: nobody can log in, so every step has less time
+# Until the check passes, a restart still starts the old system. After it, the new one is on trial, see guard.py.
 [[ $EUID == 0 ]] || exec sudo -n "$0" "$@"
 [[ -e /etc/agos/version ]] || { echo "agos-activate: this is not an agOS machine" >&2; exit 2; }
 what=${1:?usage: agos-activate SYSTEM}
@@ -22,7 +23,10 @@ default=$(realpath "$profile")
 # Numbers of the systems that were the default, up to now and after an undo.
 generations() { find /nix/var/nix/profiles -name 'system-*-link' -printf '%f\n' | cut -d- -f2 | sort -n; }
 current=$(readlink "$profile" | cut -d- -f2 || true)
-if [[ $what == --undo ]]; then
+limit=60
+if [[ $what == --back ]]; then
+  new=$(realpath "$2") limit=8
+elif [[ $what == --undo ]]; then
   new=$default
   if [[ $old == "$default" ]]; then
     before=$(generations | while read -r n; do ((n >= current)) || echo "$n"; done | tail -n 1)
@@ -70,14 +74,18 @@ switch() {
   # Only what systemd has: it refuses the whole list when it does not know one of them.
   ((${#gone[@]} == 0)) || mapfile -t loaded < <(systemctl list-units --all --full --plain --no-legend "${!gone[@]}" |
     while read -r unit state _; do [[ $state != loaded ]] || echo "$unit"; done)
-  ((${#loaded[@]} == 0)) || timeout 60 systemctl stop "${loaded[@]}" || failed=1
+  ((${#loaded[@]} == 0)) || timeout "$limit" systemctl stop "${loaded[@]}" || {
+    failed=1
+    # Going back does not wait for one that does not want to end.
+    [[ $what != --back ]] || systemctl kill --signal=KILL "${loaded[@]}" || true
+  }
   # A job that a timer started counts as failed when we stop it, and agos-check would refuse the new system.
   ((${#loaded[@]} == 0)) || systemctl reset-failed "${loaded[@]}" 2>/dev/null || true
   if [[ -n $base ]]; then
     # Only what we made can differ, so NixOS has nothing to look for.
     ln -sfn "$new" /run/current-system.new && mv -T /run/current-system.new /run/current-system || failed=1
   else
-    timeout 60 "$new/bin/switch-to-configuration" test || failed=1
+    timeout "$limit" "$new/bin/switch-to-configuration" test || failed=1
     etc=same
   fi
   # At once, because they do not need each other. This is half of the time of a switch.
@@ -87,16 +95,16 @@ switch() {
   # Services can read their settings from the home folder as soon as they start.
   home_errors=
   if [[ -n $home ]]; then
-    home_errors=$(timeout 60 agos-home link /run/current-system 2>&1) || {
+    home_errors=$(timeout "$limit" agos-home link /run/current-system 2>&1) || {
       [[ -n $home_errors ]] || home_errors="agos-home: could not finish linking home files. Run agos apply again"
-      [[ $what == --undo ]] || failed=1
+      [[ $what == --undo || $what == --back ]] || failed=1
     }
     report_home
   fi
   for job in "${jobs[@]}"; do wait "$job" || failed=1; done
-  ((${#restart[@]} == 0)) || timeout 60 systemctl restart "${!restart[@]}" || failed=1
+  ((${#restart[@]} == 0)) || timeout "$limit" systemctl restart "${!restart[@]}" || failed=1
   # Does nothing for what runs already.
-  ((${#start[@]} == 0)) || timeout 60 systemctl start "${start[@]}" || failed=1
+  ((${#start[@]} == 0)) || timeout "$limit" systemctl start "${start[@]}" || failed=1
   ((failed == 0)) || return
   # An undo can succeed with a link in the way. The next switch still has work to do.
   [[ -n $home_errors ]] || echo "$new" >"$live"
@@ -108,9 +116,9 @@ keep() { # SYSTEM NIX-ENV-ARGUMENTS...
   local system=$1
   shift
   if ! same_base "$(realpath "$profile")" "$system" || ! grep -qs "init=$profile/init" /boot/grub/grub.cfg /boot/loader/entries/*.conf; then
-    timeout 60 "$system/bin/switch-to-configuration" boot &&
+    timeout "$limit" "$system/bin/switch-to-configuration" boot &&
       nix-env --profile "$profile" "$@" &&
-      timeout 60 "$system/bin/switch-to-configuration" boot || return
+      timeout "$limit" "$system/bin/switch-to-configuration" boot || return
   else
     nix-env --profile "$profile" "$@" || return
   fi
@@ -118,6 +126,19 @@ keep() { # SYSTEM NIX-ENV-ARGUMENTS...
   sync "${profile%/*}"
 }
 
+if [[ $what == --back ]]; then
+  # The number that it has already, so that the next undo goes to the one before it, and never to what locked us out.
+  before=$(generations | while read -r n; do [[ $(realpath "$profile-$n-link") != "$new" ]] || echo "$n"; done | tail -n 1)
+  if [[ $new != "$default" ]]; then
+    if [[ -n $before ]]; then keep "$new" --switch-generation "$before"; else keep "$new" --set "$new"; fi
+  fi || say "could not make $new the default"
+  switch "$new" || say "not every step of going back worked"
+  say "back on $new"
+  exit 0
+fi
+# It sees when nobody can log in any more, also when this program is gone by then.
+guard() { AGOS_ACTIVATE=$0 agos-guard begin "$1" || say "this change has no trial, because agos-guard failed"; }
+guard "$new"
 if [[ $what == --undo ]]; then
   if { [[ $new == "$default" ]] || keep "$new" --switch-generation "$before"; } >>"$log" 2>&1 && switch "$new" >>"$log" 2>&1; then
     report_home
@@ -157,7 +178,10 @@ if try >>"$log" 2>&1; then
   [[ $(realpath /run/booted-system/kernel) == $(realpath "$new/kernel") ]] || say "restart needed for the new kernel"
 else
   restored=1
+  guard "$old"
   switch "$old" >>"$log" 2>&1 || restored=
+  # The change may have stopped something of the base, such as sshd.
+  agos-guard restore >>"$log" 2>&1 || restored=
   [[ -z $home_errors ]] || restored=
   if [[ $(realpath "$profile") != "$default" ]]; then keep "$default" --set "$default" >>"$log" 2>&1 || restored=; fi
   cat "$log" 2>/dev/null || true

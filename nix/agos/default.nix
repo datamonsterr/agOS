@@ -16,6 +16,7 @@
   gnutar,
   iproute2,
   iptables,
+  iputils,
   jq,
   nix,
   openssh,
@@ -68,6 +69,7 @@ rec {
     runtimeInputs = [
       activate
       evaluate
+      guard
       home
       coreutils
       findutils
@@ -93,6 +95,22 @@ rec {
     #!${lib.getExe python3} -IS
     RUNUSER = "${lib.getExe' util-linux "runuser"}"
     ${builtins.readFile ./home.py}
+  '';
+  guard = writeScriptBin "agos-guard" ''
+    #!${lib.getExe python3} -IS
+    import os
+    os.environ["PATH"] = "${
+      lib.makeBinPath [
+        coreutils
+        iproute2
+        iptables
+        iputils
+        openssh
+        systemd
+        util-linux
+      ]
+    }"
+    ${builtins.readFile ./guard.py}
   '';
   undo = writeShellApplication {
     name = "agos-undo";
@@ -134,6 +152,7 @@ rec {
       diffutils
       findutils
       gnugrep
+      guard
       home
       loadPorts
       nix
