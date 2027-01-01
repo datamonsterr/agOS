@@ -380,13 +380,17 @@ in
   # Point Docker-API tools (Compose, Testcontainers, SDKs) at the rootless Podman socket.
   # systemd.user.sockets.podman keeps it listening with default 5 s idle exit on podman.service.
   environment.extraInit = ''
-    if [ -z "''${DOCKER_HOST:-}" ] && [ -n "''${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/podman/podman.sock" ]; then
+    if [ -z "''${DOCKER_HOST:-}" ] && [ -n "''${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/podman/podman.sock" ] && [ "$(id -u)" != 0 ]; then
       export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/podman/podman.sock"
     fi
   '';
-  environment.etc."environment.d/60-podman-docker-host.conf".text = ''
-    DOCKER_HOST=unix://''${XDG_RUNTIME_DIR}/podman/podman.sock
-  '';
+  # Scope systemd --user DOCKER_HOST to non-root sessions (cannot check socket here: it binds later).
+  environment.etc."systemd/user-environment-generators/60-podman-docker-host".source =
+    pkgs.writeShellScript "60-podman-docker-host" ''
+      if [ -z "''${DOCKER_HOST:-}" ] && [ -n "''${XDG_RUNTIME_DIR:-}" ] && [ "$(${lib.getExe' pkgs.coreutils "id"} -u)" != 0 ]; then
+        printf 'DOCKER_HOST=unix://%s/podman/podman.sock\n' "$XDG_RUNTIME_DIR"
+      fi
+    '';
 
   # It ends programs by its own rules. The limits above decide instead.
   systemd.oomd.enable = false;
