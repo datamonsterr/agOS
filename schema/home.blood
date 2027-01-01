@@ -24,9 +24,6 @@ pub struct Script { pub name: str, pub text: str }
 pub struct StartLines { pub shell: ShellKind, pub text: str }
 
 @derive(std.Json, Eq, Show)
-pub struct EnvVar { pub name: str, pub value: str }
-
-@derive(std.Json, Eq, Show)
 pub struct Shell {
     pub aliases: Vec<Alias> = []
     pub commands: Vec<Script> = []
