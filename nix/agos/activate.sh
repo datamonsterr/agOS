@@ -115,30 +115,6 @@ switch() {
       [[ $unit != *.service.d ]] || dropins[${unit%.d}]=1
     done
   done
-  local state source recover=()
-  for unit in "${!dropins[@]}"; do
-    # NixOS writes these policies in the unit or in overrides.conf, including for aliases.
-    source=$new/etc/systemd/system/$unit
-    [[ -e $source ]] || continue
-    if grep -qE '^X-(RestartIfChanged=false|ReloadIfChanged=true)$' "$source" "$source.d/"*.conf; then
-      deferred+=("$unit")
-      continue
-    elif (($? != 1)); then failed=1; continue; fi
-    if [[ -n ${running_base[$unit]-} ]]; then
-      # A failed restart can leave a formerly active service stopped.
-      recover+=("$unit")
-    else
-      state=$(systemctl show -P ActiveState "$unit") || { failed=1; continue; }
-      case $state in
-        active | reloading) ;;
-        failed | activating) recover+=("$unit") ;;
-        *) continue ;; # Leave an idle service to its trigger.
-      esac
-      running_base[$unit]=1
-    fi
-    restart[$unit]=1
-  done
-  ((failed == 0)) || [[ -n $back ]] || return 1
   # A socket cannot be replaced while the program still holds its old descriptor.
   for unit in "${!restart[@]}" "${!gone[@]}"; do
     [[ $unit == *.socket ]] || continue
@@ -184,6 +160,35 @@ switch() {
     report_home
   fi
   # On the way back each step still has to run, even if a previous one failed.
+  ((failed == 0)) || [[ -n $back ]] || return 1
+  local state source recover=()
+  for unit in "${!dropins[@]}"; do
+    # NixOS writes these policies in the unit or in overrides.conf, including for aliases.
+    source=$new/etc/systemd/system/$unit
+    [[ -e $source ]] || continue
+    if grep -qE '^X-(RestartIfChanged=false|ReloadIfChanged=true)$' "$source" "$source.d/"*.conf; then
+      deferred+=("$unit")
+      continue
+    elif (($? != 1)); then failed=1; continue; fi
+    # Ask after daemon-reload so a drop-in can set or clear the policy too.
+    state=$(systemctl show -p ActiveState -p RefuseManualStop "$unit") || { failed=1; continue; }
+    if [[ $state == *RefuseManualStop=yes* ]]; then
+      deferred+=("$unit")
+      continue
+    fi
+    if [[ -n ${running_base[$unit]-} ]]; then
+      # A failed restart can leave a formerly active service stopped.
+      recover+=("$unit")
+    else
+      case $state in
+        *ActiveState=active* | *ActiveState=reloading*) ;;
+        *ActiveState=failed* | *ActiveState=activating*) recover+=("$unit") ;;
+        *) continue ;; # Leave an idle service to its trigger.
+      esac
+      running_base[$unit]=1
+    fi
+    restart[$unit]=1
+  done
   ((failed == 0)) || [[ -n $back ]] || return 1
   remember_stops "${!changed[@]}" "${!restart[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1

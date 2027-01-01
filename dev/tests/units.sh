@@ -429,6 +429,20 @@ undo_within_s3_3() {
       ! systemctl cat agos-failed@undoapp.service >/dev/null 2>&1'
 }
 
+refuse_manual_stop() {
+  local before
+  before=$(in_vm 'systemctl is-active --quiet systemd-tmpfiles-setup &&
+    [[ $(systemctl show -P RefuseManualStop systemd-tmpfiles-setup) == yes ]] &&
+    systemctl show -P InvocationID systemd-tmpfiles-setup') || return
+  [[ -n $before ]] || return 1
+  config_units "$steady, Service { name: \"systemd-tmpfiles-setup\", run: \"\", env: [EnvVar { name: \"AGOS_DEFERRED\", value: \"yes\" }] }" >"$state/protected" 2>&1 ||
+    { cat "$state/protected"; return 1; }
+  cat "$state/protected"
+  grep -q 'systemd-tmpfiles-setup.service.*restart' "$state/protected" &&
+    in_vm test -f /run/current-system/units/systemd-tmpfiles-setup.service.d/zz-agos.conf &&
+    [[ $(in_vm systemctl show -P InvocationID systemd-tmpfiles-setup) == "$before" ]]
+}
+
 keep_base_processes() {
   local first bus login
   bus='Service { name: "dbus", run: "", env: [EnvVar { name: "AGOS_DEFERRED", value: "yes" }] }'
@@ -473,4 +487,5 @@ tests() {
   expect - "a user-UID.slice drop-in changes the live limit and removal restores it" user_slice_limit
   expect U32 "undo takes changes back within the time of S3.3" undo_within_s3_3
   expect - "drop-ins for dbus and logind wait for a restart and say so" keep_base_processes
+  expect - "a drop-in with RefuseManualStop waits for a restart and is named" refuse_manual_stop
 }
