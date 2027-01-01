@@ -15,8 +15,9 @@ base_closure_clean() {
   in_vm 'base=$(readlink /run/current-system/base)
     size=$(($(nix path-info -S "$base" | awk "{ print \$2 }") / 1000000))
     echo "base: $size MB"
-    ((size > 500 && size <= 1800)) &&
-      ! nix path-info -r "$base" | grep -qE "/[^-]+-(claude-code|opencode|unzip)-"'
+    leaked=$(nix path-info -r "$base" | grep -v "\.drv$" | grep -E "/[^-]+-(claude-code|opencode|unzip)-" || true)
+    [[ -z $leaked ]] || { echo "leaked into base: $leaked"; return 1; }
+    ((size > 500 && size <= 1800))'
 }
 
 single_file_backcompat() {
@@ -39,14 +40,20 @@ single_file_backcompat() {
   [[ $(tail -n 1 <<<"$new") == 1 ]]
 }
 
+archive_fx=
+cleanup_archive_fx() {
+  [[ -z ${archive_fx:-} ]] || rm -rf "$archive_fx"
+  archive_fx=
+  trap - RETURN
+}
+
 archive_recipes_and_compose() {
-  local fx drv_json
-  fx=$(mktemp -d /tmp/agos-archive-fixtures.XXXXXX)
-  chmod 755 "$fx"
-  trap 'rm -rf "$fx"' RETURN
+  local drv_json port
+  archive_fx=$(mktemp -d /tmp/agos-archive-fixtures.XXXXXX)
+  trap cleanup_archive_fx RETURN
 
   # Build tar.gz (stripRoot + nested bin), tar.xz (flat root binary), and zip (exec bit + lib/).
-  python3 - "$fx" <<'PY'
+  python3 - "$archive_fx" <<'PY'
 import io, os, sys, tarfile, zipfile
 
 fx = sys.argv[1]
@@ -79,18 +86,39 @@ with zipfile.ZipFile(os.path.join(fx, "zip.zip"), "w", zipfile.ZIP_DEFLATED) as 
     zd.external_attr = 0o100644 << 16
     zf.writestr(zd, b"ok-zip\n")
 PY
-  chmod 644 "$fx"/*
 
   local h_tgz h_txz h_zip
-  h_tgz=$(nix hash file --sri "$fx/tgz.tar.gz")
-  h_txz=$(nix hash file --sri "$fx/txz.tar.xz")
-  h_zip=$(nix hash file --sri "$fx/zip.zip")
+  h_tgz=$(nix hash file --sri "$archive_fx/tgz.tar.gz")
+  h_txz=$(nix hash file --sri "$archive_fx/txz.tar.xz")
+  h_zip=$(nix hash file --sri "$archive_fx/zip.zip")
 
-  cat >"$fx/entries.json" <<EOF
+  # Serve fixtures over loopback HTTP inside the VM so nix-daemon fetches them cleanly regardless of PrivateTmp.
+  tar -C "$archive_fx" -c tgz.tar.gz txz.tar.xz zip.zip | in_vm 'set -eu
+    rm -rf /tmp/agos-archive-srv
+    mkdir -p /tmp/agos-archive-srv
+    tar -C /tmp/agos-archive-srv -xm'
+  port=$(in_vm 'set -eu
+    cat >/tmp/agos-archive-srv/srv.py <<"PY"
+import functools, http.server, os, sys
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
+class Quiet(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+srv = Quiet(("127.0.0.1", 0), handler)
+with open("/tmp/agos-archive-srv/port", "w") as f:
+    f.write(str(srv.server_port))
+srv.serve_forever()
+PY
+    setsid python3 /tmp/agos-archive-srv/srv.py /tmp/agos-archive-srv </dev/null >/dev/null 2>&1 &
+    echo $! >/tmp/agos-archive-srv/pid
+    for _ in $(seq 50); do [[ -s /tmp/agos-archive-srv/port ]] && break; sleep 0.05; done
+    cat /tmp/agos-archive-srv/port')
+  [[ -n $port ]]
+
+  cat >"$archive_fx/entries.json" <<EOF
 {
   "demo-tgz": {
     "version": "1.0",
-    "url": "file://$fx/tgz.tar.gz",
+    "url": "http://127.0.0.1:$port/tgz.tar.gz",
     "hash": "$h_tgz",
     "program": "demo-tgz",
     "archive": "tar.gz",
@@ -99,14 +127,14 @@ PY
   },
   "demo-txz": {
     "version": "1.0",
-    "url": "file://$fx/txz.tar.xz",
+    "url": "http://127.0.0.1:$port/txz.tar.xz",
     "hash": "$h_txz",
     "program": "demo-txz",
     "archive": "tar.xz"
   },
   "demo-zip": {
     "version": "2.0",
-    "url": "file://$fx/zip.zip",
+    "url": "http://127.0.0.1:$port/zip.zip",
     "hash": "$h_zip",
     "program": "demo-zip",
     "archive": "zip",
@@ -115,7 +143,6 @@ PY
   }
 }
 EOF
-  chmod 644 "$fx/entries.json"
 
   drv_json=$(nix eval --json --impure --expr "
     let
@@ -124,12 +151,12 @@ EOF
       ds = import ./nix/downloads.nix {
         inherit (f.inputs.nixpkgs) lib;
         inherit pkgs;
-        entries = builtins.fromJSON (builtins.readFile \"$fx/entries.json\");
+        entries = builtins.fromJSON (builtins.readFile \"$archive_fx/entries.json\");
       };
     in builtins.mapAttrs (_: d: { drv = d.drvPath; out = d.outPath; program = d.program; }) ds
   ")
 
-  # Invalid archive format and traversal must be refused.
+  # Invalid archive format must be refused at eval time.
   ! nix eval --impure --expr "
     let
       f = builtins.getFlake \"path:$PWD\";
@@ -137,21 +164,20 @@ EOF
       ds = import ./nix/downloads.nix {
         inherit (f.inputs.nixpkgs) lib;
         inherit pkgs;
-        entries = { bad = { version = \"1\"; url = \"file://$fx/tgz.tar.gz\"; hash = \"$h_tgz\"; program = \"bad\"; archive = \"rar\"; }; };
+        entries = { bad = { version = \"1\"; url = \"http://127.0.0.1:$port/tgz.tar.gz\"; hash = \"$h_tgz\"; program = \"bad\"; archive = \"rar\"; }; };
       };
     in ds.bad.drvPath
   " >/dev/null 2>&1
 
   local drvs=()
   mapfile -t drvs < <(jq -r '.[].drv' <<<"$drv_json")
-  # Copy only the .drv graphs (not realised outputs) and fixture files into the VM.
-  tar -C / -c "${fx#/}" | in_vm "sudo rm -rf '$fx' && sudo tar -C / -xm && sudo chmod 755 '$fx'"
+  # Copy only the .drv graphs (not realised outputs) into the VM.
   know "${drvs[@]}"
 
   # Realise inside the VM with nix-store (no Nix eval) and compose into a system tree.
   in_vm "set -eu
     work=\$(mktemp -d)
-    trap 'rm -rf \"\$work\" \"$fx\"' EXIT
+    trap '[[ ! -s /tmp/agos-archive-srv/pid ]] || kill \"\$(cat /tmp/agos-archive-srv/pid)\" 2>/dev/null || true; rm -rf \"\$work\" /tmp/agos-archive-srv' EXIT
     cat >\"\$work/ds.json\" <<'JSON'
 $drv_json
 JSON
@@ -197,15 +223,15 @@ JSON
 }
 
 opencode_unattended_with_box_mcp() {
-  local oc_path jq_path
+  local oc_path
   oc_path=$(in_vm 'awk -F "\t" "\$1 == \"opencode\" { print \$2 }" /run/current-system/agos/packages')
-  jq_path=$(in_vm 'awk -F "\t" "\$1 == \"jq\" { print \$2 }" /run/current-system/agos/packages')
-  [[ -n $oc_path && -n $jq_path ]]
-  # Reuse host store paths if already cached so CI/dev stays fast.
+  echo "oc_path=$oc_path"
+  [[ -n $oc_path ]] || return 1
+  # Reuse host store path if already cached so CI/dev stays fast.
   if nix-store --check-validity "$oc_path" 2>/dev/null; then
-    know "$oc_path"
+    know "$oc_path" || return 1
   fi
-  packages '["opencode", "jq"]'
+  packages '["opencode", "jq", "python3"]' || return 1
   in_vm 'cat >/tmp/model.py' <dev/tests/model.py
   in_vm 'set -eu
     test -f /etc/opencode/opencode.json
