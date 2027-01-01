@@ -827,8 +827,10 @@ def alone(judged, patience):
         FIRST.unlink(missing_ok=True)
 
 
-def go(step, trial, file, why, spare):
-    """To the system that must be live. "back": from now on that is the good one. "spare": seconds for what comes after the switch."""
+def go(step, trial, file, why, spare, lost):
+    """To the system that must be live. "back": from now on that is the good one. "spare": seconds for what comes after the
+    switch. "lost": in this trial, somebody could not log in, or nobody could test it."""
+    trial["lost"] = lost or trial.get("lost", False)
     RESERVE.unlink(missing_ok=True)
     if step == "back":
         trial.update(want=trial["good"], by="guard", since=uptime(), why=why, attempts=0)
@@ -851,7 +853,8 @@ def go(step, trial, file, why, spare):
         say((done.stdout + done.stderr).strip())
     if trial["want"] == trial["good"]:
         with within(max(AFTER, spare - uptime())):
-            if "sshd.service" in trial["before"]["units"]:
+            # It refuses everybody until it has started. Without a login that failed, that is for nothing.
+            if trial["lost"] and "sshd.service" in trial["before"]["units"]:
                 run("systemctl", "restart", "--no-block", "sshd.service")
             restore(trial["before"])
 
@@ -947,7 +950,7 @@ def watch():
         # "came": the last login with each key. "looks": how many since "seen" say that nobody can log in.
         cursor, came, looks, due = None, {}, 0, None
         seen = float(read(SEEN) or uptime())
-        whole, tried, told, repaired, since = uptime(), 0, 0, 0, None
+        whole, tried, told, repaired, since, lost = uptime(), 0, 0, 0, None, False
         while True:
             at, trial = uptime(), load()
             if trial and (trial["waits"] or installing()):
@@ -1000,6 +1003,7 @@ def watch():
                     if looks:
                         say("somebody can log in again")
                     seen, looks = max(seen, began), 0
+                lost = lost or trial.get("lost", False) or bool(wrong)
                 try_to(write, SEEN, str(seen))
                 if there or not free:
                     whole = at
@@ -1007,7 +1011,7 @@ def watch():
                 if fault == "key":
                     due = max(due, min(ago(now[-1]) if free else at, since + BEGINS) + trial["key"])
                 step = decide(trial, wrong, fault == "machine", looks > 1, there, bool(free), at, began, seen, due, whole, tried, repaired)
-                if step == "end" and trial["by"] == "guard" and at - since < TRIAL and not sshd_is_new(trial):
+                if step == "end" and lost and trial["by"] == "guard" and at - since < TRIAL and not sshd_is_new(trial):
                     run("systemctl", "restart", "sshd.service", seconds=10)
                     step = "wait"
                 if step == "end":
@@ -1042,7 +1046,7 @@ def watch():
                     repaired = uptime()
                 else:
                     tried = uptime()
-                    go(step, trial, file, wrong or "the switch to it was cut off", seen + OURS_END if fault == "machine" else 0)
+                    go(step, trial, file, wrong or "the switch to it was cut off", seen + OURS_END if fault == "machine" else 0, lost)
             if step == "restart":
                 nap(5)
 
