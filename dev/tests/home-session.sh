@@ -305,12 +305,31 @@ invalid_user_unit() {
   fi
 }
 
+# Another SSH login can start user@ itself. Keep the exit, switch and observation in one login.
+apply_after_exit() { # EXPECTED_STATE BODY [MACHINE_SERVICES_CSV] [EXTRA_FILES_CSV]
+  local expected=$1
+  shift
+  prepare_session "$@" || return
+  tar -C "$try" -c workspace.blood config schema compose | in_vm '
+    set -eu
+    rm -rf agos
+    mkdir agos
+    tar -C agos -xm
+    systemctl --user exit
+    for _ in $(seq 50); do [[ $(systemctl show -P ActiveState user@1000.service) == inactive ]] && break; sleep 0.1; done
+    [[ $(systemctl show -P ActiveState user@1000.service) == inactive ]] || { echo "user manager never stopped"; exit 1; }
+    timeout 25 agos apply agos/config </dev/null
+    st=$(systemctl show -P ActiveState user@1000.service)
+    echo "user@1000.service=$st"
+    [[ $st == '"$expected"' ]]
+  '
+}
+
 user_manager_exit_and_stop() {
   local svc_v1='Service { name: "svc-a", run: "echo mgr-v1 >~/.local/state/mgr; sleep infinity" }'
   local svc_v2='Service { name: "svc-a", run: "echo mgr-v2 >~/.local/state/mgr; sleep infinity" }'
   local svc_v3='Service { name: "svc-a", run: "echo mgr-v3 >~/.local/state/mgr; sleep infinity" }'
-  in_vm 'systemctl --user exit || true; sleep 0.5' </dev/null || return
-  apply_session "$(user_svc_body '' "$svc_v1")" || return
+  apply_after_exit active "$(user_svc_body '' "$svc_v1")" || return
   check_vm MGR_BACK 'set -eu; systemctl --user is-active svc-a.service; grep -Fxq mgr-v1 ~/.local/state/mgr; echo MGR_BACK' || return
 
   # Prepare a second generation with a changed user service and /etc file so undo touches user systemd.
@@ -383,14 +402,10 @@ user_manager_exit_and_stop() {
 
   # Without home services, an unrelated switch does not start or call the user manager.
   apply_session "$(user_svc_body '' '')" || return
-  in_vm 'systemctl --user exit || true; sleep 0.5' </dev/null || return
-  apply_session "$(user_svc_body '' '')" "" 'File { path: "/etc/agos-no-svc-bump", text: "1\n" }' || return
+  apply_after_exit inactive "$(user_svc_body '' '')" "" 'File { path: "/etc/agos-no-svc-bump", text: "1\n" }' || return
   check_vm NO_USER_MGR_CALL '
     set -eu
     test -f /etc/agos-no-svc-bump
-    st=$(systemctl show -P ActiveState user@1000.service)
-    echo "user@1000.service=$st"
-    [[ $st == inactive ]] || { echo "user@1000.service was started without home services"; exit 1; }
     echo NO_USER_MGR_CALL
   '
 }
