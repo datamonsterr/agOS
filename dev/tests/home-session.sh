@@ -356,7 +356,7 @@ user_manager_exit_and_stop() {
     cat "$state/frozen-apply"
     return 1
   fi
-  if grep -q "so this machine is back on" "$state/frozen-apply" || ! grep -qiE 'user.*(manager|systemd)|timeout|timed out|silent|no answer' "$state/frozen-apply"; then
+  if grep -q "so this machine is back on" "$state/frozen-apply" || ! grep -qF "user manager failed or gave no answer" "$state/frozen-apply"; then
     in_vm 'sudo kill -CONT "$(cat ~/.local/state/frozen-mgr)" 2>/dev/null || true' </dev/null || true
     echo "frozen apply did not refuse cleanly before switch:"
     cat "$state/frozen-apply"
@@ -374,7 +374,7 @@ user_manager_exit_and_stop() {
   local undo_live
   undo_live=$(in_vm 'wc -l </run/agos-live' </dev/null) || undo_live=0
   in_vm 'sudo kill -CONT "$(cat ~/.local/state/frozen-mgr)" 2>/dev/null || true; rm -f ~/.local/state/frozen-mgr' </dev/null || true
-  if ((undo_rc != 0)) || ! grep -qiE 'user.*(manager|systemd)|timeout|timed out|silent|no answer' "$state/frozen-undo"; then
+  if ((undo_rc != 0)) || ! grep -qF "user manager failed or gave no answer" "$state/frozen-undo"; then
     echo "frozen undo failed or did not name the user manager (rc=$undo_rc):"
     cat "$state/frozen-undo"
     return 1
@@ -397,7 +397,7 @@ user_manager_exit_and_stop() {
   local rel_rc=0
   apply_session_limit 25 "$(user_svc_body '' "$svc_v1")" "" 'File { path: "/etc/agos-silent-bump", text: "ok\n" }' >"$state/frozen-unrelated" 2>&1 || rel_rc=$?
   in_vm 'sudo kill -CONT "$(cat ~/.local/state/frozen-mgr)" 2>/dev/null || true; rm -f ~/.local/state/frozen-mgr' </dev/null || true
-  if ((rel_rc != 0)) || ! grep -qiE 'user.*(manager|systemd)|timeout|timed out|silent|no answer' "$state/frozen-unrelated"; then
+  if ((rel_rc != 0)) || ! grep -qF "user manager failed or gave no answer" "$state/frozen-unrelated"; then
     echo "unrelated change while manager frozen failed or did not name it (rc=$rel_rc):"
     cat "$state/frozen-unrelated"
     return 1
