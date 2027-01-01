@@ -32,7 +32,7 @@ pub fn NixInvalid.explain(p: NixInvalid) -> str {
         .BadPublicKey { name, key } =>
             "machine \"$name\": nix public key \"$key\" must be NAME: followed by 44 base64 characters"
         .BadNixLine { name, place, line } =>
-            "machine \"$name\": $place: invalid nix.conf line \"$line\"; avoid control characters and trailing \"\\\""
+            "machine \"$name\": $place: invalid nix.conf line$line. Use NAME = VALUE without control characters or a trailing backslash"
         .RefusedSetting { name, key, reason } => "machine \"$name\": nix setting \"$key\": $reason"
         .BadBuilderHost { name, host } =>
             "machine \"$name\": builder host \"$host\" is not valid"
@@ -68,8 +68,13 @@ priv fn builder_ssh(hosts: Vec<str>) -> File {
 priv fn builder_key(line: str) -> str {
     if !no_controls(line) { return "" }
     let fields = std.text.split_whitespace(line)
-    if fields.len() < 2 || fields[0] != "ssh-ed25519" || fields[1].len() != 68 ||
-        !fields[1].starts_with("AAAAC3NzaC1lZDI1NTE5AAAAI") || !is_base64_key(fields[1]) { return "" }
+    if fields.len() < 2 || fields[0] != "ssh-ed25519" || fields[1].len() != 68 { return "" }
+    // SSH prefixes the algorithm and the 32 key bytes with their lengths.
+    let packet = std.enc.base64_decode_vec(fields[1], .Standard) ?? []
+    let prefix: Vec<u8> = [0, 0, 0, 11]
+    prefix.append_cloned(std.bytes.of_str(fields[0]))
+    prefix.append_cloned([0, 0, 0, 32])
+    if packet.len() != prefix.len() + 32 || std.bytes.common_prefix_len(packet, prefix) != prefix.len() { return "" }
     "ssh-ed25519 ${fields[1]}"
 }
 

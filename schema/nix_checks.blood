@@ -60,7 +60,8 @@ priv fn nix_line(name: str, place: str, raw: str, files: Vec<File>, mut seen: Se
         return .Some(.SecretInNix { name: name.clone(), field })
     }
     if !no_controls(line) || line.trim().ends_with("\\") {
-        return .Some(.BadNixLine { name: name.clone(), place: place.clone(), line: "in $place" })
+        let hint = if !key.is_empty() && only_has(key, "-_") && text.contains("=") { " for \"$key\"" } else { "" }
+        return .Some(.BadNixLine { name: name.clone(), place: place.clone(), line: hint })
     }
     if text.is_empty() { return .None }
     let first = std.text.words_views(text)[0]
@@ -68,7 +69,7 @@ priv fn nix_line(name: str, place: str, raw: str, files: Vec<File>, mut seen: Se
         return .Some(.IncludeDirective { name: name.clone(), place: place.clone(), line: first.to_owned() })
     }
     if key.is_empty() || !only_has(key, "-_") || !text.contains("=") {
-        return .Some(.BadNixLine { name: name.clone(), place: place.clone(), line: "in $place" })
+        return .Some(.BadNixLine { name: name.clone(), place: place.clone(), line: "" })
     }
     if !key.starts_with("extra-") && !seen.insert(key.clone()) {
         return .Some(.DuplicateSetting { name: name.clone(), key })
