@@ -94,6 +94,7 @@ if [[ $what != nix && $what != docs ]]; then
   start - installer-stick bash -c 'cd installer/stick && python3 -B -m unittest'
   start - installer-page node --test installer/stick/test_page.mjs
   start S9.1 docs-start-no-build setup/test-changed.sh
+  start S9.1 evals-have-their-own-time setup/test-ci-time.sh
   start - goals setup/test-goals.sh
   start - newest-attempt-counts setup/test-results.sh
   start - goldfish setup/test-goldfish.sh
