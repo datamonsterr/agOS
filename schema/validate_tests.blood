@@ -444,3 +444,307 @@ test "an area problem passes its own text through Invalid" {
     assert [inv.clone()] == [.Area { text: "machine \"box\": port 8090 is in both part 0 and part 1" }]
     assert explain(inv) == "machine \"box\": port 8090 is in both part 0 and part 1"
 }
+
+priv fn jval(text: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse(text)?
+}
+
+priv fn settings_of(path: str, format: Format, keep: bool, value: std.json.Value) -> Settings {
+    Settings { path: path.clone(), format: format.clone(), keep, value: value.clone() }
+}
+
+priv fn folder_of(path: str, from: str) -> Folder {
+    Folder { path: path.clone(), from: from.clone() }
+}
+
+priv fn num_obj(key: str, raw: str) -> std.json.Value {
+    std.json.Value.Object {
+        keys: std.buf.one(key.clone())
+        values: std.buf.one(.Number { value: std.json.Number { text: raw.clone() } })
+    }
+}
+
+test "old home JSON without settings or folders still decodes (H6)" {
+    let old = "{\"git\":{\"name\":\"\",\"email\":\"\",\"signing\":\"Off\",\"ignore\":[],\"lfs\":false,\"settings\":[],\"folders\":[]},\"files\":[]}"
+    let h = std.json.decode<Home>(old)?
+    assert h.settings == [] && h.folders == []
+}
+
+test "settings and folder paths reject bad paths and cross-list collisions (H6)" {
+    let m = sample()
+    for bad in ["", "/abs", "a/", "a/../b", "a/./b", "a\nb", with_byte(0)] {
+        m.home.settings = [settings_of(bad, .Json, false, jval("{}")?)]
+        assert problems(m) == [.BadHomePath { name: "box", path: bad.clone() }]
+        m.home.settings = []
+        m.home.folders = [folder_of(bad, "skills/one")]
+        assert problems(m) == [.BadHomePath { name: "box", path: bad.clone() }]
+        m.home.folders = []
+    }
+
+    m.home.settings = [
+        settings_of(".config/a.json", .Json, false, jval("{}")?),
+        settings_of(".config/a.json", .Json, false, jval("{}")?),
+    ]
+    assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/a.json" }]
+
+    m.home.settings = []
+    m.home.folders = [folder_of(".config/skills", "a"), folder_of(".config/skills", "b")]
+    assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/skills" }]
+
+    m.home.files = [file(".config/x", "hi")]
+    m.home.settings = [settings_of(".config/x", .Json, false, jval("{}")?)]
+    m.home.folders = []
+    assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/x" }]
+
+    m.home.settings = []
+    m.home.folders = [folder_of(".config/x", "dir")]
+    assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/x" }]
+
+    m.home.files = []
+    m.home.settings = [settings_of(".config/x", .Json, false, jval("{}")?)]
+    m.home.folders = [folder_of(".config/x", "dir")]
+    assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/x" }]
+
+    m.home.settings = [settings_of(".config/x/child.json", .Json, false, jval("{}")?)]
+    assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/x/child.json" }]
+
+    m.home.files = [file(".config/x", "hi")]
+    m.home.settings = []
+    m.home.folders = [folder_of(".config/x/sub", "dir")]
+    assert problems(m) == [.HomeFileTwice { name: "box", path: ".config/x/sub" }]
+
+    m.home.files = []
+    m.home.folders = []
+    m.home.git.ignore = ["*.tmp"]
+    for reserved in [".gitconfig", ".config/git/config", ".config/git/ignore", ".local/state/agos/home"] {
+        m.home.settings = [settings_of(reserved, .Json, false, jval("{}")?)]
+        assert problems(m) == [.HomeFileTwice { name: "box", path: reserved.clone() }]
+    }
+    m.home.settings = []
+    m.home.folders = [folder_of(".config/git", "dir")]
+    assert problems(m) == [
+        .HomeFileTwice { name: "box", path: ".config/git/config" },
+        .HomeFileTwice { name: "box", path: ".config/git/ignore" },
+    ]
+}
+
+test "H7 keep true refuses every format except Json by name" {
+    let m = sample()
+    m.home.settings = [settings_of(".config/a.json", .Json, true, jval("{\"k\":1}")?)]
+    assert problems(m) == []
+
+    for fmt in [Format.Yaml, Format.Toml, Format.Ini, Format.Lines { between: "=" }] {
+        m.home.settings = [settings_of(".config/tool.conf", fmt.clone(), true, jval("{\"k\":1}")?)]
+        assert problems(m) == [.KeepNotJson { name: "box", path: ".config/tool.conf", format: fmt.clone() }]
+        let msg = std.text.ascii_lower_str(explain(.KeepNotJson { name: "box", path: ".config/tool.conf", format: fmt.clone() }))
+        let want = match fmt {
+            .Yaml => "yaml"
+            .Toml => "toml"
+            .Ini => "ini"
+            .Lines { .. } => "lines"
+            .Json => "json"
+        }
+        assert msg.contains(want)
+    }
+}
+
+test "settings top value must be a table (H6)" {
+    let m = sample()
+    for raw in ["[]", "\"hi\"", "1", "true", "null"] {
+        m.home.settings = [settings_of(".config/tool.json", .Json, false, jval(raw)?)]
+        assert problems(m) == [.SettingsNotTable { name: "box", path: ".config/tool.json" }]
+    }
+    m.home.settings = [settings_of(".config/tool.json", .Json, true, jval("[1]")?)]
+    assert problems(m) == [.SettingsNotTable { name: "box", path: ".config/tool.json" }]
+}
+
+test "duplicate key in a table is refused (H6)" {
+    let m = sample()
+    m.home.settings = [settings_of(".config/tool.json", .Json, false, jval("{\"a\":1,\"a\":2}")?)]
+    assert problems(m) == [.DuplicateSettingKey { name: "box", path: ".config/tool.json", key: "a" }]
+
+    m.home.settings = [settings_of(".config/tool.json", .Json, false, jval("{\"sec\":{\"k\":1,\"k\":2}}")?)]
+    assert problems(m) == [.DuplicateSettingKey { name: "box", path: ".config/tool.json", key: "sec.k" }]
+
+    m.home.settings = [settings_of(".config/tool.json", .Json, false, jval("{\"a\":{\"k\":1},\"b\":{\"k\":2}}")?)]
+    assert problems(m) == []
+}
+
+test "values that a format cannot write are refused (H6)" {
+    let m = sample()
+
+    // INI: sections only, scalars only (no list, null, nested table, or line breaks).
+    m.home.settings = [settings_of(".config/a.ini", .Ini, false, jval("{\"sec\":{\"s\":\"50%\",\"n\":1,\"f\":1.5,\"b\":true}}")?)]
+    assert problems(m) == []
+
+    m.home.settings = [settings_of(".config/a.ini", .Ini, false, jval("{\"k\":\"v\"}")?)]
+    assert problems(m) == [.BadSettingValue { name: "box", path: ".config/a.ini", key: "k" }]
+
+    m.home.settings = [settings_of(".config/a.ini", .Ini, false, jval("{\"sec\":{\"k\":[\"a\",\"b\"]}}")?)]
+    assert problems(m) == [.BadSettingValue { name: "box", path: ".config/a.ini", key: "sec.k" }]
+
+    m.home.settings = [settings_of(".config/a.ini", .Ini, false, jval("{\"sec\":{\"k\":null}}")?)]
+    assert problems(m) == [.BadSettingValue { name: "box", path: ".config/a.ini", key: "sec.k" }]
+
+    m.home.settings = [settings_of(".config/a.ini", .Ini, false, jval("{\"sec\":{\"sub\":{\"k\":\"v\"}}}")?)]
+    assert problems(m) == [.BadSettingValue { name: "box", path: ".config/a.ini", key: "sec.sub" }]
+
+    m.home.settings = [settings_of(".config/a.ini", .Ini, false, jval("{\"sec\":{\"k\":\"a\\nb\"}}")?)]
+    assert problems(m) == [.BadSettingValue { name: "box", path: ".config/a.ini", key: "sec.k" }]
+
+    m.home.settings = [settings_of(".config/a.ini", .Ini, false, jval("{\"s]e\":{\"k\":\"v\"}}")?)]
+    assert problems(m) == [.BadSettingValue { name: "box", path: ".config/a.ini", key: "s]e" }]
+
+    // Lines: flat only, list repeats key, non-empty delimiter without newlines, no delimiter in key.
+    m.home.settings = [settings_of(".config/a.conf", .Lines { between: "=" }, false, jval("{\"k\":[\"a\",\"b\"],\"flag\":true,\"n\":2}")?)]
+    assert problems(m) == []
+
+    m.home.settings = [settings_of(".config/a.conf", .Lines { between: "=" }, false, jval("{\"sec\":{\"k\":\"v\"}}")?)]
+    assert problems(m) == [.BadSettingValue { name: "box", path: ".config/a.conf", key: "sec" }]
+
+    m.home.settings = [settings_of(".config/a.conf", .Lines { between: "" }, false, jval("{\"k\":\"v\"}")?)]
+    assert problems(m) == [.BadSettingValue { name: "box", path: ".config/a.conf", key: "k" }]
+
+    m.home.settings = [settings_of(".config/a.conf", .Lines { between: "\n" }, false, jval("{\"k\":\"v\"}")?)]
+    assert problems(m) == [.BadSettingValue { name: "box", path: ".config/a.conf", key: "k" }]
+
+    m.home.settings = [settings_of(".config/a.conf", .Lines { between: "=" }, false, jval("{\"a=b\":\"v\"}")?)]
+    assert problems(m) == [.BadSettingValue { name: "box", path: ".config/a.conf", key: "a=b" }]
+
+    m.home.settings = [settings_of(".config/a.conf", .Lines { between: "=" }, false, jval("{\"k\":\"a\\nb\"}")?)]
+    assert problems(m) == [.BadSettingValue { name: "box", path: ".config/a.conf", key: "k" }]
+
+    m.home.settings = [settings_of(".config/a.conf", .Lines { between: "=" }, false, jval("{\"k\":[null]}")?)]
+    assert problems(m) == [.BadSettingValue { name: "box", path: ".config/a.conf", key: "k" }]
+
+    m.home.settings = [settings_of(".config/a.conf", .Lines { between: "=" }, false, jval("{\"k\":[{\"x\":1}]}")?)]
+    assert problems(m) == [.BadSettingValue { name: "box", path: ".config/a.conf", key: "k" }]
+
+    // TOML: null and non-finite numbers cannot be written.
+    m.home.settings = [settings_of(".config/a.toml", .Toml, false, jval("{\"k\":null}")?)]
+    assert problems(m) == [.BadSettingValue { name: "box", path: ".config/a.toml", key: "k" }]
+
+    m.home.settings = [settings_of(".config/a.toml", .Toml, false, jval("{\"k\":[1,null]}")?)]
+    assert problems(m) == [.BadSettingValue { name: "box", path: ".config/a.toml", key: "k" }]
+
+    m.home.settings = [settings_of(".config/a.toml", .Toml, false, num_obj("k", "NaN"))]
+    assert problems(m) == [.BadSettingValue { name: "box", path: ".config/a.toml", key: "k" }]
+
+    // JSON and YAML allow null, but reject non-finite numeric text.
+    for fmt in [Format.Json, Format.Yaml] {
+        m.home.settings = [settings_of(".config/a", fmt.clone(), false, jval("{\"k\":null}")?)]
+        assert problems(m) == []
+        m.home.settings = [settings_of(".config/a", fmt, false, num_obj("k", "Infinity"))]
+        assert problems(m) == [.BadSettingValue { name: "box", path: ".config/a", key: "k" }]
+    }
+}
+
+test "private keys and tokens in settings are refused, task-list is allowed (H6)" {
+    let m = sample()
+    let suffix = "1234567890abcdefghij"
+    let aws = "1234567890ABCDEF"
+    let secrets = [
+        "PRIVATE KEY-----",
+        "sk-$suffix",
+        "ghp_$suffix",
+        "github_pat_$suffix",
+        "xoxb-$suffix",
+        "xoxp-$suffix",
+        "AKIA$aws",
+    ]
+    for s in secrets {
+        m.home.settings = [settings_of(".config/a.json", .Json, false, jval("{\"k\":\"$s\"}")?)]
+        let found = problems(m)
+        assert found == [.SecretInHome { name: "box", path: ".config/a.json" }]
+        assert !explain(found[0]).contains(s)
+
+        m.home.settings = [settings_of(".config/a.json", .Json, false, jval("{\"$s\":1}")?)]
+        assert problems(m) == [.SecretInHome { name: "box", path: ".config/a.json" }]
+    }
+    let ok = [
+        "task-list",
+        "disk-$suffix",
+        "sk-1234567890abcdefghi",
+        "AKIA1234567890ABCDE",
+    ]
+    for text in ok {
+        m.home.settings = [settings_of(".config/a.json", .Json, false, jval("{\"k\":\"$text\"}")?)]
+        assert problems(m) == []
+    }
+}
+
+test "settings explanations name the machine, path, and what to fix (H6)" {
+    let e1 = explain(.KeepNotJson { name: "box", path: ".config/a.toml", format: .Toml })
+    assert e1.contains("\"box\"") && e1.contains(".config/a.toml") && std.text.ascii_lower_str(e1).contains("toml")
+    let e2 = explain(.SettingsNotTable { name: "box", path: ".config/a.json" })
+    assert e2.contains("\"box\"") && e2.contains(".config/a.json")
+    let e3 = explain(.DuplicateSettingKey { name: "box", path: ".config/a.json", key: "sec.k" })
+    assert e3.contains("\"box\"") && e3.contains(".config/a.json") && e3.contains("sec.k")
+    let e4 = explain(.BadSettingValue { name: "box", path: ".config/a.ini", key: "sec.list" })
+    assert e4.contains("\"box\"") && e4.contains(".config/a.ini") && e4.contains("sec.list")
+}
+
+test "several settings and folder problems are reported together (H6)" {
+    let m = sample()
+    m.home.settings = [
+        settings_of(".config/bad.toml", .Toml, true, jval("{\"a\":1}")?),
+        settings_of(".config/list.json", .Json, false, jval("[1,2]")?),
+        settings_of(".config/dup.json", .Json, false, jval("{\"x\":1,\"x\":2}")?),
+        settings_of(".config/val.ini", .Ini, false, jval("{\"s\":{\"l\":[1]}}")?),
+    ]
+    m.home.folders = [folder_of("../escape", "dir")]
+    let found = problems(m)
+    assert found.len() == 5
+    assert found.contains(.KeepNotJson { name: "box", path: ".config/bad.toml", format: .Toml })
+    assert found.contains(.SettingsNotTable { name: "box", path: ".config/list.json" })
+    assert found.contains(.DuplicateSettingKey { name: "box", path: ".config/dup.json", key: "x" })
+    assert found.contains(.BadSettingValue { name: "box", path: ".config/val.ini", key: "s.l" })
+    assert found.contains(.BadHomePath { name: "box", path: "../escape" })
+}
+
+test "INI and Lines refuse keys and values that their readers lose (H6)" {
+    let m = sample()
+    for key in ["", " x", "x ", "x=y", "x:y", "#x", ";x", "[x"] {
+        m.home.settings = [settings_of("a", .Ini, false, jval("{\"s\":{\"$key\":1}}")?)]
+        assert problems(m) == [.BadSettingValue { name: "box", path: "a", key: "s.$key" }]
+    }
+    for key in ["", " x", "x ", "x=>y"] {
+        m.home.settings = [settings_of("a", .Lines { between: "=>" }, false, jval("{\"$key\":1}")?)]
+        assert problems(m) == [.BadSettingValue { name: "box", path: "a", key: key.clone() }]
+    }
+    for value in [" x", "x ", "x\\ry"] {
+        m.home.settings = [settings_of("a", .Ini, false, jval("{\"s\":{\"k\":\"$value\"}}")?)]
+        assert problems(m) == [.BadSettingValue { name: "box", path: "a", key: "s.k" }]
+        m.home.settings = [settings_of("a", .Lines { between: " " }, false, jval("{\"k\":\"$value\"}")?)]
+        assert problems(m) == [.BadSettingValue { name: "box", path: "a", key: "k" }]
+    }
+}
+
+test "H7 home paths cannot take over the settings state file" {
+    let m = sample()
+    for path in [".local/state/agos/settings", ".local/state/agos/settings/b"] {
+        m.home.folders = [folder_of(path, "dir")]
+        assert problems(m) == [.HomeFileTwice { name: "box", path: path.clone() }]
+    }
+    m.home.settings = [settings_of("a", .Json, true, jval("{}")?)]
+    m.home.folders = [folder_of(".local/state/agos/settings.new", "dir")]
+    assert problems(m) == []
+    for path in ["a.agos-new", "a.agos-new/b"] {
+        m.home.folders = [folder_of(path, "dir")]
+        assert problems(m) == [.HomeFileTwice { name: "box", path: path.clone() }]
+    }
+}
+
+test "tokens are refused in all home text without printing them (H6)" {
+    let m = sample()
+    let token = "sk-1234567890abcdefghij"
+    m.home.files = [file("rc", "use $token")]
+    m.home.git.name = token.clone()
+    m.home.settings = [settings_of("a", .Json, false, jval("{\"list\":[{\"$token\":true}]}")?)]
+    m.home.folders = [folder_of("skill", token)]
+    let found = problems(m)
+    assert found.len() == 4
+    for error in found {
+        assert error is .SecretInHome { .. } && !explain(error).contains(token)
+    }
+}

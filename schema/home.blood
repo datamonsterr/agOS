@@ -3,7 +3,28 @@ namespace fleet
 /// What the user "agent" finds in its home folder. A profile is a function that returns one, so all
 /// machines share it, and a machine changes a part of what it got.
 @derive(std.Json, Eq, Show)
-pub struct Home { pub git: Git, pub files: Vec<HomeFile> }
+pub struct Home {
+    pub git: Git
+    pub files: Vec<HomeFile>
+    pub settings: Vec<Settings> = []
+    pub folders: Vec<Folder> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub enum Format { Json, Yaml, Toml, Ini, Lines { between: str } }
+
+@derive(std.Json, Eq, Show)
+pub struct Settings {
+    /// Below the home folder, such as ".config/htop/config.toml".
+    pub path: str
+    pub format: Format
+    /// True when the program writes this file too: our keys win and its other keys stay.
+    pub keep: bool
+    pub value: std.json.Value
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Folder { pub path: str, pub from: str }
 
 @derive(std.Json, Eq, Show)
 pub struct HomeFile {
@@ -37,5 +58,7 @@ pub fn empty_home() -> Home {
     Home {
         git: Git { name: "", email: "", signing: .Off, ignore: [], lfs: false, settings: [], folders: [] }
         files: []
+        settings: []
+        folders: []
     }
 }

@@ -36,7 +36,7 @@ test "a part with a package, service, file and port gives the same system as the
         }]
 
         assert package_paths(with_part, index()) == package_paths(flat, index())
-        assert nar(tree(BASE, with_part, index(), [])?).view_of() == nar(tree(BASE, flat, index(), [])?).view_of()
+        assert nar(tree(BASE, with_part, index(), [], Map.new())?).view_of() == nar(tree(BASE, flat, index(), [], Map.new())?).view_of()
     }
 }
 
@@ -49,7 +49,7 @@ test "compose checks packages, services and files inside parts" {
             services: [fleet.Service { name: "sshd", run: "x" }]
             files: [fleet.File { path: "/etc/hosts", text: "" }]
         }]
-        assert problems(BASE, m, machine([]), index())? == [
+        assert problems(BASE, m, machine([]), index(), Map.new())? == [
             .UnknownPackage { machine: "box", name: "ripgrap", closest: ["ripgrep"] },
             .ServiceOfBase { machine: "box", name: "sshd" },
             .FileOfBase { machine: "box", path: "/etc/hosts", base: "/etc/hosts" },
@@ -62,9 +62,9 @@ test "the same package twice across machine and parts is kept once" {
         store()?
         let m = machine(["ripgrep"])
         m.parts = [fleet.Part { packages: ["ripgrep"] }, fleet.Part { packages: ["ripgrep", "fd"] }]
-        assert problems(BASE, m, machine([]), index())? == []
+        assert problems(BASE, m, machine([]), index(), Map.new())? == []
         assert package_paths(m, index()) == [RG, FD]
-        assert text_of(tree(BASE, m, index(), [])?, "agos/tools")? == "rg\nfd\n"
+        assert text_of(tree(BASE, m, index(), [], Map.new())?, "agos/tools")? == "rg\nfd\n"
     }
 }
 
@@ -74,8 +74,8 @@ test "an empty part changes nothing in the composed system" {
         let m = machine(["ripgrep"])
         let with_empty = m.clone()
         with_empty.parts = [fleet.Part {}]
-        assert problems(BASE, with_empty, m, index())? == []
-        assert nar(tree(BASE, with_empty, index(), [])?).view_of() == nar(tree(BASE, m, index(), [])?).view_of()
+        assert problems(BASE, with_empty, m, index(), Map.new())? == []
+        assert nar(tree(BASE, with_empty, index(), [], Map.new())?).view_of() == nar(tree(BASE, m, index(), [], Map.new())?).view_of()
     }
 }
 
@@ -95,7 +95,7 @@ test "each field of Part leaves base settings alone and each base field of Machi
         assert base_settings(m, false) == base_vals
         provide { std.sys.MemFs } {
             store()?
-            for problem in problems(BASE, m, base, index())? {
+            for problem in problems(BASE, m, base, index(), Map.new())? {
                 assert !(problem is .NeedsNewBase { .. })
             }
         }
@@ -134,7 +134,7 @@ test "each field of Part leaves base settings alone and each base field of Machi
         assert base_settings(m, false) != base_vals
         provide { std.sys.MemFs } {
             store()?
-            assert problems(BASE, m, base, index())?.contains(.NeedsNewBase { machine: m.name.clone(), setting: field.clone() })
+            assert problems(BASE, m, base, index(), Map.new())?.contains(.NeedsNewBase { machine: m.name.clone(), setting: field.clone() })
         }
     }
 }
@@ -143,12 +143,12 @@ test "agos/live tracks no file, one file, a changed file, and a file that is gon
     provide { std.sys.MemFs } {
         store()?
         let empty = machine([])
-        let t_none = tree(BASE, empty, index(), [])?
+        let t_none = tree(BASE, empty, index(), [], Map.new())?
         assert !t_none.leaves.contains("agos/live")
 
         let one = machine([])
         one.open_ports = [8080]
-        let t_one = tree(BASE, one, index(), [])?
+        let t_one = tree(BASE, one, index(), [], Map.new())?
         let .Some(h1) = live_line(t_one, "ports")? else { assert false; return }
         assert h1.len() > 0
         assert text_of(t_one, "agos/live")? == "ports $h1\n"
@@ -156,14 +156,14 @@ test "agos/live tracks no file, one file, a changed file, and a file that is gon
 
         let same_with_tool = one.clone()
         same_with_tool.packages = ["ripgrep"]
-        assert live_line(tree(BASE, same_with_tool, index(), [])?, "ports")? == .Some(h1.clone())
+        assert live_line(tree(BASE, same_with_tool, index(), [], Map.new())?, "ports")? == .Some(h1.clone())
 
         let changed = machine([])
         changed.open_ports = [8081]
-        let .Some(h2) = live_line(tree(BASE, changed, index(), [])?, "ports")? else { assert false; return }
+        let .Some(h2) = live_line(tree(BASE, changed, index(), [], Map.new())?, "ports")? else { assert false; return }
         assert h2.len() > 0 && h2 != h1
 
         let gone = machine([])
-        assert !tree(BASE, gone, index(), [])?.leaves.contains("agos/live")
+        assert !tree(BASE, gone, index(), [], Map.new())?.leaves.contains("agos/live")
     }
 }

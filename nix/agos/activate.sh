@@ -62,6 +62,7 @@ switch() {
   local -A gone=() wanted=() restart=() changed=()
   for path in "$new"/units/*.wants/*; do wanted[${path##*/}]=1; done
   mapfile -t systems <"$live"
+  if [[ -d $new/home/merge || -e ~agent/.local/state/agos/settings ]]; then home=1; fi
   for from in "${systems[@]}"; do
     for path in "$from"/units/{*.service,*.timer,*.socket,*.path,*.mount,*.wants/*}; do
       [[ -e $new/units/${path#"$from/units/"} ]] && continue
@@ -88,6 +89,7 @@ switch() {
     same_base "$from" "$new" || base=
     [[ $from/etc -ef $new/etc ]] || same_files "$from" "$new" || etc=
     # A cut may have left links of any of these systems. Compare names, never the files in the user's home.
+    if [[ -d $from/home/merge ]]; then home=1; fi
     if [[ -e $from/agos/home || -e $new/agos/home ]]; then
       [[ ${#systems[@]} == 1 && -e $from/agos/home && -e $new/agos/home && $(<"$from/agos/home") == "$(<"$new/agos/home")" ]] || home=1
     fi
@@ -120,7 +122,8 @@ switch() {
   # Services can read their settings from the home folder as soon as they start.
   home_errors=
   if [[ -n $home ]]; then
-    home_errors=$(timeout 60 agos-home link /run/current-system 2>&1) || {
+    # The linker of that release knows the commands of its own compose, also on undo.
+    home_errors=$(timeout 60 /run/current-system/sw/bin/agos-home link /run/current-system 2>&1) || {
       [[ -n $home_errors ]] || home_errors="agos-home: could not finish linking home files. Run agos apply again"
       [[ $what == --undo ]] || failed=1
     }

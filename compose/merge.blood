@@ -1,0 +1,92 @@
+namespace compose
+
+// Keep the program's numbers, escapes and lists exactly as it wrote them.
+@derive(std.Json)
+@std.Json(transparent)
+priv struct Raw {
+    @std.Json(raw)
+    text: str
+}
+
+@derive(std.Json)
+priv struct Owned { ours: Map<str, Raw>, before: Map<str, Raw> }
+
+@derive(std.Json, Eq, Show)
+pub struct Merged { pub text: str, pub owned: str }
+
+priv fn table(text: str) -> Map<str, Raw> fails { std.json.Bad } { std.json.decode<Map<str, Raw>>(text)? }
+
+// Take back just the leaves we still own. Keep an empty table if it was there before.
+priv fn restore(mut file: Map<str, Raw>, ours: Map<str, Raw>, before: Map<str, Raw>) fails { std.json.Bad } {
+    for i in 0..ours.len() {
+        let key = ours.keys_view()[i]
+        let set = ours.values_view()[i].text
+        let .Some(now) = file.get_cloned(key) else { continue }
+        let old = before.get_cloned(key)
+        if set.starts_with("{") && now.text.starts_with("{") {
+            let children = table(now.text)?
+            let prior = if old is .Some(v) && v.text.starts_with("{") { v.text.clone() } else { "{}" }
+            restore(mut children, table(set)?, table(prior)?)?
+            if (old is .Some(v) && v.text.starts_with("{")) || children.len() > 0 {
+                file.insert(key.clone(), Raw { text: std.json.encode(children) })
+                continue
+            }
+        } else if now.text != set && std.json.Value.parse(now.text)? != std.json.Value.parse(set)? {
+            continue
+        }
+        if old is .Some(v) { file.insert(key.clone(), v.clone()) } else { let _ = file.shift_remove(key) }
+    }
+}
+
+// Save only what our keys cover. A missing key and a key whose old value was null are different.
+priv fn install(mut file: Map<str, Raw>, ours: Map<str, Raw>) -> Map<str, Raw> fails { std.json.Bad } {
+    let before: Map<str, Raw> = Map.new()
+    for i in 0..ours.len() {
+        let key = ours.keys_view()[i]
+        let next = ours.values_view()[i]
+        if file.get_cloned(key) is .Some(old) {
+            if old.text.starts_with("{") && next.text.starts_with("{") {
+                let children = table(old.text)?
+                let prior = install(mut children, table(next.text)?)?
+                before.insert(key.clone(), Raw { text: std.json.encode(prior) })
+                file.insert(key.clone(), Raw { text: std.json.encode(children) })
+                continue
+            }
+            before.insert(key.clone(), old)
+        }
+        file.insert(key.clone(), next.clone())
+    }
+    before
+}
+
+priv fn merge_json(current: str, ours: str, owned: str) -> Merged fails { RenderError } {
+    try {
+        // A Map alone would silently keep just the last copy of a repeated key.
+        check_format(std.json.Value.parse(current)?, .Json)?
+        check_format(std.json.Value.parse(ours)?, .Json)?
+        let file = table(current)?
+        if !owned.is_empty() {
+            let old = std.json.decode<Owned>(owned)?
+            restore(mut file, old.ours, old.before)?
+        }
+        let changes = table(ours)?
+        let before = install(mut file, changes)?
+        let saved = Owned { ours: changes, before }
+        Merged { text: std.json.encode(file), owned: std.json.encode(saved) }
+    } catch {
+        std.json.Bad { .. } => fail RenderError { key: "" }
+        _ => ?
+    }
+}
+
+@derive(std.Json)
+priv struct Merge { current: str, ours: str, owned: str }
+
+priv fn merges() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong, std.json.Bad } {
+    let input = std.io.StdinLineReader.new(max_line_bytes: std.u64.MAX)
+    while input.next_line()? is .Some(line) {
+        let req = std.json.decode<Merge>(line)?
+        let result = try merge_json(req.current, req.ours, req.owned)
+        std.sys.Stdio.write_out("${std.json.encode(result.ok())}\n")?
+    }
+}

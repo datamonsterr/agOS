@@ -79,12 +79,13 @@ rec {
     runtimeInputs = [
       activate
       evaluate
-      home
       coreutils
       findutils
       nix
+      python3
       util-linux
     ];
+    runtimeEnv.HOME_FOLDERS = "${./folders.py}";
     text = builtins.readFile ./apply.sh;
   };
   evaluate = writeShellApplication {
@@ -97,10 +98,12 @@ rec {
       jq
       util-linux
     ];
-    # Without its tests: Blood would compile them at each change of a config.
-    runtimeEnv.SCHEMA = lib.cleanSourceWith {
-      src = ../../schema;
-      filter = path: _: lib.hasSuffix ".blood" path && !lib.hasSuffix "_tests.blood" path;
+    # Blood reads the schema on each apply. Its own tests run in dev/check.
+    runtimeEnv.SCHEMA = lib.fileset.toSource {
+      root = ../../schema;
+      fileset = lib.fileset.fileFilter (
+        f: f.hasExt "blood" && !lib.hasSuffix "_tests.blood" f.name
+      ) ../../schema;
     };
     text = builtins.readFile ./evaluate.sh;
   };
@@ -148,7 +151,6 @@ rec {
       coreutils
       findutils
       gnugrep
-      home
       loadPorts
       nix
       systemd

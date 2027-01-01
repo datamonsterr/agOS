@@ -52,19 +52,38 @@ fi
 # The last line has the machines, and each line before it is a problem.
 machines=${answer##*$'\n'}
 problems=${answer%"$machines"}
-if [[ $machines != "["* ]]; then problems=$answer machines=; fi
+if [[ $machines != "{"* ]]; then problems=$answer machines=; fi
+
+# Read the source files in the same jq that expands the compact answer.
+# Keep the original spelling of numbers in each home.
+# Put problems first so apply can tell them from a program's own settings.
+output() {
+  exec jq --raw-output --arg problems "$problems" --arg with_source "$with_source" "$@" '
+    def expand:
+      .homes as $homes | .machines |
+      map(.home as $i | (del(.home) | tojson | rtrimstr("}")) + ",\"home\":" + $homes[$i] + "}") |
+      "[" + join(",") + "]";
+    expand as $machines |
+    if $with_source == "" then $machines
+    else
+      (if $problems == "" then {} else {problems: ($problems | rtrimstr("\n") | split("\n"))} end) +
+      {source: ($ARGS.named | del(.problems, .with_source) | to_entries | map({path: .key, text: .value}))} |
+      (tojson | rtrimstr("}")) + ",\"machines\":" + $machines + "}"
+    end'
+}
 if [[ -n $machines && -n $with_source ]]; then
   # From our copy: somebody can edit the config at this moment.
   cd config
-  find . -name '*.blood' ! -name answer_tests.blood -printf '%P\0' | sort -z |
-    while read -r -d '' file; do jq --raw-input --slurp --arg path "$file" '{$path, text: .}' "$file"; done |
-    jq --slurp --compact-output --argjson machines "$machines" --arg problems "$problems" \
-      '{$machines, source: .} + if $problems == "" then {} else {problems: ($problems | rtrimstr("\n") | split("\n"))} end'
+  find . -name '*.blood' ! -name answer_tests.blood -printf '%P\0' | sort -z | {
+    files=()
+    while read -r -d '' file; do files+=(--rawfile "$file" "$file"); done
+    output "${files[@]}" <<<"$machines"
+  }
 elif [[ -n $problems ]]; then
   echo "${problems%$'\n'}" >&2
   exit 1
 elif [[ -n $machines ]]; then
-  echo "$machines"
+  output <<<"$machines"
 else
   # The config does not compile. This says why.
   blood check >&2 || exit 1

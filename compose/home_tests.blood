@@ -357,3 +357,207 @@ test "H3 a profile function is shared and a machine changes one part and keeps t
     assert find_leaf(leaves, "files/.config/shared") == .Some(("base\n", false))
     assert find_leaf(leaves, "files/.config/box2") == .Some(("only-box2\n", false))
 }
+
+priv fn parse_v(text: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse(text)?
+}
+
+priv fn non_finite(key: str, raw: str) -> std.json.Value {
+    std.json.Value.Object {
+        keys: std.buf.one(key.clone())
+        values: std.buf.one(.Number { value: std.json.Number { text: raw.clone() } })
+    }
+}
+
+test "json and yaml render nested tables, empty containers, escapes, unicode, exact numbers, and dotted keys (H6)" {
+    let src = "{\"z.1\":1.0,\"exp\":1e3,\"big\":12345678901234567890,\"a b\":\"say \\\"hi\\\" \\\\ line1\\nline2\",\"uni\":\"café 雪\",\"empty_list\":[],\"empty_obj\":{},\"nested\":{\"flag\":true,\"none\":null}}"
+    let v = parse_v(src)?
+    for format in [fleet.Format.Json, fleet.Format.Yaml] {
+        let s = fleet.Settings { path: "file", format: format.clone(), keep: false, value: v.clone() }
+        let rendered = render(s)?
+        let back = parse_v(rendered)?
+        assert back == v
+        assert rendered.contains("\"z.1\":") && rendered.contains("\"a b\":")
+        assert rendered.contains("1.0") && rendered.contains("1e3") && rendered.contains("12345678901234567890")
+        for invalid in [parse_v("[]")?, parse_v("{\"a\":1,\"a\":2}")?, non_finite("n", "NaN"), non_finite("n", "Infinity")] {
+            s.value = invalid.clone()
+            assert (try render(s)).is_err()
+        }
+    }
+}
+
+test "toml places plain values before tables, keeps order, quotes tricky keys and strings, and keeps number text (H6)" {
+    let src = "{\"nested\":{\"k\":\"v\"},\"after\":1.0,\"exp\":1e3,\"big\":12345678901234567890,\"a.b\":\"quote \\\" back \\\\ nl\\nend\",\"a b\":\"café 雪\",\"empty_list\":[],\"empty_tbl\":{},\"sub\":{\"deep\":{\"x\":true}}}"
+    let out = render_toml(parse_v(src)?)?
+    // Plain values must appear before the first table header, in their original order.
+    let first_tbl = out.find("[nested]")?
+    assert out.find("after")? < first_tbl
+    assert out.find("after")? < out.find("exp")?
+    assert out.find("exp")? < out.find("big")?
+    assert out.find("big")? < out.find("empty_list")?
+    assert out.find("1.0")? < first_tbl
+    assert out.find("1e3")? < first_tbl
+    assert out.find("12345678901234567890")? < first_tbl
+    assert out.contains("\"a.b\"") && out.contains("\"a b\"")
+    assert out.contains("\\\"") && out.contains("\\\\") && out.contains("\\n")
+    assert out.contains("café 雪")
+    assert out.contains("[]") && out.contains("[empty_tbl]")
+    assert out.contains("[sub.deep]")
+    // Nested table written with dotted/space key segments is quoted in the header.
+    let weird = render_toml(parse_v("{\"my.sec\":{\"k c\":1}}")?)?
+    assert weird.contains("[\"my.sec\"]") && weird.contains("\"k c\"")
+}
+
+test "toml refuses null, non-table roots, duplicate keys, and non-finite numbers (H6)" {
+    assert (try render_toml(parse_v("{\"k\":null}")?)).is_err()
+    assert (try render_toml(parse_v("{\"k\":[1,null]}")?)).is_err()
+    assert (try render_toml(parse_v("[1]")?)).is_err()
+    assert (try render_toml(parse_v("{\"a\":1,\"a\":2}")?)).is_err()
+    assert (try render_toml(non_finite("n", "NaN"))).is_err()
+}
+
+test "ini writes sections in order with scalars, exact numbers, unicode, and percent signs (H6)" {
+    let src = "{\"sec\":{\"pct\":\"50%\",\"n\":1.0,\"exp\":1e3,\"big\":12345678901234567890,\"flag\":true,\"uni\":\"café 雪\",\"a b\":\"q \\\" \\\\ end\"},\"empty\":{}}"
+    let out = render_ini(parse_v(src)?)?
+    assert out.find("[sec]")? < out.find("[empty]")?
+    assert out.contains("50%")
+    assert out.contains("1.0") && out.contains("1e3") && out.contains("12345678901234567890")
+    assert out.contains("café 雪")
+    assert out.contains("a b")
+    assert out.contains("q \" \\ end")
+}
+
+test "ini refuses top-level values, lists, nested tables, null, line breaks, and closing brackets (H6)" {
+    for raw in [
+        "{\"k\":\"v\"}",
+        "{\"s\":{\"l\":[1,2]}}",
+        "{\"s\":{\"sub\":{\"k\":1}}}",
+        "{\"s\":{\"k\":null}}",
+        "{\"s\":{\"k\":\"a\\nb\"}}",
+        "{\"s\":{\"k\\nb\":\"v\"}}",
+        "{\"s]e\":{\"k\":\"v\"}}",
+        "{\"s\":{\"k\":1,\"k\":2}}",
+        "[]",
+    ] {
+        assert (try render_ini(parse_v(raw)?)).is_err()
+    }
+}
+
+test "lines repeats keys for lists, keeps order, exact numbers, unicode, and refuses nested values (H6)" {
+    let src = "{\"font\":\"café 雪\",\"tag\":[\"a\",\"b\"],\"empty\":[],\"n\":1.0,\"exp\":1e3,\"big\":12345678901234567890,\"flag\":true,\"q\":\"\\\"\\\\\"}"
+    let out = render_lines(parse_v(src)?, "=")?
+    assert out.lines() == [
+        "font=café 雪",
+        "tag=a",
+        "tag=b",
+        "n=1.0",
+        "exp=1e3",
+        "big=12345678901234567890",
+        "flag=true",
+        "q=\"\\",
+    ]
+    let spaced = render_lines(parse_v("{\"k\":\"v\",\"x\":[1,2]}")?, " ")?
+    assert spaced.lines() == ["k v", "x 1", "x 2"]
+    for raw in [
+        "{\"nested\":{\"k\":\"v\"}}",
+        "{\"a=b\":\"v\"}",
+        "{\"k\":\"a\\nb\"}",
+        "{\"k\":[null]}",
+        "{\"k\":[{\"x\":1}]}",
+        "{\"a\":1,\"a\":2}",
+        "[]",
+    ] {
+        assert (try render_lines(parse_v(raw)?, "=")).is_err()
+    }
+    assert (try render_lines(parse_v("{\"k\":\"v\"}")?, "")).is_err()
+    assert (try render_lines(parse_v("{\"k\":\"v\"}")?, "\n")).is_err()
+}
+
+test "home_leaves writes rendered files under files/ and merge parts under merge/ (H6, H7)" {
+    let h = fleet.empty_home()
+    h.settings = [
+        fleet.Settings { path: ".config/a.json", format: .Json, keep: false, value: parse_v("{\"x\":1.0}")? },
+        fleet.Settings { path: ".config/b.json", format: .Json, keep: true, value: parse_v("{\"y\":2}")? },
+    ]
+    let leaves = home_leaves(h)
+    let .Some((a, a_run)) = find_leaf(leaves, "files/.config/a.json") else {
+        assert false
+        return
+    }
+    assert !a_run && parse_v(a)? == parse_v("{\"x\":1.0}")?
+    let .Some((b, b_run)) = find_leaf(leaves, "merge/.config/b.json") else {
+        assert false
+        return
+    }
+    assert !b_run && parse_v(b)? == parse_v("{\"y\":2}")?
+    assert find_leaf(leaves, "files/.config/b.json") == .None
+}
+
+test "H7 merge combines nested tables, replaces lists, and keeps exact text of other values" {
+    let current = "{\"ui\":{\"font\":1.0,\"exp\":1e3,\"big\":12345678901234567890,\"theme\":\"dark\"},\"list\":[1,2],\"other\":\"keep\"}"
+    let ours = "{\"ui\":{\"theme\":\"light\",\"extra\":true},\"list\":[3]}"
+    let m1 = merge_json(current, ours, "")?
+    let v1 = parse_v(m1.text)?
+    assert v1.get("ui")?.get("font")? == .Number { value: std.json.Number { text: "1.0" } }
+    assert v1.get("ui")?.get("exp")? == .Number { value: std.json.Number { text: "1e3" } }
+    assert v1.get("ui")?.get("big")? == .Number { value: std.json.Number { text: "12345678901234567890" } }
+    assert v1.get("ui")?.get("theme")? == .Str { value: "light" }
+    assert v1.get("ui")?.get("extra")? == .Bool { value: true }
+    assert v1.get("list")? == parse_v("[3]")?
+    assert v1.get("other")? == .Str { value: "keep" }
+    assert m1.text.contains("1.0") && m1.text.contains("1e3") && m1.text.contains("12345678901234567890")
+}
+
+test "H7 merge restores old values when a key leaves with our value, and keeps program edits" {
+    let current = "{\"theme\":\"dark\",\"same\":\"v\",\"keep_me\":42}"
+    let ours = "{\"theme\":\"light\",\"same\":\"v\",\"added\":\"ours\"}"
+    let m1 = merge_json(current, ours, "")?
+
+    // Applying the equal config again keeps the original predecessor ("dark").
+    let m2 = merge_json(m1.text, ours, m1.owned)?
+    assert parse_v(m2.text)? == parse_v(m1.text)?
+
+    // Remove all keys while they still hold our values: old ones return, new one disappears.
+    let m3 = merge_json(m2.text, "{}", m2.owned)?
+    let v3 = parse_v(m3.text)?
+    assert v3.get("theme")? == .Str { value: "dark" }
+    assert v3.get("same")? == .Str { value: "v" }
+    assert v3.get("keep_me")? == .Number { value: std.json.Number { text: "42" } }
+    assert v3.get_view("added") is .None
+
+    // Program changed "theme" since we wrote it: removing from profile keeps the program's edit.
+    let edited = m1.text.replace("\"light\"", "\"solarized\"")
+    let m4 = merge_json(edited, "{}", m1.owned)?
+    let v4 = parse_v(m4.text)?
+    assert v4.get("theme")? == .Str { value: "solarized" }
+    assert v4.get("same")? == .Str { value: "v" }
+    assert v4.get_view("added") is .None
+}
+
+test "H7 merge refuses broken JSON and non-object inputs" {
+    assert (try merge_json("{broken", "{\"a\":1}", "")).is_err()
+    assert (try merge_json("[1,2]", "{\"a\":1}", "")).is_err()
+    assert (try merge_json("{}", "[1,2]", "")).is_err()
+    assert (try merge_json("{\"dup\":1,\"dup\":2}", "{}", "")).is_err()
+    assert (try merge_json("{}", "{\"obj\":{\"a\":1,\"\\u0061\":2}}", "")).is_err()
+}
+
+test "H7 a table can replace a value and give it back, and the other way around" {
+    let old = "{\"theme\":null,\"size\":{\"num\":1e3},\"other\":\"mine\"}"
+    let first = merge_json(old, "{\"theme\":{\"colour\":1},\"size\":true}", "")?
+    assert !first.owned.contains("mine")
+    let second = merge_json(first.text, "{\"theme\":{\"colour\":2},\"size\":false}", first.owned)?
+    assert parse_v(merge_json(second.text, "{}", second.owned)?.text)? == parse_v(old)?
+}
+
+test "H7 removing nested settings keeps program edits, empty tables and the spelling of other values" {
+    let old = "{\"empty\":{},\"nested\":{\"before\":null},\"raw\":\"\\u0061\",\"other\":[ 1, 2 ]}"
+    let one = merge_json(old, "{\"empty\":{\"a\":1},\"nested\":{\"before\":2},\"made\":{\"b\":true}}", "")?
+    let two = merge_json(one.text, "{\"empty\":{\"a\":2},\"nested\":{\"before\":3},\"made\":{\"b\":true}}", one.owned)?
+    let back = merge_json(two.text, "{}", two.owned)?
+    assert parse_v(back.text)? == parse_v(old)?
+    assert back.text.contains("\"\\u0061\"") && back.text.contains("[ 1, 2 ]")
+    let edit = two.text.replace("\"b\":true", "\"b\":true,\"program\":4")
+    let keep = merge_json(edit, "{}", two.owned)?
+    assert parse_v(keep.text)?.get("made")? == parse_v("{\"program\":4}")?
+}

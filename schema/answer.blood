@@ -16,7 +16,23 @@ priv fn cut(text: str, at: u64) -> u64 {
 
 priv fn answer_text(all: Vec<Machine>) -> str {
     let lines = [explain(p) for p in fleet_problems(all)]
-    let text = std.json.encode(all)
+    let machines: Vec<str> = []
+    let homes: Vec<str> = []
+    for m in all {
+        // Match the whole encoded field. A string in a machine has its quotes escaped.
+        let home = std.json.encode(m.home)
+        let fields = std.json.encode(m)
+        let key = "\"home\":"
+        let at = fields.find("$key$home") catch { NotFound => return "cannot read machine \"${m.name}\"" }
+        let end = at + key.len() + home.len()
+        let index = homes.index_of(home) catch { NotFound => {
+            homes.push(home)
+            homes.len() - 1
+        } }
+        machines.push("${fields[0..at]}$key$index${fields[end..]}")
+    }
+    // Keep each home as JSON text. Reading it as numbers in jq changes their spelling.
+    let text = "{\"machines\":[${std.text.join(machines, ",")}],\"homes\":${std.json.encode(homes)}}"
     let size = text.len()
     lines.push(text)
     let answer = std.text.join(lines, "\n")

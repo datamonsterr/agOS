@@ -40,7 +40,7 @@ echo "ok   one run shows both failures"
 # Many problems of one kind do not hide another one.
 for _ in $(seq 70); do echo 'exit $unquoted' >>"$work/two/dev/why"; done
 AGOS_NO_NESTING=1 "$work/two/dev/check" config >"$work/out" 2>&1 && { echo "FAIL many failures: the check passed" >&2; exit 1; }
-log=$(grep -oE 'more lines in .*' "$work/out" | cut -d' ' -f4)
+log=$(grep -oE 'more lines in .*/shellcheck$' "$work/out" | cut -d' ' -f4)
 for name in dev/why setup/blood.sh; do
   grep -q "$name" "$work/two/$log" || { echo "FAIL many failures: $name is not in \"$log\"" >&2; cat "$work/out" >&2; exit 1; }
 done
