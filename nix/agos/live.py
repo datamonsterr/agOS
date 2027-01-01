@@ -57,9 +57,12 @@ def etc():
 # Save the first value, even through a reboot or a cut halfway through restoring it.
 before = Path("/var/lib/agos/before")
 saved = {}
+on_disk = {}
 
 
 def save():
+    if saved == on_disk:
+        return
     before.parent.mkdir(mode=0o700, exist_ok=True)
     temp = before.with_suffix(".new")
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -74,6 +77,8 @@ def save():
         os.fsync(directory)
     finally:
         os.close(directory)
+    on_disk.clear()
+    on_disk.update(saved)
 
 
 def remember(path):
@@ -96,7 +101,8 @@ def restore(prefix, wanted):
         except OSError as error:
             say(f"cannot restore {key}: {error}")
         del saved[key]
-        save()
+    # A cut before this write just repeats the restores.
+    save()
 
 
 def records(files):
@@ -207,7 +213,7 @@ def modules():
             except ValueError as error:
                 say(f"{error}. {name} will go away after a restart")
         del saved[key]
-        save()
+    save()
     run("udevadm", "control", "--reload")
 
 
@@ -337,7 +343,8 @@ def sshd():
 actions = {step.__name__: step for step in (etc, modules, sysctl, tmpfiles, udev, dbus, sshd)}
 failed = False
 if not checking and set(steps.split()).intersection(("modules", "sysctl", "tmpfiles")):
-    saved = dict(json.loads(line) for line in lines(before))
+    on_disk.update(json.loads(line) for line in lines(before))
+    saved.update(on_disk)
 for name in steps.split():
     try:
         actions[name]()
