@@ -1,0 +1,136 @@
+namespace compose
+
+const RESTIC: str = "/nix/store/00000000000000000000000000000009-restic"
+
+priv fn backup_index() -> Index {
+    Index { text: "restic\t$RESTIC\trestic\n${index().text}" }
+}
+
+priv fn backup_store() needs { std.sys.Fs } fails { std.sys.IoError } {
+    store()?
+    std.sys.Fs.make_dir_all("$RESTIC/bin")?
+    std.sys.write_text("$RESTIC/bin/restic", "restic")?
+}
+
+priv fn unit_section_of(unit: str, needle: str) -> str {
+    let section = ""
+    for line in unit.lines() {
+        let trimmed = line.trim()
+        if trimmed.starts_with("[") && trimmed.ends_with("]") {
+            section = trimmed[1..trimmed.len() - 1].clone()
+        } else if trimmed == needle {
+            return section
+        }
+    }
+    ""
+}
+
+test "a machine without backups has no backup units, keys, or etc entries" {
+    provide { std.sys.MemFs } {
+        backup_store()?
+        let t = tree(BASE, machine([]), backup_index(), [], Map.new())?
+        assert !t.leaves.contains("agos/keys")
+        assert !t.leaves.contains("agos/live")
+        assert !t.leaves.contains("files/backup/data")
+        assert !t.leaves.contains("units/backup-data.service")
+        assert !t.leaves.contains("units/backup-data.timer")
+    }
+}
+
+test "local backup composes a root timer service, 0755 file in agos/etc, and one key with no agos/live line" {
+    provide { std.sys.MemFs } {
+        backup_store()?
+        let m = machine([])
+        m.parts = [fleet.backup("data", ["/var/lib/app"], "/mnt/backups", "Mon 03:00", "echo prep")]
+        let t = tree(BASE, m, backup_index(), [], Map.new())?
+        let own = self_path("agos-box")
+
+        assert package_paths(m, backup_index()).contains(RESTIC)
+
+        let svc = text_of(t, "units/backup-data.service")?
+        assert unit_section_of(svc, "ConditionPathExists=/run/agos/keys/backup-data") == "Unit"
+        assert unit_section_of(svc, "LoadCredential=backup-data:/run/agos/keys/backup-data") == "Service"
+        assert unit_section_of(svc, "Type=oneshot") == "Service"
+        assert unit_section_of(svc, "StateDirectory=backup-data") == "Service"
+        assert !svc.contains("User=agent")
+        assert !svc.contains("DynamicUser=yes")
+        assert svc.contains("$RESTIC/bin")
+        assert svc.contains("/etc/backup/data")
+        assert svc.contains("OnFailure=agos-failed@backup-data.service")
+        assert t.leaves.contains("units/agos-failed@backup-data.service")
+
+        let timer = text_of(t, "units/backup-data.timer")?
+        assert unit_section_of(timer, "OnCalendar=Mon 03:00") == "Timer"
+        assert unit_section_of(timer, "Persistent=true") == "Timer"
+        assert !timer.contains("ConditionPathExists=")
+        assert !timer.contains("LoadCredential=")
+        assert leaf_of(t, "units/timers.target.wants/backup-data.timer")? == .Link { to: "../backup-data.timer" }
+
+        assert text_of(t, "agos/services")? == "backup-data.timer\n"
+        assert text_of(t, "agos/keys")? == "backup-data backup-data\n"
+
+        let wrapper = text_of(t, "files/backup/data")?
+        assert wrapper.contains("/mnt/backups")
+        assert wrapper.contains("/run/agos/keys/backup-data")
+        assert wrapper.contains("echo prep") || svc.contains("echo prep")
+        assert leaf_of(t, "etc/backup/data")? == .Link { to: "$own/files/backup/data" }
+        assert text_of(t, "etc/backup/data.mode")? == "0755"
+        assert text_of(t, "etc/backup/data.uid")? == "root"
+        assert text_of(t, "etc/backup/data.gid")? == "root"
+
+        let etc_list = text_of(t, "agos/etc")?
+        assert etc_list.contains("backup/data 0755 root root ")
+        assert !t.leaves.contains("agos/live")
+    }
+}
+
+test "sftp backup composes two keys, known_hosts, and SSH keepalive settings" {
+    provide { std.sys.MemFs } {
+        backup_store()?
+        let hk = "backup.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+        let m = machine([])
+        m.parts = [fleet.backup("offsite", ["/srv/files"], "sftp:agent@backup.example:/repo", "daily", "", hk)]
+        let t = tree(BASE, m, backup_index(), [], Map.new())?
+
+        let svc = text_of(t, "units/backup-offsite.service")?
+        assert unit_section_of(svc, "ConditionPathExists=/run/agos/keys/backup-offsite") == "Unit"
+        assert unit_section_of(svc, "ConditionPathExists=/run/agos/keys/backup-offsite-ssh") == "Unit"
+        assert unit_section_of(svc, "LoadCredential=backup-offsite:/run/agos/keys/backup-offsite") == "Service"
+        assert unit_section_of(svc, "LoadCredential=backup-offsite-ssh:/run/agos/keys/backup-offsite-ssh") == "Service"
+        assert text_of(t, "agos/keys")? == "backup-offsite backup-offsite backup-offsite-ssh\n"
+
+        let wrapper = text_of(t, "files/backup/offsite")?
+        assert wrapper.contains("/run/agos/keys/backup-offsite-ssh")
+        assert wrapper.contains("BatchMode=yes")
+        assert wrapper.contains("ServerAliveInterval=30")
+        assert wrapper.contains("ServerAliveCountMax=4")
+        let has_hk = wrapper.contains(hk)
+        if !has_hk {
+            let found = false
+            t.leaves.for_each { path, item =>
+                if path.starts_with("files/backup/") && item is .File { bytes, .. } {
+                    if (std.bytes.to_str(bytes) ?? "").contains(hk) { found = true }
+                }
+            }
+            assert found
+        }
+    }
+}
+
+test "s3 backup composes only one key and keeps custom keep flags" {
+    provide { std.sys.MemFs } {
+        backup_store()?
+        let m = machine([])
+        m.parts = [fleet.backup("s3copy", ["/srv/db"], "s3:https://s3.example/b", "daily", "", "", "--keep-daily 2")]
+        let t = tree(BASE, m, backup_index(), [], Map.new())?
+
+        let svc = text_of(t, "units/backup-s3copy.service")?
+        assert unit_section_of(svc, "ConditionPathExists=/run/agos/keys/backup-s3copy") == "Unit"
+        assert !svc.contains("backup-s3copy-ssh")
+        assert text_of(t, "agos/keys")? == "backup-s3copy backup-s3copy\n"
+
+        let wrapper = text_of(t, "files/backup/s3copy")?
+        assert wrapper.contains("s3:https://s3.example/b")
+        assert wrapper.contains("--keep-daily 2") || svc.contains("--keep-daily 2")
+    }
+}
