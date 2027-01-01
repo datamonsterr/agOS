@@ -298,6 +298,7 @@ test "control characters and trailing backslashes are refused in nix lines" {
     ] {
         let found = problems(nix_machine([Part { nix: bad.clone() }]))
         assert found.len() == 1
+        assert explain(found[0]).contains("max-jobs")
     }
 }
 
@@ -391,6 +392,9 @@ test "build_on refuses invalid hosts, host keys, and zero jobs" {
         Builder { host: "b1", host_key: "not-a-key", jobs: 1 },
         Builder { host: "b1", host_key: "ssh-rsa AAAA", jobs: 1 },
         Builder { host: "b1", host_key: "ssh-ed25519 AAAA", jobs: 1 },
+        // A length of 33 in the SSH packet, or 31 key bytes behind a length of 32.
+        Builder { host: "b1", host_key: test_host_key().replace("AAAAIOMq", "AAAAIQMq") },
+        Builder { host: "b1", host_key: test_host_key().replace("GKJl", "GKA=") },
         Builder { host: "b1", host_key: "${test_host_key()}\n${test_host_key_2()}", jobs: 1 },
         Builder { host: "b1", host_key: test_host_key(), jobs: 0 },
     ]
