@@ -107,7 +107,7 @@ test "a File with mode, owner or group writes sidecar files and updates agos/etc
         lf_store()?
         let own = self_path("agos-box")
         let plain = lf_machine([], [fleet.File { path: "/etc/app/plain.conf", text: "p\n" }])
-        let t_plain = tree(LF_BASE, plain, lf_index(), [])?
+        let t_plain = tree(LF_BASE, plain, lf_index(), [], Map.new())?
         assert leaf_of(t_plain, "etc/app/plain.conf")? == .Link { to: "$own/files/app/plain.conf" }
         assert !t_plain.leaves.contains("etc/app/plain.conf.mode")
         assert !t_plain.leaves.contains("etc/app/plain.conf.uid")
@@ -115,7 +115,7 @@ test "a File with mode, owner or group writes sidecar files and updates agos/etc
         assert text_of(t_plain, "agos/etc")?.contains("app/plain.conf")
 
         let secret = lf_machine([], [fleet.File { path: "/etc/app/s.conf", text: "s\n", mode: "0600", owner: "agent", group: "users" }])
-        let t_secret = tree(LF_BASE, secret, lf_index(), [])?
+        let t_secret = tree(LF_BASE, secret, lf_index(), [], Map.new())?
         assert leaf_of(t_secret, "etc/app/s.conf")? == .Link { to: "$own/files/app/s.conf" }
         assert text_of(t_secret, "files/app/s.conf")? == "s\n"
         assert text_of(t_secret, "etc/app/s.conf.mode")?.trim() == "0600"
@@ -125,27 +125,27 @@ test "a File with mode, owner or group writes sidecar files and updates agos/etc
         assert etc_secret.contains("app/s.conf") && etc_secret.contains("0600") && etc_secret.contains("agent") && etc_secret.contains("users")
 
         let text_changed = lf_machine([], [fleet.File { path: "/etc/app/s.conf", text: "two\n", mode: "0600", owner: "agent", group: "users" }])
-        let t_text = tree(LF_BASE, text_changed, lf_index(), [])?
+        let t_text = tree(LF_BASE, text_changed, lf_index(), [], Map.new())?
         assert text_of(t_text, "agos/etc")? != etc_secret
 
         let only_owner = lf_machine([], [fleet.File { path: "/etc/app/o.conf", text: "o\n", owner: "agent" }])
-        let t_owner = tree(LF_BASE, only_owner, lf_index(), [])?
+        let t_owner = tree(LF_BASE, only_owner, lf_index(), [], Map.new())?
         assert text_of(t_owner, "etc/app/o.conf.mode")?.trim() == "0644"
         assert text_of(t_owner, "etc/app/o.conf.uid")?.trim() == "agent"
         assert text_of(t_owner, "etc/app/o.conf.gid")?.trim() == "root"
 
         let mode_changed = lf_machine([], [fleet.File { path: "/etc/app/s.conf", text: "s\n", mode: "0640", owner: "agent", group: "users" }])
-        let t_mode = tree(LF_BASE, mode_changed, lf_index(), [])?
+        let t_mode = tree(LF_BASE, mode_changed, lf_index(), [], Map.new())?
         assert text_of(t_mode, "etc/app/s.conf.mode")?.trim() == "0640"
         assert text_of(t_mode, "agos/etc")? != etc_secret
 
         let owner_changed = lf_machine([], [fleet.File { path: "/etc/app/s.conf", text: "s\n", mode: "0600", owner: "nobody", group: "users" }])
-        let t_own = tree(LF_BASE, owner_changed, lf_index(), [])?
+        let t_own = tree(LF_BASE, owner_changed, lf_index(), [], Map.new())?
         assert text_of(t_own, "etc/app/s.conf.uid")?.trim() == "nobody"
         assert text_of(t_own, "agos/etc")? != etc_secret
 
         let group_changed = lf_machine([], [fleet.File { path: "/etc/app/s.conf", text: "s\n", mode: "0600", owner: "agent", group: "wheel" }])
-        let t_grp = tree(LF_BASE, group_changed, lf_index(), [])?
+        let t_grp = tree(LF_BASE, group_changed, lf_index(), [], Map.new())?
         assert text_of(t_grp, "etc/app/s.conf.gid")?.trim() == "wheel"
         assert text_of(t_grp, "agos/etc")? != etc_secret
     }
@@ -159,8 +159,8 @@ test "a File replaces a base file, drops old sidecars, and keeps linked folders 
             fleet.File { path: "/etc/ssh/sshd_config", text: "Port 22\nPort 2222\n" },
             fleet.File { path: "/etc/logrotate.conf", text: "ours\n" },
         ])
-        assert problems(LF_BASE, m, lf_machine([], []), lf_index())? == []
-        let t = tree(LF_BASE, m, lf_index(), [])?
+        assert problems(LF_BASE, m, lf_machine([], []), lf_index(), Map.new())? == []
+        let t = tree(LF_BASE, m, lf_index(), [], Map.new())?
         assert leaf_of(t, "etc/ssh/sshd_config")? == .Link { to: "$own/files/ssh/sshd_config" }
         assert text_of(t, "files/ssh/sshd_config")? == "Port 22\nPort 2222\n"
         assert leaf_of(t, "etc/ssh/other")? == .Link { to: "/nix/store/s/ssh_other" }
@@ -170,7 +170,7 @@ test "a File replaces a base file, drops old sidecars, and keeps linked folders 
         assert !t.leaves.contains("etc/logrotate.conf.gid")
 
         let in_font_link = lf_machine([], [fleet.File { path: "/etc/fonts/conf.d/99-test.conf", text: "<fontconfig/>\n" }])
-        assert problems(LF_BASE, in_font_link, lf_machine([], []), lf_index())? == [
+        assert problems(LF_BASE, in_font_link, lf_machine([], []), lf_index(), Map.new())? == [
             .FileOfBase { machine: "box", path: "/etc/fonts/conf.d/99-test.conf", base: "/etc/fonts" }
         ]
     }
@@ -180,12 +180,12 @@ test "udev rules from lib and etc of packages and dbus under tools/share count i
     provide { std.sys.MemFs } {
         lf_store()?
         let plain_pkg = lf_machine(["ripgrep"], [])
-        let t_plain = tree(LF_BASE, plain_pkg, lf_index(), [])?
+        let t_plain = tree(LF_BASE, plain_pkg, lf_index(), [], Map.new())?
         assert leaf_of(t_plain, "etc")? == .Link { to: LF_ETC }
         assert !t_plain.leaves.contains("agos/live")
 
         let m1 = lf_machine(["udevpkg"], [])
-        let t1 = tree(LF_BASE, m1, lf_index(), [])?
+        let t1 = tree(LF_BASE, m1, lf_index(), [], Map.new())?
         assert leaf_of(t1, "etc/udev/rules.d/50-base.rules")? == .Link { to: "$LF_UDEV/50-base.rules" }
         assert leaf_of(t1, "etc/udev/rules.d/70-pkg.rules")? == .Link { to: "$LF_PKG/lib/udev/rules.d/70-pkg.rules" }
         assert leaf_of(t1, "etc/udev/rules.d/71-etc-pkg.rules")? == .Link { to: "$LF_PKG/etc/udev/rules.d/71-etc-pkg.rules" }
@@ -200,7 +200,7 @@ test "udev rules from lib and etc of packages and dbus under tools/share count i
         assert l1.len() == 2
 
         let m2 = lf_machine(["udevpkg2"], [])
-        let t2 = tree(LF_BASE, m2, lf_index(), [])?
+        let t2 = tree(LF_BASE, m2, lf_index(), [], Map.new())?
         assert text_of(t2, "agos/etc")? != text_of(t1, "agos/etc")?
         let l2 = lf_live_map(t2)?
         assert l2.len() == 2
@@ -215,7 +215,7 @@ test "agos/live hashes only our files and package links, with modules as one row
     provide { std.sys.MemFs } {
         lf_store()?
         let plain = lf_machine([], [fleet.File { path: "/etc/app/note.conf", text: "hi" }])
-        assert !tree(LF_BASE, plain, lf_index(), [])?.leaves.contains("agos/live")
+        assert !tree(LF_BASE, plain, lf_index(), [], Map.new())?.leaves.contains("agos/live")
 
         let paths: Vec<str> = [
             "/etc/sysctl.d/90-a.conf",
@@ -226,7 +226,7 @@ test "agos/live hashes only our files and package links, with modules as one row
         ]
         for path in paths {
             let m1 = lf_machine([], [fleet.File { path: path.clone(), text: "one\n" }])
-            let t1 = tree(LF_BASE, m1, lf_index(), [])?
+            let t1 = tree(LF_BASE, m1, lf_index(), [], Map.new())?
             let live1 = text_of(t1, "agos/live")?
             let l1 = lf_live_map(t1)?
             assert l1.len() == 1
@@ -234,10 +234,10 @@ test "agos/live hashes only our files and package links, with modules as one row
             assert h1.len() > 0
 
             let with_tool = lf_machine(["ripgrep"], [fleet.File { path: path.clone(), text: "one\n" }])
-            assert text_of(tree(LF_BASE, with_tool, lf_index(), [])?, "agos/live")? == live1
+            assert text_of(tree(LF_BASE, with_tool, lf_index(), [], Map.new())?, "agos/live")? == live1
 
             let m2 = lf_machine([], [fleet.File { path: path.clone(), text: "two\n" }])
-            let t2 = tree(LF_BASE, m2, lf_index(), [])?
+            let t2 = tree(LF_BASE, m2, lf_index(), [], Map.new())?
             let l2 = lf_live_map(t2)?
             assert l2.len() == 1 && l2.get(l2.keys()[0])? != h1
         }
@@ -246,7 +246,7 @@ test "agos/live hashes only our files and package links, with modules as one row
             fleet.File { path: "/etc/modules-load.d/90-a.conf", text: "dummy\n" },
             fleet.File { path: "/etc/modprobe.d/90-a.conf", text: "options dummy numdummies=1\n" },
         ])
-        let ml1 = lf_live_map(tree(LF_BASE, mod1, lf_index(), [])?)?
+        let ml1 = lf_live_map(tree(LF_BASE, mod1, lf_index(), [], Map.new())?)?
         assert ml1.len() == 1
         let mod_key = ml1.keys()[0].clone()
         let mh1 = ml1.get(mod_key)?
@@ -255,7 +255,7 @@ test "agos/live hashes only our files and package links, with modules as one row
             fleet.File { path: "/etc/modules-load.d/90-a.conf", text: "dummy\n" },
             fleet.File { path: "/etc/modprobe.d/90-a.conf", text: "options dummy numdummies=2\n" },
         ])
-        let ml2 = lf_live_map(tree(LF_BASE, mod2, lf_index(), [])?)?
+        let ml2 = lf_live_map(tree(LF_BASE, mod2, lf_index(), [], Map.new())?)?
         assert ml2.len() == 1 && ml2.get(mod_key)? != mh1
     }
 }
@@ -265,7 +265,7 @@ test "When.OnDemand writes a unit that is not wanted at boot and not in agos/ser
         lf_store()?
         let m = lf_machine([], [])
         m.services = [fleet.Service { name: "ondev", run: "true", when: .OnDemand }]
-        let t = tree(LF_BASE, m, lf_index(), [])?
+        let t = tree(LF_BASE, m, lf_index(), [], Map.new())?
         assert t.leaves.contains("units/ondev.service")
         for target in ["multi-user.target.wants", "timers.target.wants", "sockets.target.wants", "paths.target.wants"] {
             assert !t.leaves.contains("units/$target/ondev.service")
