@@ -207,6 +207,10 @@ switch_session() { # NEW FROM...
   shift
   [[ -n $session_ready ]] || return 0
   if [[ -n $session_reload ]]; then
+    # The release that booted this machine may predate the tmpfiles rule.
+    if [[ -d $new/home/units && ! -e /run/systemd/user && ! -L /run/systemd/user ]]; then
+      ln -sT /run/current-system/home/units /run/systemd/user || return 1
+    fi
     unit_diff home/units "$new" "$@"
     for unit in "${!user_restore[@]}"; do
       [[ -f $new/home/units/$unit ]] || continue
