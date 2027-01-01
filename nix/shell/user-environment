@@ -1,0 +1,14 @@
+# shellcheck shell=bash
+# systemd's environment.d generator turns a newline into the two characters \n.
+# Give the manager quoted values directly, before it reads the user's own environment.d.
+file=/run/current-system/home/shell/environment.conf
+if [[ $HOME == /home/agent && -f $file ]]; then
+  text=$(<"$file")
+  # Save just the prefix for 60-agos.conf. The last line is PATH="prefix:$PATH".
+  path_ref=":\$PATH\""
+  if [[ $text == *"$path_ref" ]]; then
+    path=${text##*$'\n'}
+    text=${text%"$path"}__AGOS_${path%"$path_ref"}:'"'
+  fi
+  printf '%s\n' "${text//'$$'/'$'}"
+fi

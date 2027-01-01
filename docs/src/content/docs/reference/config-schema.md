@@ -24,7 +24,7 @@ sidebar: { order: 2 }
 | `watchdog_secs` | 0 disables the watchdog. Otherwise at least 10 |
 | `auto_update` | Boolean controlling the update timer |
 | `agent_memory_percent` | Integer from 10 through 95 inclusive |
-| `home` | A `Home` from `schema/home.blood` with Git defaults for the machine and files, settings and folders for `agent`. Defaults to `empty_home()` |
+| `home` | A `Home` from `schema/home.blood` with Git defaults for the machine and files, settings, folders and shell preferences for `agent`. Defaults to `empty_home()` |
 | `parts` | List of `Part` values from `schema/part.blood`. Defaults to `[]` |
 
 ## Parts
@@ -127,6 +127,43 @@ In a profile, set `h.folders = [Folder { path: ".config/editor/themes/night", fr
 
 Everybody can read the snapshot in the store, so keep credentials out of it. agOS checks text for private key markers and tokens. A NUL byte in the first 8,000 bytes marks a file as binary. In binary files, agOS rejects a PEM private key header followed by two consecutive lines of at least 60 Base64 characters each. It skips the token check.
 
+### Shell
+
+Set `home: shell_home()` on the machine. Add `direnv` and `nix-direnv` to its `packages` for this example. Each list in `Shell` defaults to `[]`.
+
+```blood
+namespace fleet
+
+pub fn shell_home() -> Home {
+    let h = empty_home()
+    h.shell = Shell {
+        aliases: [Alias { name: "cdw", command: "cd \"$$WORK\"" }]
+        commands: [Script { name: "work-root", text: "#!/bin/sh\necho \"$$WORK\"\n" }]
+        start: [StartLines { shell: .Bash, text: "shopt -s histappend" }]
+        env: [EnvVar { name: "WORK", value: "~/dev" }]
+        path: ["~/bin"]
+        projects: ["~/dev"]
+    }
+    h
+}
+```
+
+Use `commands` for a function other programs can call. After apply or undo, even a running agent can find the scripts in `tools/bin`. Use `aliases` or `start` to change the interactive shell itself. Bash, Zsh and Fish read them before your startup files. agOS creates an empty `~/.bashrc` if missing so Claude Code can discover aliases. It leaves an existing file alone. Each start text must parse on its own. Add the matching package for `.Zsh` or `.Fish`.
+
+Alias and command names use ASCII letters, digits, `_`, `.`, `+` and `-`. Never start with `.` or `-`. Command names `agos` and `agos-*` are reserved. Within each list, use each name once.
+
+`env` sets literal values. A leading `~/` becomes `/home/agent/`. Use letters, digits and underscores for names, starting with an ASCII letter or underscore. Leave `PATH`, `BASH_ENV`, `ENV`, `LD_PRELOAD` and `LD_LIBRARY_PATH` to the system. `path` prepends folders in order. Start each with `/` or `~/` and omit colons.
+
+| After apply or undo | When variables and the search path change |
+| --- | --- |
+| Login or SSH command | Next session or command |
+| User service | Next start. Restart the service to pick up changes now |
+| Running shell, agent or box | Keeps its environment. Start a new session, agent or box to get the changes |
+
+`projects` trusts every `.envrc` in the named folders and below. Choose folders whose code you trust. Start with `/` or `~/` and avoid `..`, the home folder and its parents. An empty list turns this off. Interactive shells load on entry and unload on exit. Elsewhere, review the file before running `direnv allow`. A project's `use flake` runs Nix through nix-direnv.
+
+Bash commands, scripts and Claude Code's Bash tool load the project of their starting directory. To run a command after changing directories, use `cd ~/dev/project && bash -c 'make'`.
+
 ### Git
 
 `home.git` sets `name`, `email`, `signing` (`.Off`, `.Ssh { key }` or `.Gpg { key }`), `ignore` patterns and `lfs`. Signing needs a key path or ID. For LFS, add `git-lfs` to `packages`. Empty names and addresses are omitted.
@@ -145,7 +182,7 @@ Git reads the defaults through `/etc/gitconfig` for all users, including `sudo g
 | --- | --- |
 | `name` | Unique on the machine, 1–26 lowercase ASCII letters, digits or hyphens. A name from the base system is reserved for a drop-in |
 | `run` | A shell command. It starts in `/var/lib/NAME`, a folder of its own that stays |
-| `packages` | Programs for `run` and `on_fail`, in addition to those of the base system. List any machine tools you need here too |
+| `packages` | Programs for `run` and `on_fail`, in addition to the base system and profile commands. List any machine tools you need here too |
 | `when` | `.Always` by default. Start at boot and again when the program ends |
 | `user` | `.Agent` by default, `.Root`, `.Own` for a private user, or `.Named { name: "alice" }` for an existing account |
 | `open_ports` | Open to every network. `agos-check` checks the listeners for `.Always` and the socket unit for `.OnConnect` |

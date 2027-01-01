@@ -246,7 +246,7 @@ test "a service is a unit that starts at boot, with the programs of its packages
         let t = tree(BASE, m, index(), [], Map.new())?
         let unit = text_of(t, "units/app.service")?
         assert unit.contains("After=agos-home.service\n")
-        assert unit.contains("\nEnvironment=\"PATH=$RG/bin:/run/current-system/sw/bin\"\n")
+        assert unit.contains("\nEnvironment=\"PATH=$RG/bin:/run/current-system/sw/bin:/run/current-system/commands\"\n")
         assert unit.contains("\nExecStart=/bin/sh -c \"rg \\\"a b\\\" $$$$HOME 100%%\"\n")
         assert unit.contains("\nUser=agent\n") && unit.contains("\nRestart=always\n") && unit.contains("\nSlice=agos.slice\n")
         assert leaf_of(t, "units/multi-user.target.wants/app.service")? == .Link { to: "../app.service" }
@@ -255,6 +255,22 @@ test "a service is a unit that starts at boot, with the programs of its packages
         assert package_paths(m, index()) == [RG]
         // Nothing of the base is opened for it.
         assert leaf_of(t, "etc")? == .Link { to: ETC }
+    }
+}
+
+test "H4 services see profile commands without gaining all the machine's packages or restarting on an edit" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine(["ripgrep"])
+        m.services = [fleet.Service { name: "app", run: "greet" }]
+        let before = tree(BASE, m, index(), [], Map.new())?
+        m.home.shell.commands = [fleet.Script { name: "greet", text: "#!/bin/sh\necho hello\n" }]
+        let t = tree(BASE, m, index(), [], Map.new())?
+        assert text_of(t, "units/app.service")? == text_of(before, "units/app.service")?
+        assert text_of(t, "units/app.service")?.contains("PATH=/run/current-system/sw/bin:/run/current-system/commands\"")
+        assert leaf_of(t, "commands/greet")? == .Link { to: "../tools/bin/greet" }
+        assert leaf_of(t, "tools/bin/greet")? == .File { bytes: b"#!/bin/sh\necho hello\n", run: true }
+        assert !t.leaves.contains("commands/rg")
     }
 }
 

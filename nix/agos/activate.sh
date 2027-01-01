@@ -64,8 +64,15 @@ same_files() {
     [[ $(<"$1/$keys") == "$(<"$2/$keys")" && $(readlink "$1/etc/localtime") == "$(readlink "$2/etc/localtime")" ]]
   fi
 }
-same_unit() {
-  [[ -f $1/units/$3 && -f $2/units/$3 && $(<"$1/units/$3") == "$(<"$2/units/$3")" ]]
+same_text() {
+  [[ -f $1/$3 && -f $2/$3 && $(<"$1/$3") == "$(<"$2/$3")" ]]
+}
+reload_environment() {
+  local runtime
+  runtime=/run/user/$(id -u agent) || return
+  # A manager that has not started yet will read the new file on its first start.
+  [[ -S $runtime/systemd/private ]] || return 0
+  timeout 10 runuser -u agent -- env XDG_RUNTIME_DIR="$runtime" systemctl --user daemon-reload
 }
 # Use the systems from before the switch, even on rollback. The candidate we
 # just rejected cannot explain a failure that was already there.
@@ -74,7 +81,7 @@ checked_dropin() { # UNIT
   for from in "${ran[@]}"; do
     [[ $from == "$default" || $from -ef /run/booted-system ]] && continue
     [[ -e $from/units/$file || -e $default/units/$file ]] || continue
-    same_unit "$from" "$default" "$file" || return 1
+    same_text "$from" "$default" "units/$file" || return 1
   done
   return 0
 }
@@ -102,9 +109,11 @@ report_deferred() {
 switch() {
   local new=$1 back=${2:-} from path unit systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0
   local -A gone=() wanted=() restart=() changed=() dropins=()
+  local environment='' env_file=home/shell/environment.conf
   for path in "$new"/units/*.wants/*; do wanted[${path##*/}]=1; done
   mapfile -t systems <"$live"
   if [[ -d $new/home/merge || -e ~agent/.local/state/agos/settings ]]; then home=1; fi
+  if [[ -d $new/home/shell/rc && ! -e ~agent/.bashrc && ! -L ~agent/.bashrc ]]; then home=1; fi
   for from in "${systems[@]}"; do
     for path in "$from"/units/{*.service,*.timer,*.socket,*.path,*.mount,*.wants/*}; do
       [[ -e $new/units/${path#"$from/units/"} ]] && continue
@@ -122,13 +131,16 @@ switch() {
         [[ $from/units/$unit -ef /dev/null ]] || gone[$unit]=1
         continue
       fi
-      same_unit "$from" "$new" "$unit" && continue
+      same_text "$from" "$new" "units/$unit" && continue
       units=
       if [[ -n ${wanted[$unit]-} ]]; then restart[$unit]=1
       elif [[ $unit != agos-failed@* && -e $from/units/$unit ]]; then changed[$unit]=1
       fi
     done
     same_base "$from" "$new" || base=
+    if [[ -f $from/$env_file || -f $new/$env_file ]] && { [[ -z $base ]] || ! same_text "$from" "$new" "$env_file"; }; then
+      environment=1
+    fi
     [[ $from/etc -ef $new/etc ]] || same_files "$from" "$new" || etc=
     # A cut may have left links of any of these systems. Compare names, never the files in the user's home.
     if [[ -d $from/home/merge ]]; then home=1; fi
@@ -142,7 +154,7 @@ switch() {
     for path in "$from"/units/*.d/zz-agos.conf "$new"/units/*.d/zz-agos.conf; do
       unit=${path%/zz-agos.conf}
       unit=${unit##*/}
-      same_unit "$from" "$new" "$unit/zz-agos.conf" && continue
+      same_text "$from" "$new" "units/$unit/zz-agos.conf" && continue
       units=
       # Reload applies slice limits in place. Stopping a user slice would end its sessions.
       [[ $unit != *.service.d ]] || dropins[${unit%.d}]=1
@@ -203,6 +215,8 @@ switch() {
     [[ -n $units ]] || systemctl daemon-reload || failed=1
   fi
   # On the way back each step still has to run, even if a previous one failed.
+  ((failed == 0)) || [[ -n $back ]] || return 1
+  [[ -z $environment ]] || reload_environment || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
   local policy source recover=() retry=()
   for unit in "${!dropins[@]}"; do
@@ -313,7 +327,7 @@ if [[ $what != --undo ]]; then
     # sshd with "ssh: false". systemd has nothing to read there, also not when it has a drop-in.
     [[ $new/units/${unit%.d/zz-agos.conf} -ef /dev/null ]] && continue
     for from in "${ran[@]}"; do
-      same_unit "$from" "$new" "$unit" && continue
+      same_text "$from" "$new" "units/$unit" && continue
       verify+=("${unit%.d/zz-agos.conf}")
       break
     done
@@ -337,7 +351,7 @@ fi
 known='' stopped=()
 unchanged() {
   local from
-  for from in "${ran[@]}"; do same_unit "$from" "$new" "$1" || return 1; done
+  for from in "${ran[@]}"; do same_text "$from" "$new" "units/$1" || return 1; done
 }
 while read -r unit _ state _; do
   if [[ -e $new/units/$unit ]]; then

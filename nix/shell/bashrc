@@ -1,0 +1,19 @@
+# shellcheck shell=bash disable=SC1091
+if [[ $EUID != 0 && $HOME == /home/agent ]]; then
+  if [[ -f /run/current-system/home/shell/env ]]; then
+    . /run/current-system/home/shell/env
+  fi
+  if [[ $- == *i* ]]; then
+    if [[ -d /run/current-system/home/shell/direnv ]]; then
+      eval "$(/run/current-system/tools/bin/direnv hook bash)"
+    fi
+  elif [[ ${BASH_ENV-} == /etc/agos/bash-env ]] && ! shopt -q login_shell; then
+    # With a socket for stdin, Bash reads this file instead of BASH_ENV.
+    . /etc/agos/bash-env
+  fi
+  # Claude Code takes its alias snapshot with bash -c. The generated file guards the start lines.
+  if [[ -f /run/current-system/home/shell/rc/bash &&
+        ( $- == *i* || ${CLAUDECODE-} == 1 && ${BASH_EXECUTION_STRING-} == *SNAPSHOT_FILE=* ) ]]; then
+    . /run/current-system/home/shell/rc/bash
+  fi
+fi
