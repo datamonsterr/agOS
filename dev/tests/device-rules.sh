@@ -117,21 +117,26 @@ u2_dbus_broken_xml_goes_back() {
   before=$(system) || return
   [[ -n $before ]] || return
   ! config_files "Part { files: [File { path: \"/etc/dbus-1/system.d/org.agos.Test.conf\", text: $(blood_str "$bad"$'\n') }] }" >"$state/refused" 2>&1 || return
+  grep -q "so this machine is back on $before" "$state/refused" || { cat "$state/refused"; return 1; }
   [[ $(system) == "$before" ]] && in_vm 'grep -qF "org.agos.Test" /etc/dbus-1/system.d/org.agos.Test.conf && ! grep -qF "unclosed" /etc/dbus-1/system.d/org.agos.Test.conf' || return
   config_files "" || return
   in_vm '! test -e /etc/dbus-1/system.d/org.agos.Test.conf'
 }
 
 hanging_rule_does_not_hold_lock() {
-  local rule start elapsed
+  local rule start elapsed before
   rule='ACTION=="add|change", SUBSYSTEM=="net", KERNEL=="agoshang0", IMPORT{program}="/bin/sh -c '\''sleep 30'\''"'
   in_vm 'sudo ip link del agoshang0 2>/dev/null || true; sudo modprobe -r dummy 2>/dev/null || true' || return
   in_vm 'sudo ip link add agoshang0 type dummy' || return
+  before=$(system) || return
   start=$SECONDS
-  config_files "Part { files: [File { path: \"/etc/udev/rules.d/99-agos-hang.rules\", text: $(blood_str "$rule"$'\n') }] }" >"$state/hang.out" 2>&1 || true
+  ! config_files "Part { files: [File { path: \"/etc/udev/rules.d/99-agos-hang.rules\", text: $(blood_str "$rule"$'\n') }] }" >"$state/hang.out" 2>&1 || return
   elapsed=$((SECONDS - start))
   in_vm 'sudo ip link del agoshang0 2>/dev/null || true; sudo modprobe -r dummy 2>/dev/null || true' || return
-  ((elapsed >= 8 && elapsed < 25)) && in_vm 'sudo flock -n /run/agos-activate.lock true'
+  echo "--    timeout and rollback: $elapsed s"
+  grep -q "so this machine is back on $before" "$state/hang.out" || { cat "$state/hang.out"; return 1; }
+  ((elapsed >= 8 && elapsed < 25)) && [[ $(system) == "$before" ]] &&
+    in_vm 'sudo flock -n /run/agos-activate.lock true && ! test -e /etc/udev/rules.d/99-agos-hang.rules'
 }
 
 tests() {
