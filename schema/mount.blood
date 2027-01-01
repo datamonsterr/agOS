@@ -1,0 +1,75 @@
+namespace fleet
+
+/// A disk, folder, RAID, LVM or network mount added to a machine.
+@derive(std.Json, Eq, Show)
+pub struct Mount {
+    pub to: str
+    pub from: str
+    pub kind: str = "auto"
+    pub options: str = ""
+}
+
+/// Additional swap backing for the machine. `gb` is how much more memory agents may swap.
+@derive(std.Json, Eq, Show)
+pub enum Swap {
+    File { gb: u64 }
+    Disk { from: str, gb: u64 }
+    Memory { gb: u64 }
+}
+
+/// Assemble a RAID array before mounting `/dev/md/NAME`.
+pub fn raid(name: str, uuid: str) -> Part {
+    let _ = name
+    let _ = uuid
+    Part {}
+}
+
+/// Reasons that mount or swap settings are refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum MountInvalid {
+    BadMountPath { name: str, path: str }
+    SystemMountPath { name: str, path: str }
+    DuplicateMount { name: str, path: str, first: str, second: str }
+    BadMountSource { name: str, path: str, from: str }
+    BadMountKind { name: str, path: str, kind: str }
+    BadMountOptions { name: str, path: str, options: str }
+    XSystemdOption { name: str, path: str, option: str }
+    DuplicateSwapKind { name: str, kind: str }
+    BadSwapSize { name: str, kind: str, gb: u64 }
+    BadSwapDisk { name: str, from: str }
+}
+
+pub fn MountInvalid.explain(p: MountInvalid) -> str {
+    match p {
+        .BadMountPath { name, path } =>
+            "machine \"$name\": mount path \"$path\" must be absolute with no empty, \".\" or \"..\" parts, trailing \"/\", control character, or trailing \"\\\""
+        .SystemMountPath { name, path } =>
+            "machine \"$name\": mount path \"$path\" is a system folder and cannot be mounted over"
+        .DuplicateMount { name, path, first, second } =>
+            "machine \"$name\": mount \"$path\" is in both $first and $second"
+        .BadMountSource { name, path, from } =>
+            "machine \"$name\": mount \"$path\": source \"$from\" must be non-empty with no control character or trailing \"\\\""
+        .BadMountKind { name, path, kind } =>
+            "machine \"$name\": mount \"$path\": filesystem kind \"$kind\" must be non-empty with no control character or trailing \"\\\""
+        .BadMountOptions { name, path, options } =>
+            "machine \"$name\": mount \"$path\": options \"$options\" cannot contain a control character or trailing \"\\\""
+        .XSystemdOption { name, path, option } =>
+            "machine \"$name\": mount \"$path\": option \"$option\" uses x-systemd.*, which systemd ignores in mount units"
+        .DuplicateSwapKind { name, kind } =>
+            "machine \"$name\": swap kind $kind may appear at most once"
+        .BadSwapSize { name, kind, gb } =>
+            "machine \"$name\": swap kind $kind size $gb GB must be at least 1"
+        .BadSwapDisk { name, from } =>
+            "machine \"$name\": swap disk \"$from\" must name an existing swap partition by UUID or label with no control character or trailing \"\\\""
+    }
+}
+
+pub fn MountInvalid.to_invalid(p: MountInvalid) -> Invalid {
+    .Area { text: p.explain() }
+}
+
+pub fn check_mounts(mut found: Vec<Invalid>, machine: Machine, places: Vec<str>) {
+    let _ = found
+    let _ = machine
+    let _ = places
+}
