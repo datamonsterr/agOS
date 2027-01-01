@@ -231,6 +231,10 @@
         };
         dev-release-key = dev.releaseKey;
         dev-lockout = (devVm { services.openssh.enable = lib.mkForce false; }).toplevel;
+        # For dev/tests/wireguard.sh and dev/tests/tailscale.sh, without the internet.
+        wireguard-tools = pkgs.wireguard-tools;
+        tailscale = pkgs.tailscale;
+        headscale = pkgs.headscale;
         # For dev/stick test. The same QEMU as for dev/vm.
         stick-test-tools = pkgs.buildEnv {
           name = "agos-stick-test-tools";
