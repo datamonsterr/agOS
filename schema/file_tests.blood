@@ -305,7 +305,8 @@ test "folder returns /etc/tmpfiles.d/00-agos-NAME.conf with path, owner, mode an
 }
 
 test "folder never takes a system folder or a whole home, even without cleanup" {
-    for path in ["/", "/etc", "/etc/ssh", "/nix", "/usr", "/boot", "/run", "/root", "/tmp",
+    for path in ["/", "/etc", "/etc/ssh", "/etc/ssh/authorized_keys.d", "/etc/ssh/sshd_config.d",
+                 "/nix", "/usr", "/boot", "/run", "/root", "/tmp",
                  "/var", "/var/lib", "/var/tmp", "/var/log", "/home", "/home/agent", "/home/user"] {
         for age in ["", "1d"] {
             let m = sample()
@@ -315,8 +316,12 @@ test "folder never takes a system folder or a whole home, even without cleanup" 
             if path == "/tmp" { assert explain(found[0]).contains("d /tmp 1777 root root") }
         }
     }
+    let ssh_keys = sample()
+    ssh_keys.parts = [folder("/etc/ssh/authorized_keys.d", "agent", "0775")]
+    let ssh_found = problems(ssh_keys)
+    assert ssh_found.len() == 1 && explain(ssh_found[0]).contains("/etc/ssh/authorized_keys.d")
     let m = sample()
-    m.parts = [folder("/var/lib/myapp"), folder("/home/agent/cache"), folder("/tmp/myapp")]
+    m.parts = [folder("/var/lib/myapp"), folder("/home/agent/cache"), folder("/tmp/myapp"), folder("/etc/app")]
     assert problems(m) == []
     let f = File { path: "/etc/tmpfiles.d/00-local.conf", text: "d /tmp 1777 root root 1d\n" }
     assert problems(file_machine([f])) == []

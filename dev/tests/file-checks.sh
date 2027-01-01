@@ -93,9 +93,85 @@ count_switch_execs() { # SYSTEM
     '\'' \"\$log\"'"
 }
 
+stage_with_base() { # [EXTRA_TMPFILES_RULE]
+  in_vm "sudo bash -se -- $(jq -Rn --arg r "${1:-}" '$r')" <<'SH'
+set -euo pipefail
+extra=$1
+now=$(realpath /run/current-system)
+real_base=$(readlink "$now/base")
+real_etc=$(readlink -f "$real_base/etc")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/etc" "$work/etc/tmpfiles.d"
+for entry in "$real_etc"/* "$real_etc"/.*; do
+  name=${entry##*/}
+  [[ $name == . || $name == .. || $name == tmpfiles.d ]] && continue
+  ln -s "$entry" "$work/etc/$name"
+done
+for entry in "$real_etc/tmpfiles.d"/*; do
+  [[ -e $entry || -L $entry ]] || continue
+  ln -s "$entry" "$work/etc/tmpfiles.d/${entry##*/}"
+done
+[[ -z $extra ]] || printf '%s\n' "$extra" >"$work/etc/tmpfiles.d/99-agos-reserved.conf"
+fake_etc=$(nix store add "$work/etc")
+mkdir "$work/base"
+for entry in "$real_base"/*; do
+  name=${entry##*/}
+  [[ $name == etc ]] && continue
+  ln -s "$entry" "$work/base/$name"
+done
+ln -s "$fake_etc" "$work/base/etc"
+fake_base=$(nix store add "$work/base")
+mkdir "$work/sys"
+tar -C "$now" -c . | tar -C "$work/sys" -x
+ln -sfn "$fake_base" "$work/sys/base"
+if [[ -f $work/sys/bin/switch-to-configuration && ! -L $work/sys/bin/switch-to-configuration ]]; then
+  sed -i -E 's/^(export )?(OUT|TOPLEVEL)=.*/\1\2=$(dirname "$(dirname "$(realpath "$0")")")/' "$work/sys/bin/switch-to-configuration"
+fi
+nix store add "$work/sys"
+SH
+}
+
+base_update_with_gone_device() {
+  local next
+  in_vm 'sudo ip link del agosmtu0 2>/dev/null || true; sudo ip link add agosmtu0 type dummy' || return
+  config_files 'sys_value("/sys/class/net/agosmtu0/mtu", "1400"), folder("/srv/agos-base-keep", "agent", "0755")' || return
+  in_vm '[[ $(</sys/class/net/agosmtu0/mtu) == 1400 && -d /srv/agos-base-keep ]]' || return
+  in_vm 'sudo ip link del agosmtu0 && { sudo modprobe -r dummy 2>/dev/null || true; } && ! test -e /sys/class/net/agosmtu0/mtu' || return
+  next=$(stage_with_base "") || return
+  in_vm "sudo agos-activate '$next'" && [[ $(system) == "$next" ]]
+}
+
+base_update_reserving_folder_is_refused() {
+  local before next
+  config_files 'folder("/srv/agos-base-keep", "agent", "0755")' || return
+  before=$(system) || return
+  next=$(stage_with_base 'd /srv/agos-base-keep 0755 root root -') || return
+  if in_vm "sudo agos-activate '$next'" >"$state/refused" 2>&1; then
+    echo "accepted base reserving /srv/agos-base-keep"
+    return 1
+  fi
+  if ! grep -Fqi '/srv/agos-base-keep is made by the base' "$state/refused" || grep -q 'so this machine is back on' "$state/refused"; then
+    cat "$state/refused"
+    return 1
+  fi
+  [[ $(system) == "$before" ]]
+}
+
+missing_sys_value_is_refused() {
+  local before
+  in_vm 'sudo ip link del agosmtu0 2>/dev/null || true; ! test -e /sys/class/net/agosmtu0/mtu' || return
+  before=$(system) || return
+  refuse_file '/sys/class/net/agosmtu0/mtu' 'sys_value("/sys/class/net/agosmtu0/mtu", "1300")' &&
+    [[ $(system) == "$before" ]]
+}
+
 tests() {
   expect - "check warnings that exit 0 are still refused for each live folder" silent_warnings_are_refused
   expect U10 "folder leaves the base system's folders and their permissions alone" base_folders_are_reserved
   expect - "agos apply --base forwards --base to the target base program" base_flag_forwards_to_new_program
   expect - "a tools-only change starts no process of any live step" tools_only_starts_no_step
+  expect - "a base-only update passes when a sys_value device is gone" base_update_with_gone_device
+  expect - "a new base that reserves an existing folder is still refused" base_update_reserving_folder_is_refused
+  expect - "a config change with a missing /sys path is still refused" missing_sys_value_is_refused
 }
