@@ -97,9 +97,9 @@ EOF
 refuses_swap_file_leaving_under_25_percent() {
   local before gb
   before=$(in_vm readlink /run/current-system) || return
-  gb=$(remote_bash <<'EOF'
+  remote_bash <<'EOF' || return
 read -r size avail < <(df -B1 --output=size,avail / | tail -n 1)
-python3 - "$size" "$avail" <<'PY'
+python3 - "$size" "$avail" <<'PY' >/run/agos-test-refuse-gb
 import sys
 size, avail = int(sys.argv[1]), int(sys.argv[2])
 gib = 1024 ** 3
@@ -110,7 +110,7 @@ assert 0 < left < 0.25 * size, f"computed gb={gb} leaves {left}/{size}"
 print(gb)
 PY
 EOF
-  ) || return
+  gb=$(in_vm cat /run/agos-test-refuse-gb) || return
   echo "--    testing refusal with .File { gb: $gb } (~10% free left)"
   if config_swap ".File { gb: $gb }" >"$state/refused" 2>&1; then
     echo "accepted ${gb} GB swap file leaving less than 25% free"
@@ -156,7 +156,7 @@ EOF
   disk_uuid=$(in_vm "cat $swap_work/swap.uuid") || return
   config_swap ".File { gb: 1 }, .Disk { from: \"UUID=$disk_uuid\", gb: 1 }, .Memory { gb: 2 }" || return
   check_swap_limits 5368709120 || return
-  swapfile2=$(remote_bash <<EOF
+  remote_bash <<EOF || return
 disk_dev=\$(readlink -f "/dev/disk/by-uuid/$disk_uuid")
 if ! awk -v d="\$disk_dev" 'NR>1 && \$1==d{found=1} END{exit !found}' /proc/swaps; then
   echo "swap disk \$disk_dev is not active in /proc/swaps:"
@@ -175,9 +175,9 @@ if [[ -z \$newfile ]]; then
   cat /proc/swaps
   exit 1
 fi
-echo "\$newfile"
+echo "\$newfile" >/run/agos-test-swapfile2
 EOF
-  ) || return
+  swapfile2=$(in_vm cat /run/agos-test-swapfile2) || return
   [[ $swapfile2 == *1* && $swapfile2 != "$swapfile1" ]] || {
     echo "expected resized swap file name to include size 1 and differ from $swapfile1, got $swapfile2"
     return 1

@@ -296,17 +296,16 @@ busy_mount_forward_and_undo() {
   local img_uuid pid
   img_uuid=$(in_vm "cat $work_dir/img.uuid") || return
   config_mounts "Part { mounts: [Mount { to: \"/srv/img\", from: \"UUID=$img_uuid\", kind: \"ext4\" }] }" || return
-  pid=$(remote_bash <<EOF
+  remote_bash <<EOF || return
 $(wait_mount_snippet)
 wait_mount /srv/img 15
 sleep 300 </srv/img/token >/dev/null 2>&1 &
 pid=\$!
 echo "\$pid" >/run/agos-holder.pid
 sleep 0.2
-if ! kill -0 "\$pid" 2>/dev/null; then echo "holder exited" >&2; exit 1; fi
-echo "\$pid"
+if ! kill -0 "\$pid" 2>/dev/null; then echo "holder exited"; exit 1; fi
 EOF
-  ) || return
+  pid=$(in_vm cat /run/agos-holder.pid) || return
   config_mounts "" >"$state/fwd" 2>&1 || { cat "$state/fwd"; return 1; }
   grep -q 'after a restart' "$state/fwd" || { echo "forward switch did not say 'after a restart'"; cat "$state/fwd"; return 1; }
   if ! grep -qE "(^|[^0-9])${pid}([^0-9]|$)" "$state/fwd"; then
@@ -331,17 +330,16 @@ EOF
 
   # Undo direction when removing a busy mount.
   config_mounts "Part { mounts: [Mount { to: \"/srv/img\", from: \"UUID=$img_uuid\", kind: \"ext4\" }] }" || return
-  pid=$(remote_bash <<EOF
+  remote_bash <<EOF || return
 $(wait_mount_snippet)
 wait_mount /srv/img 15
 sleep 300 </srv/img/token >/dev/null 2>&1 &
 pid=\$!
 echo "\$pid" >/run/agos-holder.pid
 sleep 0.2
-if ! kill -0 "\$pid" 2>/dev/null; then echo "holder exited" >&2; exit 1; fi
-echo "\$pid"
+if ! kill -0 "\$pid" 2>/dev/null; then echo "holder exited"; exit 1; fi
 EOF
-  ) || return
+  pid=$(in_vm cat /run/agos-holder.pid) || return
   in_vm 'sudo agos undo' </dev/null >"$state/undo" 2>&1 || { cat "$state/undo"; return 1; }
   grep -q 'after a restart' "$state/undo" || { echo "undo did not say 'after a restart'"; cat "$state/undo"; return 1; }
   if ! grep -qE "(^|[^0-9])${pid}([^0-9]|$)" "$state/undo"; then

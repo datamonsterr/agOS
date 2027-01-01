@@ -116,21 +116,20 @@ silent_nfs_does_not_hang_switch_undo_or_check() {
   local pid ms limit_ms
   # Switch to hard mount options while server still answers, and hold an open file for the busy+silent check.
   config_net_mounts "Part { mounts: [Mount { to: \"/srv/nfs\", from: \"192.0.2.2:/\", kind: \"nfs4\", options: \"hard,timeo=600\" }] }" '["nfs-utils"]' || return
-  pid=$(remote_bash <<'EOF'
+  remote_bash <<'EOF' || return
 for _ in $(seq 1 75); do
   if mountpoint -q /srv/nfs; then break; fi
   sleep 0.2
 done
-if ! mountpoint -q /srv/nfs; then echo "/srv/nfs is not mounted before silencing" >&2; exit 1; fi
+if ! mountpoint -q /srv/nfs; then echo "/srv/nfs is not mounted before silencing"; exit 1; fi
 sleep 300 </srv/nfs/token >/dev/null 2>&1 &
 pid=$!
 echo "$pid" >/run/agos-nfs-holder.pid
 sleep 0.2
-if ! kill -0 "$pid" 2>/dev/null; then echo "nfs holder exited" >&2; exit 1; fi
+if ! kill -0 "$pid" 2>/dev/null; then echo "nfs holder exited"; exit 1; fi
 ip netns exec nfs iptables -I INPUT -j DROP
-echo "$pid"
 EOF
-  ) || return
+  pid=$(in_vm cat /run/agos-nfs-holder.pid) || return
 
   # 1. Service-only change (NFS mount unchanged; must consult mountinfo before inspecting folder).
   config_net_mounts "Part {
