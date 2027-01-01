@@ -5,7 +5,7 @@
 # the other parts of U2; combine both before reporting U2.
 try=$state/try
 
-config_files() { # PARTS [PACKAGES]
+write_config() { # PARTS [PACKAGES]
   rm -rf "$try"
   mkdir "$try"
   cp -r workspace.blood config schema compose "$try"
@@ -17,18 +17,12 @@ EOF
   if [[ -n ${2:-} ]]; then
     sed -i "0,/packages: .*/s//packages: $2/" "$try/config/machines.blood"
   fi
-  apply "$try"
 }
 
+config_files() { write_config "$@" && apply "$try"; }
+
 stage_config() { # PARTS PACKAGES
-  rm -rf "$try"
-  mkdir "$try"
-  cp -r workspace.blood config schema compose "$try"
-  cat >"$try/config/mine.blood" <<EOF
-namespace fleet
-pub fn my_parts() -> Vec<Part> { [$1] }
-EOF
-  sed -i "0,/open_ports: .*/s//&, parts: my_parts()/; 0,/packages: .*/s//packages: $2/" "$try/config/machines.blood"
+  write_config "$@" || return
   tar -C "$try" -c workspace.blood config schema compose |
     in_vm 'set -euo pipefail
       rm -rf agos && mkdir agos && tar -C agos -xm
@@ -334,13 +328,26 @@ hanging_rule_does_not_hold_lock() {
 }
 
 base_flag_forwards_to_new_program() {
-  local base
-  base=$(in_vm 'readlink /run/current-system/base || readlink /run/current-system') || return
   config_files "" || return
-  tar -C "$try" -c workspace.blood config schema compose |
-    in_vm "set -euo pipefail
-      rm -rf agos && mkdir agos && tar -C agos -xm
-      agos apply --base '$base' agos/config"
+  write_config 'sysctl("vm.swappiness", "17")' || return
+  tar -C "$try" -c workspace.blood config schema compose | in_vm 'rm -rf agos && mkdir agos && tar -C agos -xm' || return
+  # Two distinct programs. The target must run before even evaluating the new config.
+  in_vm 'bash -se' <<'SH' | grep -Fx forwarded
+base=$(readlink /run/current-system/base)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cp "$base/sw/bin/agos-apply" "$work/agos-apply"
+cat >"$work/watch" <<'BASH'
+if [[ $0 == "$base/sw/bin/agos-apply" && $1 == --base && $2 == "$base" ]]; then
+  touch "$work/forwarded"
+elif [[ $0 == */agos-evaluate && ! -e $work/forwarded ]]; then
+  exit 1
+fi
+BASH
+BASH_ENV=$work/watch work=$work base=$base "$work/agos-apply" --base "$base" agos/config
+[[ -e $work/forwarded && $(</proc/sys/vm/swappiness) == 17 ]]
+echo forwarded
+SH
 }
 
 tools_only_starts_no_step() {
