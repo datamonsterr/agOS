@@ -607,7 +607,9 @@ def local_clock(zone):
     """A computer that also has Windows keeps its clock in local time, so the installer finds it wrong by hours."""
     # The kernel learns only at its start that the clock is in local time. Until then it writes UTC when the time service
     # has an answer, also minutes after this. So there is no service until the next start, and a new time ends its state.
-    ssh("user", "sudo systemctl stop systemd-timesyncd && sudo date -s @$(date +%s.%N)")
+    services = ssh("user", "systemctl list-unit-files --plain --no-legend chrony.service systemd-timesyncd.service | cut -d' ' -f1", check=False).split()
+    assert services, "the old Linux has neither chrony nor systemd-timesyncd"
+    ssh("user", f"sudo systemctl stop {' '.join(services)} && sudo date -s @$(date +%s.%N)")
     assert ssh("user", "timedatectl show --property=NTPSynchronized --value").strip() == "no", "the kernel can still write the clock"
     ssh("user", f"sudo timedatectl set-timezone {zone} && sudo timedatectl set-local-rtc 1")
     assert abs(clock_error()) > 6 * 3600, "the clock of the computer is not in local time"
