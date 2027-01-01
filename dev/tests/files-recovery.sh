@@ -85,7 +85,7 @@ ssh_start_limit() {
 show_ssh() {
   echo "--    $1"
   systemctl show -p ActiveState,Result,StartLimitBurst sshd | sed 's/^/--    /'
-  ss -Hlt 'sport = :2226 or sport = :2227' | sed 's/^/--    /'
+  ss -Hlnt 'sport = :2226 or sport = :2227' | sed 's/^/--    /'
 }
 trap 'show_ssh "SSH test failed at $BASH_COMMAND" >&2; systemctl reset-failed sshd && systemctl start sshd' ERR
 show_ssh "first switch, expecting port 2226 and a start limit of one" >&2
