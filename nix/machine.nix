@@ -65,6 +65,12 @@ let
   setupEtc =
     lib.replaceStrings [ "${config.system.build.etc}/etc" ] [ "\"$(realpath \"$1\")\"" ]
       config.system.build.etcActivationCommands;
+  # Use the files of the NixOS module, with one link per file even in the base.
+  # An undo must never try to replace a folder holding a hand-written rule with a link.
+  entries = target: {
+    inherit target;
+    source = "${config.environment.etc.${target}.source}/*";
+  };
 in
 {
   # This is the base system. "agos apply" adds the part that is in the config, see compose/.
@@ -76,7 +82,20 @@ in
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
     ln -s ${portRules ""} $out/agos/ports
     ln -s ${pkgs.writeShellScript "agos-setup-etc" setupEtc} $out/agos/setup-etc
+    find -L ${config.system.build.modulesClosure}/lib/modules -name '*.ko*' -printf '%f\n' \
+      | sed 's/\.ko.*//;s/-/_/g' | sort -u >$out/agos/initrd-modules
   '';
+  environment.etc."udev/rules.d".enable = false;
+  environment.etc."agos-rules" = entries "udev/rules.d";
+  environment.etc."dbus-1".enable = false;
+  environment.etc."agos-bus" = entries "dbus-1";
+  services.dbus.packages = [
+    "/run/current-system/tools"
+    "/run/current-system"
+  ];
+  # The files of an unconfirmed system must not yet delete anything.
+  systemd.services.systemd-tmpfiles-clean.serviceConfig.ExecCondition =
+    "${lib.getExe' pkgs.util-linux "flock"} --nonblock /run/agos-activate.lock ${lib.getExe' pkgs.coreutils "true"}";
   # Once activation has set current-system, the links in /etc can follow it through later switches.
   boot.postBootCommands = "ln -sfnT /run/current-system/etc /etc/static";
   # The services of the config, before those of the base.
