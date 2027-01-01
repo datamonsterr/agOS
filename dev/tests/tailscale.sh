@@ -176,7 +176,7 @@ if grep -rqF -- \"\$secret\" /run/current-system/units /run/current-system/files
   exit 1
 fi
 echo TS_JOIN_OK
-' _ $(printf '%q ' "$hs_bin" "$hs_dir" "$ts_bin")"
+' _ $(printf '%q ' "$hs_bin" "$hs_dir" "$ts_bin") || return 1"
   ts_joined=1
 }
 
@@ -205,6 +205,8 @@ prefs=$("$ts" debug prefs)
 grep -qF '198.18.42.0/24' <<<"$prefs" || { echo "advertised route 198.18.42.0/24 missing from prefs"; echo "$prefs"; exit 1; }
 echo TS_FLAGS_OK
 SH
+  local flags_rc=$?
+  ((flags_rc == 0)) || return 1
   # Switching away drops the old advertised route (requires --reset) and turns forwarding back.
   config_ts "tailscale(\"$ts_key_name\", \"--login-server=$hs_url --accept-dns=false --hostname=agos-node-three\")" || return 1
   wait_ts_running agos-node-three || return 1
