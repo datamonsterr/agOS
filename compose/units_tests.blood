@@ -60,10 +60,14 @@ test "on_fail creates a separate OnFailure unit with user, env, lock, hourly lim
                 run: "exit 7"
                 user: user.clone()
                 env: [fleet.EnvVar { name: "TEST", value: "abc" }]
+                more: "[Service]\nRuntimeDirectory=app\n"
                 on_fail: "echo one\ncat >/tmp/boom-last"
             }]
             let t = tree(BASE, m, index(), [])?
             let main_unit = text_of(t, "units/boom.service")?
+            assert main_unit.contains("RuntimeDirectory=app\n")
+            assert main_unit.split("RuntimeDirectory=").len() == 2
+            assert !main_unit.contains("RuntimeDirectoryPreserve=")
             let .Some(target) = line_value(main_unit, "OnFailure=") else { assert false; return }
             let helper_name = target.replace("%N", "boom").replace("%n", "boom.service")
             assert helper_name.ends_with(".service")

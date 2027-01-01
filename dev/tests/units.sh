@@ -232,6 +232,39 @@ wrong_directive_in_more_is_refused() {
   config_units "$steady, Service { name: \"goodmore\", run: \"exec sleep infinity\", more: \"[Service]\\nMemoryMax=2G\\n\" }"
 }
 
+hook_runtime_directory() {
+  local services=$steady name user
+  for name in agent own root named; do
+    case $name in
+      agent) user=.Agent ;;
+      own) user=.Own ;;
+      root) user=.Root ;;
+      named) user='.Named { name: "agent" }' ;;
+    esac
+    services+=", Service { name: \"rtd-$name\", user: $user, more: \"[Service]\\nRuntimeDirectory=rtd-$name\\n\",
+      run: \"echo \$\$RUNTIME_DIRECTORY > path; exec sleep infinity\", on_fail: \"echo CRASH-$name\" }"
+  done
+  config_units "$services" || return
+  # Leave a stop mark from the switch. The next real crash must still call the hook.
+  config_units "${services//path; exec sleep infinity/path; exec sleep 999}" || return
+  in_vm 'set -e
+    for name in agent own root named; do
+      dir=$(sudo cat /var/lib/rtd-$name/path)
+      echo "$name RUNTIME_DIRECTORY=$dir"
+      [[ $dir == /run/rtd-$name && -d $dir && ! -e /run/agos-hour-rtd-$name ]]
+      sudo test -d /var/lib/rtd-$name/.agos-stopped
+    done
+    sudo systemctl kill -s KILL rtd-{agent,own,root,named}.service
+    for name in agent own root named; do
+      for i in {1..30}; do
+        if sudo journalctl -b -q -o cat --no-pager -u agos-failed@rtd-$name.service | grep -Fx "CRASH-$name"; then continue 2; fi
+        sleep 0.1
+      done
+      echo "missing hook after $name crashed"
+      exit 1
+    done'
+}
+
 hook_env_stays_with_user() {
   local svc
   svc=$(cat <<'BLOOD'
@@ -413,6 +446,7 @@ tests() {
   expect U32 "a wrong directive name in more is refused before anything changes" wrong_directive_in_more_is_refused
   expect - "more sees a tool installed or removed by the same change" program_in_same_change
   expect - "only the unprivileged hook receives the service variables" hook_env_stays_with_user
+  expect - "on_fail preserves RuntimeDirectory and sees the next crash for all four users" hook_runtime_directory
   expect U32 "a crash and a failed job call on_fail with that run's lines once an hour" on_fail_crash_and_job_once_an_hour
   expect U32 "a stop, a switch and an undo do not call on_fail" on_fail_not_called_on_stop_switch_undo
   expect - "a user-UID.slice drop-in changes the live limit and removal restores it" user_slice_limit
