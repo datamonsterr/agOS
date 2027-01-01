@@ -118,9 +118,11 @@ own_process_for_downloads() {
   local own
   own=$(in_vm 'awk -F "\t" "\$1 == \"own-tool\" { print \$2 }" maker/packages') &&
     packages "[\"hello\", \"git\"] // $own" && in_vm "grep -rF $own /run/current-system/agos/config" || return
-  in_vm 'cp maker/good maker/files/own-tool && rm -f maker/asked && ! type -P sl' &&
-    packages '["hello", "git", "sl", "strace", "own-tool"]' &&
-    in_vm 'cat maker/asked && type -P sl && own-tool | grep "from its maker" && grep -- "-own-tool.drv" maker/asked &&
+  in_vm "! nix-store --check-validity '$own' 2>/dev/null &&
+    cp maker/good maker/files/own-tool && rm -f maker/asked && ! type -P sl" &&
+    packages '["hello", "git", "sl", "strace", "own-tool"], parts: [Part { nix: "max-jobs = 0" }]' &&
+    in_vm '[[ $(nix config show max-jobs) == 0 ]] &&
+      cat maker/asked && type -P sl && own-tool | grep "from its maker" && grep -- "-own-tool.drv" maker/asked &&
       grep -x "copies there" maker/asked && ! grep -- "-sl-" maker/asked && ! grep -x "copies missing" maker/asked'
 }
 # One process more would make each edit slower, and so would a question to a cache.
@@ -230,7 +232,7 @@ tests() {
   expect - "a download that its maker does not have changes nothing" missing_download_is_refused
   expect - "a download from its maker asks no cache" download_asks_no_cache
   expect - "a download with another hash changes nothing" wrong_download_is_refused
-  expect - "a download from its maker has its own process, after the copies" own_process_for_downloads
+  expect - "a download from its maker has its own process after the copies, even with max-jobs = 0" own_process_for_downloads
   expect - "an apply without a download starts no process for it" no_process_without_download
   expect - "nor for a program that only a service uses" no_process_for_a_service
   expect - "a config goes live without the network when everything is there" applies_without_network

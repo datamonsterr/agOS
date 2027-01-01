@@ -85,8 +85,8 @@ realise() { # NAME OF THE ROOT, PATHS...
     [[ $root != own ]] || path=$(readlink -e "$recipe")
     inputs+=("$path")
   done
-  # No cache has these, and who asks one has a thread for it when Nix forks, see below.
-  [[ $root != own ]] || options=(--option substitute false)
+  # A download from its maker counts as a build, even on a machine that sends every build elsewhere.
+  [[ $root != own ]] || options=(--option substitute false --option max-jobs 1 --option builders '')
   # Keep Nix's exit code. A failed build or a wrong hash gets 100 or more.
   nix-store --add-root "$work/$root" --realise "${inputs[@]}" "${download[@]}" "${options[@]}" >/dev/null || {
     [[ $? == 1 ]] || exit 1
