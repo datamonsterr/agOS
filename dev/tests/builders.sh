@@ -316,14 +316,16 @@ wrong_host_key_refused() (
   [[ -n $wrong_key && -n $real_key ]] || { echo "missing wrong or real host key" >&2; return 1; }
   accepted_before=$(in_vm "sudo grep -c 'Accepted publickey' '$bld_dir/sshd.log' || true" </dev/null) || return
 
-  # Even with StrictHostKeyChecking no in home.ssh AND the real key in known_hosts, wrong host_key must be refused.
+  # Both the home profile and a file sorting before 00-agos-build.conf turn host key checking off.
+  local earlier='File { path: "/etc/ssh/ssh_config.d/00-aaa.conf", text: "Host *\n  StrictHostKeyChecking no\n" }'
   home_blood="Home { git: Git { name: \"\", email: \"\", signing: .Off, ignore: [], lfs: false, settings: [], folders: [] }, ssh: Ssh { hosts: [SshHost { host: \"*\", extra: [SshOption { key: \"StrictHostKeyChecking\", value: \"no\" }] }], known_hosts: [\"$builder_ip $real_key\"] }, files: [] }"
-  apply_builder "Part { nix: \"max-jobs = 0\\n\" }, build_on([Builder { host: \"$builder_ip\", host_key: \"$wrong_key\", jobs: 2 }])" "$home_blood" || return
+  apply_builder "Part { nix: \"max-jobs = 0\\n\", files: [$earlier] }, build_on([Builder { host: \"$builder_ip\", host_key: \"$wrong_key\", jobs: 2 }])" "$home_blood" || return
   # Later tests need the good key, even if this check fails.
   trap 'undo_within 1 || exit 1' EXIT
 
   out=$(remote_bash "$builder_ip" <<'SH'
 builder_ip=$1
+grep -Fx '  StrictHostKeyChecking no' /etc/ssh/ssh_config.d/00-aaa.conf
 root_cfg=$(sudo ssh -T -G "$builder_ip")
 grep -Fx 'stricthostkeychecking true' <<<"$root_cfg" >/dev/null || { echo "missing stricthostkeychecking true in sudo ssh -T -G $builder_ip" >&2; exit 1; }
 grep -Fx 'globalknownhostsfile /dev/null' <<<"$root_cfg" >/dev/null || { echo "missing globalknownhostsfile /dev/null in sudo ssh -T -G $builder_ip" >&2; exit 1; }
@@ -509,7 +511,7 @@ tests() {
   expect - "base ssh_config includes ssh_config.d before home/ssh/config" base_ssh_config_includes_d
   expect - "isolated second machine (sshd and Nix with restricted key) starts" setup_builder_ns
   expect - "with max-jobs = 0 a build runs on the restricted second machine with locked ssh options" build_runs_on_restricted_second_machine
-  expect - "a wrong host key is refused even with StrictHostKeyChecking no and global known_hosts" wrong_host_key_refused
+  expect - "a wrong host key is refused despite an earlier SSH file, the home profile and global known_hosts" wrong_host_key_refused
   expect - "a build fails in 30 s when the second machine is silent before connecting" silent_builder_fails_in_30s
   expect - "a build fails in 30 s when the second machine goes silent mid-build" silent_builder_mid_build_fails_in_30s
   expect - "undo removes the builder and its SSH config" undo_removes_builder

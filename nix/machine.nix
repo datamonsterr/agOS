@@ -251,6 +251,7 @@ in
   # profile's outbound SSH config here keeps ~/.ssh/config unmanaged and writable for user
   # overrides (which OpenSSH reads first and applies before /etc/ssh/ssh_config).
   programs.ssh.extraConfig = ''
+    Include /etc/ssh/ssh_config.d/00-agos-build.conf
     Include /etc/ssh/ssh_config.d/*.conf
     Include /run/current-system/home/ssh/config
     Host *
