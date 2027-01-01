@@ -265,6 +265,8 @@ user_service_refusals() {
     'Service { name: "podman", run: "sleep 60" }' \
     'Service { name: "bad-user", run: "sleep 60", user: .Root }' \
     'Service { name: "bad-port", run: "sleep 60", open_ports: [8099] }' \
+    'Service { name: "bad-ports", run: "sleep 60", ports: [Port { number: 8099 }] }' \
+    'Service { name: "bad-keys", run: "sleep 60", keys: ["api"] }' \
     'Service { name: "bad-files", run: "sleep 60", files: [File { path: "/etc/agos-no", text: "x" }] }' \
     'Service { name: "bad-run", run: "" }'; do
     if apply_session "$(user_svc_body '' "$bad")" >"$state/refused" 2>&1; then

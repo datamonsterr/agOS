@@ -122,6 +122,28 @@ test "H10 home service refuses invalid, reserved, too-long and duplicate names" 
     ], [])) == []
 }
 
+test "H10 firewall rules and keys belong to machine services, and user sockets start at 1024" {
+    let s = home_svc("web")
+    s.ports = [Port { number: 8080 }]
+    s.keys = ["api"]
+    let found = problems(session_machine([s.clone()], []))
+    for field in ["ports", "keys"] {
+        assert found.contains(SessionInvalid.MachineService { name: "box", service: "web", field: field.clone() }.to_invalid())
+    }
+    s.ports = []
+    s.keys = []
+    s.when = .OnConnect {}
+    for listen in ["ListenStream=80", "ListenDatagram=127.0.0.1:53", "ListenStream = [::1]:1023"] {
+        s.more = "[Socket]\n$listen\n"
+        let bad = problems(session_machine([s.clone()], []))
+        assert bad.len() == 1 && explain(bad[0]).contains("1024")
+    }
+    for address in ["1024", "[::1]:8080", "%t/web:80"] {
+        s.more = "[Socket]\nListenStream=$address\n"
+        assert problems(session_machine([s.clone()], [])) == []
+    }
+}
+
 test "H10 home service applies existing Service checks including OnConnect requiring Socket" {
     let no_sock = home_svc("sock")
     no_sock.when = .OnConnect {}
@@ -262,8 +284,12 @@ test "H10 H14 secrets in every text field of home services and steps are refused
         s_file_t.files = [File { path: "/etc/ok", text: secret_text.clone() }]
         let s_user = home_svc("a")
         s_user.user = .Named { name: secret_text.clone() }
+        let s_key = home_svc("a")
+        s_key.keys = [secret_text.clone()]
+        let s_port = home_svc("a")
+        s_port.ports = [Port { number: 8080, from: secret_text.clone() }]
 
-        for s in [s_name, s_run, s_pkg, s_env_k, s_env_v, s_fail, s_more, s_cal, s_conn, s_path, s_file_p, s_file_t, s_user] {
+        for s in [s_name, s_run, s_pkg, s_env_k, s_env_v, s_fail, s_more, s_cal, s_conn, s_path, s_file_p, s_file_t, s_user, s_key, s_port] {
             let found = problems(session_machine([s.clone()], []))
             assert found.len() >= 1 && found.any({ p => p is .SecretInHome { .. } })
             for p in found { assert !explain(p).contains(secret_text) }
