@@ -25,7 +25,8 @@ worktree=${PWD%/.agos/base}
 vms=$AGOS_VMS/agos-vm-$EUID
 home=$vms-$(sum "$worktree") state=$home
 [[ $PWD == "$worktree" ]] || state=$home/other
-port=$((20000 + $(sum "$PWD") % 20000))
+# Two worktrees can want the same one. Then "up" takes the next, and "running" finds it out.
+first_port=$((20000 + $(sum "$PWD") % 20000))
 mkdir -p .agos
 # "down" deletes the folder, and another worktree can have the same checksum. An older dev/vm wrote no "path".
 claim() {
@@ -60,18 +61,19 @@ began() { # PID
   local stat
   { stat=$(<"/proc/$1/stat"); } 2>/dev/null || return
   read -ra stat <<<"${stat##*) }"
-  [[ ${stat[0]} != Z ]] && echo "${stat[19]}"
+  [[ ${stat[0]:-Z} != Z ]] && echo "${stat[19]}"
 }
-# Sets "pid", "since" when it began, and "session", which its helpers have too. A number alone is not enough:
-# after its process ended, somebody else can get it.
+# Sets "pid", "since" when it began, "port", and "session", which its helpers have too. A number alone is not
+# enough: after its process ended, somebody else can get it.
 running() {
   local args
   if [[ -s $state/process ]]; then
-    read -r pid since <"$state/process"
+    read -r pid since port <"$state/process"
     # Not from "ps": for a moment, before setsid, that is still the session of who called us.
     session=$pid
     [[ -n $since && $since == "$(began "$pid")" ]] && return
   fi
+  port=
   # A dev/vm before 0.3 left only the file that QEMU writes.
   [[ -s $state/pid ]] && pid=$(<"$state/pid") && since=$(began "$pid") && { mapfile -d '' args <"/proc/$pid/cmdline"; } 2>/dev/null &&
     [[ ${args[0]:-} == *qemu* ]] && printf '%s\n' "${args[@]}" | grep -xFA1 -e -pidfile | grep -qxF -e "$state/pid" &&
@@ -82,9 +84,19 @@ running() {
 quiet=(--quiet)
 [[ -z ${GITHUB_ACTIONS:-} ]] || quiet=()
 build() { nix build "${quiet[@]}" --no-link --print-out-paths --log-format raw "${@/#/path:$PWD#}"; }
-in_vm() {
-  ssh -i "$state/key" -p "$port" -o BatchMode=yes -o ConnectTimeout=2 -o ServerAliveInterval=2 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=no \
+login() {
+  ssh -i "$state/key" -p "${port:-$first_port}" -o BatchMode=yes -o ConnectTimeout=2 -o ServerAliveInterval=2 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR agent@127.0.0.1 "$@"
+}
+in_vm() {
+  local pid since session
+  running || { echo "The VM of this folder does not run. Start it with dev/vm" >&2; return 255; }
+  # Every VM has the same key, and somebody else can have the port while ours starts. So the first command to a VM
+  # asks whose it is. One without a port in its file is of an older dev/vm, and does not know.
+  [[ -z $port || -s $state/ours && $(<"$state/ours") == "$pid $since" ]] ||
+    { login "grep -qF 'agos.vm=$state:' /proc/cmdline" </dev/null && echo "$pid $since" >"$state/ours"; } ||
+    { echo "The VM of this folder does not answer on port $port" >&2; return 255; }
+  login "$@"
 }
 # QEMU has helpers that share its files and its memory. All have one session, so none stays behind.
 halt() {
@@ -142,6 +154,8 @@ up() { # VM KEY, or only VM to start the same disk again, from the default syste
   else
     params=init=/nix/var/nix/profiles/system/init
   fi
+  port=$first_port
+  while grep -qE ":$(printf %04X "$port") [0-9A-F]+:0000 0A" /proc/net/tcp*; do port=$((port + 1)); done
   # As root in a container, the file sharing of QEMU wants rights that a container should not have.
   local as=()
   if [[ $EUID == 0 ]]; then
@@ -153,7 +167,7 @@ up() { # VM KEY, or only VM to start the same disk again, from the default syste
   # and one that keeps file 8 open would hold the lock for as long as the VM runs.
   # It writes down who it is and then becomes the VM, so there is never a VM that nobody knows.
   # The file of QEMU is for a dev/vm before 0.3, after a switch to an older branch.
-  (cd "$state" && me=$BASHPID && since=$(began "$me") && echo "$me $since" >process && TMPDIR=$state NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid" QEMU_KERNEL_PARAMS=$params \
+  (cd "$state" && me=$BASHPID && since=$(began "$me") && echo "$me $since $port" >process && TMPDIR=$state NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid" QEMU_KERNEL_PARAMS="$params agos.vm=$state:" \
     QEMU_NET_OPTS="hostfwd=tcp:127.0.0.1:$port-:22" exec setsid "${as[@]}" "$vm"/bin/run-*-vm) \
     </dev/null >"$state/console.log" 2>&1 8>&- &
   local starting=$SECONDS

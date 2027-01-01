@@ -60,7 +60,7 @@ theirs=
 other=$(dev/vm state)/other
 in_base() { cd "$base" && AGOS_STATE=$other exec "$@"; }
 # Two VMs that start at once can take more than the 45 s of S1.1, which dev/tests/machine.sh tests. Here only
-# the edits count.
+# the edits count. A dev/vm before 0.3 as the other version does not know this, and keeps its 45 s.
 export AGOS_START_LIMIT=100
 stop() {
   trap '' TERM INT HUP
