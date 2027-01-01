@@ -19,20 +19,17 @@ priv fn answer_text(all: Vec<Machine>) -> str {
     let machines: Vec<str> = []
     let homes: Vec<str> = []
     for m in all {
-        // Replace just the home, without decoding every field of the machine into a map.
+        // Match the whole encoded field. A string in a machine has its quotes escaped.
+        let home = std.json.encode(m.home)
         let fields = std.json.encode(m)
-        let value = std.json.Cursor.new(fields).field("home") catch {
-            std.json.Bad { .. } => return "cannot read machine \"${m.name}\""
-        }
-        let at = value.offset()
-        value.skip_value() catch { std.json.Bad { .. } => return "cannot read home of \"${m.name}\"" }
-        let end = value.offset()
-        let home = fields[at..end].clone()
+        let key = "\"home\":"
+        let at = fields.find("$key$home") catch { NotFound => return "cannot read machine \"${m.name}\"" }
+        let end = at + key.len() + home.len()
         let index = homes.index_of(home) catch { NotFound => {
             homes.push(home)
             homes.len() - 1
         } }
-        machines.push("${fields[0..at]}$index${fields[end..]}")
+        machines.push("${fields[0..at]}$key$index${fields[end..]}")
     }
     // Keep each home as JSON text. Reading it as numbers in jq changes their spelling.
     let text = "{\"machines\":[${std.text.join(machines, ",")}],\"homes\":${std.json.encode(homes)}}"
