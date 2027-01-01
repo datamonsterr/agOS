@@ -138,7 +138,12 @@ PY' </dev/null || return
     [[ $got == "CMD_OK:ssh" ]] || { echo "expected CMD_OK:ssh, got: $got"; exit 1; }
     if [[ -n ${START_MARK:-} ]]; then echo "START_MARK leaked into SSH command: $START_MARK"; exit 1; fi
     if command -v agos-hi >/dev/null 2>&1; then echo "alias agos-hi leaked into SSH command"; exit 1; fi
-    sudo env HOME="$HOME" /run/current-system/tools/bin/fish -ic "test \$EUID -eq 0; and not set -q START_MARK; and not functions -q agos-hi" </dev/null
+    sudo env HOME="$HOME" /run/current-system/tools/bin/fish -ic "
+      test \$EUID -eq 0; and test \"\$HOME\" = /home/agent; or exit 2
+      not set -q START_MARK; and not functions -q agos-hi; or begin
+        echo \"Fish read the agent profile as root\"
+        exit 1
+      end" </dev/null
     echo __SSH_OK__
   ' || return
 

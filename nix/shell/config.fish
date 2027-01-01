@@ -1,4 +1,4 @@
-if test "$HOME" = /home/agent
+if test "$EUID" -ne 0; and test "$HOME" = /home/agent
     if test -f /run/current-system/home/shell/env.fish
         source /run/current-system/home/shell/env.fish
     end
