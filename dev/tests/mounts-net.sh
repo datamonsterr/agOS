@@ -39,12 +39,12 @@ setup_nfs_netns() {
   local path
   know "${built[@]}" || return
   path=$(nfs_tool_path)
-  remote_bash <<EOF | grep -Fx nfs-ready
+  remote_bash <<EOF | grep -Fx nfs-ready || return
 export PATH="$path"
 ip netns del nfs 2>/dev/null || true
 ip link del nfs-host 2>/dev/null || true
-rm -rf "$export_dir" /var/lib/nfs-test
-mkdir -p "$export_dir" /var/lib/nfs-test
+rm -rf "$export_dir" /var/lib/nfs-test /var/tmp/agos-nfs-probe
+mkdir -p "$export_dir" /var/lib/nfs-test /var/tmp/agos-nfs-probe
 echo "nfs-\$((6 * 7))" >"$export_dir/token"
 
 ip netns add nfs
@@ -66,9 +66,15 @@ ip netns exec nfs bash -euo pipefail -c '
 $export_dir 192.0.2.1(rw,sync,no_subtree_check,no_root_squash,fsid=0)
 EXPORTS
   exportfs -ra
-  rpc.nfsd --no-nfs-version 2 --no-nfs-version 3 2
-  rpc.mountd --no-nfs-version 2 --no-nfs-version 3
+  rpc.nfsd --no-nfs-version 3 2
+  rpc.mountd --no-nfs-version 3
 '
+# Verify the server answers before testing agOS mount support.
+mount.nfs 192.0.2.2:/ /var/tmp/agos-nfs-probe -o vers=4,soft,timeo=20,retrans=1
+got=\$(cat /var/tmp/agos-nfs-probe/token)
+umount /var/tmp/agos-nfs-probe
+rmdir /var/tmp/agos-nfs-probe
+if [[ \$got != nfs-42 ]]; then echo "probe token=\$got want=nfs-42"; exit 1; fi
 echo nfs-ready
 EOF
 }
@@ -83,7 +89,7 @@ refuses_nfs_without_package() {
 
 mounts_nfs_from_netns() {
   config_net_mounts "Part { mounts: [Mount { to: \"/srv/nfs\", from: \"192.0.2.2:/\", kind: \"nfs4\", options: \"soft,timeo=20,retrans=1\" }] }" '["nfs-utils"]' || return
-  remote_bash <<'EOF' | grep -Fx nfs-mounted
+  remote_bash <<'EOF' | grep -Fx nfs-mounted || return
 for _ in $(seq 1 30); do
   if mountpoint -q /srv/nfs; then break; fi
   sleep 0.2
@@ -97,7 +103,11 @@ EOF
 
 silent_nfs_does_not_hang_switch_undo_or_check() {
   local start elapsed
-  remote_bash <<'EOF' | grep -Fx nfs-silenced
+  remote_bash <<'EOF' | grep -Fx nfs-present || return
+if ! mountpoint -q /srv/nfs; then echo "/srv/nfs is not mounted before silencing"; exit 1; fi
+echo nfs-present
+EOF
+  remote_bash <<'EOF' | grep -Fx nfs-silenced || return
 iptables -I OUTPUT -d 192.0.2.2 -j DROP
 iptables -I INPUT -s 192.0.2.2 -j DROP
 echo nfs-silenced

@@ -39,7 +39,7 @@ prepare_disks() {
   local path
   know "${built[@]}" || return
   path=$(tool_path)
-  remote_bash <<EOF | grep -Fx disks-ready
+  remote_bash <<EOF | grep -Fx disks-ready || return
 export PATH="$path"
 rm -rf "$work_dir"
 mkdir -p "$work_dir/src"
@@ -74,13 +74,13 @@ truncate -s 32M "$work_dir/raid1.raw"
 truncate -s 32M "$work_dir/raid2.raw"
 r1=\$(losetup --find --show "$work_dir/raid1.raw")
 r2=\$(losetup --find --show "$work_dir/raid2.raw")
-mdadm --create --quiet --metadata=1.2 --level=1 --raid-devices=2 --run /dev/md/agostest "\$r1" "\$r2"
-mkfs.ext4 -q -F /dev/md/agostest
-mount /dev/md/agostest "$work_dir/m"
+mdadm --create --quiet --metadata=1.2 --level=1 --raid-devices=2 --run --homehost=any --name=agostest /dev/md0 "\$r1" "\$r2"
+mkfs.ext4 -q -F /dev/md0
+mount /dev/md0 "$work_dir/m"
 echo "raid-\$((6 * 7))" >"$work_dir/m/token"
 umount "$work_dir/m"
-raid_uuid=\$(mdadm --detail --export /dev/md/agostest | sed -n 's/^MD_UUID=//p')
-mdadm --stop /dev/md/agostest
+raid_uuid=\$(mdadm --detail --export /dev/md0 | sed -n 's/^MD_UUID=//p')
+mdadm --stop /dev/md0
 echo "\$raid_uuid" >"$work_dir/raid.uuid"
 echo "\$r1" >"$work_dir/raid1.loop"
 echo "\$r2" >"$work_dir/raid2.loop"
@@ -102,7 +102,7 @@ mount_image_folder_lvm_and_raid() {
       Mount { to: \"/srv/raid\", from: \"/dev/md/agostest\", kind: \"ext4\" },
     ] }
   " || return
-  remote_bash <<'EOF' | grep -Fx all-mounted
+  remote_bash <<'EOF' | grep -Fx all-mounted || return
 for pair in "/srv/img:img-42" "/srv/bind:bind-42" "/srv/lvm:lvm-42" "/srv/raid:raid-42"; do
   dir=${pair%%:*}
   want=${pair#*:}
@@ -119,10 +119,11 @@ raid_degraded_with_one_file_missing() {
   raid_uuid=$(in_vm "cat $work_dir/raid.uuid") || return
   path=$(tool_path)
   config_mounts "" || return
-  remote_bash <<EOF | grep -Fx degraded-detached
+  remote_bash <<EOF | grep -Fx degraded-detached || return
 export PATH="$path"
 if mountpoint -q /srv/raid; then umount /srv/raid; fi
 if [[ -e /dev/md/agostest ]]; then mdadm --stop /dev/md/agostest; fi
+if [[ -e /dev/md0 ]]; then mdadm --stop /dev/md0; fi
 losetup -d "\$(cat "$work_dir/raid2.loop")"
 echo degraded-detached
 EOF
@@ -130,7 +131,7 @@ EOF
     raid(\"agostest\", \"$raid_uuid\"),
     Part { mounts: [Mount { to: \"/srv/raid\", from: \"/dev/md/agostest\", kind: \"ext4\" }] }
   " || return
-  remote_bash <<'EOF' | grep -Fx degraded-ok
+  remote_bash <<'EOF' | grep -Fx degraded-ok || return
 if ! mountpoint -q /srv/raid; then echo "degraded raid not mounted"; exit 1; fi
 got=$(cat /srv/raid/token)
 if [[ $got != raid-42 ]]; then echo "raid token=$got want=raid-42"; exit 1; fi
@@ -141,7 +142,7 @@ EOF
 refuses_bad_and_nonempty_mounts() {
   local before
   before=$(in_vm readlink /run/current-system) || return
-  remote_bash <<'EOF'
+  remote_bash <<'EOF' || return
 mkdir -p /srv/nonempty
 echo keep >/srv/nonempty/blocker
 EOF
@@ -161,7 +162,7 @@ EOF
   fi
   grep -q 'x-systemd' "$state/refused" || { cat "$state/refused"; return 1; }
   [[ $(in_vm readlink /run/current-system) == "$before" ]] || { echo "system changed after refusal"; return 1; }
-  remote_bash <<'EOF'
+  remote_bash <<'EOF' || return
 rm -rf /srv/nonempty
 EOF
 }
@@ -170,7 +171,7 @@ busy_mount_forward_and_undo() {
   local img_uuid
   img_uuid=$(in_vm "cat $work_dir/img.uuid") || return
   config_mounts "Part { mounts: [Mount { to: \"/srv/img\", from: \"/dev/disk/by-uuid/$img_uuid\", kind: \"ext4\" }] }" || return
-  remote_bash <<'EOF' | grep -Fx busy-held
+  remote_bash <<'EOF' | grep -Fx busy-held || return
 if ! mountpoint -q /srv/img; then echo "/srv/img is not mounted"; exit 1; fi
 exec -a agos-holder sleep 300 </srv/img/token >/dev/null 2>&1 &
 echo $! >/run/agos-holder.pid
@@ -190,7 +191,8 @@ EOF
   # Undo direction when removing a busy mount.
   config_mounts "" || return
   config_mounts "Part { mounts: [Mount { to: \"/srv/img\", from: \"/dev/disk/by-uuid/$img_uuid\", kind: \"ext4\" }] }" || return
-  remote_bash <<'EOF' | grep -Fx busy-undo-held
+  remote_bash <<'EOF' | grep -Fx busy-undo-held || return
+if ! mountpoint -q /srv/img; then echo "/srv/img is not mounted"; exit 1; fi
 exec -a agos-holder-undo sleep 300 </srv/img/token >/dev/null 2>&1 &
 echo $! >/run/agos-holder.pid
 sleep 0.2
