@@ -1,6 +1,7 @@
 """Puts agOS over SSH on virtual machines that run a stock Ubuntu. "dev/vm test remote" runs all of it, and
-AGOS_PARTS="bios-install uefi-install" only these parts. It takes some hours, so no pull request waits for it. The one with BIOS has the layout of an
-old PC at home: /boot on a partition of its own, and LVM with / on ext4 and /home on XFS.
+AGOS_PARTS="bios-install uefi-install" only these parts. It takes some hours, so no pull request waits for it. Parts
+may run on several machines (parts.py), and AGOS_PARTS=none only says whether all of them passed for this code.
+The one with BIOS has the layout of an old PC at home: /boot on a partition of its own, and LVM with / on ext4 and /home on XFS.
 
 There is one machine at a time, with 8 GB of memory, as the limit in the plan says. Nothing here can reach
 another computer: the ssh of this test has one way out, and that is the port of the machine on 127.0.0.1."""
@@ -18,6 +19,8 @@ import subprocess
 import sys
 import threading
 import time
+
+import parts
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = Path(sys.argv[1])
@@ -1047,25 +1050,34 @@ def prepare():
 def main():
     prepare()
     chosen = os.environ.get("AGOS_PARTS", "").split() or list(PARTS)
-    passed = set()
+    if chosen == ["none"]:
+        chosen = []
+    code = run(ROOT / "dev/goals", "code", capture_output=True).stdout.strip()
+    image = Path(os.environ["AGOS_REMOTE_SYSTEM"]).name
+    failed = 0
     for name in chosen:
         start = time.monotonic()
         try:
             PARTS[name]()
-            passed.add(name)
-            status = "ok  "
+            ok = True
         except (AssertionError, OSError, subprocess.SubprocessError, ValueError) as error:
-            status = "FAIL"
+            ok = False
+            failed += 1
             print(f"      {type(error).__name__}: {error}".replace("\n", "\n      "))
-        print(f"{status} -     remote: {name} ({time.monotonic() - start:.0f} s)", flush=True)
-    if len(chosen) == len(PARTS):
+        parts.note(LOGS, code, image, name, ok)
+        print(f"{'ok  ' if ok else 'FAIL'} -     remote: {name} ({time.monotonic() - start:.0f} s)", flush=True)
+    passed = parts.passed(LOGS, code, image)
+    missing = [name for name in PARTS if name not in passed]
+    if missing:
+        print(f"-- not passed yet for the code {code}: {' '.join(missing)}")
+    if not missing or len(chosen) in (0, len(PARTS)):
 
-        def proves(criterion, *parts):
-            print("ok  " if set(parts) <= passed else "FAIL", criterion, flush=True)
+        def proves(criterion, *names):
+            print("ok  " if passed.issuperset(names) else "FAIL", criterion, flush=True)
 
         proves("S10.5 agos-over-ssh-and-a-way-back", *PARTS)
         proves("S10.6 same-machine-after-15-minutes", "bios-plan", "uefi-plan", "bios-install", "uefi-install")
-    sys.exit(passed != set(chosen))
+    sys.exit(bool(failed or (not chosen and missing)))
 
 
 main()

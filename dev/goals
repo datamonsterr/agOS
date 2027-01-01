@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 code() {
-  find . -mindepth 1 \( -path ./.git -o -path ./.agos -o -path ./.agents -o -path ./docs -o -path './[A-Z]*.md' \) -prune -o -type f -print0 |
+  find . -mindepth 1 \( -path ./.git -o -path ./.agos -o -path ./.agents -o -path ./docs -o -name __pycache__ -o -path './[A-Z]*.md' \) -prune -o -type f -print0 |
     LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16
 }
 if [[ ${1:-} == code ]]; then code; exit; fi

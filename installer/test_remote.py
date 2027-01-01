@@ -20,10 +20,11 @@ import unittest
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE / "over_ssh"), str(HERE / "stick")]
+sys.path[:0] = [str(HERE / "over_ssh"), str(HERE / "stick"), str(HERE.parent / "dev/tests")]
 import config  # noqa: E402
 import files  # noqa: E402
 import live  # noqa: E402
+import parts  # noqa: E402
 import plan  # noqa: E402
 import probe  # noqa: E402
 
@@ -1218,6 +1219,40 @@ class Files(unittest.TestCase):
                 self.assertEqual(found["/home/user/.cache/clone/node_modules/x"], "home")
                 self.assertEqual(found["/home/user/.codex/tmp/x"], "again")
                 self.assertEqual(found["/var/cache/build/node_modules/x"], "kept")
+
+
+class Parts(unittest.TestCase):
+    """The parts of the VM test may run on several machines. Together they count only for the same code and image."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def note(self, host, name, ok=True, code="c1", image="i1"):
+        with mock.patch("socket.gethostname", return_value=host):
+            parts.note(self.folder, code, image, name, ok)
+
+    def test_two_machines_count_together(self):
+        self.note("a", "hang")
+        self.note("b", "killed")
+        self.assertEqual(parts.passed(self.folder, "c1", "i1"), {"hang", "killed"})
+
+    def test_other_code_or_another_image_does_not_count(self):
+        self.note("a", "hang", code="c2")
+        self.note("b", "killed", image="i2")
+        self.assertEqual(parts.passed(self.folder, "c1", "i1"), set())
+
+    def test_one_failure_counts_also_when_the_part_passes_elsewhere(self):
+        self.note("a", "hang", ok=False)
+        self.note("a", "hang")
+        self.note("b", "hang")
+        self.assertEqual(parts.passed(self.folder, "c1", "i1"), set())
+
+    def test_a_line_that_was_cut_off_does_not_count(self):
+        self.note("a", "killed")
+        (self.folder / "parts-b").write_text("ok c1 i1 hang")
+        self.assertEqual(parts.passed(self.folder, "c1", "i1"), {"killed"})
 
 
 if __name__ == "__main__":
