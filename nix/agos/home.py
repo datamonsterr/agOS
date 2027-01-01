@@ -45,6 +45,34 @@ def names():
     return set(files("home/files")) if os.path.isdir("home/files") else set()
 
 
+def check_start():
+    import json
+    import subprocess
+    with open("home/shell/start.json", "rb") as f:
+        starts = f.read()
+    current = "/run/current-system/home/shell/start.json"
+    if os.path.isfile(current):
+        with open(current, "rb") as f:
+            if starts == f.read():
+                return
+    parsers = {
+        "Bash": ["sw/bin/bash", "--norc", "-n"],
+        "Zsh": ["tools/bin/zsh", "-fn"],
+        "Fish": ["tools/bin/fish", "--no-config", "-n"],
+    }
+    bad = False
+    for i, start in enumerate(json.loads(starts)):
+        shell = start["shell"]
+        result = subprocess.run(parsers[shell], input=start["text"].encode(), stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, env={"HOME": os.environ["HOME"], "PATH": "/run/current-system/sw/bin"})
+        if result.returncode or result.stdout:
+            print(f"agos-home: check shell.start[{i}] for {shell}. {result.stdout.decode(errors='replace').strip()}",
+                  file=sys.stderr)
+            bad = True
+    if bad:
+        sys.exit(1)
+
+
 def warn(message):
     global pending
     pending = True
@@ -550,6 +578,8 @@ try:
     fcntl.flock(home, fcntl.LOCK_EX)
     wanted = names()
     system = os.getcwd()
+    if check and os.path.isfile("home/shell/start.json"):
+        check_start()
     merge_root = os.path.join(system, "home/merge")
     active = set(files(merge_root)) if os.path.isdir(merge_root) else set()
     os.fchdir(home)
@@ -583,6 +613,12 @@ try:
     each([settings], merge_settings)
     each(sorted(later - desired, reverse=True), remove)
     each(sorted(wanted), add)
+    # Claude Code takes a Bash snapshot only when this file exists. Never replace a user's file or link.
+    if os.path.isdir(system + "/home/shell/rc"):
+        try:
+            open(".bashrc", "x").close()
+        except FileExistsError:
+            pass
     if journal != desired and not pending:
         # The journal repairs missing additions at boot. Removals must reach disk before we forget them.
         settle(old - desired)
