@@ -443,6 +443,8 @@ undo_removes_user_services() {
 }
 
 tests() {
+  # The test programs write their observations here. A fresh home can have no state yet.
+  in_vm 'mkdir -p ~/.local/state' </dev/null || return
   expect - "H10 user service runs in home folder with session bus, H5 env, Podman socket, no agos.slice and user@ ordering" user_service_env_and_isolation
   expect H10 "runs services, sockets and timers of the user, and starts them again when their settings change" user_services_sockets_timers_and_restart
   expect - "H10 agent can stop, read logs and disable user service without root; next apply starts it" agent_stop_journal_and_disable
