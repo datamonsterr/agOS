@@ -125,8 +125,8 @@ u9_service_env_wins() {
 
 u9_change_keeps_pids_and_names() {
   local pids_before pids_after keep_pid_after apply_out keep_env env_b path_b unit pid before_pid
-  # nix-daemon is socket-activated; wake it so its MainPID is verified across the reload.
-  in_vm 'nix-store --query --outputs /run/current-system >/dev/null' </dev/null || return
+  # nix-daemon is socket-activated; start it so its MainPID is verified across the reload.
+  in_vm 'sudo systemctl start nix-daemon.service' </dev/null || return
   pids_before=$(ew_snapshot_pids) || return
   for unit in ew-keep.service ew-override.service nix-daemon.service; do
     if ! grep -q "^${unit}=" <<<"$pids_before"; then
