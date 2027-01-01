@@ -230,11 +230,12 @@ if [[ $what != --undo ]]; then
     # A command in more can use a tool this change installs or removes. Only the
     # verifier sees the candidate at /run/current-system before the switch.
     (cd "$new/units" && SYSTEMD_UNIT_PATH="$new/units:$new/etc/systemd/system:" \
-      exec timeout 60 unshare --mount --propagation private /bin/sh -ec '
-        mount --bind "$1" /run/current-system
-        shift
-        exec systemd-analyze verify --man=no --recursive-errors=no "$@"
-      ' sh "$new" "${verify[@]}") >"$log" 2>&1 &
+      exec timeout 60 unshare --mount --propagation private /bin/sh -es -- "$new" "${verify[@]}" <<'VERIFY'
+mount --bind "$1" /run/current-system
+shift
+exec systemd-analyze verify --man=no --recursive-errors=no "$@"
+VERIFY
+    ) >"$log" 2>&1 &
     verifier=$!
   fi
 fi
