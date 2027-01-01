@@ -7,8 +7,8 @@ pub struct EnvVar {
     pub value: str
 }
 
-/// A program that the machine keeps running, or starts at a time. It starts in /var/lib/NAME, a folder of
-/// its own that stays. When it ends or fails, it starts again.
+/// A program the machine keeps running or starts on a trigger. It starts in /var/lib/NAME, a folder
+/// of its own that stays. An empty command can also change a unit of the base.
 @derive(std.Json, Eq, Show)
 pub struct Service {
     pub name: str
@@ -43,4 +43,32 @@ pub fn Machine.all_ports(m: Machine) -> Vec<u64> {
     let all = m.open_ports.clone()
     for s in m.services { all.append_cloned(s.open_ports) }
     all
+}
+
+pub fn Service.is_user_slice(s: Service) -> bool {
+    if s.run != "" || !(s.when is .Always) || !s.name.starts_with("user-") || !s.name.ends_with(".slice") { return false }
+    let uid = std.num.parse_u64(s.name[5..s.name.len() - 6]) ?? std.u64.MAX
+    uid < 4294967295 && s.name == "user-$uid.slice"
+}
+
+pub fn Service.is_drop_in(s: Service) -> bool {
+    s.run.is_empty() && s.when is .Always && s.user is .Agent && s.packages.is_empty() &&
+        s.open_ports.is_empty() && s.on_fail.is_empty() &&
+        (!s.env.is_empty() || !s.files.is_empty() || !s.more.trim().is_empty())
+}
+
+pub fn Service.forwards(s: Service) -> bool {
+    s.when is .OnConnect { to } && !to.is_empty()
+}
+
+/// Keep the order of repeated sections. Compose sends each line to the unit checked here.
+pub fn Service.unit_lines(s: Service) -> Vec<(str, str)> {
+    let lines: Vec<(str, str)> = []
+    let section = ""
+    for raw in s.more.lines() {
+        let line = raw.trim()
+        if line.starts_with("[") && line.ends_with("]") { section = line[1..line.len() - 1].clone() }
+        lines.push((section.clone(), raw.clone()))
+    }
+    lines
 }

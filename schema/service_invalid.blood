@@ -6,6 +6,7 @@ pub enum ServiceInvalid {
     BadEnvName { name: str, service: str, var: str }
     DuplicateEnvName { name: str, service: str, var: str }
     BadEnvValue { name: str, service: str, var: str }
+    BadUnitText { name: str, service: str, field: str }
     BadUserName { name: str, service: str, user: str }
     BadWatchPath { name: str, service: str, path: str }
     BadConnectTarget { name: str, service: str, to: str }
@@ -25,7 +26,9 @@ pub fn ServiceInvalid.explain(s: ServiceInvalid) -> str {
         .DuplicateEnvName { name, service, var } =>
             "machine \"$name\": service \"$service\": env name \"$var\" is listed twice"
         .BadEnvValue { name, service, var } =>
-            "machine \"$name\": service \"$service\": env value for \"$var\" has a forbidden control character or trailing \"\\\""
+            "machine \"$name\": service \"$service\": env value for \"$var\" has a control character other than a line break"
+        .BadUnitText { name, service, field } =>
+            "machine \"$name\": service \"$service\": $field cannot contain a NUL or a carriage return"
         .BadUserName { name, service, user } =>
             "machine \"$name\": service \"$service\": user \"$user\" is not a valid user name"
         .BadWatchPath { name, service, path } =>
