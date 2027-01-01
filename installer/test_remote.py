@@ -53,7 +53,7 @@ def ready():
         user="user", name="studio", timezone="Etc/UTC", arch="x86_64", firmware="bios", system="Debian", model="Disk", home="/home/user", home_is_folder=True,
         root_fs="ext4", root_uuid="abcd-123", boot_type="part", boot_fs="ext4", boot_free=1024**3, root_free=9 * 1024**3, grub=True, resets=True, serial="test1",
         disk="/dev/disk/by-id/virtio-test1", size=40 * 1024**3, internal=True, arrays=[], root_disks=1, sector=512, unique=True, encrypted=False, secure_boot=False,
-        nic="eth0", wifi=False, virtual=False, dhcp=True, mem=7600, filesystems=[], problems=[], others=[], elsewhere=[], also_agos=[], containers=[], host_key="ssh-ed25519 test", keys=[KEY],
+        nic="eth0", wifi=False, virtual=False, dhcp=True, mem=7600, filesystems=[], problems=[], others=[], elsewhere=[], also_agos=[], containers=[], ports=[], host_network=[], podman=False, host_key="ssh-ed25519 test", keys=[KEY],
         restricted_keys=0, tailscale=False, tailnet=False, goat2=False, files={a: [] for a in files.ACTIONS},
     )  # fmt: skip
 
@@ -119,6 +119,62 @@ class Plan(unittest.TestCase):
         self.assertEqual(found, ["db", "fedcba987654", "k8s.io/222222222222", "web"])
         self.assertRegex("\n".join(plan.describe(dict(ready(), containers=found))), r"LOST +what 4 containers wrote .*: db, ")
         self.assertNotIn("LOST", "\n".join(plan.describe(ready())))
+
+    def test_ports_of_containers_come_with_their_line_for_the_config(self):
+        def at(port, address=""):
+            return [{"HostIp": address, "HostPort": port}]
+
+        ports = {
+            "web": {"80/tcp": at("8080", "0.0.0.0") + at("8080", "::"), "443/tcp": at("8443", "192.0.2.7"), "53/udp": at("5353"), "90/tcp": [{"HostPort": "9000-9002"}], "91/tcp": at("9100-9100")},
+            # Only this machine reaches them, or nobody knows the number before the start, or the config has another word for it.
+            "db": {"1/tcp": at("5432", "127.0.0.1"), "2/tcp": at("5433", "::1"), "3/tcp": at("5434", "127.0.0.9"), "4/tcp": at(""), "5/tcp": None, "6/sctp": at("7000"), "7/tcp": at("22", "192.0.2.7")},
+            # One that cannot be read does not hide the next.
+            "odd": {"1/tcp": at("x"), "2/tcp": at("70000"), "3/tcp": at("1", "here"), "4/tcp": [7], "5/tcp": at("9-8"), "6/tcp": at(5), "7": at("6"), "8/tcp": at("8081")},
+        }  # fmt: skip
+        with TemporaryDirectory() as root:
+            for name, bindings in ports.items():
+                folder = Path(root, "var/lib/docker/containers", name * 9)
+                folder.mkdir(parents=True)
+                (folder / "config.v2.json").write_text(json.dumps({"Name": "/" + name}))
+                (folder / "hostconfig.json").write_text(json.dumps({"NetworkMode": "bridge", "PortBindings": bindings}))
+            for number, text in enumerate(("broken", "null", "[]", '{"PortBindings": null}', '{"PortBindings": [1]}', None)):
+                folder = Path(root, f"var/lib/docker/containers/{number}")
+                folder.mkdir()
+                (folder / "config.v2.json").write_text("[]")
+                if text:
+                    (folder / "hostconfig.json").write_text(text)
+            everything = probe.look_at_ports("/home/user", root)
+        found = everything.pop("ports")
+        self.assertEqual(everything, dict(host_network=[], podman=False))
+        self.assertEqual(found, [["odd", 8081, 8081, "tcp"], ["web", 5353, 5353, "udp"], ["web", 8080, 8080, "tcp"], ["web", 8443, 8443, "tcp"], ["web", 9000, 9002, "tcp"], ["web", 9100, 9100, "tcp"]])
+        text = "\n".join(plan.describe(dict(ready(), ports=found + [["other", 8080, 8080, "tcp"]])))
+        self.assertIn("odd 8081, web 5353/udp, web 8080, web 8443, web 9000-9002, web 9100, other 8080\n", text)
+        # A port twice is an error in the config.
+        self.assertIn(" open_ports: [8080, 8081, 8443, 9100]\n", text)
+        self.assertIn(" parts: [Part { ports: [Port { number: 5353, udp: true }, Port { number: 9000, to: 9002 }] }]", text)
+        self.assertNotIn("parts:", "\n".join(plan.describe(dict(ready(), ports=found[:1]))))
+        self.assertNotIn("open_ports", "\n".join(plan.describe(dict(ready(), ports=found[1:2]))))
+        self.assertNotIn("Closed", "\n".join(plan.describe(ready())))
+
+    def test_the_plan_says_which_ports_it_cannot_list(self):
+        for store in ("var/lib/containers/storage", "home/user/.local/share/containers/storage"):
+            with self.subTest(store=store), TemporaryDirectory() as root:
+                folder = Path(root, "var/lib/docker/containers/0123")
+                folder.mkdir(parents=True)
+                (folder / "config.v2.json").write_text('{"Name": "/proxy"}')
+                # Docker ignores a published port here.
+                (folder / "hostconfig.json").write_text('{"NetworkMode": "host", "PortBindings": {"80/tcp": [{"HostIp": "", "HostPort": "8080"}]}}')
+                names = Path(root, store, "overlay-containers/containers.json")
+                names.parent.mkdir(parents=True)
+                names.write_text("[]")
+                self.assertFalse(probe.look_at_ports("/home/user", root)["podman"])
+                names.write_text('[{"id": "11", "names": ["web"]}]')
+                found = probe.look_at_ports("/home/user", root)
+            self.assertEqual(found, dict(ports=[], host_network=["proxy"], podman=True))
+            text = "\n".join(plan.describe(dict(ready(), **found)))
+            self.assertRegex(text, "Closed +every port of proxy: .* network of the machine.* needs a line in the config")
+            self.assertRegex(text, "Closed +ports of Podman containers.* not read.*podman ps.* before the erase")
+            self.assertNotIn("open_ports", text)
 
     def test_programs_and_old_home(self):
         selected = plan.answers(ready(), config.catalogue())
