@@ -219,6 +219,16 @@ user_service_on_fail() {
   '
 }
 
+hook_lock_is_busy() {
+  local svc='Service { name: "watch", run: "sleep infinity", on_fail: "true" }'
+  apply_session "$(user_svc_body '' "$svc")" || return
+  if in_vm 'flock -s /run/agos-session.lock agos apply agos/config' </dev/null >"$state/busy" 2>&1; then
+    echo "the switch went on while the hook lock was held"
+    return 1
+  fi
+  grep -F "agos-session: could not lock" "$state/busy" || { cat "$state/busy"; return 1; }
+}
+
 user_service_failure_and_broken() {
   local good='Service { name: "svc-a", run: "echo old-good >~/.local/state/svc-a-text; sleep infinity" }'
   local bad='Service { name: "svc-a", run: "echo boom-home; exit 3" }'
@@ -469,6 +479,7 @@ tests() {
   expect - "H10 agent can stop, read logs and disable user service without root; next apply starts it" agent_stop_journal_and_disable
   expect - "H10 ~/.config/systemd/user wins, refuses new service, ignores later override, restores when deleted" user_override_wins
   expect - "H10 user on_fail runs once an hour with journal output and not during a switch" user_service_on_fail
+  expect - "H10 apply explains why it cannot lock out a running failure hook" hook_lock_is_busy
   expect - "H10 user service failures refuse change and restore old text; previously broken or activating services are named" user_service_failure_and_broken
   expect - "H10 refuses agos- prefix, base user unit, user!=Agent, open_ports, files and empty run" user_service_refusals
   expect - "H10 a warning from systemd about a user unit refuses the change before switching" invalid_user_unit
