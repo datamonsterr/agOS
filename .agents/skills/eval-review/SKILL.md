@@ -39,7 +39,8 @@ Give each line 0, 1 or 2, with evidence: a file and line, or a command that **yo
 
 **R4, the control for each kind of metric:** time: make the measured step 20% slower. Count (`left`, `kills`): leave one process behind, or
 let one be killed. Memory: a service that holds 20 MiB. Processor: a loop that uses 1%. `slowest`: slow down one agent of the ten.
-Do it for every metric that the change touches.
+Do it for every metric that the change touches, and look if its number moves. `dev/eval compare` alone is not enough: it said `FAIL` for a
+20% slower G5 `one` in only 3 of 5 runs.
 
 **R5, the formula:** the recorded values A and B of two whole runs on the reference box: |A - B| / the smaller one. Both 0 is steady (2), and only one 0 is a 0. Counts
 must be equal.
@@ -56,7 +57,7 @@ a smaller load, a step that is no longer counted. When nothing gets looser, writ
 diff and rate R3 (2 when no number can change), R6 (three ways in which this diff could change a number after all) and R7. Write "text only" for
 the other lines. A changed key, unit, `of`, `samples`, target or date is never text only.
 
-Write the verdict as a comment on the pull request. The first line is what `dev/merge` reads:
+Write the verdict as a comment on the pull request. `dev/merge` reads only its first line, and SHA must be the commit that you reviewed:
 
 ```text
 eval-review: pass FINGERPRINT commit=SHA

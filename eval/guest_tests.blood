@@ -1,0 +1,58 @@
+namespace eval
+
+/// A VM in which every program does what it should, but not the one that has "broken" in its words.
+layer FakeVm(move broken: str): std.sys.Process needs { std.sys.Clock } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output {
+        let words = "${cmd.program} ${std.text.join(cmd.args, " ")}"
+        let said = if words.contains("MemTotal") { "2000" } else if words.contains("nproc") { "4" } else if words.contains("urandom") { "0123abcd" }
+            else if words.contains("cat usable") { "0123abcd 1000000 2000000" } else if words.contains("InitRD") { "1000\n2000" }
+            else if words.contains("/proc/meminfo") { "MemTotal: 2000 kB\nMemFree: 9 kB\nBuffers: 9 kB\nCached: 9 kB\nShmem: 9 kB\nSReclaimable: 9 kB" }
+            // 1 % of 4 processors works, and the rest is idle.
+            else if words.contains("/proc/stat") { "cpu 0 0 0 ${100 + std.sys.Clock.now() / 1_000_000_000 * 396} 0 0\ncpu0 0 0 0 1 0 0\ncpu1 0 0 0 1 0 0\ncpu2 0 0 0 1 0 0\ncpu3 0 0 0 1 0 0" }
+            else { "" }
+        if !broken.is_empty() && words.contains(broken) { return std.sys.Output { status: .Code { code: 1 }, stdout: "", stderr: "$broken is broken" } }
+        std.sys.Output { status: .Code { code: 0 }, stdout: said, stderr: "" }
+    }
+    fn self_path() -> str { "eval" }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) { let _ = (pid, sig) }
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) { let _ = code }
+}
+
+/// Why there is no number, or nothing when there is one.
+priv fn refusal(goal: str, key: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    try {
+        let _ = round(goal, key)?
+        ""
+    } catch {
+        Broken { text } => text
+        std.sys.IoError { .. } => "an IoError"
+    }
+}
+
+test "a VM that is not healthy, or that still has the last box, gives no number" {
+    // What is broken, and a part of what the eval says about it. "kind=things" is the look for a box that is still there.
+    let cases: Vec<(str, str, str, str)> = [
+        ("G7", "memory", "", "")
+        ("G7", "memory", "agos-check", "agos-check is broken")
+        ("G7", "memory", "shd-session", "somebody logged in")
+        ("G8", "ready", "", "")
+        ("G8", "ready", "agos-check", "agos-check is broken")
+        ("G8", "ready", "kind=things", "kind=things is broken")
+        ("G5", "one", "", "")
+        ("G5", "one", "kind=things", "kind=things is broken")
+        // Blood starts many programs at once only for real. So this one gets past the look, to its ten boxes.
+        ("G5", "ten", "", "cannot start 10 programs")
+        ("G5", "ten", "kind=things", "kind=things is broken")
+    ]
+    let wrong: Vec<str> = []
+    for (goal, key, broken, says) in cases {
+        provide { std.sys.Clock.Test, FakeVm(broken.clone()), std.sys.Env.Test, std.sys.Stdio.Null } {
+            std.sys.Env.Test.set("HOME", "/home/agent")
+            let why = refusal(goal, key)
+            if why.is_empty() != says.is_empty() || !why.contains(says) { wrong.push("$goal $key, broken: $broken, says: $why") }
+        }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}

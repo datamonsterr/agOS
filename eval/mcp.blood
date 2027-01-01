@@ -1,0 +1,61 @@
+namespace eval
+
+/// The tools of a box, as Claude Code uses them: one "agos box mcp" for the whole session.
+pub struct Tools { priv child: std.sys.IoChild, priv number: u64 }
+
+pub fn Tools.start(cwd: str) -> Tools needs { std.sys.Process } fails { Broken } {
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command("agos box mcp", cwd), options) catch {
+        std.sys.IoError { kind, .. } => fail Broken { text: "agos box mcp: ${kind.message()}" }
+    }
+    let t = Tools { child: move child, number: 0 }
+    errdefer t.end()
+    let _ = t.ask("initialize", "{}")?
+    t
+}
+
+/// Sends one request and waits for its answer, which is one line.
+priv fn Tools.ask(mut t: Tools, method: str, params: str) -> std.bytes.Bytes fails { Broken } {
+    t.number += 1
+    let request = "{\"jsonrpc\":\"2.0\",\"id\":${t.number},\"method\":\"$method\",\"params\":$params}\n"
+    let answer = std.bytes.Bytes.with_capacity(262144)
+    try {
+        t.child.write_all(request)?
+        loop {
+            if t.child.read_stdout_within(mut answer, 30_000_000_000)? == 0 { fail Broken { text: "agos box mcp ended" } }
+            if answer.view_of()[answer.len() - 1] == '\n' { break }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail Broken { text: "agos box mcp, $method: ${kind.message()}" }
+        _ => ?
+    }
+    answer
+}
+
+/// Uses a tool, and fails when it does.
+pub fn Tools.use(mut t: Tools, tool: str, arguments: str) -> std.bytes.Bytes fails { Broken } {
+    let answer = t.ask("tools/call", "{\"name\":\"$tool\",\"arguments\":$arguments}")?
+    let failed = try { std.json.Cursor.new(answer.view_of()).field("result")?.bool_or("isError", false)? } catch { std.json.Bad { .. } => true }
+    if failed { fail Broken { text: "$tool: ${std.text.from_utf8_lossy(answer.view_of())}" } }
+    answer
+}
+
+pub fn Tools.click(mut t: Tools, x: u64, y: u64) fails { Broken } {
+    let _ = t.use("click", "{\"x\":$x,\"y\":$y}")?
+}
+
+pub fn Tools.end(move t: Tools) needs { std.sys.Process } {
+    let Tools { child, .. } = move t
+    // It may have ended already, and then there is nothing to do.
+    std.sys.IoChild.abort(move child)
+}
+
+pub fn picture_in(answer: std.bytes.Bytes) -> Picture fails { Broken } {
+    let png = try {
+        let data = std.json.Cursor.new(answer.view_of()).field("result")?.field("content")?.index(0)?.field("data")?.as_str_raw()?
+        std.enc.base64_decode_vec(data, .Standard)?
+    } catch { _ => fail Broken { text: "the answer has no picture" } }
+    let p = Picture.of(png)?
+    if p.width != 1440 || p.height != 900 { fail Broken { text: "a picture of ${p.width}x${p.height} is not the whole screen" } }
+    p
+}

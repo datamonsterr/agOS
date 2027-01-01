@@ -25,6 +25,7 @@ jobs:
       code: ${{ steps.files.outputs.code }}
       docs: ${{ steps.files.outputs.docs }}
       parts: ${{ steps.files.outputs.parts }}
+      evals: ${{ steps.files.outputs.evals }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,6 +38,8 @@ jobs:
           # The remote installer boots two stock machines repeatedly. Run dev/vm test remote by name.
           parts=$(basename -as .sh dev/tests/*.sh | grep -vx remote | jq -Rnc '[inputs]')
           echo "parts=$parts" | tee -a "$GITHUB_OUTPUT"
+          evals=$(jq -Rc 'split(" ")' eval/in-ci)
+          echo "evals=$evals" | tee -a "$GITHUB_OUTPUT"
       - run: dev/rules
         env:
           BASE: origin/main
@@ -165,8 +168,39 @@ jobs:
           include-hidden-files: true
           retention-days: 7
 
+  # The evals of main judge this code, so that a pull request cannot make them kind to itself. Both versions
+  # take turns on one computer, in short.
+  eval:
+    needs: rules
+    if: ${{ !cancelled() && needs.rules.outputs.code != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        goal: ${{ fromJSON(needs.rules.outputs.evals) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: git fetch --quiet --depth 1 origin main && dev/compare prepare FETCH_HEAD
+      - run: |
+          eval=.agos/base/dev/eval
+          if [[ ! -e .agos/base/eval ]]; then
+            echo "main has no evals yet, so these are the ones of the pull request"
+            eval=dev/eval
+          fi
+          AGOS_CODE=$PWD "$eval" compare "$GOAL"
+        env:
+          GOAL: ${{ matrix.goal }}
+      - if: ${{ !cancelled() && startsWith(github.head_ref || github.ref_name, 'fix-eval/') }}
+        run: dev/eval table "$GOAL"
+        env:
+          GOAL: ${{ matrix.goal }}
+
   ci:
-    needs: [rules, config, nix, vm, docs]
+    needs: [rules, config, nix, vm, eval, docs]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -197,17 +231,19 @@ jobs:
           setup/ci-time.sh "$GITHUB_RUN_ID" >.agos/ci || failed=1
           cat .agos/ci
           grep -rhE '^FAIL' .agos --exclude-dir=log && failed=1
-          for job in $JOBS; do
-            [[ $job == *=success || $job == *=skipped && $job != rules=* ]] || { echo "job $job"; failed=1; }
-          done
-          if [[ $CODE != false ]]; then dev/goals || failed=1; elif [[ $JOBS != *nix=skipped* || $JOBS != *vm=skipped* ]]; then
-            echo "FAIL S9.1  a change of the docs started a build of the system"
-            failed=1
+          # A job that must run and was skipped is a failure too.
+          # shellcheck disable=SC2086
+          dev/changed jobs "$CODE" "$DOCS" $JOBS || failed=1
+          if [[ $CODE != false ]]; then
+            dev/goals || failed=1
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "success").name' | dev/changed evals || failed=1
           fi
           exit "$failed"
         env:
-          JOBS: rules=${{ needs.rules.result }} docs=${{ needs.docs.result }} config=${{ needs.config.result }} nix=${{ needs.nix.result }} vm=${{ needs.vm.result }}
+          JOBS: rules=${{ needs.rules.result }} docs=${{ needs.docs.result }} config=${{ needs.config.result }} nix=${{ needs.nix.result }} vm=${{ needs.vm.result }} eval=${{ needs.eval.result }}
+          EVALS: ${{ needs.rules.outputs.evals }}
           CODE: ${{ needs.rules.outputs.code }}
+          DOCS: ${{ needs.rules.outputs.docs }}
           GH_TOKEN: ${{ github.token }}
       # GitHub does not show a run that a workflow started in its pull request. A status does show.
       - if: ${{ always() && github.event_name == 'workflow_dispatch' }}

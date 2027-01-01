@@ -1,0 +1,5 @@
+/// Not in the workspace of the config: what goes to a machine must not contain what measures it.
+/// Without a version of Blood, because only a fix-eval branch may change this file, and an update of Blood is none.
+Workspace {
+    members: ["."]
+}
