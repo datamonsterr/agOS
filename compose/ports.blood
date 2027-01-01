@@ -1,19 +1,48 @@
 namespace compose
 
-/// Our own chain of the firewall, for "iptables-restore --noflush". That changes all of it at once and
-/// nothing else, 20 times faster than a reload of the firewall.
-pub fn port_rules(ports: Vec<u64>) -> str {
-    let out = "*filter\n:agos-ports - [0:0]\n"
-    for port in ports { out.push("-A agos-ports -p tcp --dport $port -j ACCEPT\n") }
-    out.push("COMMIT\n")
+/// Podman has already translated the destination. Match the port the client used.
+priv fn port_rules(ports: Vec<fleet.Port>, family: std.sys.IpFamily) -> str {
+    let input = "*filter\n:agos-ports - [0:0]\n:agos-forward - [0:0]\n"
+    let forward = "-A agos-forward -i podman+ -j RETURN\n-A agos-forward -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN\n"
+    for p in ports {
+        let source = ""
+        if p.family() is .Some(only) {
+            if only != family { continue }
+            source = "-s ${p.from} "
+        } else if !p.from.is_empty() {
+            source = "-i ${p.from} "
+        }
+        let proto = if p.udp { "udp" } else { "tcp" }
+        let port = if p.is_range() { "${p.number}:${p.to}" } else { "${p.number}" }
+        input.push("-A agos-ports ${source}-p $proto --dport $port -j ACCEPT\n")
+        forward.push("-A agos-forward ${source}-p $proto -m conntrack --ctstate DNAT --ctorigdstport $port -j RETURN\n")
+    }
+    "$input$forward-A agos-forward -j DROP\nCOMMIT\n"
+}
+
+/// A service with several allowed sources still opens just one socket.
+priv fn listeners(s: fleet.Service) -> Vec<str> {
+    let out = ["$n" for n in s.open_ports]
+    for p in s.ports {
+        if p.is_range() { continue }
+        let port = if p.udp { "${p.number}/udp" } else { "${p.number}" }
+        if !out.contains(port) { out.push(port) }
+    }
     out
 }
 
-/// The base opens port 22, or no port. Only a different list needs a file of its own.
-priv fn add_ports(mut t: Tree, base: str, m: fleet.Machine) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let ports: Vec<u64> = []
-    if m.ssh { ports.push(22) }
-    ports.append_cloned(m.all_ports())
-    let rules = port_rules(ports)
-    if std.sys.Fs.read("$base/agos/ports")? != std.bytes.of_str(rules) { t.put_text("agos/ports", rules) }
+/// Keep both links to the base, or hash both lists together in agos/live.
+priv fn add_ports(mut t: Tree, base: str, m: fleet.Machine, parts: Vec<fleet.Part>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ports: Vec<fleet.Port> = []
+    if m.ssh { ports.push(fleet.Port { number: 22 }) }
+    for n in m.all_ports() { ports.push(fleet.Port { number: n }) }
+    for part in parts { ports.append_cloned(part.ports) }
+    for s in m.services { ports.append_cloned(s.ports) }
+    let v4 = port_rules(ports, .V4)
+    let v6 = port_rules(ports, .V6)
+    if std.sys.Fs.read("$base/agos/ports4")? != std.bytes.of_str(v4) ||
+        std.sys.Fs.read("$base/agos/ports6")? != std.bytes.of_str(v6) {
+        t.put_text("agos/ports4", v4)
+        t.put_text("agos/ports6", v6)
+    }
 }

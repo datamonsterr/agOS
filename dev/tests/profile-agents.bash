@@ -35,8 +35,11 @@ setup_fakes() {
     chmod 600 /tmp/agos-agents/secret
     cat >/tmp/agos-agents/model.py <<"PY"
 #!/usr/bin/env python3
-"""Fake localhost model and HTTP MCP server. Records requests to <work>/req/N.json."""
-import gzip, json, os, subprocess, sys, threading
+"""Fake localhost model and HTTP MCP server. Records requests to <work>/req/N.json.
+
+calls.json has the tool calls that it asks for, one after the other. "until" holds back the answer after such a call
+until somebody has sent a request with this text: an agent can end while the one that it started has asked nothing yet."""
+import glob, gzip, json, os, subprocess, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 work = sys.argv[1]
@@ -45,6 +48,14 @@ with open(f"{work}/secret") as f:
 os.makedirs(f"{work}/req", exist_ok=True)
 count = [0]
 lock = threading.Lock()
+recorded = threading.Condition()
+
+def was_sent(text):
+    for path in glob.glob(f"{work}/req/*.json"):
+        with open(path, encoding="utf-8") as f:
+            if text in f.read():
+                return True
+    return False
 
 def calls():
     try:
@@ -83,8 +94,13 @@ class Handler(BaseHTTPRequestHandler):
             k = count[0]
         headers = {k: ("<hidden>" if k.lower() in ("authorization", "x-api-key", "x-key") else v)
                    for k, v in self.headers.items()}
-        with open(f"{work}/req/{k:03}.json", "w", encoding="utf-8") as f:
+        # Another thread reads req/, and must not find half of a file. The tests empty it, so the half is not in there.
+        part = f"{work}/{k:03}.part"
+        with open(part, "w", encoding="utf-8") as f:
             json.dump({"path": self.path, "method": self.command, "headers": headers, "body": body}, f, indent=1, ensure_ascii=False)
+        os.replace(part, f"{work}/req/{k:03}.json")
+        with recorded:
+            recorded.notify_all()
     def handle_mcp(self, body):
         ua = self.headers.get("user-agent", "")[:32]
         auth_ok = "ok" if self.headers.get("authorization") == f"Bearer {secret}" else "bad"
@@ -133,6 +149,10 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(200, "{}")
     def pick(self, done, names):
         items = [x for x in calls() if x["name"] in names] if names else []
+        if 0 < done <= len(items) and "until" in items[done - 1]:
+            # Then the test does not find the request, and fails.
+            with recorded:
+                recorded.wait_for(lambda: was_sent(items[done - 1]["until"]), timeout=20)
         return items[done] if done < len(items) else None
     def sse(self, events, named=True):
         chunks = []

@@ -1,0 +1,91 @@
+namespace fleet
+
+/// A port or range up to `to` to open in the firewall, optionally for UDP or restricted to `from`.
+/// `from` is an interface name, an IP address or a CIDR range of addresses.
+@derive(std.Json, Eq, Hash, Show)
+pub struct Port {
+    pub number: u64
+    pub to: u64 = 0
+    pub udp: bool = false
+    pub from: str = ""
+}
+
+pub fn Port.is_range(p: Port) -> bool { p.to != 0 && p.to != p.number }
+
+/// An interface applies to both families, even if it does not exist yet.
+pub fn Port.family(p: Port) -> Option<std.sys.IpFamily> {
+    if p.from.is_empty() { return .None }
+    let addr = std.sys.IpAddr.parse(p.from.split("/")[0]) catch { std.Malformed { .. } => return .None }
+    .Some(addr.family())
+}
+
+priv fn valid_source(p: Port) -> bool {
+    if p.from.is_empty() { return true }
+    if p.family() is .Some(family) {
+        let pair = std.text.split_once(p.from, "/") catch { NotFound => return true }
+        let bits = std.num.parse_u64(pair.after) ?? std.u64.MAX
+        return "$bits" == pair.after && bits <= (if family == .V4 { 32 } else { 128 })
+    }
+    // A malformed dotted address must not turn into an interface name.
+    if p.from.contains(".") {
+        let numeric = for i in 0..p.from.len() {
+            let b = p.from.byte(i)
+            if b != '.' && !std.text.is_ascii_digit(b) { break false }
+        } else { true }
+        if numeric { return false }
+    }
+    p.from.len() <= 15 && !p.from.starts_with("-") && only_has(p.from, "_.-")
+}
+
+priv fn check_port(name: str, p: Port, owner: str, mut seen: Map<Port, str>, mut found: Vec<Invalid>) {
+    if p.number == 0 || p.number > 65535 || p.to > 65535 {
+        let port = if p.to > 65535 { p.to } else { p.number }
+        found.push(PortInvalid.BadPortNumber { name: name.clone(), port }.to_invalid())
+    } else if p.is_range() && p.to < p.number {
+        found.push(PortInvalid.BadPortRange { name: name.clone(), from_port: p.number, to: p.to }.to_invalid())
+    } else if !p.udp && !p.is_range() && p.number == 22 {
+        found.push(PortInvalid.SshPortAlwaysOpen { name: name.clone(), from: p.from.clone() }.to_invalid())
+    } else if !valid_source(p) {
+        found.push(PortInvalid.BadPortFrom { name: name.clone(), from: p.from.clone() }.to_invalid())
+    } else {
+        let key = p.clone()
+        if !p.is_range() { key.to = 0 }
+        if seen.lookup(key) is .Some(first) {
+            found.push(PortInvalid.DuplicatePortRule {
+                name: name.clone(), port: p.number, to: key.to, udp: p.udp, from: p.from.clone(), first, second: owner.clone()
+            }.to_invalid())
+        } else { seen.insert(key, owner.clone()) }
+    }
+}
+
+priv fn check_ports(machine: Machine, m: Machine, services: Vec<str>, mut found: Vec<Invalid>) {
+    let seen: Map<Port, str> = Map.new()
+    let owners = places(machine, machine.open_ports.len()) { p => p.open_ports.len() }
+    for i in 0..m.services.len() {
+        owners.append_move(Vec.filled(m.services[i].open_ports.len(), services[i].clone()))
+    }
+    // Keep the diagnostics for the short form and catch duplicates across both forms.
+    let ports = m.all_ports()
+    for i in 0..ports.len() {
+        let port = ports[i]
+        let key = Port { number: port }
+        if port == 0 || port == 22 || port > 65535 { found.push(.BadPort { name: m.name.clone(), port }) }
+        if seen.lookup(key) is .Some(first) {
+            found.push(PartInvalid.DuplicatePort { name: m.name.clone(), port, first, second: owners[i].clone() }.to_invalid())
+        } else { seen.insert(key, owners[i].clone()) }
+    }
+    for i in 0..machine.parts.len() {
+        for p in machine.parts[i].ports { check_port(m.name, p, "parts[$i]", mut seen, mut found) }
+    }
+    for i in 0..m.services.len() {
+        let s = m.services[i]
+        for p in s.ports {
+            check_port(m.name, p, "${services[i]} service ${s.name}", mut seen, mut found)
+            if s.when is .OnConnect { .. } && (p.udp || p.is_range()) {
+                found.push(PortInvalid.ConnectPortNotSingleTcp {
+                    name: m.name.clone(), service: s.name.clone(), port: p.number, to: p.to, udp: p.udp
+                }.to_invalid())
+            }
+        }
+    }
+}

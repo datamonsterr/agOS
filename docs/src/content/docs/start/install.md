@@ -22,7 +22,7 @@ dev/stick write /dev/sdX
 
 `lsblk` shows the name of your stick. The command shows what is on it and asks for the name again. It refuses every disk that is not on USB, and every disk that this computer uses. Without Nix here, `dev/remote HOST dev/stick` builds the image on another computer and brings it to `.agos/agos-stick.iso`.
 
-On a Mac or Windows, write the image with a program such as balenaEtcher.
+On a Mac or Windows, write the image with a program such as balenaEtcher. It must write the image to the whole stick. A tool that starts image files from a stick, such as Ventoy, does not work.
 
 The stick then has a small drive with the name AGOS-STICK, which every system can open. Copy the public half of your SSH key to it, for example `id_ed25519.pub`, and the installer offers it.
 

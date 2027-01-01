@@ -16,7 +16,7 @@ If there is no address, connect Ethernet or use `iwctl` to join Wi-Fi. With Tail
 
 ## Know who can reach it
 
-From your own network and the internet, the firewall lets in port 22 with SSH selected, and the `open_ports` of the config. Nothing else.
+From your own network and the internet, the firewall lets in TCP 22 with SSH selected and the ports in your config. Use [`ports` or `open_ports`](/agOS/reference/config-schema/#ports) for host services and published container ports.
 
 **Inside your tailnet, this firewall does not count.** Tailscale puts its own rule before it, which lets in all that comes from the tailnet. Two things protect the machine there:
 

@@ -22,6 +22,21 @@ priv fn machine(packages: Vec<str>) -> fleet.Machine {
 
 priv fn index() -> Index { Index { text: "fd\t$FD\tfd\npython3\t$FD $RG\t\nripgrep\t$RG\trg\n" } }
 
+/// The exact rules for the short form, including the first row when SSH is on.
+priv fn tcp_rules(ports: Vec<u64>) -> str {
+    let out = "*filter\n:agos-ports - [0:0]\n:agos-forward - [0:0]\n"
+    for n in ports { out.push("-A agos-ports -p tcp --dport $n -j ACCEPT\n") }
+    out.push("-A agos-forward -i podman+ -j RETURN\n-A agos-forward -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN\n")
+    for n in ports { out.push("-A agos-forward -p tcp -m conntrack --ctstate DNAT --ctorigdstport $n -j RETURN\n") }
+    out.push("-A agos-forward -j DROP\nCOMMIT\n")
+    out
+}
+
+priv fn check_tcp(t: Tree, numbers: Vec<u64>) fails { NotFound, std.Malformed } {
+    for path in ["agos/ports4", "agos/ports6"] { assert text_of(t, path)? == tcp_rules(numbers) }
+    assert !t.leaves.contains("agos/ports")
+}
+
 /// A small base system and two packages, which both have a manual.
 priv fn store() needs { std.sys.Fs } fails { std.sys.IoError } {
     for dir in ["$BASE/bin", "$BASE/agos", "$BASE/specialisation", "$RG/bin", "$RG/share/man/man1", "$RG/share/zsh", "$FD/bin", "$FD/share/man/man1"] {
@@ -36,7 +51,8 @@ priv fn store() needs { std.sys.Fs } fails { std.sys.IoError } {
     for (path, text) in [
         ("$ETC/sudoers.mode", "0440"), ("$ETC/systemd/system/sshd.service", ""),
         ("$BASE/activate", "system=$BASE\n"), ("$BASE/prepare-root", "etc=$ETC\n"), ("$BASE/init", "program"), ("$BASE/kernel-params", "quiet"),
-        ("$BASE/agos/ports", port_rules([22])), ("$BASE/bin/switch", "$BASE/bin/x"), ("$RG/bin/rg", "rg"), ("$RG/bin/.rg-wrapped", ""), ("$RG/bin/both", ""),
+        ("$BASE/agos/ports4", tcp_rules([22])), ("$BASE/agos/ports6", tcp_rules([22])),
+        ("$BASE/bin/switch", "$BASE/bin/x"), ("$RG/bin/rg", "rg"), ("$RG/bin/.rg-wrapped", ""), ("$RG/bin/both", ""),
         ("$RG/share/man/man1/rg.1", ""), ("$FD/bin/fd", "fd"), ("$FD/bin/both", ""), ("$FD/share/man/man1/fd.1", ""),
     ] { std.sys.write_text(path, text)? }
 }
@@ -56,7 +72,7 @@ test "a tool in the config is in the new system, and the rest is the base" {
         assert leaf_of(t, "specialisation")? == .EmptyDir
         // Nix waits for the disk for each file, so a config without services adds none.
         for path in ["units", "agos/services", "agos/home"] { assert !t.leaves.contains(path) }
-        assert leaf_of(t, "agos/ports")? == .Link { to: "$BASE/agos/ports" }
+        for path in ["agos/ports4", "agos/ports6"] { assert leaf_of(t, path)? == .Link { to: "$BASE/$path" } }
     }
 }
 
@@ -251,7 +267,7 @@ test "a service is a unit that starts at boot, with the programs of its packages
         assert unit.contains("\nUser=agent\n") && unit.contains("\nRestart=always\n") && unit.contains("\nSlice=agos.slice\n")
         assert leaf_of(t, "units/multi-user.target.wants/app.service")? == .Link { to: "../app.service" }
         assert text_of(t, "agos/services")? == "app.service 80 81\n"
-        assert text_of(t, "agos/ports")?.contains("--dport 80 -j ACCEPT\n-A agos-ports -p tcp --dport 81 -j ACCEPT\nCOMMIT\n")
+        check_tcp(t, [22, 80, 81])?
         assert package_paths(m, index()) == [RG]
         // Nothing of the base is opened for it.
         assert leaf_of(t, "etc")? == .Link { to: ETC }
@@ -351,24 +367,24 @@ test "ssh opens port 22 and runs sshd" {
         store()?
         let m = machine([])
         m.open_ports = [80]
-        assert text_of(tree(BASE, m, index(), [], Map.new())?, "agos/ports")? == port_rules([22, 80])
+        check_tcp(tree(BASE, m, index(), [], Map.new())?, [22, 80])?
         m.open_ports = []
         m.ssh = false
         let off = tree(BASE, m, index(), [], Map.new())?
-        assert text_of(off, "agos/ports")? == port_rules([])
+        check_tcp(off, [])?
         assert live_line(off, "ports")? is .Some(_)
         assert leaf_of(off, "units/sshd.service")? == .Link { to: "/dev/null" }
         m.parts = [fleet.Part { open_ports: [80] }]
-        assert text_of(tree(BASE, m, index(), [], Map.new())?, "agos/ports")? == port_rules([80])
+        check_tcp(tree(BASE, m, index(), [], Map.new())?, [80])?
         m.parts = []
         // A generic base has it closed.
-        std.sys.write_text("$BASE/agos/ports", port_rules([]))?
+        for path in ["agos/ports4", "agos/ports6"] { std.sys.write_text("$BASE/$path", tcp_rules([]))? }
         let closed = tree(BASE, m, index(), [], Map.new())?
-        assert leaf_of(closed, "agos/ports")? == .Link { to: "$BASE/agos/ports" }
+        for path in ["agos/ports4", "agos/ports6"] { assert leaf_of(closed, path)? == .Link { to: "$BASE/$path" } }
         assert !closed.leaves.contains("agos/live")
         m.ssh = true
         let on = tree(BASE, m, index(), [], Map.new())?
-        assert text_of(on, "agos/ports")? == port_rules([22])
+        check_tcp(on, [22])?
         assert live_line(on, "ports")? is .Some(_)
         assert !on.leaves.contains("units/sshd.service")
     }
