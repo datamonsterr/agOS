@@ -43,7 +43,7 @@ pub fn test_home() -> Home {
             Alias { name: "agos-hi", command: "printf AGOS_ALIAS_OK" },
         ]
         commands: [
-            Script { name: "agos-test-cmd", text: "#!/bin/sh\nprintf '\''CMD_OK:%s'\'' \"$$1\"\n" },
+            Script { name: "test-shell-cmd", text: "#!/bin/sh\nprintf '\''CMD_OK:%s'\'' \"$$1\"\n" },
         ]
         start: [
             StartLines { shell: .Bash, text: "export START_MARK=BASH_FIRST" },
@@ -120,7 +120,7 @@ for sh, mark in [
 ]:
     out, _ = run_pty(
         [sh, "-i"],
-        ["echo MARK=$START_MARK; agos-hi; echo; agos-test-cmd arg1; echo; printf '\''__D%s__\\n'\'' ONE"],
+        ["echo MARK=$START_MARK; agos-hi; echo; test-shell-cmd arg1; echo; printf '\''__D%s__\\n'\'' ONE"],
     )
     assert "cannot set terminal process group" not in out, f"{sh} lacked controlling tty: {out!r}"
     assert "no job control" not in out, f"{sh} lacked job control: {out!r}"
@@ -129,7 +129,7 @@ for sh, mark in [
     assert "CMD_OK:arg1" in out, f"{sh} missing command: {out!r}"
 
     if sh == "fish":
-        probe = "python3 -c \"import json,sys; print('\''__TRICKY__'\''+json.dumps(sys.argv[1]))\" (agos-tricky); printf '\''__D%s__\\n'\'' ONE"
+        probe = "python3 -c \"import json,sys; print('\''__TRICKY__'\''+json.dumps(sys.argv[1]))\" (agos-tricky | string collect); printf '\''__D%s__\\n'\'' ONE"
     else:
         probe = "python3 -c \"import json,sys; print('\''__TRICKY__'\''+json.dumps(sys.argv[1]))\" \"$(agos-tricky)\"; printf '\''__D%s__\\n'\'' ONE"
     out2, _ = run_pty([sh, "-i"], [probe])
@@ -142,22 +142,22 @@ for sh, mark in [
 # 2. Login shell (non-interactive) must run commands and must NOT run start lines or aliases.
 for sh in ("bash", "zsh", "fish"):
     if sh == "fish":
-        cmd = "printf \"%s|%s\" (agos-test-cmd login) (set -q START_MARK; and echo $START_MARK; or echo UNSET)"
+        cmd = "printf \"%s|%s\" (test-shell-cmd login) (set -q START_MARK; and echo $START_MARK; or echo UNSET)"
     else:
-        cmd = "printf \"%s|%s\" \"$(agos-test-cmd login)\" \"${START_MARK-UNSET}\""
+        cmd = "printf \"%s|%s\" \"$(test-shell-cmd login)\" \"${START_MARK-UNSET}\""
     r = subprocess.run([sh, "-lc", cmd], capture_output=True, text=True)
     assert r.returncode == 0, f"{sh} -lc failed ({r.returncode}): {r.stderr!r}"
     assert r.stdout == "CMD_OK:login|UNSET", f"{sh} -lc got {r.stdout!r} (stderr {r.stderr!r})"
 
 # 3. tools/bin contains the executable command script.
-cmd_path = subprocess.check_output(["bash", "-c", "command -v agos-test-cmd"], text=True).strip()
-assert "/tools/bin/agos-test-cmd" in cmd_path, f"unexpected command path: {cmd_path!r}"
+cmd_path = subprocess.check_output(["bash", "-c", "command -v test-shell-cmd"], text=True).strip()
+assert "/tools/bin/test-shell-cmd" in cmd_path, f"unexpected command path: {cmd_path!r}"
 PY' </dev/null || return
 
   # SSH command execution sees commands and does NOT run start lines or aliases.
   check_vm __SSH_OK__ '
     set -eu
-    got=$(agos-test-cmd ssh) || { echo "agos-test-cmd missing or failed over SSH"; exit 1; }
+    got=$(test-shell-cmd ssh) || { echo "test-shell-cmd missing or failed over SSH"; exit 1; }
     [[ $got == "CMD_OK:ssh" ]] || { echo "expected CMD_OK:ssh, got: $got"; exit 1; }
     if [[ -n ${START_MARK:-} ]]; then echo "START_MARK leaked into SSH command: $START_MARK"; exit 1; fi
     if command -v agos-hi >/dev/null 2>&1; then echo "alias agos-hi leaked into SSH command"; exit 1; fi
@@ -168,7 +168,7 @@ PY' </dev/null || return
   check_vm __BOX_OK__ '
     set -eu
     agos box --name shell-cmd-test rm >/dev/null 2>&1 || true
-    out=$(agos box --name shell-cmd-test run -- agos-test-cmd box </dev/null)
+    out=$(agos box --name shell-cmd-test run -- test-shell-cmd box </dev/null)
     [[ $out == "CMD_OK:box" ]] || { echo "box got: $out"; exit 1; }
     agos box --name shell-cmd-test rm >/dev/null 2>&1 || true
     echo __BOX_OK__
@@ -596,10 +596,10 @@ pub fn test_home() -> Home {
     echo __RELOAD_OK__
   ' || return
 
-  # Undo restores v1 in shells and restarted user services.
+  # A child cannot change its parent shell. Check the next SSH session.
+  undo_within 1 || return
   check_vm __UNDO_OK__ '
     set -eu
-    agos undo
     got_sh=$(printenv AGOS_GEN || echo UNSET)
     [[ $got_sh == v1 ]] || { echo "shell after undo expected v1, got: $got_sh"; exit 1; }
     got_svc=$(systemd-run --user --quiet --wait --collect --pipe printenv AGOS_GEN </dev/null || echo UNSET)
@@ -626,7 +626,7 @@ pub fn test_home() -> Home {
     rm -rf ~/dev/proj ~/noenv
     mkdir -p ~/dev/proj/sub ~/noenv
     printf "export FROM_ENVRC=loaded_ok\n" >~/dev/proj/.envrc
-    printf "#!/usr/bin/env bash\nprintf %s \"\${FROM_ENVRC:-MISSING}\"\n" >~/dev/proj/check.sh
+    printf "#!/usr/bin/env bash\nprintf %%s \"\${FROM_ENVRC:-MISSING}\"\n" >~/dev/proj/check.sh
     chmod +x ~/dev/proj/check.sh
 
     got=$(cd ~/dev/proj && bash -c "printf %s \"\${FROM_ENVRC:-MISSING}\"" </dev/null)
@@ -700,9 +700,9 @@ direnv_trusted_neighbour_and_leave() {
   # Non-interactive bash -c in neighbour and untrusted folders must not load and must stay quiet.
   check_vm __QUIET_OK__ '
     set -eu
-    out=$(cd ~/dev-other/app && bash -c "printf %s \"\${NEIGHBOUR:-OFF}\"" </dev/null 2>err)
+    out=$(cd ~/dev-other/app && bash -c "printf %s \"\${NEIGHBOUR:-OFF}\"" </dev/null 2>~/err)
     [[ $out == OFF && ! -s err ]] || { echo "neighbour got out=$out err=$(cat err)"; exit 1; }
-    out=$(cd ~/untrusted && bash -c "printf %s \"\${UNTRUSTED:-OFF}\"" </dev/null 2>err)
+    out=$(cd ~/untrusted && bash -c "printf %s \"\${UNTRUSTED:-OFF}\"" </dev/null 2>~/err)
     [[ $out == OFF && ! -s err ]] || { echo "untrusted got out=$out err=$(cat err)"; exit 1; }
     rm -f err
     echo __QUIET_OK__
