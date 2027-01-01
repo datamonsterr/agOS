@@ -974,3 +974,45 @@ test "H4 H5 H9 shell explanations name the machine and what to fix" {
     assert explain(.DuplicateShellName { name: "box", kind: "alias", item: "ll" }).contains("ll")
     assert explain(.BadShellPath { name: "box", path: "/a:/b" }).contains("/a:/b")
 }
+
+test "per-folder git signing validates key, secrets, and NUL" {
+    let m = sample()
+    m.home.git.folders = [GitFolder {
+        folder: "~/work"
+        name: "Work"
+        email: "work@example.com"
+        signing: .Ssh { key: "/home/agent/.ssh/id_work" }
+        settings: []
+    }]
+    assert problems(m) == []
+
+    m.home.git.folders[0].signing = .Ssh { key: "" }
+    assert problems(m) == [.NoSigningKey { name: "box" }]
+
+    m.home.git.folders[0].signing = .Gpg { key: "" }
+    assert problems(m) == [.NoSigningKey { name: "box" }]
+
+    m.home.git.folders[0].signing = .Ssh { key: "PRIVATE KEY-----" }
+    let sec = problems(m)
+    assert sec.len() == 1 && sec[0] is .SecretInHome { .. } && !explain(sec[0]).contains("PRIVATE KEY-----")
+
+    m.home.git.folders[0].signing = .Gpg { key: with_byte(0) }
+    assert problems(m) == [.NulInGit { name: "box", path: "git/folder-0" }]
+}
+
+test "old GitFolder JSON without signing decodes as Off" {
+    let raw = "{\"folder\":\"~/work\",\"name\":\"Work\",\"email\":\"w@example.com\",\"settings\":[]}"
+    let f = std.json.decode<GitFolder>(raw)?
+    assert f.signing == .Off
+}
+
+test "secret in .ssh/config path with secret text never leaks the path token" {
+    let m = sample()
+    let tok = "ghp_1234567890abcdefghij"
+    m.home.files = [file(".ssh/config/$tok", "PRIVATE KEY-----")]
+    let found = problems(m)
+    assert found.len() == 1
+    assert found[0] is .SecretInHome { .. }
+    let msg = explain(found[0])
+    assert !msg.contains(tok) && !msg.contains("PRIVATE KEY-----")
+}

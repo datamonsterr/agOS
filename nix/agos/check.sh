@@ -20,7 +20,8 @@ ssh_refuses_passwords() {
     [[ -z $reply ]]
     return
   fi
-  reply=$(ssh -o BatchMode=yes -o PubkeyAuthentication=no -o ConnectTimeout=5 -o StrictHostKeyChecking=no \
+  # Ignore user and system SSH configs so a profile Host * block cannot break or execute as root.
+  reply=$(ssh -F none -o BatchMode=yes -o PubkeyAuthentication=no -o ConnectTimeout=5 -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null agent@localhost true 2>&1) && return 1
   echo "$reply"
   grep -q 'Permission denied (publickey)' <<<"$reply"

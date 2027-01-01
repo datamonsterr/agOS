@@ -48,6 +48,10 @@
         "settings": [],
         "folders": []
       },
+      "ssh": {
+        "hosts": [],
+        "known_hosts": []
+      },
       "files": [],
       "settings": [],
       "folders": [],
