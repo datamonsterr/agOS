@@ -239,6 +239,8 @@ way_back_has_its_programs() {
         PATH=$path type -P "$program" >/dev/null || { echo "$unit has no $program"; failed=1; }
       done
       echo "$unit: $path"
+      # It decides whether agOS confirms itself, and here it gets no more than there.
+      [[ $unit != agos-confirm ]] || sudo env -i PATH="$path" agos-check || failed=1
     done
     exit "$failed"
 GUEST
