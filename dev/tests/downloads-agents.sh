@@ -458,10 +458,185 @@ JSON
   '
 }
 
+apply_archive_with_non_base_tool() {
+  local drv_json bad_json port base_zip_drv base_zip_out broken_drv broken_out
+  archive_fx=$(mktemp -d /tmp/agos-archive-fixtures.XXXXXX) || return 1
+  trap cleanup_archive_fx RETURN
+
+  python3 - "$archive_fx" <<'PY' || return 1
+import os, sys, zipfile
+fx = sys.argv[1]
+with zipfile.ZipFile(os.path.join(fx, "apply-zip.zip"), "w", zipfile.ZIP_DEFLATED) as zf:
+    body = b'#!/bin/sh\ndir=$(dirname "$(readlink -f "$0")")\ncat "$dir/../lib/data.txt"\n'
+    zi = zipfile.ZipInfo("app-1.0/bin/apply-zip")
+    zi.external_attr = 0o100644 << 16
+    zf.writestr(zi, body)
+    zd = zipfile.ZipInfo("app-1.0/lib/data.txt")
+    zd.external_attr = 0o100644 << 16
+    zf.writestr(zd, b"ok-apply-zip\n")
+PY
+  local h_zip
+  h_zip=$(nix hash file --sri "$archive_fx/apply-zip.zip") || return 1
+
+  # Start a logging HTTP maker server inside the VM (matching dev/tests/compose.sh's maker()).
+  archive_srv_started=1
+  tar -C "$archive_fx" -c apply-zip.zip | in_vm 'set -eu
+    rm -rf /tmp/agos-archive-srv
+    mkdir -p /tmp/agos-archive-srv
+    tar -C /tmp/agos-archive-srv -xm' || return 1
+  port=$(in_vm 'set -eu
+    cat >/tmp/agos-archive-srv/srv.py <<"PY"
+import functools, glob, http.server, os, sys
+class Maker(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        with open("/tmp/agos-archive-srv/asked", "a") as log:
+            print("GET", self.path, file=log)
+            for p in glob.glob("/proc/[0-9]*/cmdline"):
+                try:
+                    words = open(p, "rb").read().decode(errors="replace").split("\0")
+                except OSError:
+                    continue
+                if words and words[0].endswith("nix-store"):
+                    print(*words, file=log)
+        super().do_GET()
+    def log_message(self, *_):
+        pass
+handler = functools.partial(Maker, directory=sys.argv[1])
+class Quiet(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+srv = Quiet(("127.0.0.1", 0), handler)
+tmp = "/tmp/agos-archive-srv/port.tmp"
+with open(tmp, "w") as f:
+    f.write(str(srv.server_port))
+os.replace(tmp, "/tmp/agos-archive-srv/port")
+srv.serve_forever()
+PY
+    setsid python3 /tmp/agos-archive-srv/srv.py /tmp/agos-archive-srv </dev/null >/dev/null 2>&1 &
+    echo $! >/tmp/agos-archive-srv/pid
+    for _ in $(seq 50); do [[ -s /tmp/agos-archive-srv/port ]] && break; sleep 0.05; done
+    cat /tmp/agos-archive-srv/port') || return 1
+  [[ -n $port ]] || return 1
+
+  # 1. Real zip archive recipe needing pkgs.unzip (not in base system).
+  drv_json=$(nix eval --json --impure --expr "
+    let
+      f = builtins.getFlake \"path:$PWD\";
+      pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
+      ds = import ./nix/downloads.nix {
+        inherit (f.inputs.nixpkgs) lib;
+        inherit pkgs;
+        entries = {
+          apply-zip = {
+            version = \"1.0\";
+            url = \"http://127.0.0.1:$port/apply-zip.zip\";
+            hash = \"$h_zip\";
+            program = \"apply-zip\";
+            archive = \"zip\";
+            bin = \"bin/apply-zip\";
+            stripRoot = true;
+          };
+        };
+      };
+    in { drv = ds.apply-zip.drvPath; out = ds.apply-zip.outPath; }
+  ") || return 1
+  base_zip_drv=$(jq -r .drv <<<"$drv_json") || return 1
+  base_zip_out=$(jq -r .out <<<"$drv_json") || return 1
+
+  # 2. Archive recipe depending on an unavailable non-FOD unpack tool (must fail in "realise others" before maker is asked).
+  bad_json=$(nix eval --json --impure --expr "
+    let
+      f = builtins.getFlake \"path:$PWD\";
+      pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
+      missingTool = derivation {
+        name = \"missing-unpack-tool\";
+        system = pkgs.stdenv.hostPlatform.system;
+        builder = \"\${pkgs.bash}/bin/sh\";
+        args = [ \"-c\" \"exit 1\" ];
+      };
+      ds = import ./nix/downloads.nix {
+        inherit (f.inputs.nixpkgs) lib;
+        inherit pkgs;
+        entries = {
+          broken-zip = {
+            version = \"1.0\";
+            url = \"http://127.0.0.1:$port/apply-zip.zip\";
+            hash = \"$h_zip\";
+            program = \"broken-zip\";
+            archive = \"zip\";
+          };
+        };
+      };
+      broken = derivation {
+        name = \"broken-zip-1.0\";
+        system = pkgs.stdenv.hostPlatform.system;
+        builder = \"\${pkgs.bash}/bin/sh\";
+        args = [ \"-c\" \"exit 1\" ];
+        tool = missingTool;
+        real = ds.broken-zip.drvPath;
+      };
+    in { drv = broken.drvPath; out = broken.outPath; tool = missingTool.outPath; }
+  ") || return 1
+  broken_drv=$(jq -r .drv <<<"$bad_json") || return 1
+  broken_out=$(jq -r .out <<<"$bad_json") || return 1
+
+  # Copy only the .drv graphs (not realised outputs) into the VM.
+  know "$base_zip_drv" "$broken_drv" || return 1
+
+  # Bind-mount agos/packages and agos/downloads on the base system (like compose.sh's maker()).
+  in_vm "set -euo pipefail
+    base=\$(readlink /run/current-system/base || readlink /run/current-system)
+    mkdir -p /tmp/agos-archive-srv/downloads
+    cp -P \"\$base\"/agos/downloads/* /tmp/agos-archive-srv/downloads/
+    ln -s '$base_zip_drv' '/tmp/agos-archive-srv/downloads/${base_zip_out##*/}'
+    ln -s '$broken_drv' '/tmp/agos-archive-srv/downloads/${broken_out##*/}'
+    {
+      cat \"\$base/agos/packages\"
+      printf 'apply-zip\t%s\tapply-zip\n' '$base_zip_out'
+      printf 'broken-zip\t%s\tbroken-zip\n' '$broken_out'
+      printf 'no-copy\t/nix/store/%032d-no-copy\t\n' 0
+    } | LC_ALL=C sort -t \$'\t' -k 1,1 >/tmp/agos-archive-srv/packages
+    sudo mount --bind /tmp/agos-archive-srv/packages \"\$(realpath \"\$base/agos/packages\")\"
+    sudo mount --bind /tmp/agos-archive-srv/downloads \"\$(realpath \"\$base/agos/downloads\")\"" || return 1
+
+  local before
+  before=$(in_vm readlink /run/current-system) || return 1
+  # Ensure bind mounts are always removed on return.
+  unmount_archive_binds() {
+    in_vm 'base=$(readlink /run/current-system/base || readlink /run/current-system)
+      sudo umount "$(realpath "$base/agos/packages")" 2>/dev/null || true
+      sudo umount "$(realpath "$base/agos/downloads")" 2>/dev/null || true' >/dev/null 2>&1 || true
+    cleanup_archive_fx
+  }
+  trap unmount_archive_binds RETURN
+
+  # (a) Missing normal cache copy fails in "realise others" before maker is ever contacted.
+  ! packages '["hello", "git", "no-copy", "apply-zip"]' >"$state/err" 2>&1 || { cat "$state/err"; return 1; }
+  cat "$state/err"
+  grep -E 'could not download .*-no-copy, nothing changed' "$state/err" || return 1
+  ! grep -E 'could not download .*-apply-zip' "$state/err" || return 1
+  in_vm '[[ ! -e /tmp/agos-archive-srv/asked ]]' || return 1
+  [[ $(in_vm readlink /run/current-system) == "$before" ]] || return 1
+
+  # (b) Archive recipe with a missing non-FOD unpack tool fails in "realise others" before maker is contacted.
+  ! packages '["hello", "git", "broken-zip"]' >"$state/err" 2>&1 || { cat "$state/err"; return 1; }
+  cat "$state/err"
+  grep -E 'could not download .*-missing-unpack-tool, nothing changed' "$state/err" || return 1
+  in_vm '[[ ! -e /tmp/agos-archive-srv/asked ]]' || return 1
+  [[ $(in_vm readlink /run/current-system) == "$before" ]] || return 1
+
+  # (c) Real zip archive recipe runs "realise own" with --option substitute false and installs cleanly.
+  packages '["hello", "git", "apply-zip"]' || return 1
+  [[ $(in_vm apply-zip) == ok-apply-zip ]] || return 1
+  in_vm 'grep -q "GET /apply-zip.zip" /tmp/agos-archive-srv/asked && grep -q -- "--option substitute false" /tmp/agos-archive-srv/asked' || return 1
+
+  unmount_archive_binds
+}
+
 tests() {
   expect S2.6 "the base system stays <= 1800 MB with no downloads or unzip leaked" base_closure_clean
   expect - "single-file claude-code recipe stays backwards-compatible" single_file_backcompat
   expect - "archive recipes (tar, tar.gz, tar.xz, zip) realise offline and compose into tools/bin" archive_recipes_and_compose
+  expect - "agos apply fetches archive tool outputs before offline own realise" apply_archive_with_non_base_tool
   expect - "opencode runs unattended with box MCP from an empty HOME" opencode_unattended_with_box_mcp
   timed "downloads and agents"
 }
