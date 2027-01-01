@@ -19,11 +19,57 @@ priv fn step_leaves(t: Tree) -> Vec<(str, str)> {
     session_leaves_of(t, ["home/units/agos-steps", "home/units/default.target.wants/agos-steps", "home/steps", "agos/steps"])
 }
 
-priv fn find_step_line(leaves: Vec<(str, str)>, name: str) -> Option<str> {
+priv fn is_step_hash(tok: str) -> bool {
+    if tok.len() == 32 {
+        for i in 0..tok.len() {
+            let b = tok.byte(i)
+            let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'd') || (b >= 'f' && b <= 'n') || (b >= 'p' && b <= 's') || (b >= 'v' && b <= 'z')
+            if !ok { return false }
+        }
+        return true
+    }
+    if tok.len() == 64 {
+        for i in 0..tok.len() {
+            let b = tok.byte(i)
+            let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+            if !ok { return false }
+        }
+        return true
+    }
+    false
+}
+
+priv fn split_step_tokens(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        let sep = b == ' ' || b == '\t' || b == '=' || b == ':' || b == '"' || b == 39 || b == ',' || b == ';'
+        if sep {
+            if i > start { out.push(line[start..i].clone()) }
+            start = i + 1
+        }
+    }
+    if line.len() > start { out.push(line[start..line.len()].clone()) }
+    out
+}
+
+priv fn hash_in_line(line: str) -> Option<str> {
+    for tok in split_step_tokens(line) {
+        if is_step_hash(tok) { return .Some(tok.clone()) }
+    }
+    .None
+}
+
+priv fn find_step_hash(leaves: Vec<(str, str)>, name: str) -> Option<str> {
     for (path, body) in leaves {
         if path.starts_with("home/units/default.target.wants/") { continue }
+        let own_file = path.ends_with("/$name") || path.ends_with("/$name.hash")
         for line in body.lines() {
-            if line.contains(name) { return .Some(line.clone()) }
+            let tokens = split_step_tokens(line)
+            if own_file || tokens.contains(name) {
+                if hash_in_line(line) is .Some(h) { return .Some(h) }
+            }
         }
     }
     .None
@@ -60,7 +106,9 @@ test "H10 user service lives in home/units with no Slice, User or StateDirectory
         assert !unit.contains("\nUser=")
         assert !unit.contains("DynamicUser=")
         assert !unit.contains("StateDirectory=")
-        assert !unit.contains("WorkingDirectory=%S/")
+        assert !unit.contains("\nWorkingDirectory=") && !unit.starts_with("WorkingDirectory=")
+        assert !unit.contains("After=network.target")
+        assert !unit.contains("After=agos-home.service")
         assert unit.contains("ExecStart=")
         assert unit.contains("$RG/bin")
         assert unit.contains("\"ODD=  '\\\"$$HOME 100%% %%n \\\\n café 雪\\nnext  \"")
@@ -99,6 +147,11 @@ test "H10 user on_fail keeps its hour in %t and runs without root" {
         }]
         let t = tree(BASE, m, index(), [], Map.new())?
         let main_unit = text_of(t, "home/units/boom.service")?
+        assert !main_unit.contains("/var/lib/")
+        assert !main_unit.contains("/run/agos-stopped")
+        assert !main_unit.contains("/run/agos-activate.lock")
+        assert !main_unit.contains("After=network.target")
+        assert !main_unit.contains("After=agos-home.service")
         let .Some(target) = line_value(main_unit, "OnFailure=") else {
             assert false
             return
@@ -107,12 +160,16 @@ test "H10 user on_fail keeps its hour in %t and runs without root" {
         assert !t.leaves.contains("units/$helper_name")
         let helper = text_of(t, "home/units/$helper_name")?
         assert helper.contains("%t")
+        assert !helper.contains("/var/lib/")
+        assert !helper.contains("/run/agos-stopped")
         assert !helper.contains("/run/agos-hour-")
         assert !helper.contains("/run/agos-activate.lock")
         assert !helper.contains("=+")
         assert !helper.contains("\nUser=")
         assert !helper.contains("\nSlice=")
         assert !helper.contains("StateDirectory=")
+        assert !helper.contains("After=network.target")
+        assert !helper.contains("After=agos-home.service")
         assert helper.contains("MONITOR_INVOCATION_ID")
         assert helper.contains("3600")
         assert helper.contains("30")
@@ -172,13 +229,35 @@ test "H10 compose refuses a home service whose name is in /etc/systemd/user of t
     provide { std.sys.MemFs } {
         store()?
         std.sys.Fs.make_dir_all("$ETC/systemd/user")?
-        std.sys.write_text("$ETC/systemd/user/agos-box-clean.service", "[Service]\nExecStart=/bin/true\n")?
+        for (unit, name) in [
+            ("podman.service", "podman"),
+            ("my-sock.socket", "my-sock"),
+            ("my-tick.timer", "my-tick"),
+        ] {
+            std.sys.write_text("$ETC/systemd/user/$unit", "[Unit]\nDescription=base\n")?
+            let m = machine([])
+            m.home.services = [fleet.Service { name: name.clone(), run: "true" }]
+            let found = problems(BASE, m, machine([]), index(), Map.new())?
+            assert found.len() == 1
+            let msg = explain(found[0])
+            assert msg.contains(name) && msg.contains("that is a service of the machine")
+        }
+    }
+}
+
+test "H10 compose includes home service package paths and refuses unknown home service packages" {
+    provide { std.sys.MemFs } {
+        store()?
         let m = machine([])
-        m.home.services = [fleet.Service { name: "agos-box-clean", run: "true" }]
-        let found = problems(BASE, m, machine([]), index(), Map.new())?
-        assert found.len() == 1
-        let msg = explain(found[0])
-        assert msg.contains("agos-box-clean") && msg.contains("that is a service of the machine")
+        m.home.services = [fleet.Service { name: "worker", run: "rg --version", packages: ["ripgrep"] }]
+        let paths = package_paths(m, index())
+        assert paths.contains(RG) && !paths.contains(FD)
+        assert problems(BASE, m, machine([]), index(), Map.new())? == []
+
+        let bad = machine([])
+        bad.home.services = [fleet.Service { name: "worker", run: "true", packages: ["no-such-pkg"] }]
+        let found = problems(BASE, bad, machine([]), index(), Map.new())?
+        assert found.len() == 1 && found[0] is .UnknownPackage { machine: "box", name: "no-such-pkg", .. }
     }
 }
 
@@ -193,6 +272,7 @@ test "H14 agos-steps unit runs on boot with restart backoff, hour limit and defa
         let t = tree(BASE, m, index(), [], Map.new())?
         assert !t.leaves.contains("units/agos-steps.service")
         assert !t.leaves.contains("agos/services")
+        assert !t.leaves.contains("agos/live")
         let unit = text_of(t, "home/units/agos-steps.service")?
         assert leaf_of(t, "home/units/default.target.wants/agos-steps.service")? == .Link { to: "../agos-steps.service" }
         assert unit.contains("Restart=on-failure\n")
@@ -201,6 +281,8 @@ test "H14 agos-steps unit runs on boot with restart backoff, hour limit and defa
         assert unit.contains("RestartSteps=")
         assert !unit.contains("KillMode=process") && !unit.contains("KillMode=none")
         assert !unit.contains("\nSlice=")
+        assert !unit.contains("After=network.target")
+        assert !unit.contains("After=agos-home.service")
         let all_step_text = std.text.join([body.clone() for (_, body) in step_leaves(t)], "\n")
         assert all_step_text.contains("3600") || all_step_text.contains("1h")
         assert all_step_text.contains(".local/state/agos/steps")
@@ -225,6 +307,9 @@ test "H14 step hash depends on run and reads, and ignores unread files and packa
         ]
         let s0 = step_leaves(tree(BASE, base_m, index(), [], Map.new())?)
         assert s0.len() > 0
+        let .Some(h_one_0) = find_step_hash(s0, "one") else { assert false; return }
+        let .Some(h_two_0) = find_step_hash(s0, "two") else { assert false; return }
+        assert h_one_0 != h_two_0
 
         let unread = base_m.clone()
         unread.home.files[1].text = "b\n"
@@ -236,18 +321,80 @@ test "H14 step hash depends on run and reads, and ignores unread files and packa
         let run_changed = base_m.clone()
         run_changed.home.steps[0].run = "echo one-v2"
         let s_run = step_leaves(tree(BASE, run_changed, index(), [], Map.new())?)
-        assert s_run != s0
-        assert find_step_line(s_run, "two") == find_step_line(s0, "two")
+        let .Some(h_one_run) = find_step_hash(s_run, "one") else { assert false; return }
+        let .Some(h_two_run) = find_step_hash(s_run, "two") else { assert false; return }
+        assert h_one_run != h_one_0
+        assert h_two_run == h_two_0
 
         let file_changed = base_m.clone()
         file_changed.home.files[0].text = "v2\n"
-        assert step_leaves(tree(BASE, file_changed, index(), [], Map.new())?) != s0
+        let s_file = step_leaves(tree(BASE, file_changed, index(), [], Map.new())?)
+        let .Some(h_one_file) = find_step_hash(s_file, "one") else { assert false; return }
+        assert h_one_file != h_one_0
 
         let setting_changed = base_m.clone()
         setting_changed.home.settings[0].value = std.json.Value.parse("{\"k\":2}")?
-        assert step_leaves(tree(BASE, setting_changed, index(), [], Map.new())?) != s0
+        let s_set = step_leaves(tree(BASE, setting_changed, index(), [], Map.new())?)
+        let .Some(h_one_set) = find_step_hash(s_set, "one") else { assert false; return }
+        assert h_one_set != h_one_0
 
         let pkg_changed_index = Index { text: "fd\t$FD\tfd\npython3\t$FD $RG\t\nripgrep\t/nix/store/00000000000000000000000000000008-rg-new\trg\n" }
-        assert step_leaves(tree(BASE, base_m, pkg_changed_index, [], Map.new())?) != s0
+        let s_pkg = step_leaves(tree(BASE, base_m, pkg_changed_index, [], Map.new())?)
+        let .Some(h_one_pkg) = find_step_hash(s_pkg, "one") else { assert false; return }
+        assert h_one_pkg != h_one_0
+    }
+}
+
+test "H14 step reading .gitconfig hashes git/folder-N leaves and .config/git/ignore is separate" {
+    provide { std.sys.MemFs } {
+        store()?
+        let base_m = machine([])
+        base_m.home.git.name = "Agent"
+        base_m.home.git.email = "a@example.com"
+        base_m.home.git.ignore = ["*.log"]
+        base_m.home.git.folders = [fleet.GitFolder {
+            folder: "~/work"
+            name: "Work"
+            email: "w1@example.com"
+            signing: .Off
+            settings: []
+        }]
+        base_m.home.steps = [
+            fleet.Step { name: "cfg", run: "echo cfg", reads: [".gitconfig"] },
+            fleet.Step { name: "ign", run: "echo ign", reads: [".config/git/ignore"] },
+            fleet.Step { name: "plain", run: "echo plain" },
+        ]
+        let s0 = step_leaves(tree(BASE, base_m, index(), [], Map.new())?)
+        let .Some(h_cfg_0) = find_step_hash(s0, "cfg") else { assert false; return }
+        let .Some(h_ign_0) = find_step_hash(s0, "ign") else { assert false; return }
+        let .Some(h_plain_0) = find_step_hash(s0, "plain") else { assert false; return }
+
+        let folder_changed = base_m.clone()
+        folder_changed.home.git.folders[0].email = "w2@example.com"
+        let s_folder = step_leaves(tree(BASE, folder_changed, index(), [], Map.new())?)
+        let .Some(h_cfg_folder) = find_step_hash(s_folder, "cfg") else { assert false; return }
+        let .Some(h_ign_folder) = find_step_hash(s_folder, "ign") else { assert false; return }
+        let .Some(h_plain_folder) = find_step_hash(s_folder, "plain") else { assert false; return }
+        assert h_cfg_folder != h_cfg_0
+        assert h_ign_folder == h_ign_0
+        assert h_plain_folder == h_plain_0
+
+        let name_changed = base_m.clone()
+        name_changed.home.git.name = "Agent Two"
+        let s_name = step_leaves(tree(BASE, name_changed, index(), [], Map.new())?)
+        let .Some(h_cfg_name) = find_step_hash(s_name, "cfg") else { assert false; return }
+        let .Some(h_ign_name) = find_step_hash(s_name, "ign") else { assert false; return }
+        assert h_cfg_name != h_cfg_0
+        assert h_ign_name == h_ign_0
+
+        let ign_changed = base_m.clone()
+        ign_changed.home.git.ignore = ["*.tmp"]
+        let s_ign = step_leaves(tree(BASE, ign_changed, index(), [], Map.new())?)
+        let .Some(h_cfg_ign) = find_step_hash(s_ign, "cfg") else { assert false; return }
+        let .Some(h_ign_ign) = find_step_hash(s_ign, "ign") else { assert false; return }
+        let .Some(h_plain_ign) = find_step_hash(s_ign, "plain") else { assert false; return }
+        assert h_cfg_ign == h_cfg_0
+        assert h_ign_ign != h_ign_0
+        assert h_plain_ign == h_plain_0
     }
 }

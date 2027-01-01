@@ -43,11 +43,14 @@ test "H10 H14 Home with services and steps roundtrips through JSON" {
 
 test "H10 H14 SessionInvalid reasons explain machine, item and field" {
     let cases: Vec<(SessionInvalid, str, str)> = [
-        (.BadHomeServiceName { name: "box", service: "Bad_Name" }, "Bad_Name", "a-z"),
+        (.BadHomeServiceName { name: "box", service: "Bad_Name" }, "Bad_Name", "1 to 26"),
+        (.ReservedHomeServiceName { name: "box", service: "agos-foo" }, "agos-foo", "agos-"),
         (.DuplicateHomeService { name: "box", service: "worker" }, "worker", "two"),
         (.MachineService { name: "box", service: "worker", field: "user" }, "user", "that is a service of the machine"),
-        (.BadStepName { name: "box", step: "Bad_Step" }, "Bad_Step", "a-z"),
+        (.BadStepName { name: "box", step: "Bad_Step" }, "Bad_Step", "1 to 26"),
+        (.ReservedStepName { name: "box", step: "agos-step" }, "agos-step", "agos-"),
         (.DuplicateStep { name: "box", step: "cache" }, "cache", "two"),
+        (.EmptyStepRun { name: "box", step: "cache" }, "cache", "empty"),
         (.BadStepRead { name: "box", step: "cache", read: "missing" }, "missing", "profile"),
     ]
     for (reason, token, phrase) in cases {
@@ -57,7 +60,7 @@ test "H10 H14 SessionInvalid reasons explain machine, item and field" {
     }
 }
 
-test "H10 home service refuses user other than Agent, open_ports and empty run" {
+test "H10 home service refuses user other than Agent, open_ports, files and empty run" {
     for user in [User.Root, User.Own, User.Named { name: "nobody" }] {
         let s = home_svc("worker")
         s.user = user.clone()
@@ -72,6 +75,12 @@ test "H10 home service refuses user other than Agent, open_ports and empty run" 
     assert found_ports == [SessionInvalid.MachineService { name: "box", service: "worker", field: "open_ports" }.to_invalid()]
     assert explain(found_ports[0]).contains("that is a service of the machine")
 
+    let with_files = home_svc("worker")
+    with_files.files = [File { path: "/etc/worker.conf", text: "ok" }]
+    let found_files = problems(session_machine([with_files], []))
+    assert found_files == [SessionInvalid.MachineService { name: "box", service: "worker", field: "files" }.to_invalid()]
+    assert explain(found_files[0]).contains("that is a service of the machine")
+
     for empty in ["", "   \t\n"] {
         let s = home_svc("worker")
         s.run = empty.clone()
@@ -83,21 +92,34 @@ test "H10 home service refuses user other than Agent, open_ports and empty run" 
     let ok = home_svc("worker")
     ok.user = .Agent
     ok.open_ports = []
+    ok.files = []
     assert problems(session_machine([ok], [])) == []
 }
 
-test "H10 home service refuses invalid names and duplicate names" {
-    let bad: Vec<str> = ["", "Bad", "a_b", "a.b", "a b", "a/b", "../a", "-a", "a-", "a\nb"]
+test "H10 home service refuses invalid, reserved, too-long and duplicate names" {
+    let bad: Vec<str> = ["", "Bad", "a_b", "a.b", "a b", "a/b", "../a", "-a", "a-", "a\nb", "abcdefghijklmnopqrstuvwxyza"]
     for name in bad {
         let s = home_svc(name)
         assert problems(session_machine([s], [])) == [
             SessionInvalid.BadHomeServiceName { name: "box", service: name.clone() }.to_invalid()
         ]
     }
+    for reserved in ["agos-", "agos-a", "agos-box-clean"] {
+        let s = home_svc(reserved)
+        assert problems(session_machine([s], [])) == [
+            SessionInvalid.ReservedHomeServiceName { name: "box", service: reserved.clone() }.to_invalid()
+        ]
+    }
     assert problems(session_machine([home_svc("dup"), home_svc("dup")], [])) == [
         SessionInvalid.DuplicateHomeService { name: "box", service: "dup" }.to_invalid()
     ]
-    assert problems(session_machine([home_svc("a"), home_svc("ssh-agent"), home_svc("worker-1")], [])) == []
+    assert problems(session_machine([
+        home_svc("a"),
+        home_svc("agos"),
+        home_svc("ssh-agent"),
+        home_svc("worker-1"),
+        home_svc("abcdefghijklmnopqrstuvwxyz"),
+    ], [])) == []
 }
 
 test "H10 home service applies existing Service checks including OnConnect requiring Socket" {
@@ -149,24 +171,45 @@ test "H10 home service applies existing Service checks including OnConnect requi
     ]
 }
 
-test "H14 step refuses invalid names and duplicate names" {
-    let bad: Vec<str> = ["", "Bad", "a_b", "a.b", "a b", "a/b", "../a", "-a", "a-", "a\nb"]
+test "H14 step refuses invalid, reserved, too-long, duplicate names and empty run" {
+    let bad: Vec<str> = ["", "Bad", "a_b", "a.b", "a b", "a/b", "../a", "-a", "a-", "a\nb", "abcdefghijklmnopqrstuvwxyza"]
     for name in bad {
         let step = Step { name: name.clone(), run: "true" }
         assert problems(session_machine([], [step])) == [
             SessionInvalid.BadStepName { name: "box", step: name.clone() }.to_invalid()
         ]
     }
+    for reserved in ["agos-", "agos-steps", "agos-cache"] {
+        let step = Step { name: reserved.clone(), run: "true" }
+        assert problems(session_machine([], [step])) == [
+            SessionInvalid.ReservedStepName { name: "box", step: reserved.clone() }.to_invalid()
+        ]
+    }
+    for empty in ["", "   \t\n"] {
+        let step = Step { name: "cache", run: empty.clone() }
+        assert problems(session_machine([], [step])) == [
+            SessionInvalid.EmptyStepRun { name: "box", step: "cache" }.to_invalid()
+        ]
+    }
     let dup: Vec<Step> = [Step { name: "cache", run: "true" }, Step { name: "cache", run: "true" }]
     assert problems(session_machine([], dup)) == [
         SessionInvalid.DuplicateStep { name: "box", step: "cache" }.to_invalid()
     ]
-    assert problems(session_machine([], [Step { name: "a", run: "true" }, Step { name: "build-cache-1", run: "true" }])) == []
+    assert problems(session_machine([], [
+        Step { name: "a", run: "true" },
+        Step { name: "agos", run: "true" },
+        Step { name: "build-cache-1", run: "true" },
+        Step { name: "abcdefghijklmnopqrstuvwxyz", run: "true" },
+    ])) == []
 }
 
-test "H14 step reads accepts profile paths and machine packages, and refuses anything else" {
-    let m = session_machine([], [Step { name: "cache", run: "true", reads: ["missing"] }])
+test "H14 step reads accepts profile paths, generated git paths and machine packages, and refuses anything else" {
+    let svc = home_svc("helper")
+    svc.packages = ["jq"]
+    let m = session_machine([svc], [Step { name: "cache", run: "true", reads: ["missing"] }])
     m.packages = ["bat"]
+    m.home.git.name = "Agent"
+    m.home.git.ignore = ["*.tmp"]
     m.home.files = [HomeFile { path: ".config/bat/config", text: "--theme=ansi\n", run: false }]
     m.home.settings = [
         Settings { path: ".config/app/a.json", format: .Json, keep: false, value: std.json.Value.parse("{\"k\":1}")? },
@@ -178,9 +221,12 @@ test "H14 step reads accepts profile paths and machine packages, and refuses any
     m.home.steps = [Step {
         name: "cache"
         run: "true"
-        reads: ["bat", ".config/bat/config", ".config/app/a.json", ".config/app/b.json", ".local/share/theme"]
+        reads: ["bat", ".gitconfig", ".config/git/ignore", ".config/bat/config", ".config/app/a.json", ".config/app/b.json", ".local/share/theme"]
     }]
     assert problems(m) == []
+
+    m.home.steps = [Step { name: "cache", run: "true", reads: ["jq"] }]
+    assert problems(m) == [SessionInvalid.BadStepRead { name: "box", step: "cache", read: "jq" }.to_invalid()]
 
     m.home.steps = [Step { name: "cache", run: "true", reads: ["../etc/passwd"] }]
     assert problems(m) == [SessionInvalid.BadStepRead { name: "box", step: "cache", read: "../etc/passwd" }.to_invalid()]
@@ -188,8 +234,9 @@ test "H14 step reads accepts profile paths and machine packages, and refuses any
 
 test "H10 H14 secrets in every text field of home services and steps are refused without printing them" {
     let token = "sk-1234567890abcdefghij"
+    let gh_oauth = "gho_1234567890abcdefghij"
     let key = "PRIVATE KEY-----"
-    for secret_text in [token, key] {
+    for secret_text in [token, gh_oauth, key] {
         let s_name = home_svc(secret_text)
         let s_run = home_svc("a")
         s_run.run = "echo $secret_text"
@@ -243,13 +290,18 @@ test "H10 H14 reports all problems across home services and steps at once" {
     let bad_svc = home_svc("bad-svc")
     bad_svc.user = .Root
     bad_svc.open_ports = [9000]
+    bad_svc.files = [File { path: "/etc/bad.conf", text: "x" }]
     let found = problems(session_machine(
-        [bad_svc, home_svc("dup"), home_svc("dup")],
-        [Step { name: "Bad", run: "true" }, Step { name: "ok", run: "true", reads: ["nope"] }],
+        [bad_svc, home_svc("agos-nope"), home_svc("dup"), home_svc("dup")],
+        [Step { name: "Bad", run: "true" }, Step { name: "agos-s", run: "true" }, Step { name: "blank", run: "" }, Step { name: "ok", run: "true", reads: ["nope"] }],
     ))
     assert found.contains(SessionInvalid.MachineService { name: "box", service: "bad-svc", field: "user" }.to_invalid())
     assert found.contains(SessionInvalid.MachineService { name: "box", service: "bad-svc", field: "open_ports" }.to_invalid())
+    assert found.contains(SessionInvalid.MachineService { name: "box", service: "bad-svc", field: "files" }.to_invalid())
+    assert found.contains(SessionInvalid.ReservedHomeServiceName { name: "box", service: "agos-nope" }.to_invalid())
     assert found.contains(SessionInvalid.DuplicateHomeService { name: "box", service: "dup" }.to_invalid())
     assert found.contains(SessionInvalid.BadStepName { name: "box", step: "Bad" }.to_invalid())
+    assert found.contains(SessionInvalid.ReservedStepName { name: "box", step: "agos-s" }.to_invalid())
+    assert found.contains(SessionInvalid.EmptyStepRun { name: "box", step: "blank" }.to_invalid())
     assert found.contains(SessionInvalid.BadStepRead { name: "box", step: "ok", read: "nope" }.to_invalid())
 }
