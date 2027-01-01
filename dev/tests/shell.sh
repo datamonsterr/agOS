@@ -175,6 +175,17 @@ PY' </dev/null || return
   '
 }
 
+command_in_service() {
+  apply_shell 'namespace fleet
+
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.shell.commands = [Script { name: "greet", text: "#!/bin/sh\necho hello\n" }]
+    h
+}' '' 'Service { name: "greeting", run: "greet >message && exec sleep infinity" }' &&
+    in_vm 'grep -Fx hello /var/lib/greeting/message'
+}
+
 start_exit_does_not_lock_out_ssh() {
   apply_shell 'namespace fleet
 
@@ -463,6 +474,7 @@ def check_values(label, got_tricky, got_tilde, got_bare, got_path):
     assert got_bare == want_bare, f"{label} bare tilde mismatch: {got_bare!r} != {want_bare!r}"
     parts = got_path.split(":")
     assert parts[:2] == [want_p1, want_p2], f"{label} path order wrong: {parts[:4]!r}"
+    assert parts.count(want_p1) == parts.count(want_p2) == 1, f"{label} repeated prefix: {parts!r}"
 
 probe_py = "import json, os; print(json.dumps([os.environ[\"AGOS_TRICKY\"], os.environ[\"AGOS_TILDE\"], os.environ[\"AGOS_BARE_TILDE\"], os.environ[\"PATH\"]]))"
 for sh in ("bash", "zsh", "fish"):
@@ -605,6 +617,15 @@ pub fn test_home() -> Home {
     got_svc=$(systemd-run --user --quiet --wait --collect --pipe printenv AGOS_GEN </dev/null || echo UNSET)
     [[ $got_svc == v1 ]] || { echo "user service after undo expected v1, got: $got_svc"; exit 1; }
     echo __UNDO_OK__
+  ' || return
+
+  apply_shell 'namespace fleet
+pub fn test_home() -> Home { empty_home() }' || return
+  check_vm __EMPTY_OK__ '
+    set -eu
+    [[ ! -v AGOS_GEN && $PATH != *bin-v1* ]]
+    systemd-run --user --quiet --wait --collect --pipe bash -c '\''[[ ! -v AGOS_GEN && $PATH != *bin-v1* ]]'\''
+    echo __EMPTY_OK__
   '
 }
 
@@ -890,6 +911,7 @@ PY' </dev/null
 
 tests() {
   expect H4 "aliases, commands and start lines work in Bash, Zsh and Fish" aliases_commands_and_start_roundtrip
+  expect H4 "a configured service can run a profile command" command_in_service
   expect H4 "exit 3 in start lines does not lock out SSH or agos undo" start_exit_does_not_lock_out_ssh
   expect H4 "broken start line syntax for Bash, Zsh and Fish is refused before switch" broken_start_line_refused
   expect H4 "Claude Code Bash tool sees aliases with no pre-existing ~/.bashrc and user ~/.bashrc wins" claude_bash_tool_sees_aliases

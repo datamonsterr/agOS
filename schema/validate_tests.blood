@@ -768,7 +768,7 @@ test "H9 project folders refuse tilde, root, home folder, relative paths, and co
     let m = sample()
     m.packages = ["direnv", "nix-direnv"]
     let refused: Vec<str> = [
-        "", "~", "~/", "/", "/home/agent", "/home/agent/",
+        "", "~", "~/", "/", "/home/agent", "/home/agent/", "/home//agent/.", "~/./", "//",
         "dev", "./dev", "../dev", "~/dev/../other", "/srv/../tmp", "~other/dev",
         "~/dev\n", "/srv/\rwork", "~/dev${with_byte(0)}",
     ]
@@ -867,9 +867,23 @@ test "H5 shell path entries must start with slash or ~/ and refuse colons, line 
     assert problems(m) == []
 }
 
+test "H4 H5 a NUL cannot truncate an alias, script, start line or variable" {
+    let m = sample()
+    let bad = with_byte(0)
+    m.home.shell = Shell {
+        aliases: [Alias { name: "hi", command: bad.clone() }]
+        commands: [Script { name: "hi", text: bad.clone() }]
+        start: [StartLines { shell: .Bash, text: bad.clone() }]
+        env: [EnvVar { name: "HI", value: bad.clone() }]
+    }
+    let found = problems(m)
+    assert found.len() == 4
+    for problem in found { assert explain(problem).contains("NUL") }
+}
+
 test "H4 H5 H9 secrets in shell config are refused without printing them" {
     let token = "sk-1234567890abcdefghij"
-    let cases: Vec<Shell> = Vec.filled(8, empty_shell())
+    let cases: Vec<Shell> = Vec.filled(9, empty_shell())
     cases[0].aliases = [Alias { name: "ok", command: "echo $token" }]
     cases[1].aliases = [Alias { name: token.clone(), command: "echo ok" }]
     cases[2].commands = [Script { name: "ok", text: "echo $token" }]
@@ -878,6 +892,7 @@ test "H4 H5 H9 secrets in shell config are refused without printing them" {
     cases[5].env = [EnvVar { name: "OK", value: token.clone() }]
     cases[6].path = ["/opt/$token/bin"]
     cases[7].projects = ["~/$token"]
+    cases[8].env = [EnvVar { name: token.clone(), value: "1" }]
 
     let m = sample()
     m.packages = ["direnv", "nix-direnv"]
