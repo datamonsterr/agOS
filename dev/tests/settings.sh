@@ -622,7 +622,7 @@ tests() {
   expect H7 "a restart reapplies the settings of the booted system" settings_merge_on_boot
   expect H7 "undo restores a folder link after a writable setting inside it" settings_folder_undo
   expect H15 "a folder preserves arbitrary bytes, run bits, empty folders, and internal links after GC" folder_contents_roundtrip
-  expect - "a repeated apply with a large text file takes at most 2 s (S3.1)" large_text
+  expect H15 "a 96 MiB text file matches byte for byte and reapplies in at most 2 s (S3.1)" large_text
   expect H15 "invalid folder paths and links, text secrets, and PEM blocks in binary files are refused" folder_refusals
   expect H15 "four machines sharing a 40 kB profile evaluate and apply" shared_large_profile_fits
   timed "settings and folders"
