@@ -236,6 +236,9 @@ pub fn problems(machine: Machine) -> Vec<Invalid> {
         paths.append_move(Vec.filled(m.services[i].files.len(), services[i].clone()))
     }
     let found: Vec<Invalid> = []
+    for p in machine.parts {
+        for text in p.refused { found.push(.Area { text: "machine \"${machine.name}\": $text" }) }
+    }
     if !is_host_name(m.name) { found.push(.BadName { name: m.name.clone() }) }
     if m.timezone == "" || !only_has(m.timezone, "/_+-") || m.timezone.split("/").contains("") {
         found.push(.BadTimeZone { name: m.name.clone(), zone: m.timezone.clone() })

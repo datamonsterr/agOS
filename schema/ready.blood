@@ -37,6 +37,27 @@ pub fn goat2() -> Service { server("goat2") }
 pub fn t3code() -> Service { server("t3code") }
 pub fn orca() -> Service { server("orca") }
 
+priv fn sh_quote(s: str) -> str {
+    let escaped = s.replace("'", "'\\''")
+    "'$escaped'"
+}
+
+priv fn bad_line(s: str) -> bool {
+    if s.ends_with("\\") { return true }
+    for c: u32 in s.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return true }
+    }
+    false
+}
+
+/// Extract user@host (or host) from sftp:user@host:/path or sftp://user@host:port/path.
+priv fn sftp_host(to: str) -> str {
+    let rest = to[5..]
+    if rest.starts_with("//") { rest = rest[2..] }
+    let end = rest.find(":") ?? (rest.find("/") ?? rest.len())
+    rest[0..end].clone()
+}
+
 /// Scheduled encrypted backups with restic.
 pub fn backup(
     name: str,
@@ -48,5 +69,115 @@ pub fn backup(
     keep: str = "--keep-daily 7 --keep-weekly 5 --keep-monthly 12",
     on_fail: str = ""
 ) -> Part {
-    Part {}
+    let refused: Vec<str> = []
+    let is_sftp = to.starts_with("sftp:")
+    let is_local = to.starts_with("/")
+    let is_s3 = to.starts_with("s3:")
+    if name.len() == 0 || name.len() > 19 || !is_host_name(name) {
+        refused.push(BackupInvalid.BadName { backup: name.clone() }.explain())
+    }
+    if folders.is_empty() {
+        refused.push(BackupInvalid.NoFolders { backup: name.clone() }.explain())
+    }
+    for folder in folders {
+        if !folder.starts_with("/") || bad_line(folder) {
+            refused.push(BackupInvalid.BadFolder { backup: name.clone(), path: folder.clone() }.explain())
+        }
+    }
+    if (!is_local && !is_sftp && !is_s3) || bad_line(to) {
+        refused.push(BackupInvalid.BadTarget { backup: name.clone(), to: to.clone() }.explain())
+    }
+    if is_sftp && host_key.is_empty() {
+        refused.push(BackupInvalid.MissingHostKey { backup: name.clone() }.explain())
+    }
+    if !host_key.is_empty() && bad_line(host_key) {
+        refused.push(BackupInvalid.BadHostKey { backup: name.clone() }.explain())
+    }
+    if bad_line(keep) {
+        refused.push(BackupInvalid.BadKeep { backup: name.clone() }.explain())
+    }
+    if !refused.is_empty() {
+        return Part { refused }
+    }
+
+    let svc_name = "backup-$name"
+    let key_path = "/run/agos/keys/$svc_name"
+    let keys: Vec<str> = [svc_name.clone()]
+    if is_sftp { keys.push("$svc_name-ssh") }
+
+    let wrapper = "#!/bin/sh\nset -eu\nkeyfile=${sh_quote(key_path)}\n"
+    wrapper.push("while IFS= read -r line || [ -n \"$$line\" ]; do\n")
+    wrapper.push("  line=$${line%$$'\\r'}\n")
+    wrapper.push("  case \"$$line\" in\n")
+    wrapper.push("    RESTIC_PASSWORD=*) export RESTIC_PASSWORD=\"$${line#RESTIC_PASSWORD=}\" ;;\n")
+    wrapper.push("    AWS_ACCESS_KEY_ID=*) export AWS_ACCESS_KEY_ID=\"$${line#AWS_ACCESS_KEY_ID=}\" ;;\n")
+    wrapper.push("    AWS_SECRET_ACCESS_KEY=*) export AWS_SECRET_ACCESS_KEY=\"$${line#AWS_SECRET_ACCESS_KEY=}\" ;;\n")
+    wrapper.push("  esac\n")
+    wrapper.push("done <\"$$keyfile\"\n")
+    wrapper.push("export RESTIC_REPOSITORY=${sh_quote(to)}\n")
+    if is_sftp {
+        let host = sftp_host(to)
+        wrapper.push("kh=$$(mktemp -p /run bkp-kh-XXXXXX)\n")
+        wrapper.push("trap 'rm -f \"$$kh\"' EXIT\n")
+        wrapper.push("printf '%s\\n' ${sh_quote(host_key)} >\"$$kh\"\n")
+        wrapper.push("sftp_cmd=\"/run/current-system/sw/bin/ssh -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$$kh -i ${sh_quote("$key_path-ssh")} ${sh_quote(host)} -s sftp\"\n")
+        wrapper.push("/run/current-system/tools/bin/restic -o \"sftp.command=$$sftp_cmd\" \"$$@\"\n")
+    } else {
+        wrapper.push("exec /run/current-system/tools/bin/restic \"$$@\"\n")
+    }
+
+    let q_folders = ""
+    for folder in folders {
+        q_folders.push(" ${sh_quote(folder)}")
+    }
+    let wrap = "/etc/backup/$name"
+    let made = "/var/lib/$svc_name/made"
+    let run = "PATH=\"$$PATH:/run/current-system/tools/bin\"\n"
+    run.push("wrap=${sh_quote(wrap)}\n")
+    run.push("made=${sh_quote(made)}\n")
+    if is_local {
+        run.push("if ! mountpoint -q ${sh_quote(to)}; then echo \"$svc_name: ${sh_quote(to)} is not mounted\" >&2; exit 1; fi\n")
+    }
+    if !before.is_empty() {
+        run.push("( $before ) || exit $$?\n")
+    }
+    run.push("rc=0\n")
+    run.push("\"$$wrap\" unlock || rc=$$?\n")
+    run.push("if [ \"$$rc\" -eq 10 ]; then\n")
+    run.push("  if [ -e \"$$made\" ]; then echo \"the repository is gone\" >&2; exit 10; fi\n")
+    run.push("  \"$$wrap\" init || exit $$?\n")
+    run.push("  mkdir -p ${sh_quote("/var/lib/$svc_name")}\n")
+    run.push("  touch \"$$made\"\n")
+    run.push("elif [ \"$$rc\" -ne 0 ]; then\n")
+    run.push("  exit \"$$rc\"\n")
+    run.push("fi\n")
+    run.push("log=$$(mktemp)\n")
+    run.push("trap 'rm -f \"$$log\"' EXIT\n")
+    run.push("rc=0\n")
+    run.push("\"$$wrap\" backup --tag ${sh_quote(name)}$q_folders >\"$$log\" 2>&1 || rc=$$?\n")
+    run.push("cat \"$$log\" >&2\n")
+    run.push("if [ \"$$rc\" -eq 3 ]; then\n")
+    run.push("  exit 3\n")
+    run.push("elif [ \"$$rc\" -ne 0 ]; then\n")
+    run.push("  if grep -qi 'no space left' \"$$log\"; then\n")
+    run.push("    \"$$wrap\" forget --prune --max-repack-size 0 --tag ${sh_quote(name)} --host \"$$(cat /proc/sys/kernel/hostname)\" $keep || true\n")
+    run.push("    \"$$wrap\" backup --tag ${sh_quote(name)}$q_folders || exit $$?\n")
+    run.push("  else\n")
+    run.push("    exit \"$$rc\"\n")
+    run.push("  fi\n")
+    run.push("fi\n")
+    run.push("\"$$wrap\" forget --prune --tag ${sh_quote(name)} --host \"$$(cat /proc/sys/kernel/hostname)\" $keep\n")
+
+    Part {
+        packages: ["restic"]
+        services: [Service {
+            name: svc_name
+            run
+            when: .At { calendar: at.clone() }
+            user: .Root
+            files: [File { path: wrap, text: wrapper, mode: "0755" }]
+            on_fail: on_fail.clone()
+            keys
+        }]
+    }
 }
