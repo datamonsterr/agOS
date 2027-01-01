@@ -157,6 +157,23 @@ test "a non-extra setting twice in one part or across parts is refused" {
     assert explain(two_parts[0]).contains("max-jobs") && explain(two_parts[0]).contains("twice")
 }
 
+test "old Nix names cannot set an option a second time" {
+    for (key, old, value) in [
+        ("cores", "build-cores", "2"),
+        ("max-jobs", "build-max-jobs", "1"),
+        ("timeout", "build-timeout", "30"),
+        ("filetransfer-retry-attempts", "download-attempts", "2"),
+        ("keep-derivations", "gc-keep-derivations", "true"),
+        ("keep-outputs", "gc-keep-outputs", "true"),
+        ("substituters", "binary-caches", "https://cache.nixos.org/"),
+        ("trusted-public-keys", "binary-cache-public-keys", base_cache_key()),
+    ] {
+        let found = problems(nix_machine([Part { nix: "$old = $value\n" }, Part { nix: "$key = $value\n" }]))
+        assert found.len() == 1
+        assert explain(found[0]).contains("setting \"$key\" is set twice")
+    }
+}
+
 test "a public key that is not NAME: followed by 44 base64 chars is refused" {
     let bad_keys: Vec<str> = [
         "garbage",
