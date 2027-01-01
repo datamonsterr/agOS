@@ -43,7 +43,7 @@ ff_teardown() {
     rm -rf /tmp/agos-ff' </dev/null || true
 }
 
-find_files_and_shell_handlers() (
+find_files_and_shell_handlers() {
   # Install zsh, fish, and enable projects so BASH_ENV=/etc/agos/bash-env is active.
   apply_shell 'namespace fleet
 
@@ -61,8 +61,13 @@ pub fn test_home() -> Home {
       exit 1
     fi' </dev/null || return
 
-  trap ff_teardown EXIT
+  local status=0
+  find_files_body || status=1
+  ff_teardown
+  return "$status"
+}
 
+find_files_body() {
   # Build a small real-format packages + files index, bind-mount both, and drop the default route.
   in_vm 'set -eu
     for cmd in mtr psql agos-no-such-cmd-9371; do
@@ -236,7 +241,7 @@ PY' </dev/null || return
     echo "ssh missing printed a suggestion:"; cat "$state/ssh.err"; return 1
   fi
   [[ -s $state/ssh.err ]] || { echo "ssh missing wrote empty stderr"; return 1; }
-)
+}
 
 tests() {
   expect S2.6 "the file index is in the base and the base stays 1.8 GB or less" base_file_index_size
