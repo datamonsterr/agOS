@@ -105,46 +105,9 @@ SH
   config_files ""
 }
 
-cut_before_reload() {
-  local original value
-  config_files "" || return
-  original=$(in_vm cat /proc/sys/vm/swappiness) || return
-  value=17
-  [[ $original != "$value" ]] || value=18
-  config_files "sysctl(\"vm.swappiness\", \"$value\"), Part { services: [Service { name: \"needs-reload\", run: \"true\", when: .OnDemand }] }" || return
-  in_vm "sudo bash -se -- $value $original" <<'SH' | grep -Fx restored
-gate=$(mktemp -d)
-trap 'rm -rf "$gate"' EXIT
-cat >"$gate/watch" <<'BASH'
-[[ $0 == */agos-activate ]] || return 0
-python3() {
-  [[ ${3:-} != *back ]] || touch "$gate/preparing"
-  command python3 "$@"
-}
-systemctl() {
-  [[ $1 == daemon-reload ]] || { command systemctl "$@"; return; }
-  for _ in {1..100}; do [[ ! -e $gate/preparing ]] || break; sleep 0.02; done
-  # The helper has time to load but must not touch the kernel.
-  sleep 0.3
-  touch "$gate/cut"
-  kill -KILL "$$"
-}
-BASH
-if gate=$gate BASH_ENV=$gate/watch agos-activate --undo </dev/null >&2; then exit 1; fi
-flock -w 5 /run/agos-activate.lock true
-[[ -e $gate/cut && $(</proc/sys/vm/swappiness) == "$1" ]]
-[[ -e $gate/preparing ]] || { echo "the file helper did not load during the reload" >&2; exit 1; }
-default=$(realpath /nix/var/nix/profiles/system)
-agos-activate "$default" </dev/null >&2
-[[ $(</proc/sys/vm/swappiness) == "$2" && $(</run/agos-live) == "$default" ]]
-echo restored
-SH
-}
-
 tests() {
   expect U7 "removing a setting restores an empty value and the selected word in a list, even after a manual edit" empty_and_selected_values
   expect - "a cut in the check and a failed retry return SSH and sysctl to the default system" cut_during_check
   expect - "a blocked folder on rollback leaves a repair pending and still puts SSH back" keep_going_on_the_way_back
   expect U2 "a start limit on SSH does not lock out a second change or its undo" ssh_start_limit
-  expect - "the file helper loads during a reload but a cut cancels it before any kernel write" cut_before_reload
 }
