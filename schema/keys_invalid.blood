@@ -1,0 +1,21 @@
+namespace fleet
+
+/// Reasons that a service's keys are refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum KeyInvalid {
+    BadKeyName { name: str, service: str, key: str }
+    DuplicateKey { name: str, service: str, key: str }
+}
+
+pub fn KeyInvalid.explain(k: KeyInvalid) -> str {
+    match k {
+        .BadKeyName { name, service, key } =>
+            "machine \"$name\": service \"$service\": key \"$key\" must use only a-z, A-Z, 0-9, \"-\", \"_\" and \".\", and not start with \".\" or \"-\""
+        .DuplicateKey { name, service, key } =>
+            "machine \"$name\": service \"$service\": key \"$key\" is listed twice"
+    }
+}
+
+pub fn KeyInvalid.to_invalid(k: KeyInvalid) -> Invalid {
+    .Area { text: k.explain() }
+}

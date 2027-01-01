@@ -1,0 +1,139 @@
+namespace compose
+
+priv fn key_section_of(unit: str, needle: str) -> str {
+    let section = ""
+    for line in unit.lines() {
+        let trimmed = line.trim()
+        if trimmed.starts_with("[") && trimmed.ends_with("]") {
+            section = trimmed[1..trimmed.len() - 1].clone()
+        } else if trimmed == needle {
+            return section
+        }
+    }
+    ""
+}
+
+test "a service with keys gets LoadCredential and ConditionPathExists, and none without keys" {
+    provide { std.sys.MemFs } {
+        store()?
+        let plain = machine([])
+        plain.services = [fleet.Service { name: "plain", run: "true" }]
+        let tp = tree(BASE, plain, index(), [])?
+        let p_unit = text_of(tp, "units/plain.service")?
+        assert !p_unit.contains("LoadCredential=")
+        assert !p_unit.contains("ConditionPathExists=")
+        assert !tp.leaves.contains("agos/keys")
+
+        let m = machine([])
+        m.services = [fleet.Service {
+            name: "app"
+            run: "exec sleep infinity"
+            keys: ["alpha", "beta.1"]
+            more: "[Service]\nEnvironmentFile=/run/agos/keys/alpha\n"
+        }]
+        let t = tree(BASE, m, index(), [])?
+        let unit = text_of(t, "units/app.service")?
+        assert key_section_of(unit, "LoadCredential=alpha:/run/agos/keys/alpha") == "Service"
+        assert key_section_of(unit, "LoadCredential=beta.1:/run/agos/keys/beta.1") == "Service"
+        assert key_section_of(unit, "ConditionPathExists=/run/agos/keys/alpha") == "Unit"
+        assert key_section_of(unit, "ConditionPathExists=/run/agos/keys/beta.1") == "Unit"
+        assert key_section_of(unit, "EnvironmentFile=/run/agos/keys/alpha") == "Service"
+    }
+}
+
+test "socket and path units carry ConditionPathExists for the service keys" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.services = [
+            fleet.Service {
+                name: "api"
+                run: "app"
+                when: .OnConnect {}
+                keys: ["api.key"]
+                more: "[Socket]\nListenStream=127.0.0.1:18098\n"
+            },
+            fleet.Service {
+                name: "watch"
+                run: "handle"
+                when: .OnChange { path: "/etc/watch-me" }
+                keys: ["watch.key"]
+            },
+            fleet.Service {
+                name: "job"
+                run: "true"
+                when: .At { calendar: "daily" }
+                keys: ["job.key"]
+            },
+            fleet.Service {
+                name: "demand"
+                run: "true"
+                when: .OnDemand
+                keys: ["demand.key"]
+            },
+        ]
+        let t = tree(BASE, m, index(), [])?
+        let sock = text_of(t, "units/api.socket")?
+        let sock_svc = text_of(t, "units/api.service")?
+        assert key_section_of(sock, "ConditionPathExists=/run/agos/keys/api.key") == "Unit"
+        assert !sock.contains("LoadCredential=")
+        assert key_section_of(sock_svc, "LoadCredential=api.key:/run/agos/keys/api.key") == "Service"
+        assert key_section_of(sock_svc, "ConditionPathExists=/run/agos/keys/api.key") == "Unit"
+
+        let path = text_of(t, "units/watch.path")?
+        let path_svc = text_of(t, "units/watch.service")?
+        assert key_section_of(path, "ConditionPathExists=/run/agos/keys/watch.key") == "Unit"
+        assert !path.contains("LoadCredential=")
+        assert key_section_of(path_svc, "LoadCredential=watch.key:/run/agos/keys/watch.key") == "Service"
+        assert key_section_of(path_svc, "ConditionPathExists=/run/agos/keys/watch.key") == "Unit"
+
+        let job_svc = text_of(t, "units/job.service")?
+        assert key_section_of(job_svc, "LoadCredential=job.key:/run/agos/keys/job.key") == "Service"
+        assert key_section_of(job_svc, "ConditionPathExists=/run/agos/keys/job.key") == "Unit"
+
+        let demand_svc = text_of(t, "units/demand.service")?
+        assert key_section_of(demand_svc, "LoadCredential=demand.key:/run/agos/keys/demand.key") == "Service"
+        assert key_section_of(demand_svc, "ConditionPathExists=/run/agos/keys/demand.key") == "Unit"
+    }
+}
+
+test "agos/keys lists one line per service with keys, including from parts" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.services = [
+            fleet.Service { name: "app", run: "true", keys: ["alpha", "beta"] },
+            fleet.Service { name: "plain", run: "true" },
+        ]
+        m.parts = [fleet.Part { services: [fleet.Service { name: "other", run: "true", keys: ["gamma"] }] }]
+        let t = tree(BASE, m, index(), [])?
+        let text = text_of(t, "agos/keys")?
+        let lines = text.lines().filter { l => !l.is_empty() }
+        assert lines.len() == 2
+        let app_lines = lines.filter { l => l.contains("app") }
+        let other_lines = lines.filter { l => l.contains("other") }
+        assert app_lines.len() == 1 && other_lines.len() == 1
+        assert app_lines[0].contains("alpha") && app_lines[0].contains("beta") && !app_lines[0].contains("gamma")
+        assert other_lines[0].contains("gamma") && !other_lines[0].contains("alpha") && !other_lines[0].contains("beta")
+        assert !text.contains("plain")
+    }
+}
+
+test "on_fail helper unit receives the service keys via LoadCredential" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.services = [fleet.Service {
+            name: "boom"
+            run: "exit 7"
+            keys: ["hook.key"]
+            on_fail: "echo failed"
+        }]
+        let t = tree(BASE, m, index(), [])?
+        let main_unit = text_of(t, "units/boom.service")?
+        let .Some(target) = line_value(main_unit, "OnFailure=") else { assert false; return }
+        let helper_name = target.replace("%N", "boom").replace("%n", "boom.service")
+        let helper = text_of(t, "units/$helper_name")?
+        assert key_section_of(helper, "LoadCredential=hook.key:/run/agos/keys/hook.key") == "Service"
+    }
+}
