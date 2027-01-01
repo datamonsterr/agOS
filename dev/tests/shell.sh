@@ -282,8 +282,10 @@ pub fn test_home() -> Home {
     echo "two broken start texts were accepted together"
     return 1
   fi
-  [[ $(system) == "$before" ]] && grep -Fq "shell.start[0]" "$state/err" &&
-    grep -Fq "shell.start[1]" "$state/err" || { cat "$state/err"; return 1; }
+  if [[ $(system) != "$before" ]] || ! grep -Fq "shell.start[0]" "$state/err" || ! grep -Fq "shell.start[1]" "$state/err"; then
+    cat "$state/err"
+    return 1
+  fi
   check_vm __SSH_OK__ 'true && echo __SSH_OK__'
 }
 
@@ -923,7 +925,9 @@ PY' </dev/null
 }
 
 shell_after_restart() {
-  local before example lap=${EPOCHREALTIME/./}
+  local before example
+  # shellcheck disable=SC2034 # up and timed use this clock. Keep the suite's start time.
+  local lap=${EPOCHREALTIME/./}
   example=$(sed -n '/^### Shell$/,/^```$/p' docs/src/content/docs/reference/config-schema.md |
     sed '1,/^```blood$/d; $d') || return
   apply_shell "$example
