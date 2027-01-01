@@ -87,6 +87,63 @@ secrets_plugins_and_cache_url_rules_refused() {
     'priority' || return
 }
 
+only_known_settings_can_change() {
+  local out
+  out=$(remote_bash <<'SH'
+python3 -IS - <<'CHECK'
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+check = "/run/current-system/base/agos/nix.py"
+allowed = """
+max-jobs cores extra-platforms system-features builders builders-use-substitutes
+substituters trusted-public-keys http-connections max-substitution-jobs connect-timeout
+stalled-download-timeout filetransfer-retry-attempts timeout max-silent-time
+min-free max-free keep-outputs keep-derivations log-lines
+""".split()
+with tempfile.TemporaryDirectory() as tmp:
+    base, candidate = Path(tmp, "base"), Path(tmp, "candidate")
+    base.write_bytes(subprocess.check_output(["nix", "config", "show", "--json"]))
+    command = [sys.executable, "-IS", check, base, candidate]
+    settings = json.loads(base.read_bytes())
+    candidate.write_bytes(base.read_bytes())
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+    assert set(allowed) <= settings.keys()
+    for name in sorted(settings.keys() - set(allowed)):
+        entry = settings[name]
+        old = entry["value"]
+        entry["value"] = "changed by the test"
+        candidate.write_text(json.dumps(settings))
+        entry["value"] = old
+        result = subprocess.run(command, text=True, capture_output=True)
+        if result.returncode != 1 or f'"{name}"' not in result.stderr:
+            sys.exit(f"expected a refusal naming {name}, got {result.returncode}: {result.stderr}")
+    print(f"checked {len(settings) - len(allowed)} fixed Nix settings")
+CHECK
+echo agos-nix-list-ok
+SH
+) || { echo "$out"; return 1; }
+  echo "$out"
+  grep -qx agos-nix-list-ok <<<"$out"
+}
+
+allowed_settings_together() {
+  local good_pub host_key settings
+  good_pub=$(in_vm "cat $key_dir/good.pub" </dev/null) || return
+  host_key=$(in_vm 'cat /etc/ssh/ssh_host_ed25519_key.pub' </dev/null) || return
+  settings="max-jobs = 2\ncores = 2\nextra-platforms = i686-linux\nextra-system-features = test\nbuilders-use-substitutes = true\n"
+  settings+="extra-substituters = http://127.0.0.1:$cache_port?priority=50\nextra-trusted-public-keys = $good_pub\n"
+  settings+="http-connections = 8\nmax-substitution-jobs = 4\nconnect-timeout = 10\nstalled-download-timeout = 20\nfiletransfer-retry-attempts = 3\n"
+  settings+="timeout = 300\nmax-silent-time = 120\nmin-free = 1000\nmax-free = 2000\nkeep-outputs = true\nkeep-derivations = false\nlog-lines = 30\n"
+  apply_nix '["hello", "git"]' \
+    "Part { nix: \"$settings\" }, build_on([Builder { host: \"b1.example.test\", host_key: \"$host_key\" }])" || return
+  in_vm 'test "$(nix config show log-lines)" = 30 && grep -q "^builders = ssh-ng://agent@b1.example.test " /etc/nix/agos.conf' </dev/null || return
+  undo_within 1
+}
+
 disallowed_nix_settings_and_bypasses_refused() {
   local good_pub
   good_pub=$(in_vm "cat $key_dir/good.pub" </dev/null) || return
@@ -195,6 +252,8 @@ SH
 
 tests() {
   expect - "local signed, unsigned, and fake release caches start offline" setup_local_cache 1
+  expect - "every Nix setting outside the allowed list is protected" only_known_settings_can_change
+  expect - "all allowed Nix settings work together in one apply" allowed_settings_together
   expect - "wrong key and ?trusted=1 unsigned cache are refused without entering store" wrong_key_and_unsigned_cache_refused
   expect - "garbage keys say must be NAME:, and duplicate or overridden key names are refused" garbage_and_duplicate_keys_refused
   expect - "plugin-files, access-tokens, netrc-file, user:pass@, and priority <= 40 are refused" secrets_plugins_and_cache_url_rules_refused
