@@ -131,6 +131,10 @@ priv fn home_path(mut found: Vec<Invalid>, mut paths: Set<str>, name: str, path:
         found.push(.SecretInHome { name: name.clone(), path: "home path" })
         return false
     }
+    if is_ssh_config_path(path) {
+        found.push(SshInvalid.SshConfigSymlink { name: name.clone() }.to_invalid())
+        return false
+    }
     if !is_home_path(path) {
         found.push(.BadHomePath { name: name.clone(), path: path.clone() })
     } else if !paths.insert(path.clone()) {
@@ -148,7 +152,8 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
     let _ = reserved.insert(".local/state/agos/settings")
     if !m.home.git.ignore.is_empty() { let _ = paths.insert(".config/git/ignore") }
     for file in m.home.files {
-        if home_path(mut found, mut paths, m.name, file.path) && secret(file.text) {
+        let ok = home_path(mut found, mut paths, m.name, file.path)
+        if (ok || (is_ssh_config_path(file.path) && !secret(file.path))) && secret(file.text) {
             found.push(.SecretInHome { name: m.name.clone(), path: file.path.clone() })
         }
     }
@@ -188,6 +193,13 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
             found.push(.BadGitFolder { name: m.name.clone(), folder: f.folder.clone() })
         }
         check_git(mut found, m.name, "git/folder-$i", [f.name.clone(), f.email.clone()], f.settings)
+        match f.signing {
+            .Off => {}
+            .Ssh { key } | .Gpg { key } => {
+                let _ = git_text(mut found, m.name, "git/folder-$i", key)
+                if key.is_empty() { found.push(.NoSigningKey { name: m.name.clone() }) }
+            }
+        }
     }
     match git.signing {
         .Off => {}
@@ -198,6 +210,7 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
     }
     if git.lfs && !m.packages.contains("git-lfs") { found.push(.NoGitLfs { name: m.name.clone() }) }
     check_shell(mut found, m.name, m.home.shell, m.packages)
+    check_ssh(mut found, m.name, m.home.ssh)
 }
 
 /// Everything about one machine that would lock you out or never start.

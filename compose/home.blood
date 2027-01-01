@@ -30,6 +30,38 @@ priv fn sign(mut text: str, format: str, key: str) {
     text.push(entry("tag.gpgSign", "true"))
 }
 
+priv fn apply_signing(mut text: str, signing: fleet.Signing) {
+    match signing {
+        .Off => {}
+        .Ssh { key } => sign(mut text, "ssh", key)
+        .Gpg { key } => sign(mut text, "openpgp", key)
+    }
+}
+
+priv fn ssh_quote(value: str) -> str {
+    if value.contains(" ") || value.contains("\t") { "\"$value\"" } else { value.clone() }
+}
+
+priv fn push_ssh_opt(mut out: str, key: str, value: str) {
+    if !value.is_empty() { out.push("  $key ${ssh_quote(value)}\n") }
+}
+
+pub fn ssh_config_text(ssh: fleet.Ssh) -> str {
+    let out = ""
+    for i in 0..ssh.hosts.len() {
+        let h = ssh.hosts[i]
+        if i > 0 { out.push("\n") }
+        out.push("Host ${h.host}\n")
+        push_ssh_opt(mut out, "HostName", h.hostname)
+        push_ssh_opt(mut out, "User", h.user)
+        if h.port > 0 { out.push("  Port ${h.port}\n") }
+        push_ssh_opt(mut out, "IdentityFile", h.identity_file)
+        if h.identities_only { out.push("  IdentitiesOnly yes\n") }
+        for opt in h.extra { out.push("  ${opt.key} ${opt.value}\n") }
+    }
+    out
+}
+
 /// Git reads in order. A key such as credential.helper can have more than one value.
 priv fn settings(mut text: str, all: Vec<fleet.GitSetting>) {
     for s in all { text.push(entry(s.key, s.value)) }
@@ -38,11 +70,7 @@ priv fn settings(mut text: str, all: Vec<fleet.GitSetting>) {
 pub fn home_leaves(h: fleet.Home) -> Vec<(str, str, bool)> {
     let leaves: Vec<(str, str, bool)> = []
     let config = identity(h.git.name, h.git.email)
-    match h.git.signing {
-        .Off => {}
-        .Ssh { key } => sign(mut config, "ssh", key)
-        .Gpg { key } => sign(mut config, "openpgp", key)
-    }
+    apply_signing(mut config, h.git.signing)
     if h.git.lfs {
         config.push(entry("filter.lfs.clean", "git-lfs clean -- %f"))
         config.push(entry("filter.lfs.smudge", "git-lfs smudge -- %f"))
@@ -58,12 +86,19 @@ pub fn home_leaves(h: fleet.Home) -> Vec<(str, str, bool)> {
         let path = "git/folder-$i"
         config.push(entry("includeIf.gitdir:$pattern$slash.path", "/run/current-system/home/$path"))
         let text = identity(f.name, f.email)
+        apply_signing(mut text, f.signing)
         settings(mut text, f.settings)
         leaves.push((path, text, false))
     }
     if !config.is_empty() { leaves.push(("git/config", config, false)) }
     if !h.git.ignore.is_empty() {
         leaves.push(("files/.config/git/ignore", "${std.text.join(h.git.ignore, "\n")}\n", false))
+    }
+    if !h.ssh.hosts.is_empty() {
+        leaves.push(("ssh/config", ssh_config_text(h.ssh), false))
+    }
+    if !h.ssh.known_hosts.is_empty() {
+        leaves.push(("ssh/known_hosts", "${std.text.join(h.ssh.known_hosts, "\n")}\n", false))
     }
     for file in h.files { leaves.push(("files/${file.path}", file.text.clone(), file.run)) }
     for s in h.settings {

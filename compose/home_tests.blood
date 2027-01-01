@@ -561,3 +561,92 @@ test "H7 removing nested settings keeps program edits, empty tables and the spel
     let keep = merge_json(edit, "{}", two.owned)?
     assert parse_v(keep.text)?.get("made")? == parse_v("{\"program\":4}")?
 }
+
+test "empty ssh emits no ssh leaves" {
+    let h = fleet.empty_home()
+    let leaves = home_leaves(h)
+    assert find_leaf(leaves, "ssh/config") == .None
+    assert find_leaf(leaves, "ssh/known_hosts") == .None
+}
+
+test "ssh hosts and known_hosts render ssh/config and ssh/known_hosts with quoting and verbatim extra" {
+    let h = fleet.empty_home()
+    h.ssh = fleet.Ssh {
+        hosts: [
+            fleet.SshHost {
+                host: "github-work"
+                hostname: "github.com"
+                user: "git"
+                port: 22
+                identity_file: "/home/agent/.ssh/id_work"
+                identities_only: true
+                extra: [
+                    fleet.SshOption { key: "StrictHostKeyChecking", value: "yes" },
+                    fleet.SshOption { key: "ProxyCommand", value: "ssh -W %h:%p bastion" },
+                ]
+            },
+            fleet.SshHost {
+                host: "github-personal"
+                hostname: "github.com"
+                user: "git"
+                identity_file: "/home/agent/.ssh/id personal"
+                identities_only: false
+            },
+        ]
+        known_hosts: [
+            "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+        ]
+    }
+    let leaves = home_leaves(h)
+    let .Some((cfg, cfg_run)) = find_leaf(leaves, "ssh/config") else {
+        assert false
+        return
+    }
+    assert !cfg_run
+    assert cfg == "Host github-work\n  HostName github.com\n  User git\n  Port 22\n  IdentityFile /home/agent/.ssh/id_work\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n  ProxyCommand ssh -W %h:%p bastion\n\nHost github-personal\n  HostName github.com\n  User git\n  IdentityFile \"/home/agent/.ssh/id personal\"\n"
+
+    let .Some((kh, kh_run)) = find_leaf(leaves, "ssh/known_hosts") else {
+        assert false
+        return
+    }
+    assert !kh_run
+    assert kh == "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
+}
+
+test "per-folder git signing writes signing keys in folder config and lets folder settings override" {
+    let h = fleet.empty_home()
+    h.git.folders = [
+        fleet.GitFolder {
+            folder: "~/work"
+            name: "Work"
+            email: "work@example.com"
+            signing: .Ssh { key: "/home/agent/.ssh/id_work" }
+            settings: []
+        },
+        fleet.GitFolder {
+            folder: "~/personal"
+            name: "Personal"
+            email: "personal@example.com"
+            signing: .Gpg { key: "ABCDEF12" }
+            settings: [setting("tag.gpgSign", "false")]
+        },
+    ]
+    let leaves = home_leaves(h)
+    let .Some((f0, _)) = find_leaf(leaves, "git/folder-0") else {
+        assert false
+        return
+    }
+    assert git_get(f0, "user.signingKey") == .Some("/home/agent/.ssh/id_work")
+    assert git_get(f0, "gpg.format") == .Some("ssh")
+    assert git_get(f0, "commit.gpgSign") == .Some("true")
+    assert git_get(f0, "tag.gpgSign") == .Some("true")
+
+    let .Some((f1, _)) = find_leaf(leaves, "git/folder-1") else {
+        assert false
+        return
+    }
+    assert git_get(f1, "user.signingKey") == .Some("ABCDEF12")
+    assert git_get(f1, "gpg.format") == .Some("openpgp")
+    assert git_get(f1, "commit.gpgSign") == .Some("true")
+    assert git_get(f1, "tag.gpgSign") == .Some("false")
+}
