@@ -1,15 +1,18 @@
 namespace compose
 
 const RESTIC: str = "/nix/store/00000000000000000000000000000009-restic"
+const JQ: str = "/nix/store/0000000000000000000000000000000a-jq"
 
 priv fn backup_index() -> Index {
-    Index { text: "fd\t$FD\tfd\npython3\t$FD $RG\t\nrestic\t$RESTIC\trestic\nripgrep\t$RG\trg\n" }
+    Index { text: "fd\t$FD\tfd\njq\t$JQ\tjq\npython3\t$FD $RG\t\nrestic\t$RESTIC\trestic\nripgrep\t$RG\trg\n" }
 }
 
 priv fn backup_store() needs { std.sys.Fs } fails { std.sys.IoError } {
     store()?
     std.sys.Fs.make_dir_all("$RESTIC/bin")?
     std.sys.write_text("$RESTIC/bin/restic", "restic")?
+    std.sys.Fs.make_dir_all("$JQ/bin")?
+    std.sys.write_text("$JQ/bin/jq", "jq")?
 }
 
 priv fn unit_section_of(unit: str, needle: str) -> str {
@@ -52,6 +55,7 @@ test "local backup composes a root timer service, tools/bin/restic, 0755 file in
         assert leaf_of(t, "tools/bin/restic")? == .Link { to: "$RESTIC/bin/restic" }
 
         let svc = text_of(t, "units/backup-data.service")?
+        assert svc.contains("$JQ/bin")
         assert unit_section_of(svc, "ConditionPathExists=/run/agos/keys/backup-data") == "Unit"
         assert unit_section_of(svc, "LoadCredential=backup-data:/run/agos/keys/backup-data") == "Service"
         assert unit_section_of(svc, "Type=oneshot") == "Service"

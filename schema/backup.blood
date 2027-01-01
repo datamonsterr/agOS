@@ -94,7 +94,9 @@ priv fn backup_run(name: str, folders: Vec<str>, before: str, keep: str) -> str 
     if [ ! -e "$$made" ]; then (set -C; : >"$$made"); fi
 
     host=$$(cat /proc/sys/kernel/hostname)
-    copy() { "$$repo" backup --tag $name -- $paths; }
+    # An incomplete snapshot must never displace a good one, even after a power cut.
+    pending=unfinished-$$INVOCATION_ID
+    copy() { "$$repo" backup --quiet --tag $name --tag "$$pending" -- $paths; }
     forget() { "$$repo" forget --prune --host "$$host" --tag $name --group-by host,tags $keep "$$@"; }
     if log=$$(copy 2>&1); then
       printf '%s\\n' "$$log"
@@ -105,6 +107,12 @@ priv fn backup_run(name: str, folders: Vec<str>, before: str, keep: str) -> str 
         1:*'no space left'*) forget --max-repack-size 0; copy ;;
         *) exit "$$status" ;;
       esac
+    fi
+    # restic tag can exit successfully even if it could not change a snapshot.
+    result=$$("$$repo" tag --json --host "$$host" --tag "$name,$$pending" --remove "$$pending")
+    if ! printf '%s\\n' "$$result" | jq -e 'select(.message_type == "summary") | .changed_snapshots == 1' >/dev/null; then
+      echo 'could not mark the backup as complete' >&2
+      exit 1
     fi
     forget
     """
@@ -155,6 +163,7 @@ pub fn backup(
         services: [Service {
             name: "backup-$name"
             user: .Root
+            packages: ["jq"]
             when: .At { calendar: at.clone() }
             run: backup_run(name, folders, before, keep)
             on_fail: on_fail.clone()
