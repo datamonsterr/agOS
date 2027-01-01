@@ -63,13 +63,15 @@ with open("/tmp/ew-tls/port", "w") as f:
 print(f"PORT={srv.server_port}", flush=True)
 srv.serve_forever()
 PY
-setsid python3 /tmp/ew-tls/server.py >/tmp/ew-tls/server.log 2>&1 </dev/null &
-echo $! >/tmp/ew-tls/server.pid
+systemctl --user stop ew-tls-server.service >/dev/null 2>&1 || true
+systemctl --user reset-failed ew-tls-server.service >/dev/null 2>&1 || true
+systemd-run --user --quiet --collect --unit=ew-tls-server -p StandardOutput=file:/tmp/ew-tls/server.log -p StandardError=file:/tmp/ew-tls/server.log -- python3 /tmp/ew-tls/server.py
 for _ in $(seq 1 50); do
   if [[ -s /tmp/ew-tls/port ]]; then break; fi
   sleep 0.1
 done
-[[ -s /tmp/ew-tls/port ]] || { echo "TLS server did not start"; cat /tmp/ew-tls/server.log; exit 1; }
+systemctl --user is-active --quiet ew-tls-server.service || { echo "TLS server is not active"; cat /tmp/ew-tls/server.log 2>/dev/null || true; exit 1; }
+[[ -s /tmp/ew-tls/port ]] || { echo "TLS server did not start"; cat /tmp/ew-tls/server.log 2>/dev/null || true; exit 1; }
 cat /tmp/ew-tls/port
 echo
 echo "TLS_READY"
@@ -77,7 +79,7 @@ SH
 }
 
 tls_server_stop() {
-  in_vm 'if [[ -f /tmp/ew-tls/server.pid ]]; then kill "$(cat /tmp/ew-tls/server.pid)" 2>/dev/null || true; fi; rm -rf /tmp/ew-tls' </dev/null || true
+  in_vm 'systemctl --user stop ew-tls-server.service >/dev/null 2>&1 || true; systemctl --user reset-failed ew-tls-server.service >/dev/null 2>&1 || true; rm -rf /tmp/ew-tls' </dev/null || true
 }
 
 # Check all 5 clients (curl, git, python, node, chromium) against the HTTPS test server.
