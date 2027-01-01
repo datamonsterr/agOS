@@ -21,6 +21,8 @@ live_folders() { # NEW OLD...
     if [[ -e $from/agos/live ]]; then
       while read -r folder hash; do previous[$folder]=$hash; done <"$from/agos/live"
     fi
+    # Without a line, each has the rules of its base, and these bases can differ.
+    [[ -n ${next[ports]-}${previous[ports]-} || $new/agos/ports -ef $from/agos/ports ]] || changed[ports]=1
     for folder in "${!next[@]}" "${!previous[@]}"; do
       [[ ${next[$folder]-} == "${previous[$folder]-}" ]] || changed[$folder]=1
     done
