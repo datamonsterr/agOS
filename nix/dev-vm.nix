@@ -7,20 +7,7 @@
   ...
 }:
 let
-  # curl gets them here, and not Nix itself: that hangs now and then while it also copies from the cache, see
-  # agos/apply.sh. The name and the hash are the same, so it is the same file in the store.
-  downloads = lib.mapAttrs (
-    name: d:
-    let
-      file = pkgs.fetchurl {
-        inherit (d) name url;
-        hash = d.outputHash;
-        executable = true;
-      };
-    in
-    assert lib.assertMsg (file.outPath == d.outPath) "${name}: not the path of a machine";
-    file
-  ) (import ./downloads.nix { inherit lib; });
+  downloads = import ./downloads-with-curl.nix { inherit lib pkgs; };
   keys = import "${nixpkgsPath}/nixos/tests/ssh-keys.nix" pkgs;
   # For the releases that dev/tests/update.sh makes.
   releaseKey = pkgs.runCommand "test-release-key" { nativeBuildInputs = [ pkgs.nix ]; } ''
