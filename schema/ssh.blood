@@ -110,18 +110,27 @@ priv fn is_ssh_key_type(kind: str) -> bool {
 }
 
 priv fn is_base64_key(blob: str) -> bool {
-    if blob.len() < 40 || blob.len() % 4 != 0 || !blob.starts_with("AAAA") { return false }
+    let n = blob.len()
+    if n < 40 || n % 4 != 0 || !blob.starts_with("AAAA") { return false }
     let pad: u64 = 0
-    for i in 0..blob.len() {
+    for i in 0..n {
         let b = blob.byte(i)
         if b == '=' {
             pad += 1
-            if pad > 2 || i + 2 < blob.len() { return false }
+            if pad > 2 || i + 2 < n { return false }
         } else {
             if pad > 0 { return false }
             let ok = std.text.is_ascii_alnum(b) || b == '+' || b == '/'
             if !ok { return false }
         }
+    }
+    // Canonical Base64 requires unused trailing padding bits to be zero.
+    if pad == 1 {
+        let last = blob[n - 2..n - 1]
+        if !"AEIMQUYcgkosw048".contains(last) { return false }
+    } else if pad == 2 {
+        let last = blob[n - 3..n - 2]
+        if !"AQgw".contains(last) { return false }
     }
     true
 }

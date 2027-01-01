@@ -125,10 +125,10 @@ test "ssh extra options refuse bad keywords, block directives, and bad values" {
 test "ssh known_hosts validates exact key types and Base64 key structure" {
     for good in [
         valid_known_host(),
-        "example.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gAA==",
-        "example.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=",
-        "example.com sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
-        "example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJ=",
+        "example.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDXXBNaKF6cOyFz43B6JDGOiDBf7uiHR2OFUjXW5AQbVOQYix/rURZhhNMKkX+UO554cBW2l8Qw/eFuoOyzEHyuLn50zMVpBYPleyko2AI5S8ddf1BGU9+iZcySEPwIAr+ibsuIg3H1P3e2W9wPHzLBiKOTUWnj7nZ0o2hNuaJGIlPTuNB9nRi5pugwimcy9hU26Fa98Wp1ITiZqMwzYuKTJWkFI8oPnRTk4YxXJ7XzXj1BZfoRYCv6eAgZGjoNNLVjBLgXjR5oXD+QJkjzKRFGzcdSemOJAhCRMtf5QDiUSZ+BE3XFT72J0yIzSbFm0tlyMXuZjBRv0Rki8YlV+1Bb",
+        "example.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHYqXHCSX4/Fz0kyze6yeUrWgzRXoGH/zpqFQnkP2tF4MRifpe3AUEfFL0SD1b8BpJBT/SVmAZQf8YV8IA2iiBM=",
+        "example.com sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIG1LzKlw11eVgBURdnsuIFmGwbzcf1k0yBNy6HE0stDxAAAABHNzaDo=",
+        "example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG1LzKlw11eVgBURdnsuIFmGwbzcf1k0yBNy6HE0stDx",
     ] {
         let m = ssh_sample()
         m.home.ssh.known_hosts = [good.clone()]
@@ -146,6 +146,8 @@ test "ssh known_hosts validates exact key types and Base64 key structure" {
         "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA!OMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
         "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9G=Jl",
         "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9G===",
+        "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG1LzKlw11eVgBURdnsuIFmGwbzcf1k0yBNy6HE0sckh=",
+        "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG1LzKlw11eVgBURdnsuIFmGwbzcf1k0yBNy6HE0scB==",
         "github.com ssh-ed25519 AAAAnot_valid_base64_but_starts_with_AAAA_and_long_enough_0123",
         "${valid_known_host()}\nother.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
         "@cert-authority github.com ssh-ed25519",
