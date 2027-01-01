@@ -3,19 +3,19 @@ namespace fleet
 /// Reasons that a container definition is refused, kept in this area's own enum and text.
 @derive(Eq, Show)
 pub enum ContainerInvalid {
-    BadImage { name: str, image: str }
-    BadFolder { name: str, folder: str }
-    DuplicateFolder { name: str, target: str }
+    BadImage { image: str }
+    BadFolder { folder: str }
+    DuplicateFolder { target: str }
 }
 
 pub fn ContainerInvalid.explain(c: ContainerInvalid) -> str {
     match c {
-        .BadImage { name, image } =>
-            "machine \"$name\": container image \"$image\" must be NAME@sha256:... or an image ID with no spaces, control characters or trailing \"\\\""
-        .BadFolder { name, folder } =>
-            "machine \"$name\": container folder \"$folder\" must be \"/here:/there\" or \"/here:/there:ro\" with no \"..\", control characters or trailing \"\\\""
-        .DuplicateFolder { name, target } =>
-            "machine \"$name\": container folder target \"$target\" is mounted twice"
+        .BadImage { image } =>
+            "container image \"$image\" must be NAME@sha256:... or an image ID with no spaces, control characters or trailing \"\\\""
+        .BadFolder { folder } =>
+            "container folder \"$folder\" must be \"/here:/there\" or \"/here:/there:ro\" with no \"..\", control characters or trailing \"\\\""
+        .DuplicateFolder { target } =>
+            "container folder target \"$target\" is mounted twice"
     }
 }
 
