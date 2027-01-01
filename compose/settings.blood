@@ -2,8 +2,7 @@ namespace compose
 
 priv fn render(s: fleet.Settings) -> str fails { RenderError } {
     match s.format {
-        .Json => render_json(s.value)?
-        .Yaml => render_yaml(s.value)?
+        .Json | .Yaml => render_json(s.value)?
         .Toml => render_toml(s.value)?
         .Ini => render_ini(s.value)?
         .Lines { between } => render_lines(s.value, between)?
@@ -25,8 +24,6 @@ priv fn render_json(value: std.json.Value) -> str fails { RenderError } {
     check_format(value, .Json)?
     value.encode()
 }
-
-priv fn render_yaml(value: std.json.Value) -> str fails { RenderError } { render_json(value)? }
 
 priv fn quote(text: str) -> str {
     let writer = std.json.Writer.new()
