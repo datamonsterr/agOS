@@ -31,6 +31,17 @@ silent_warnings_are_refused() {
   [[ $(system) == "$before" ]]
 }
 
+base_folders_are_reserved() {
+  local before
+  before=$(system) || return
+  refuse_file '/srv is made by the base' 'folder("/srv", "root")' || return
+  refuse_file '/var/cache is made by the base' 'folder("/var/cache", "root", "0755", "10d")' || return
+  refuse_file '/root/.ssh is made by the base' 'folder("/root/.ssh", "root", "0700")' || return
+  refuse_file 'd /tmp 1777 root root' 'folder("/tmp", "agent", "0755", "1d")' || return
+  refuse_file '/etc/ssh' 'folder("/etc/ssh", "agent", "0775")' || return
+  [[ $(system) == "$before" ]] && in_vm '[[ $(stat -c "%U %G %a" /tmp) == "root root 1777" ]]'
+}
+
 base_flag_forwards_to_new_program() {
   config_files "" || return
   write_config 'sysctl("vm.swappiness", "17")' || return
@@ -83,6 +94,7 @@ count_switch_execs() { # SYSTEM
 
 tests() {
   expect - "check warnings that exit 0 are still refused for each live folder" silent_warnings_are_refused
+  expect U10 "folder leaves the base system's folders and their permissions alone" base_folders_are_reserved
   expect - "agos apply --base forwards --base to the target base program" base_flag_forwards_to_new_program
   expect - "a tools-only change starts no process of any live step" tools_only_starts_no_step
 }

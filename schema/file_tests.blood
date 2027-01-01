@@ -294,10 +294,6 @@ test "folder returns /etc/tmpfiles.d/00-agos-NAME.conf with path, owner, mode an
             fields.len() >= 6 && fields[5] == "10d"
     }
 
-    let safe_without_age = sample()
-    safe_without_age.parts = [folder("/var/lib"), folder("/home/agent")]
-    assert problems(safe_without_age) == []
-
     let safe_sub_with_age = sample()
     safe_sub_with_age.parts = [folder("/var/lib/myapp", "agent", "0755", "10d"), folder("/home/agent/cache", "agent", "0755", "7d")]
     assert problems(safe_sub_with_age) == []
@@ -306,6 +302,24 @@ test "folder returns /etc/tmpfiles.d/00-agos-NAME.conf with path, owner, mode an
     m.parts = [def, aged]
     assert problems(m) == []
     assert join_parts(m).files.len() == 2
+}
+
+test "folder never takes a system folder or a whole home, even without cleanup" {
+    for path in ["/", "/etc", "/etc/ssh", "/nix", "/usr", "/boot", "/run", "/root", "/tmp",
+                 "/var", "/var/lib", "/var/tmp", "/var/log", "/home", "/home/agent", "/home/user"] {
+        for age in ["", "1d"] {
+            let m = sample()
+            m.parts = [folder(path, "agent", "0755", age)]
+            let found = problems(m)
+            assert found.len() == 1 && explain(found[0]).contains(path)
+            if path == "/tmp" { assert explain(found[0]).contains("d /tmp 1777 root root") }
+        }
+    }
+    let m = sample()
+    m.parts = [folder("/var/lib/myapp"), folder("/home/agent/cache"), folder("/tmp/myapp")]
+    assert problems(m) == []
+    let f = File { path: "/etc/tmpfiles.d/00-local.conf", text: "d /tmp 1777 root root 1d\n" }
+    assert problems(file_machine([f])) == []
 }
 
 test "sys_value returns /etc/tmpfiles.d/00-agos-NAME.conf with a w line for /sys" {

@@ -248,7 +248,9 @@ Add these helpers from `schema/file.blood` to `parts`. They apply now and at boo
 | `sys_value("/sys/block/vda/queue/read_ahead_kb", "256")` | Write a setting in `/sys`. For a device that appears later use a udev rule |
 | `folder("/srv/agos-dir-keep", "agent", "0750")` | Create a folder. A fourth argument such as `"10d"` lets the cleanup timer delete old files |
 
-Undo restores saved kernel values, overwriting later manual edits. Restoring `net.ipv4.ip_forward` can affect running containers. Undo leaves folders and their contents in place. A handwritten `tmpfiles.d` file can also set a group. Its cleanup rules bypass the age and path checks of `folder`.
+Undo restores saved kernel values, overwriting later manual edits. Restoring `net.ipv4.ip_forward` can affect running containers. Undo leaves folders and their contents in place.
+
+Use `folder` for a new folder below a system folder or a home. It refuses the home itself and folders the base system manages. A handwritten `tmpfiles.d` file can set a group and bypasses the age and path checks of `folder`. For example, `d /tmp 1777 root root 10d` keeps the usual permissions on `/tmp`.
 
 `agos apply` also reads files in `modules-load.d`, `modprobe.d`, `sysctl.d`, `tmpfiles.d`, `udev/rules.d` and `dbus-1/system.d` under `/etc`. Use `.rules` for udev and `.conf` elsewhere. Packages can supply udev rules in `lib` or `etc` and D-Bus policies and services in `share/dbus-1`. A rule change sends events to all devices. If no rule resets a device's rights, reconnect it or restart the machine.
 

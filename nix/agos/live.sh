@@ -36,7 +36,7 @@ write_etc() {
 }
 
 live_folders() { # check|apply|back NEW OLD...
-  local mode=$1 new=$2 folder steps=()
+  local mode=$1 new=$2 folder from steps=()
   shift 2
   for folder in "${!changes[@]}"; do
     case $folder in
@@ -45,6 +45,10 @@ live_folders() { # check|apply|back NEW OLD...
     esac
   done
   if [[ $mode == check && -n ${changes[etc]-} && -e $new/agos/etc ]]; then steps+=(etc); fi
+  # A new base can reserve a folder that the old one left to the config.
+  if [[ $mode == check && -d $new/files/tmpfiles.d ]]; then
+    for from in "$@"; do same_base "$new" "$from" || changes[tmpfiles]=1; done
+  fi
   for folder in modules sysctl tmpfiles udev dbus sshd; do
     [[ -z ${changes[$folder]-} ]] || steps+=("$folder")
   done

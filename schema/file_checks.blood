@@ -41,12 +41,15 @@ priv fn tmpfile_problem(line: str) -> str {
     if words.len() != 6 || !is_user_name(words[3]) || !octal_mode(words[2]) {
         return "a folder needs one path, an octal mode and a user name"
     }
-    if words[5] == "-" { return "" }
-    if !valid_age(words[5]) { return "give delete_after a positive age with a unit, such as 10d" }
-    if path == "/" || path == "/etc" || path == "/nix" || path == "/var" || path == "/var/lib" ||
-        path == "/home" || (path.starts_with("/home/") && path.split("/").len() == 3) {
-        return "delete_after could delete the machine's files or a whole home"
+    let reserved: Vec<str> = [
+        "/", "/etc", "/etc/ssh", "/nix", "/usr", "/boot", "/run", "/root", "/tmp",
+        "/var", "/var/lib", "/var/tmp", "/var/log", "/home",
+    ]
+    if reserved.contains(path) || (path.starts_with("/home/") && path.split("/").len() == 3) {
+        if path == "/tmp" { return "for /tmp use a File in /etc/tmpfiles.d with text such as d /tmp 1777 root root 10d" }
+        return "folder cannot change $path. Choose a folder below it"
     }
+    if words[5] != "-" && !valid_age(words[5]) { return "give delete_after a positive age with a unit, such as 10d" }
     ""
 }
 
