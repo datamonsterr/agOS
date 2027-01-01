@@ -486,3 +486,63 @@ test "only a top-level skill name and a non-empty description count" {
     assert skill.matches("---\nname: reader # public\ndescription: >-\n  Check a file.\n---\n")
     assert skill.matches("---\nname: 'reader'\ndescription: 'Read #1'\n---\n")
 }
+
+test "OpenCode permissions are a list of action, resource and effect tables" {
+    let m = sample_agent_machine()
+    for value in [
+        "{\"shell\":{\"touch *\":\"deny\"}}", "null", "\"deny\"", "[42]", "[{}]",
+        "[{\"resource\":\"touch *\",\"effect\":\"deny\"}]",
+        "[{\"action\":\"shell\",\"effect\":\"deny\"}]",
+        "[{\"action\":\"shell\",\"resource\":\"touch *\"}]",
+        "[{\"action\":\"shell\",\"resource\":\"touch *\",\"effect\":false}]",
+        "[{\"action\":\"shell\",\"resource\":\"touch *\",\"effect\":\"deny\"},{}]",
+    ] {
+        m.home.agents.opencode = ajval("{\"permissions\":$value}")?
+        let found = problems(m)
+        assert found.len() == 1
+        let why = explain(found[0])
+        for key in ["permissions", "action", "resource", "effect"] { assert why.contains(key) }
+    }
+    m.home.agents.opencode = ajval("{\"permissions\":[{\"action\":\"shell\",\"resource\":\"touch *\",\"effect\":\"deny\"}]}")?
+    assert problems(m) == []
+}
+
+test "the singular permission setting is for OpenCode subagents only" {
+    let m = sample_agent_machine()
+    let value = ajval("{\"permission\":{\"edit\":\"deny\"}}")?
+    m.home.agents.opencode = value.clone()
+    let found = problems(m)
+    assert found.len() == 1 && explain(found[0]).contains("permissions")
+    m.home.agents = empty_agents()
+    let reader = simple_prompt("reader")
+    reader.opencode = value
+    m.home.agents.subagents = [reader]
+    assert problems(m) == []
+}
+
+test "an indented or multiline quoted description is not empty" {
+    let skill = Skill { name: "reader" }
+    for description in ["\n  Read a file.", " \"Read a\n  file.\"", " 'Read a\n  file.'"] {
+        assert skill.matches("---\nname: reader\ndescription:$description\n---\nBody\n")
+    }
+    for description in ["\n  \n", "\n  # todo", " \"Read a\n  file.", " \"\n  \"", "\nother: text"] {
+        assert !skill.matches("---\nname: reader\ndescription:$description\n---\nBody\n")
+    }
+}
+
+test "an MCP key cannot read from a plain variable of the same server" {
+    let m = sample_agent_machine()
+    let server = prog_mcp("docs", [Key { name: "TOKEN", from: "SOURCE" }])
+    let plain = EnvVar { name: "SOURCE", value: "plain" }
+    server.env = [plain.clone()]
+    m.home.agents.mcp = [server.clone()]
+    let found = problems(m)
+    assert found.len() == 1
+    let why = explain(found[0])
+    for word in ["docs", "SOURCE", "env", "from"] { assert why.contains(word) }
+    server.env = []
+    let other = prog_mcp("other", [])
+    other.env = [plain]
+    m.home.agents.mcp = [server, other]
+    assert problems(m) == []
+}
