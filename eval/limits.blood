@@ -7,7 +7,7 @@ namespace eval
 /// At least 15 on the reference box, because it gave only 5 to 21 pairs of turns for each goal.
 /// "-": not even 75 is enough for that, so there only the middle of the turns counts.
 /// This is no proof that nothing got worse. In controls on GitHub, 28 of 28 looks at the same code passed, and G5.one
-/// with 20 % more was seen in 3 of 5. Some boxes twice as slow were seen in 18 of 21, G5.ten in only 3 of 5: where
+/// with 20 % more was seen in 3 of 5. Some boxes twice as slow were seen in 17 of 21, G5.ten in only 2 of 5: where
 /// the slow end is long already, twice a usual box is not twice the p95.
 /// New limits need new samples, and belong to a fix-eval/ branch.
 const LIMITS: str = """
