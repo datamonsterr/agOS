@@ -33,17 +33,17 @@ c.close()
 "
 echo "src-ready"
 SH
+  require_keys_dir || return
+  put_key backup-peer "RESTIC_PASSWORD=$bkp_pass"$'\n' || return
+  put_key_file backup-peer-ssh "$peer_dir/client_ed25519" || return
   now=$(in_vm date -u +%s) || return
-  target=$((now + 6))
+  target=$((now + 12))
   target_cal=$(date -u -d "@$target" '+%Y-%m-%d %H:%M:%S')
   # Bare `python3` in `before` proves Service.run adds /run/current-system/tools/bin to PATH.
   part=$(backup_part peer '["/srv/bkp-src"]' "sftp:agent@$peer_ip:$peer_dir/repo" "$target_cal" \
     "python3 -c 'import sqlite3; s=sqlite3.connect(\"/srv/bkp-src/app.db\"); open(\"/srv/bkp-src/dump.sql\",\"w\").write(\"\\n\".join(s.iterdump()))'" \
     "$hk")
   config_backup "$part" || return
-  require_keys_dir || return
-  put_key backup-peer "RESTIC_PASSWORD=$bkp_pass"$'\n' || return
-  put_key_file backup-peer-ssh "$peer_dir/client_ed25519" || return
   check_backup_wrapper peer "sftp:agent@$peer_ip:$peer_dir/repo" "$bkp_pass" || return
   # Wait for the timer itself to trigger the backup.
   in_vm "for ((i = 0; i < 150; i++)); do
