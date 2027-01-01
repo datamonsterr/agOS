@@ -7,6 +7,7 @@ pub enum Problem {
     UnknownPackage { machine: str, name: str, closest: Vec<str> }
     BadStorePath { machine: str, path: str }
     UnknownZone { machine: str, zone: str }
+    NoNixInclude { machine: str }
     NeedsNewBase { machine: str, setting: str }
     ServiceOfBase { machine: str, name: str }
     NothingToRun { machine: str, name: str }
@@ -25,6 +26,7 @@ pub fn explain(problem: Problem) -> str {
         }
         .BadStorePath { machine, path } => "machine \"$machine\": \"$path\" must be a whole /nix/store/HASH-NAME output path, without .drv"
         .UnknownZone { machine, zone } => "machine \"$machine\": no such time zone \"$zone\" in /etc/zoneinfo"
+        .NoNixInclude { machine } => "machine \"$machine\": update agOS first. Its nix.conf needs !include agos.conf"
         .NeedsNewBase { machine, setting } => "machine \"$machine\": $setting is part of the base system, and \"agos apply\" cannot change it yet"
         .ServiceOfBase { machine, name } => "machine \"$machine\": service \"$name\": the base system has a service with this name, take another one"
         .NothingToRun { machine, name } => fleet.explain(.NothingToRun { name: machine.clone(), service: name.clone() })
@@ -42,6 +44,17 @@ priv fn all_packages(m: fleet.Machine) -> Vec<str> {
     all
 }
 
+// Use exactly the same text for the check before downloads and the switch afterwards.
+priv fn nix_settings(m: fleet.Machine) -> str {
+    let text = ""
+    for part in m.parts {
+        if part.nix.is_empty() { continue }
+        text.push(part.nix)
+        if !part.nix.ends_with("\n") { text.push("\n") }
+    }
+    text
+}
+
 /// Everything that is wrong, so one run is enough to fix all of it.
 pub fn problems(base: str, machine: fleet.Machine, built_for: fleet.Machine, index: Index, folders: Map<str, str>) -> Vec<Problem> needs { std.sys.Fs } fails { std.sys.IoError } {
     let m = fleet.join_parts(machine)
@@ -51,6 +64,12 @@ pub fn problems(base: str, machine: fleet.Machine, built_for: fleet.Machine, ind
             found.push(.BadStorePath { machine: m.name.clone(), path: name.clone() })
         } else if index.find(name) is .None {
             found.push(.UnknownPackage { machine: m.name.clone(), name: name.clone(), closest: closest(index, name) })
+        }
+    }
+    if !nix_settings(machine).is_empty() {
+        let conf: Option<str> = try std.sys.Fs.read_text("$base/etc/nix/nix.conf")
+        if !(conf is .Some(text) && text.lines().contains("!include agos.conf")) {
+            found.push(.NoNixInclude { machine: m.name.clone() })
         }
     }
     check_base(base, m, built_for, folders, mut found)?
@@ -122,6 +141,8 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
     let t = Tree.new()
     let own = self_path("agos-${m.name}")
     let files = m.all_files()
+    let nix = nix_settings(machine)
+    if !nix.is_empty() { files.push(fleet.File { path: "/etc/nix/agos.conf", text: nix }) }
     let installed = std.sys.Fs.exists("$base/agos/installed")?
     if installed {
         files.push(fleet.File { path: "/etc/hostname", text: "${m.name}\n" })

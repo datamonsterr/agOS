@@ -250,6 +250,7 @@ in
   # profile's outbound SSH config here keeps ~/.ssh/config unmanaged and writable for user
   # overrides (which OpenSSH reads first and applies before /etc/ssh/ssh_config).
   programs.ssh.extraConfig = ''
+    Include /etc/ssh/ssh_config.d/*.conf
     Include /run/current-system/home/ssh/config
     Host *
       GlobalKnownHostsFile /etc/ssh/ssh_known_hosts /run/current-system/home/ssh/known_hosts
@@ -427,6 +428,7 @@ in
   security.sudo.wheelNeedsPassword = false;
   # A test machine may have no key and no password.
   users.allowNoPasswordLogin = machine.role == "Test";
+  nix.extraOptions = "!include agos.conf";
   nix.settings = {
     experimental-features = [
       "nix-command"
