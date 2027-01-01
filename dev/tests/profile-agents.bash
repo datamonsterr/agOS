@@ -255,6 +255,7 @@ cmd = sys.argv[5:]
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(cwd)
+    os.environ["TERM"] = "xterm-256color"
     os.execvp(cmd[0], cmd)
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
 buf = b""
