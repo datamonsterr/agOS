@@ -37,7 +37,7 @@ try() { # NAME WANTED CHECK COMPARE8 COMPARE24 VM
     failed=1
   fi
 }
-yes="change: -12 %, faster in 8 of 8" maybe="change: -4 %, faster in 6 of 8" no="change: 3 %, faster in 3 of 8"
+yes="change: -12.3 %, faster in 8 of 8" maybe="change: -4 %, faster in 6 of 8" no="change: 3 %, faster in 3 of 8"
 try "faster" keep ok "$yes" none ok
 try "slower" drop ok "$no" none ok
 try "faster, but a check fails" drop "FAIL lint" "$yes" none ok

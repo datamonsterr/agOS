@@ -27,7 +27,7 @@ Intel i3-4160 from 2014, 8 GB RAM, SSD, BIOS. CI has slower computers, so there 
 | S1.1 | `dev/vm` boots a VM and checks it in 45 s or less, when nothing must be downloaded | ✅ |
 | S1.2 | `dev/vm` applies an edit of the config to the running VM and checks it in 3 s or less. When the base system changes too: 15 s, or 60 s when Blood has to compile `schema/` or `compose/` again | ✅ |
 | S1.3 | One run shows every failure. A bad config says everything that is wrong with it and how to fix it, and writes nothing | ✅ |
-| S1.4 | A pull request that makes edit to live 10% slower fails. Both versions take turns on the same computer, because seconds from two runs cannot be compared | ✅ |
+| S1.4 | A pull request that makes edit to live more than 10% slower fails, when new VMs show it again. Both versions take turns on the same computer, because seconds from two runs cannot be compared | ✅ |
 | S1.5 | Agents in two worktrees run `dev/check` and `dev/vm` at the same time, and each gets the result of its own code | ✅ |
 | S1.6 | `dev/try` keeps a commit that passes all checks and is faster, takes back any other, and writes one line to a log. So an agent can look for speed all night | ✅ |
 

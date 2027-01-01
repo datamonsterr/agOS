@@ -9,17 +9,36 @@
 #                       (20). Prints none when an edit fails
 #   dev/vm edit     one such edit in the running VM. Prints its milliseconds, for dev/compare
 #   dev/vm ssh ...  a shell or a command in the VM
-#   dev/vm down     stop it and delete its disk, and also the VMs of folders that are gone
+#   dev/vm off      only the power cut. The next dev/vm starts a new one
+#   dev/vm state    the folder of its VM
+#   dev/vm down     stop it and delete its disk, and also the VMs of folders that are gone.
+#                   "down other": only the VM of the other version in dev/compare
 set -euo pipefail
 export LC_ALL=C # EPOCHREALTIME has a dot
 cd "$(dirname "$0")/.."
-# Each copy of the repository has its own VM, so agents in two worktrees do not meet.
-copy=$(cksum <<<"$PWD")
-copy=${copy%% *}
-state=${AGOS_STATE:-/tmp/agos-vm-$EUID-$copy}
-port=$((20000 + copy % 20000))
-mkdir -p "$state" .agos
+# Each copy of the repository has its own VM, so agents in two worktrees do not meet. Nothing but its path names
+# the folder. What dev/compare puts in .agos/base has its VM inside the one of the worktree.
+sum() { local sum; sum=$(cksum <<<"$1"); echo "${sum%% *}"; }
+worktree=${PWD%/.agos/base}
+# Only setup/test-compare.sh has another place.
+[[ ${AGOS_VMS:=/tmp} == /* ]] || { echo "AGOS_VMS must be an absolute path" >&2; exit 2; }
+vms=$AGOS_VMS/agos-vm-$EUID
+home=$vms-$(sum "$worktree") state=$home
+[[ $PWD == "$worktree" ]] || state=$home/other
+port=$((20000 + $(sum "$PWD") % 20000))
+mkdir -p .agos
+# "down" deletes the folder, and another worktree can have the same checksum. An older dev/vm wrote no "path".
+claim() {
+  mkdir -p "$home"
+  [[ -s $home/path ]] || echo "$worktree" >"$home/path"
+  [[ $(<"$home/path") == "$worktree" ]] || { echo "$home is the folder of $(<"$home/path")" >&2; exit 2; }
+  mkdir -p "$state"
+}
+claim
 
+# With another limit, in dev/compare, a start says nothing about S1.1.
+start_id=${AGOS_START_LIMIT:+-}
+start_id=${start_id:-S1.1}
 failed=0
 lap=${EPOCHREALTIME/./} total=$lap
 # Prints the time since the last call. With an ID and a limit in seconds, it is a test too.
@@ -36,7 +55,28 @@ within() { # ID LIMIT NAME
   printf '%-4s %-5s %s (%d ms, limit %d s%s)\n' "$status" "$1" "$3" "$ms" "$limit" "$broken"
 }
 timed() { local now=${EPOCHREALTIME/./}; printf -- '--    %s: %d.%d s\n' "$1" $(((now - lap) / 1000000)) $(((now - lap) / 100000 % 10)); lap=$now; }
-running() { [[ -e $state/pid ]] && kill -0 "$(<"$state/pid")" 2>/dev/null; }
+# When a process began, in ticks since the computer started. Its name comes first, and can have spaces.
+began() { # PID
+  local stat
+  { stat=$(<"/proc/$1/stat"); } 2>/dev/null || return
+  read -ra stat <<<"${stat##*) }"
+  [[ ${stat[0]} != Z ]] && echo "${stat[19]}"
+}
+# Sets "pid", "since" when it began, and "session", which its helpers have too. A number alone is not enough:
+# after its process ended, somebody else can get it.
+running() {
+  local args
+  if [[ -s $state/process ]]; then
+    read -r pid since <"$state/process"
+    # Not from "ps": for a moment, before setsid, that is still the session of who called us.
+    session=$pid
+    [[ -n $since && $since == "$(began "$pid")" ]] && return
+  fi
+  # A dev/vm before 0.3 left only the file that QEMU writes.
+  [[ -s $state/pid ]] && pid=$(<"$state/pid") && since=$(began "$pid") && { mapfile -d '' args <"/proc/$pid/cmdline"; } 2>/dev/null &&
+    [[ ${args[0]:-} == *qemu* ]] && printf '%s\n' "${args[@]}" | grep -xFA1 -e -pidfile | grep -qxF -e "$state/pid" &&
+    session=$(ps -o sid= -p "$pid" | tr -d ' ')
+}
 # path: and not the Git tree, so that new files count without "git add".
 # In CI, the log says what it downloads and builds, with the time.
 quiet=(--quiet)
@@ -48,37 +88,50 @@ in_vm() {
 }
 # QEMU has helpers that share its files and its memory. All have one session, so none stays behind.
 halt() {
-  local pid session
-  if running; then
-    pid=$(<"$state/pid")
-    session=$(ps -o sid= -p "$pid" | tr -d ' ')
-    kill "$pid"
-    for ((i = 0; i < 50; i++)); do running || break; sleep 0.1; done
+  local pid since session i
+  while running; do
+    # From here on only this one. It may end at any moment.
+    kill "$pid" 2>/dev/null || true
+    for ((i = 0; i < 50; i++)); do [[ $since == "$(began "$pid")" ]] || break; sleep 0.1; done
     pkill -KILL --session "$session" || true
-  fi
+    for ((i = 0; i < 50; i++)); do [[ $since == "$(began "$pid")" ]] || continue 2; sleep 0.1; done
+    echo "The VM in $state does not end: process $pid" >&2
+    return 1
+  done
+  # A dev/vm before 0.3 would believe this number, also when somebody else has it by then.
+  rm -f "$state/pid"
 }
-down() { halt; rm -rf "$state"; }
+halt_other() { local state=$state/other; halt; }
+# The VM of the other version in dev/compare is inside. The folder of a VM that runs must stay, or nobody finds it.
+down() {
+  local status=0
+  halt_other || status=1
+  halt || status=1
+  ((status)) || rm -rf "$state"
+  return "$status"
+}
 # The VMs that nobody can name any more: their folder was deleted, or the test that started them was killed.
 down_orphans() {
-  local file mine=$state
-  for file in /tmp/agos-vm-"$EUID"-*/path; do
-    [[ -f $file && ! -d $(<"$file") ]] || continue
-    echo "Stopping the VM of $(<"$file"), which is gone"
+  local file folder state
+  for file in "$vms"-*/path; do
+    # Empty: it is being written at this moment.
+    [[ -s $file ]] || continue
+    folder=$(<"$file")
+    [[ $folder == /* && ! -d $folder ]] || continue
+    echo "Stopping the VM of $folder, which is gone"
     state=${file%/path}
-    down
+    down || true
   done
-  state=$mine
 }
 # A computer without enough memory may pause the VM, and that looks like a VM that hangs.
 awake() {
-  [[ $(ps -o stat= -p "$(<"$state/pid")") != T* ]] ||
+  [[ $'\n'$(ps -o stat= -s "$session") != *$'\n'T* ]] ||
     { echo "Something paused the VM from outside, maybe to save memory. Free some, or run dev/vm down"; return 1; }
 }
 
 up() { # VM KEY, or only VM to start the same disk again, from the default system
   local vm=$1 params='' free
   down_orphans
-  pwd >"$state/path"
   free=$(awk '/^MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
   ((free >= ${AGOS_FREE_MB:-3500})) ||
     { echo "FAIL -     only $free MB of memory are free, and a VM needs 3500. Stop another one first"; exit 1; }
@@ -92,12 +145,15 @@ up() { # VM KEY, or only VM to start the same disk again, from the default syste
   # As root in a container, the file sharing of QEMU wants rights that a container should not have.
   local as=()
   if [[ $EUID == 0 ]]; then
-    chown -R 1000 "$state"
+    # Only the folder. What is in it is ours, and the other version may start its VM there at the same time.
+    chown 1000 "$state"
     as=(setpriv --reuid=1000 --regid="$(stat -c %g /dev/kvm)" --clear-groups env HOME="$state")
   fi
   # The redirects are around all of it. A process that keeps our output open would hang "dev/vm | tee",
   # and one that keeps file 8 open would hold the lock for as long as the VM runs.
-  (cd "$state" && TMPDIR=$state NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid ${extra_qemu:-}" QEMU_KERNEL_PARAMS=$params \
+  # It writes down who it is and then becomes the VM, so there is never a VM that nobody knows.
+  # The file of QEMU is for a dev/vm before 0.3, after a switch to an older branch.
+  (cd "$state" && me=$BASHPID && since=$(began "$me") && echo "$me $since" >process && TMPDIR=$state NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid ${extra_qemu:-}" QEMU_KERNEL_PARAMS=$params \
     QEMU_NET_OPTS="hostfwd=tcp:127.0.0.1:$port-:22" exec setsid "${as[@]}" "$vm"/bin/run-*-vm) \
     </dev/null >"$state/console.log" 2>&1 8>&- &
   local starting=$SECONDS
@@ -106,9 +162,11 @@ up() { # VM KEY, or only VM to start the same disk again, from the default syste
     running || ((SECONDS - starting < 20)) || break
     sleep 0.2
   done
-  echo "FAIL S1.1  the VM did not start. The end of its console:"
+  printf 'FAIL %-5s the VM did not start. The end of its console:\n' "$start_id"
   tail -n 40 "$state/console.log"
-  down
+  # Not "down": a test that runs has its files in the same folder.
+  halt
+  rm -f "$state/disk.qcow2"
   exit 1
 }
 
@@ -190,17 +248,18 @@ edit_to_live() {
 
 case ${1:-loop} in
   down)
+    [[ ${2:-} != other ]] || { state=$home/other; down; exit; }
     # Also what dev/compare and dev/tests/worktrees.sh started, when somebody killed them.
-    [[ ! -x .agos/base/dev/vm ]] || (cd .agos/base && dev/vm down) || true
-    rm -rf "$state-copy" "$state-copy-good"
     down
     down_orphans
     exit
     ;;
   ssh) shift; in_vm "$@"; exit ;;
+  off) halt; exit ;;
+  state) echo "$state"; exit ;;
   edit) edit_to_live && echo "$(((${EPOCHREALTIME/./} - total) / 1000))"; exit ;;
   loop | test | metric) ;;
-  *) sed -n '2,14p' "$0"; exit 2 ;;
+  *) sed -n '2,15p' "$0"; exit 2 ;;
 esac
 
 # Two runs that measure time wait for each other.
@@ -248,7 +307,7 @@ if [[ ${1:-} == test ]]; then
   # shellcheck source=dev/tests/machine.sh
   . "dev/tests/$2.sh"
   down
-  mkdir -p "$state"
+  claim
   mapfile -t built < <(build dev-vm dev-key dev-system "${builds[@]}")
   ((${#built[@]} == 3 + ${#builds[@]})) || { echo "FAIL -     build"; exit 1; }
   if declare -F disk_tests >/dev/null; then
@@ -262,6 +321,6 @@ if [[ ${1:-} == test ]]; then
   tests
 else
   live
-  if [[ -n $fresh ]]; then within S1.1 45 "boot and check a new VM"; elif [[ -n $changed ]]; then within S1.2 "$limit" "edit to live"; fi
+  if [[ -n $fresh ]]; then within "$start_id" "${AGOS_START_LIMIT:-45}" "boot and check a new VM"; elif [[ -n $changed ]]; then within S1.2 "$limit" "edit to live"; fi
 fi
 exit "$failed"

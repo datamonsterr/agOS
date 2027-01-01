@@ -64,6 +64,7 @@ rec {
       gnugrep
       gnused
       iproute2
+      iptables
       openssh
       systemd
       util-linux
@@ -124,15 +125,33 @@ rec {
     ];
     text = builtins.readFile ./search.sh;
   };
+  loadPorts = writeShellApplication {
+    name = "agos-load-ports";
+    runtimeInputs = [ iptables ];
+    text = ''
+      # Each COMMIT takes effect at once. Check the whole list before either restore.
+      format=$'^\\*filter\n:agos-ports - \\[0:0\\]\n(-A agos-ports [[:print:]]+\n)*COMMIT$'
+      if ! rules=$(<"$1") || [[ ! $rules =~ $format ]]; then
+        echo "Cannot load $1. Expected one filter list for agos-ports." >&2
+        exit 1
+      fi
+      failed=0
+      for restore in iptables-restore ip6tables-restore; do
+        "$restore" --noflush <<<"$rules" || { echo "$restore could not load $1" >&2; failed=1; }
+      done
+      exit "$failed"
+    '';
+  };
   activate = writeShellApplication {
     name = "agos-activate";
     runtimeInputs = [
+      check
       coreutils
       diffutils
       findutils
       gnugrep
       home
-      iptables
+      loadPorts
       nix
       systemd
       util-linux
