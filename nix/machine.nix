@@ -51,8 +51,8 @@ let
       )
     } "$1" ${entries}
   '';
-  # The format is in compose/ports.blood. Only a test VM needs SSH before the first apply.
-  # The installer base opens no port until compose adds the machine's rules.
+  # The format is in compose/ports.blood. Before the first apply only SSH is open, and only when the machine has it.
+  # The base of the installer opens no port, because it does not know its machine yet.
   portRules = rules: pkgs.writeText "agos-ports" "*filter\n:agos-ports - [0:0]\n${rules}COMMIT\n";
   openSsh = "-A agos-ports -p tcp --dport 22 -j ACCEPT\n";
   # Only SSH, or nobody could repair the list. With "ssh: false" no server is behind it. RETURN opens nothing and
@@ -76,7 +76,7 @@ in
     ln -s ${recipes} $out/agos/downloads
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
-    ln -s ${portRules (lib.optionalString (machine.role == "Test") openSsh)} $out/agos/ports
+    ln -s ${portRules (lib.optionalString machine.ssh openSsh)} $out/agos/ports
     ln -s ${pkgs.writeShellScript "agos-setup-etc" setupEtc} $out/agos/setup-etc
   '';
   # Once activation has set current-system, the links in /etc can follow it through later switches.

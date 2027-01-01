@@ -29,13 +29,15 @@
           ]
           ++ extra;
         };
-      # compose adds these. Keep the empty lists that an older machine.json needs.
+      # compose adds these. Keep the empty lists that an older machine.json needs, and ssh: the base opens port 22
+      # for it until the first apply. The test VM always needs that, and a change of ssh must not build it again.
       notInBase =
         m:
         (removeAttrs m (lib.importJSON ./schema/live-settings.json))
         // {
           packages = [ ];
           open_ports = [ ];
+          ssh = m.role == "Test" || m.ssh;
         };
       fleet = lib.listToAttrs (
         map (m: lib.nameValuePair m.name (notInBase m)) (
@@ -66,6 +68,7 @@
             role = "Agent";
             state_version = "26.11";
             ssh_keys = [ ];
+            ssh = false;
             timezone = "UTC";
             watchdog_secs = 0;
             auto_update = false;
