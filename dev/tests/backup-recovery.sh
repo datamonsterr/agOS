@@ -156,6 +156,7 @@ restart_without_marker_keeps_repo() {
   put_key backup-gone "RESTIC_PASSWORD=$bkp_pass"$'\n' || return
   run_backup_unit keepold || { unit_journal keepold; return 1; }
   check_no_marker_keeps_repo keepold "$old_id" || return
+  in_vm "sudo test -e /var/lib/backup-keepold/made" || { echo "the recovered repository has no marker"; return 1; }
   # Separate backup whose marker was written by the feature itself: removing the repo must fail with "the repository is gone".
   check_missing_repo_with_marker gone /mnt/agos-bkp-gone || return
   drop_ext4_mount /mnt/agos-bkp-persist /var/lib/agos-bkp-persist.img || return

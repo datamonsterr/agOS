@@ -109,10 +109,12 @@ SH
   config_backup "$part" || return
   put_key backup-badhk "RESTIC_PASSWORD=$bkp_pass"$'\n' || return
   put_key_file backup-badhk-ssh "$peer_dir/client_ed25519" || return
+  check_backup_wrapper badhk "sftp:agent@$peer_ip:$peer_dir/repo-hk" "$bkp_pass" || return
   if run_backup_unit badhk >/dev/null 2>&1; then
     echo "backup-badhk succeeded with wrong host_key"
     return 1
   fi
+  unit_journal badhk | grep -iF 'host key verification failed' || return
   left=$(in_vm "sudo find $peer_dir/repo-hk -mindepth 1 -print") || return
   [[ -z $left ]] || { echo "wrong host_key wrote to peer repo: $left"; return 1; }
 }
@@ -152,6 +154,12 @@ before_failure_copies_nothing() {
   config_backup "$part" || return
   if run_backup_unit pre >/dev/null 2>&1; then
     echo "backup-pre succeeded even though before failed"
+    return 1
+  fi
+  part=$(backup_part pre '["/srv/bkp-pre"]' "/mnt/agos-bkp-pre" "daily" "false; echo too late")
+  config_backup "$part" || return
+  if run_backup_unit pre >/dev/null 2>&1; then
+    echo "the last command in before hid an earlier failure"
     return 1
   fi
   after_cnt=$(in_vm "sudo /etc/backup/pre snapshots --json | jq 'length'") || return
