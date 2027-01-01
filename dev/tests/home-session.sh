@@ -414,6 +414,21 @@ user_manager_exit_and_stop() {
   '
 }
 
+slow_stop_on_undo() {
+  local old='Service { name: "restored", run: "sleep infinity" }'
+  local slow='Service { name: "slow", run: "trap '\''sleep 7; exit 0'\'' TERM; sleep infinity & wait" }'
+  apply_session "$(user_svc_body '' "$old")" || return
+  apply_session "$(user_svc_body '' "$slow")" || return
+  undo_within 1 || return
+  check_vm RESTORED '
+    set -eu
+    for _ in {1..30}; do systemctl --user is-active --quiet restored.service && break; sleep 0.1; done
+    systemctl --user is-active restored.service
+    [[ $(systemctl --user show -P ActiveState slow.service) == deactivating ]]
+    echo RESTORED
+  '
+}
+
 survives_restart_without_login() {
   local svc='Service { name: "boot-svc", run: "sleep infinity" }'
   local probe
@@ -458,6 +473,7 @@ tests() {
   expect - "H10 refuses agos- prefix, base user unit, user!=Agent, open_ports, files and empty run" user_service_refusals
   expect - "H10 a warning from systemd about a user unit refuses the change before switching" invalid_user_unit
   expect - "H10 systemctl --user exit is restarted, kill -STOP refuses service change while unrelated change and undo go on" user_manager_exit_and_stop
+  expect - "H10 undo restores other services while a slow one is still stopping" slow_stop_on_undo
   expect - "H10 after restart without login: user service runs with zero user sessions" survives_restart_without_login
   expect - "H10 undo removes user services" undo_removes_user_services
 }
