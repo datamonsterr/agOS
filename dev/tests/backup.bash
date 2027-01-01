@@ -93,7 +93,7 @@ AuthorizedKeysFile $peer_dir/auth/authorized_keys
 PubkeyAuthentication yes
 PasswordAuthentication no
 KbdInteractiveAuthentication no
-UsePAM no
+UsePAM yes
 StrictModes no
 AllowUsers agent
 Subsystem sftp \$sftp_server
@@ -176,7 +176,7 @@ check_restored_file() { # NAME INCLUDE_PATH EXPECTED_FILE_CONTENT
 set -euo pipefail
 name=$1 include=$2
 out=$(mktemp -d)
-trap 'rm -rf "$out"' EXIT
+trap 'sudo rm -rf "$out"' EXIT
 sudo /etc/backup/"$name" restore latest --include "$include" --target "$out" >/dev/null
 cat "$out$include"
 SH
