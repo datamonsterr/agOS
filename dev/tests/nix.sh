@@ -89,13 +89,16 @@ for narinfo in "$cache_dir"/*.narinfo; do
   grep -q '^Sig: good-1:' "$narinfo"
 done
 
-# Delete both from the VM's local store so only the cache has them.
-# nix-build outputs are built derivations; also check roots/referrers if delete fails.
-if ! sudo nix-store --delete "$pkg1" "$pkg2" >/dev/null; then
+printf '%s\n' "$pkg1" | sudo tee "$key_dir/pkg1" >/dev/null
+printf '%s\n' "$pkg2" | sudo tee "$key_dir/pkg2" >/dev/null
+sudo chmod 644 "$key_dir/pkg1" "$key_dir/pkg2"
+
+# Delete both via a subshell reading files so sudo's SUDO_COMMAND/environ does not pin them as GC roots.
+if ! sudo sh -c 'nix-store --delete $(cat "$1" "$2")' _ "$key_dir/pkg1" "$key_dir/pkg2" >/dev/null; then
   echo "roots:" >&2
-  sudo nix-store --query --roots "$pkg1" "$pkg2" >&2 || true
+  sudo sh -c 'nix-store --query --roots $(cat "$1" "$2")' _ "$key_dir/pkg1" "$key_dir/pkg2" >&2 || true
   echo "referrers:" >&2
-  sudo nix-store --query --referrers "$pkg1" "$pkg2" >&2 || true
+  sudo sh -c 'nix-store --query --referrers $(cat "$1" "$2")' _ "$key_dir/pkg1" "$key_dir/pkg2" >&2 || true
   exit 1
 fi
 for p in "$pkg1" "$pkg2"; do
@@ -104,10 +107,6 @@ for p in "$pkg1" "$pkg2"; do
     exit 1
   fi
 done
-
-printf '%s\n' "$pkg1" | sudo tee "$key_dir/pkg1" >/dev/null
-printf '%s\n' "$pkg2" | sudo tee "$key_dir/pkg2" >/dev/null
-sudo chmod 644 "$key_dir/pkg1" "$key_dir/pkg2"
 
 sudo systemctl stop agos-test-cache agos-test-silent 2>/dev/null || true
 sudo systemctl reset-failed agos-test-cache agos-test-silent 2>/dev/null || true
@@ -284,19 +283,25 @@ garbage_key_is_refused() {
 }
 
 silent_cache_behavior() {
-  local before start elapsed rc hits_before hits_after
+  local before start elapsed baseline limit_ms rc hits_before hits_after
   before=$(system) || return
   in_vm ": | sudo tee '$key_dir/silent.hits' >/dev/null" </dev/null || return
 
-  # Nothing to download: must finish quickly without touching the silent cache.
+  # Measure usual apply time with no silent cache and nothing to download.
+  start=${EPOCHREALTIME/./}
+  apply_nix '["hello", "git"]' 'Part { nix: "max-jobs = 1\n" }' 30 || return
+  baseline=$(((${EPOCHREALTIME/./} - start) / 1000))
+
+  # Nothing to download: must finish in usual time without touching the silent cache.
   start=${EPOCHREALTIME/./}
   apply_nix '["hello", "git"]' \
     "Part { nix: \"max-jobs = 2\\nextra-substituters = http://127.0.0.1:$silent_port\\n\" }" 30 || return
   elapsed=$(((${EPOCHREALTIME/./} - start) / 1000))
   hits_after=$(in_vm "wc -l <'$key_dir/silent.hits'" </dev/null) || return
-  echo "--    silent cache (nothing to download): $elapsed ms, hits=$hits_after"
-  if ((elapsed > 10000)); then
-    echo "apply with nothing to download waited ${elapsed} ms on silent cache" >&2
+  limit_ms=$((baseline + 6000))
+  echo "--    silent cache (nothing to download): $elapsed ms (baseline $baseline ms), hits=$hits_after"
+  if ((elapsed > limit_ms)); then
+    echo "apply with nothing to download waited ${elapsed} ms on silent cache (baseline ${baseline} ms)" >&2
     return 1
   fi
   if ((hits_after != 0)); then
@@ -439,7 +444,7 @@ SH
 undo_restores_nix_conf() {
   # Undo the tools-only change first, then undo max-jobs = 3 -> max-jobs = 2.
   in_vm agos undo </dev/null || return
-  undo_within 1 || return
+  in_vm agos undo </dev/null || return
   remote_bash <<'SH'
 grep -Fx "max-jobs = 2" /etc/nix/agos.conf
 [[ $(nix config show max-jobs) == "2" ]]
