@@ -257,6 +257,7 @@
             gnused
             jq
             nixfmt
+            nodejs-slim
             openssh
             procps
             python3
