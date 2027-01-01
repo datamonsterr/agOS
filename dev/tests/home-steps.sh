@@ -196,6 +196,31 @@ steps_order_and_no_overlap() {
   '
 }
 
+steps_after_missed_start() {
+  local step='Step { name: "missed", run: "echo kept >>~/.local/state/missed" }'
+  # The list changes while the unit is already installed. The new default sticks, but its start fails.
+  prepare_session "$(user_svc_body '' '' "$step")" || return
+  tar -C "$try" -c workspace.blood config schema compose | in_vm '
+    set -eu
+    rm -rf agos
+    mkdir agos
+    tar -C agos -xm
+    systemctl --user --runtime mask agos-steps.service
+    trap "systemctl --user --runtime unmask agos-steps.service" EXIT
+    agos apply agos/config </dev/null
+    grep -q "^missed " /nix/var/nix/profiles/system/home/steps
+    test ! -e ~/.local/state/missed
+  ' || return
+  apply "$try" || return
+  check_vm STEP_REPAIRED '
+    set -eu
+    for _ in {1..40}; do [[ -s ~/.local/state/agos/steps/missed ]] && break; sleep 0.1; done
+    [[ $(cat ~/.local/state/missed) == kept ]]
+    test ! -e /run/agos-steps
+    echo STEP_REPAIRED
+  '
+}
+
 steps_async_change_refused_and_undo() {
   local slow='Step { name: "slow-step", run: "sleep 10; echo done >~/.local/state/slow-done" }'
   in_vm 'rm -f ~/.local/state/slow-done' </dev/null || return
@@ -336,6 +361,7 @@ tests() {
   expect - "H14 step reading .gitconfig reruns when git folder email changes; .config/git/ignore stays separate" step_reads_git_folder_and_ignore
   expect - "H14 save step output on disk before recording success" step_writes_before_success
   expect - "H14 two steps run in order without overlap even when the first fails" steps_order_and_no_overlap
+  expect - "H14 the same apply starts steps missed after keeping a change" steps_after_missed_start
   expect - "H14 step of 10 s does not delay switch; change while running still runs; refused system skips step; undo reruns old step" steps_async_change_refused_and_undo
   expect - "H14 full disk prevents step from running; cut mid-step lets it run again" steps_full_disk_and_cut
   expect - "H14 after restart without login: finished step does not rerun and missing step runs at boot" steps_survive_restart_without_login
