@@ -115,6 +115,7 @@ pub fn backup(
     wrapper.push("  esac\n")
     wrapper.push("done <\"$$keyfile\"\n")
     wrapper.push("export RESTIC_REPOSITORY=${sh_quote(to)}\n")
+    wrapper.push("export RESTIC_CACHE_DIR=${sh_quote("/var/lib/$svc_name/cache")}\n")
     if is_sftp {
         let host = sftp_host(to)
         wrapper.push("kh=$$(mktemp -p /run bkp-kh-XXXXXX)\n")
