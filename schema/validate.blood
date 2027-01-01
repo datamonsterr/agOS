@@ -153,7 +153,7 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
     if !m.home.git.ignore.is_empty() { let _ = paths.insert(".config/git/ignore") }
     for file in m.home.files {
         let ok = home_path(mut found, mut paths, m.name, file.path)
-        if (ok || is_ssh_config_path(file.path)) && secret(file.text) {
+        if (ok || (is_ssh_config_path(file.path) && !secret(file.path))) && secret(file.text) {
             found.push(.SecretInHome { name: m.name.clone(), path: file.path.clone() })
         }
     }

@@ -176,7 +176,7 @@ Git reads the defaults through `/etc/gitconfig` for all users, including `sudo g
 
 Symlinking `~/.ssh/config` makes it read-only for the agent and risks OpenSSH `Bad owner or permissions` failures on non-root or writable targets. Use `home.ssh` (from `schema/ssh.blood`) instead of putting `.ssh` or `.ssh/config` in `home.files`, `home.settings`, or `home.folders`.
 
-`Ssh { hosts, known_hosts }` writes `/run/current-system/home/ssh/config` and `/run/current-system/home/ssh/known_hosts` only when non-empty. `/etc/ssh/ssh_config` includes the config file and adds the `known_hosts` file to `GlobalKnownHostsFile`, so `agos apply` and `agos undo` switch them atomically. A user's own `~/.ssh/config` is still read first and overrides matching settings.
+`Ssh { hosts, known_hosts }` writes `/run/current-system/home/ssh/config` and `/run/current-system/home/ssh/known_hosts` only when non-empty. `/etc/ssh/ssh_config` includes the config file and adds the `known_hosts` file to `GlobalKnownHostsFile`, so `agos apply` and `agos undo` switch them atomically. A user's own `~/.ssh/config` is still read first and overrides matching scalar settings (first-match-wins), while `IdentityFile` entries accumulate from both `~/.ssh/config` and the profile.
 
 Each `SshHost { host, hostname, user, port, identity_file, identities_only, extra }` entry emits a `Host` block. `port: 0` omits `Port`; otherwise use `1` to `65535`. `extra` takes `SshOption { key, value }` pairs with ASCII alphanumeric OpenSSH keywords (excluding `Host`, `Match`, and `Include`). Values cannot contain control characters or secrets.
 

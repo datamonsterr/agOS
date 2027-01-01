@@ -122,8 +122,9 @@ in
     pkgs.writeShellScript "agos-user-environment" (builtins.readFile ./shell/user-environment);
   # After NixOS sets PATH in 50-systemd-path.conf, before the user's later overrides.
   environment.etc."environment.d/60-agos.conf".text = ''PATH="$__AGOS_PATH$PATH"'';
-  # OpenSSH rejects ~/.ssh/config when symlinked into the root-owned Nix store, so include the
-  # profile's outbound SSH config and known_hosts here. User ~/.ssh/config is read first and wins.
+  # OpenSSH rejects group/world-writable or non-owner/non-root ~/.ssh/config; including the
+  # profile's outbound SSH config here keeps ~/.ssh/config unmanaged and writable for user
+  # overrides (which OpenSSH reads first and applies before /etc/ssh/ssh_config).
   programs.ssh.extraConfig = ''
     Include /run/current-system/home/ssh/config
     Host *

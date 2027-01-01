@@ -976,3 +976,14 @@ test "old GitFolder JSON without signing decodes as Off" {
     let f = std.json.decode<GitFolder>(raw)?
     assert f.signing == .Off
 }
+
+test "secret in .ssh/config path with secret text never leaks the path token" {
+    let m = sample()
+    let tok = "ghp_1234567890abcdefghij"
+    m.home.files = [file(".ssh/config/$tok", "PRIVATE KEY-----")]
+    let found = problems(m)
+    assert found.len() == 1
+    assert found[0] is .SecretInHome { .. }
+    let msg = explain(found[0])
+    assert !msg.contains(tok) && !msg.contains("PRIVATE KEY-----")
+}
