@@ -53,10 +53,41 @@ same_files() {
 same_unit() {
   [[ -f $1/units/$3 && -f $2/units/$3 && $(<"$1/units/$3") == "$(<"$2/units/$3")" ]]
 }
+# Use the systems from before the switch, even on rollback. The candidate we
+# just rejected cannot explain a failure that was already there.
+checked_dropin() { # UNIT
+  local file=$1.d/zz-agos.conf from
+  for from in "${ran[@]}"; do
+    [[ $from == "$default" || $from -ef /run/booted-system ]] && continue
+    [[ -e $from/units/$file || -e $default/units/$file ]] || continue
+    same_unit "$from" "$default" "$file" || return 1
+  done
+  return 0
+}
+# A job we end can fail after the switch releases its lock. Ignore just that invocation,
+# whether it was the old or the new unit that named the hook.
+remember_stops() {
+  local unit from
+  local -A hooks=()
+  (($#)) || return 0
+  while read -r from; do
+    for unit in "$@"; do
+      [[ ! -e $from/units/agos-failed@$unit ]] || hooks[$unit]=1
+    done
+  done <"$live"
+  # ExecStopPost reads this as the service's user. The IDs are public systemd properties.
+  ((${#hooks[@]} == 0)) || (umask 022; exec systemctl show -P InvocationID "${!hooks[@]}" >>/run/agos-stopped)
+}
+# Keep the original state through rollback, even if a drop-in repairs a broken daemon.
+declare -A base_state=() running_base=()
+deferred=()
+report_deferred() {
+  ((${#deferred[@]} == 0)) || say "changes to ${deferred[*]} take effect after a restart"
+}
 # Compare with Bash alone. A change of the tools comes here too, and 45 processes made it 10% slower.
 switch() {
   local new=$1 back=${2:-} from path unit systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0
-  local -A gone=() wanted=() restart=() changed=()
+  local -A gone=() wanted=() restart=() changed=() dropins=()
   for path in "$new"/units/*.wants/*; do wanted[${path##*/}]=1; done
   mapfile -t systems <"$live"
   if [[ -d $new/home/merge || -e ~agent/.local/state/agos/settings ]]; then home=1; fi
@@ -72,7 +103,7 @@ switch() {
       same_unit "$from" "$new" "$unit" && continue
       units=
       if [[ -n ${wanted[$unit]-} ]]; then restart[$unit]=1
-      elif [[ -e $from/units/$unit ]]; then changed[$unit]=1
+      elif [[ $unit != agos-failed@* && -e $from/units/$unit ]]; then changed[$unit]=1
       fi
     done
     same_base "$from" "$new" || base=
@@ -83,11 +114,38 @@ switch() {
       [[ ${#systems[@]} == 1 && -e $from/agos/home && -e $new/agos/home && $(<"$from/agos/home") == "$(<"$new/agos/home")" ]] || home=1
     fi
   done
+  # A cut during agos-check leaves just the candidate in agos-live. Its drop-ins
+  # still need a restart and a check against the last system that passed.
+  for from in "${systems[@]}" "$default"; do
+    for path in "$from"/units/*.d/zz-agos.conf "$new"/units/*.d/zz-agos.conf; do
+      unit=${path%/zz-agos.conf}
+      unit=${unit##*/}
+      same_unit "$from" "$new" "$unit/zz-agos.conf" && continue
+      units=
+      # Reload applies slice limits in place. Stopping a user slice would end its sessions.
+      [[ $unit != *.service.d ]] || dropins[${unit%.d}]=1
+    done
+  done
+  # A socket cannot be replaced while the program still holds its old descriptor.
+  for unit in "${!restart[@]}" "${!gone[@]}"; do
+    [[ $unit == *.socket ]] || continue
+    gone[$unit]=1
+    gone[${unit%.socket}.service]=1
+    gone[agos-proxy@${unit%.socket}.service]=1
+  done
   ((${#gone[@]} + ${#restart[@]} == 0)) || units=
+  # daemon-reload can apply RuntimeMaxSec to a running service immediately.
+  for unit in "${!dropins[@]}"; do
+    [[ -e $new/etc/systemd/system/$unit && -z ${base_state[$unit]-} ]] || continue
+    base_state[$unit]=$(systemctl show -P ActiveState "$unit") || failed=1
+  done
+  ((failed == 0)) || [[ -n $back ]] || return 1
   echo "$new" >>"$live"
   # Only what systemd has: it refuses the whole list when it does not know one of them.
   ((${#gone[@]} == 0)) || mapfile -t loaded < <(systemctl list-units --all --full --plain --no-legend "${!gone[@]}" |
     while read -r unit state _; do [[ $state != loaded ]] || echo "$unit"; done)
+  remember_stops "${loaded[@]}" || failed=1
+  ((failed == 0)) || [[ -n $back ]] || return 1
   ((${#loaded[@]} == 0)) || timeout 60 systemctl stop "${loaded[@]}" || failed=1
   # A job that a timer started counts as failed when we stop it, and agos-check would refuse the new system.
   ((${#loaded[@]} == 0)) || systemctl reset-failed "${loaded[@]}" 2>/dev/null || true
@@ -102,7 +160,9 @@ switch() {
   ((failed == 0)) || [[ -n $back ]] || return 1
   # The units and port rules do not need the new /etc links. Wait for all three before starting services.
   [[ -n $etc ]] || { "$new/agos/setup-etc" "$new/etc" & jobs+=($!); }
-  [[ -n $units ]] || { systemctl daemon-reload & jobs+=($!); }
+  # A pending automatic restart can use the reloaded command immediately.
+  # When its home links change, wait for the linker before reloading.
+  [[ -n $units || -n $home ]] || { systemctl daemon-reload & jobs+=($!); }
   live_folders "$new" "${systems[@]}" || failed=1
   for job in "${jobs[@]}"; do wait "$job" || failed=1; done
   # Both activations above and an older base can leave /etc/static on a single generation.
@@ -117,8 +177,49 @@ switch() {
       [[ $what == --undo ]] || failed=1
     }
     report_home
+    ((failed == 0)) || [[ -n $back ]] || return 1
+    [[ -n $units ]] || systemctl daemon-reload || failed=1
   fi
   # On the way back each step still has to run, even if a previous one failed.
+  ((failed == 0)) || [[ -n $back ]] || return 1
+  local policy source recover=() retry=()
+  for unit in "${!dropins[@]}"; do
+    # NixOS writes these policies in the unit or in overrides.conf, including for aliases.
+    source=$new/etc/systemd/system/$unit
+    [[ -e $source ]] || continue
+    if grep -qE '^X-(RestartIfChanged=false|ReloadIfChanged=true)$' "$source" "$source.d/"*.conf; then
+      deferred+=("$unit")
+      continue
+    elif (($? != 1)); then failed=1; continue; fi
+    # Ask after daemon-reload so a drop-in can set or clear the policy too.
+    policy=$(systemctl show -p RefuseManualStop -p Type -p RemainAfterExit "$unit") || { failed=1; continue; }
+    if [[ $policy == *RefuseManualStop=yes* ]]; then
+      deferred+=("$unit")
+      continue
+    fi
+    case ${base_state[$unit]} in
+      active | reloading)
+        # A failed restart can leave a formerly active service stopped.
+        [[ -z ${running_base[$unit]-} ]] || recover+=("$unit")
+        ;;
+      failed | activating | deactivating)
+        # Leave a job to its trigger unless it should stay active after it exits.
+        [[ $policy != *Type=oneshot* || $policy == *RemainAfterExit=yes* ]] || continue
+        recover+=("$unit")
+        if checked_dropin "$unit"; then
+          # Try to repair an old fault, but let the switch or rollback proceed.
+          retry+=("$unit")
+          known+=$'\n'$unit
+          continue
+        fi
+        ;;
+      *) continue ;; # Leave an idle service to its trigger.
+    esac
+    running_base[$unit]=1
+    restart[$unit]=1
+  done
+  ((failed == 0)) || [[ -n $back ]] || return 1
+  remember_stops "${!changed[@]}" "${!restart[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
   # A timer or socket owns the start of its service. An idle one must stay idle.
   # A failed run belongs to the old command. try-restart alone leaves it failed.
@@ -126,7 +227,28 @@ switch() {
   # A oneshot job can take hours. Only wait for systemd to accept the restart.
   ((${#changed[@]} == 0)) || timeout 60 systemctl --no-block try-restart "${!changed[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
-  ((${#restart[@]} == 0)) || timeout 60 systemctl restart "${!restart[@]}" || failed=1
+  if ((${#recover[@]})); then
+    # A service start limit also fails its sockets. That can happen after a
+    # successful apply, so an undo or a later change must repair them too.
+    local triggers result
+    systemctl reset-failed "${recover[@]}" || failed=1
+    triggers=$(systemctl show -P TriggeredBy "${recover[@]}") || failed=1
+    for unit in $triggers; do
+      [[ $unit == *.socket ]] || continue
+      result=$(systemctl show -P Result "$unit") || { failed=1; continue; }
+      [[ $result != service-start-limit-hit ]] || restart[$unit]=1
+    done
+  fi
+  # systemctl submits a job per unit. A service started first can keep its
+  # socket from starting, so wait for the sockets before starting the rest.
+  local sockets=() others=()
+  for unit in "${!restart[@]}"; do
+    if [[ $unit == *.socket ]]; then sockets+=("$unit"); else others+=("$unit"); fi
+  done
+  ((${#sockets[@]} == 0)) || timeout 60 systemctl restart "${sockets[@]}" || failed=1
+  ((failed == 0)) || [[ -n $back ]] || return 1
+  ((${#others[@]} == 0)) || timeout 60 systemctl restart "${others[@]}" || failed=1
+  ((${#retry[@]} == 0)) || timeout 60 systemctl restart "${retry[@]}" || true
   # Someone stopped an unchanged service. Try it again, but its failure is not new.
   local start=()
   for unit in "${stopped[@]}"; do
@@ -154,12 +276,42 @@ keep() { # SYSTEM NIX-ENV-ARGUMENTS...
   sync "${profile%/*}"
 }
 
+mapfile -t ran <"$live"
+# A cut during agos-check leaves only the unchecked candidate in agos-live.
+# An older system chosen in the boot menu can also be there on its own.
+if [[ -e $default/agos && ( $old == "$new" ||
+      ( " ${ran[*]} " != *" $default "* && ! $old -ef /run/booted-system ) ) ]]; then
+  old=$default
+fi
+ran+=("$default")
+# Check the candidate units together while reading the old system's state.
+verify=() verifier=
+if [[ $what != --undo ]]; then
+  for path in "$new"/units/*.{service,timer,socket,path,mount} "$new"/units/*.d/zz-agos.conf; do
+    unit=${path#"$new/units/"}
+    for from in "${ran[@]}"; do
+      same_unit "$from" "$new" "$unit" && continue
+      verify+=("${unit%.d/zz-agos.conf}")
+      break
+    done
+  done
+  if ((${#verify[@]})); then
+    # A command in more can use a tool this change installs or removes. Only the
+    # verifier sees the candidate at /run/current-system before the switch.
+    (cd "$new/units" && SYSTEMD_UNIT_PATH="$new/units:$new/etc/systemd/system:" \
+      exec timeout 60 unshare --mount --propagation private /bin/sh -es -- "$new" "${verify[@]}" <<'VERIFY'
+mount --bind "$1" /run/current-system
+shift
+exec systemd-analyze verify --man=no --recursive-errors=no "$@"
+VERIFY
+    ) >"$log" 2>&1 &
+    verifier=$!
+  fi
+fi
+
 # Between automatic restarts a service is activating. After a cut, the link alone does not
 # tell us whether a service was already broken: its unit must match every system that ran.
 known='' stopped=()
-mapfile -t ran <"$live"
-# During agos-check the live file already names only the new system. The default passed its check.
-ran+=("$default")
 while read -r unit _ state _; do
   if [[ -e $new/units/$unit ]]; then
     for from in "${ran[@]}"; do same_unit "$from" "$new" "$unit" || continue 2; done
@@ -173,6 +325,7 @@ if [[ $what == --undo ]]; then
   if { [[ $new == "$default" ]] || keep "$new" --switch-generation "$before"; } >>"$log" 2>&1 && switch "$new" back >>"$log" 2>&1; then
     report_home
     say "back on $new"
+    report_deferred
     exit 0
   fi
   cat "$log" 2>/dev/null || true
@@ -184,11 +337,17 @@ if ! firewall=$(agos-check --firewall); then
   say "firewall before the switch: $firewall"
   known+=$'\n'$firewall
 fi
+# systemd-analyze also reports warnings with a zero exit code.
+if [[ -n $verifier ]] && { ! wait "$verifier" || [[ -s $log ]]; }; then
+  say "cannot load ${verify[*]}"
+  cat "$log" >&2
+  exit 1
+fi
 # The new system brings its own check, because it knows its own tools.
 try() {
   local undone
   switch "$new" &&
-    AGOS_KNOWN_FAILED=$known timeout 60 "$new/sw/bin/agos-check" || return
+    AGOS_KNOWN_FAILED=$known AGOS_RESTARTED_BASE="${!running_base[*]}" timeout 60 "$new/sw/bin/agos-check" || return
   # What an undo left is not "before" the next system.
   undone=$(generations | while read -r n; do ((n <= current)) || echo "$n"; done)
   # shellcheck disable=SC2086
@@ -198,12 +357,11 @@ try() {
 if try >>"$log" 2>&1; then
   report_home
   say "now on $new"
+  report_deferred
   # agOS never changes a running kernel.
   [[ $(realpath /run/booted-system/kernel) == $(realpath "$new/kernel") ]] || say "restart needed for the new kernel"
 else
   restored=1
-  # A retry after a cut can already point at the system that just failed its check.
-  if [[ $old == "$new" && -e $default/agos ]]; then old=$default; fi
   switch "$old" back >>"$log" 2>&1 || restored=
   [[ -z $home_errors ]] || restored=
   if [[ $(realpath "$profile") != "$default" ]]; then keep "$default" --set "$default" >>"$log" 2>&1 || restored=; fi

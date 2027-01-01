@@ -59,11 +59,13 @@ priv fn service_problems(m: Machine, services: Vec<str>, paths: Vec<str>, mut fo
         let name = m.name.clone()
         let service = s.name.clone()
         // A user has at most 31 characters, and that of a service is "agos-NAME".
-        if !is_host_name(s.name) || s.name.len() > 26 { found.push(.BadServiceName { name, service }) }
+        if !s.is_user_slice() && (!is_host_name(s.name) || s.name.len() > 26) { found.push(.BadServiceName { name, service }) }
         else if m.services.find_index({ o => o.name == s.name }) is .Some(j) && j != i {
             found.push(PartInvalid.DuplicateService { name, service, first: services[j].clone(), second: services[i].clone() }.to_invalid())
         }
-        else if s.run.trim() == "" { found.push(.NothingToRun { name, service }) }
+        // Only compose knows whether an empty command names a unit of the base.
+        else if !s.run.is_empty() && s.run.trim() == "" { found.push(.NothingToRun { name, service }) }
+        check_service(m.name, s, mut found)
         if s.when is .At { calendar } && (calendar.trim() == "" || !only_has(calendar, " *:-/.,~")) {
             found.push(.BadCalendar { name: m.name.clone(), service: s.name.clone(), calendar: calendar.clone() })
         }

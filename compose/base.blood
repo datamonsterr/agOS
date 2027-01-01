@@ -24,7 +24,12 @@ priv fn in_base(base: str, path: str) -> Option<str> needs { std.sys.Fs } {
 
 priv fn check_base(base: str, m: fleet.Machine, built_for: fleet.Machine, mut found: Vec<Problem>) needs { std.sys.Fs } fails { std.sys.IoError } {
     for s in m.services {
-        if std.sys.Fs.exists("$base/etc/systemd/system/${s.name}.service")? {
+        let exists = std.sys.Fs.exists("$base/etc/systemd/system/${s.name}.service")?
+        if s.run.is_empty() && !s.forwards() {
+            if !s.is_drop_in() || (!exists && !s.is_user_slice()) {
+                found.push(.NothingToRun { machine: m.name.clone(), name: s.name.clone() })
+            }
+        } else if exists {
             found.push(.ServiceOfBase { machine: m.name.clone(), name: s.name.clone() })
         }
     }

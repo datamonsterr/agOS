@@ -159,8 +159,10 @@ awake() {
     { echo "Something paused the VM from outside, maybe to save memory. Free some, or run dev/vm down"; return 1; }
 }
 
-up() { # VM KEY, or only VM to start the same disk again, from the default system
+up() { # VM KEY for a new disk, VM alone for the default, VM "" SYSTEM for a boot menu entry
   local vm=$1 params='' free
+  # A test can reboot long after the previous timing line.
+  lap=${EPOCHREALTIME/./}
   down_orphans
   free=$(awk '/^MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
   ((free >= ${AGOS_FREE_MB:-3500})) ||
@@ -170,7 +172,7 @@ up() { # VM KEY, or only VM to start the same disk again, from the default syste
     install -m 600 "$2" "$state/key"
     echo "$vm" >"$state/vm"
   else
-    params=init=/nix/var/nix/profiles/system/init
+    params=init=${3:-/nix/var/nix/profiles/system}/init
   fi
   # Also of a command that still asks the VM before. Nothing can answer for the new one yet.
   rm -f "$state"/host "$state"/host.*
