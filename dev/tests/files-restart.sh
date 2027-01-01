@@ -45,6 +45,19 @@ survives_restart() {
     in_vm "! sudo grep -q 'vm/swappiness\\|vm\\.swappiness' /var/lib/agos/before 2>/dev/null"
 }
 
+# After a start, nothing has switched yet. The cleaner of systemd runs 15 minutes later and asks for the lock of a
+# switch. When that makes the file, G6 finds it and takes it for what a box left.
+lock_is_there_from_the_start() {
+  halt
+  up "$(<"$state/vm")" || return
+  in_vm 'look() { sudo stat -c "%a %U %G, inode %i" /run/agos-activate.lock 2>&1 || true; }
+    before=$(look) && echo "after the start: $before" &&
+    sudo systemctl start systemd-tmpfiles-clean.service &&
+    after=$(look) && echo "after the cleaner: $after" &&
+    [[ $before == "600 root root, "* && $after == "$before" ]]'
+}
+
 tests() {
+  expect - "the lock of a switch is there from the start of the machine" lock_is_there_from_the_start
   expect - "live files, settings, modules, folders and rules survive a restart and undo restores sysctl" survives_restart
 }
