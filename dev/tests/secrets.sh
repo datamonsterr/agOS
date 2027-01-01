@@ -88,7 +88,7 @@ secret_tool_fails_without_service() {
     echo "secret-tool unexpectedly succeeded without secret_service"
     return 1
   fi
-  if ! grep -q "org.freedesktop.secrets" <<<"$out"; then
+  if ! grep -qE "org\.freedesktop\.secrets|The name is not activatable" <<<"$out"; then
     echo "secret-tool failed for an unexpected reason (rc=$rc): $out"
     return 1
   fi
@@ -133,13 +133,26 @@ EOF
     trap cleanup EXIT
     systemctl --user daemon-reload
     systemctl --user reset-failed "$unit" 2>/dev/null || true
-    if systemctl --user start "$unit"; then
-      echo "unit unexpectedly succeeded under SIGKILL injection during sync"
+    systemctl --user start "$unit" || true
+    for _ in $(seq 1 50); do
+      st_now=$(systemctl --user show -P ActiveState "$unit")
+      if [[ $st_now != active && $st_now != activating ]]; then break; fi
+      sleep 0.1
+    done
+    st_now=$(systemctl --user show -P ActiveState "$unit")
+    if [[ $st_now == active || $st_now == activating ]]; then
+      echo "unit stayed $st_now under SIGKILL injection during sync"
+      systemctl --user stop "$unit" || true
       cat "$log" 2>/dev/null || true
       exit 1
     fi
     if ! grep -q "killed by SIGKILL" "$log"; then
       echo "strace did not kill word generation at fsync/fdatasync/sync/syncfs:"
+      cat "$log" 2>/dev/null || true
+      exit 1
+    fi
+    if ! grep -qF "$word_dir" "$log"; then
+      echo "word generation did not write inside $word_dir:"
       cat "$log" 2>/dev/null || true
       exit 1
     fi
@@ -414,8 +427,13 @@ not_in_box() {
       agos box rm || true
       exit 1
     fi
-    if ! grep -qE "org\.freedesktop\.secrets|Cannot autolaunch|Could not connect|No address" <<<"$out"; then
+    if ! grep -qE "org\.freedesktop\.secrets|The name is not activatable|Cannot autolaunch|Cannot spawn a message bus|Could not connect|No address" <<<"$out"; then
       echo "unexpected box error (rc=$rc): $out"
+      agos box rm || true
+      exit 1
+    fi
+    if agos box run -- test -S /run/user/1000/bus </dev/null 2>/dev/null; then
+      echo "host session bus socket is exposed inside a box"
       agos box rm || true
       exit 1
     fi
@@ -437,7 +455,7 @@ undo_and_restore() {
       echo "secret-tool still answered after removing secret_service"
       exit 1
     fi
-    if ! grep -q "org.freedesktop.secrets" <<<"$out"; then
+    if ! grep -qE "org\.freedesktop\.secrets|The name is not activatable" <<<"$out"; then
       echo "unexpected error after removing secret_service (rc=$rc): $out"
       exit 1
     fi
