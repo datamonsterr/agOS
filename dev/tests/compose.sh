@@ -114,6 +114,7 @@ download_asks_no_cache() {
 wrong_download_is_refused() {
   in_vm 'echo something else >maker/files/own-tool' && refused_download '["hello", "git", "own-tool"]' 'hash mismatch'
 }
+maker_tools='["hello", "git", "sl", "strace", "own-tool"]'
 # "sl" is not on the machine yet, so Nix copies it and what it needs. The live config names the program in a comment,
 # and that does not make it live.
 own_process_for_downloads() {
@@ -122,7 +123,7 @@ own_process_for_downloads() {
     packages "[\"hello\", \"git\"] // $own" && in_vm "grep -rF $own /run/current-system/agos/config" || return
   in_vm "! nix-store --check-validity '$own' 2>/dev/null &&
     cp maker/good maker/files/own-tool && rm -f maker/asked && ! type -P sl" &&
-    packages '["hello", "git", "sl", "strace", "own-tool"], parts: [Part { nix: "max-jobs = 0" }, '"$maker_cache"']' &&
+    packages "$maker_tools, parts: [Part { nix: \"max-jobs = 0\" }]" &&
     in_vm '[[ $(nix config show max-jobs) == 0 ]] &&
       cat maker/asked && type -P sl && own-tool | grep "from its maker" && grep -- "-own-tool.drv" maker/asked &&
       grep -x "copies there" maker/asked && ! grep -- "-sl-" maker/asked && ! grep -x "copies missing" maker/asked'
@@ -135,6 +136,10 @@ no_process_without_download() {
     in_vm 'grep -E "execve\(.*/nix-store\".*--realise" maker/trace | grep -v ENOENT' >"$state/realise" || return
   cat "$state/realise"
   [[ $(wc -l <"$state/realise") == 1 ]] && grep -- '-own-tool"' "$state/realise" && ! grep '\.drv' "$state/realise"
+}
+no_process_for_a_tool() {
+  # Add the cache after the copies. The copy process may ask for nix-cache-info.
+  packages "$maker_tools, parts: [$maker_cache]" && no_process_without_download
 }
 no_process_for_a_service() {
   packages '["hello", "git", "strace"], parts: ['"$maker_cache"'], services: [Service { name: "own", run: "own-tool; exec sleep infinity", packages: ["own-tool"] }]' &&
@@ -236,7 +241,7 @@ tests() {
   expect - "a download from its maker asks no cache" download_asks_no_cache
   expect - "a download with another hash changes nothing" wrong_download_is_refused
   expect - "a download from its maker has its own process after the copies, even with max-jobs = 0" own_process_for_downloads
-  expect - "an apply without a download starts no process for it" no_process_without_download
+  expect - "an apply without a download starts no process for it" no_process_for_a_tool
   expect - "nor for a program that only a service uses" no_process_for_a_service
   expect - "a config goes live without the network when everything is there" applies_without_network
   expect - "the maker is gone, and the normal packages are back" maker_is_gone
