@@ -104,7 +104,6 @@ test "duplicate agent names are refused within each kind and across skills and c
 
 test "inline skills must start with frontmatter matching folder name and non-empty description" {
     let bad_texts = [
-        "",
         "No frontmatter here\n",
         "\n---\nname: s\ndescription: ok\n---\nBody\n",
         "---\nname: s\ndescription: ok\n",
@@ -174,7 +173,7 @@ test "program settings cannot override fields with their own property or base se
 
 test "a skill must set exactly one of text and from" {
     let m_neither = sample_agent_machine()
-    m_neither.home.agents.skills = [Skill { name: "empty" }]
+    m_neither.home.agents.skills = [Skill { name: "empty", text: "" }]
     assert agents_problems(m_neither) == [.BadSkillSource { name: "box", skill: "empty" }]
 
     let m_both = sample_agent_machine()
@@ -293,9 +292,9 @@ test "before on a url header is only allowed as Bearer for Authorization" {
     ok.home.agents.mcp = [
         url_mcp("web", [
             Key { name: "Authorization", from: "MY_KEY", before: "Bearer " },
-            Key { name: "authorization", from: "ALT_KEY", before: "Bearer " },
             Key { name: "X-Key", from: "MY_KEY", before: "" },
         ]),
+        url_mcp("other", [Key { name: "authorization", from: "ALT_KEY", before: "Bearer " }]),
         prog_mcp("loc", [
             Key { name: "AUTH_VAL", from: "MY_KEY", before: "Bearer " },
         ]),
