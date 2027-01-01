@@ -80,8 +80,21 @@ test "Part.nix is not a base setting and does not conflict with base nix.conf" {
         let base = machine([])
         let m = base.clone()
         m.parts = [fleet.Part { nix: "max-jobs = 2\n" }]
-        assert base_settings(m) == base_settings(base)
+        assert base_settings(m, false) == base_settings(base, false)
         assert problems(BASE, m, base, index(), Map.new())? == []
+    }
+}
+
+test "compose refuses Part.nix on a base without !include agos.conf" {
+    provide { std.sys.MemFs } {
+        store()?
+        std.sys.Fs.make_dir_all("$ETC/nix")?
+        std.sys.write_text("$ETC/nix/nix.conf", "sandbox = true\nrequire-sigs = true\n")?
+        let empty = machine([])
+        assert problems(BASE, empty, empty, index(), Map.new())? == []
+        let m = machine([])
+        m.parts = [fleet.Part { nix: "max-jobs = 2\n" }]
+        assert !problems(BASE, m, machine([]), index(), Map.new())?.is_empty()
     }
 }
 
@@ -102,31 +115,61 @@ test "a store path in packages is accepted, kept in references, and never looked
     }
 }
 
-test "an invalid store path in packages is refused" {
+test "a store path in service packages is accepted, put in PATH, and kept in references" {
+    provide { std.sys.MemFs } {
+        nix_store()?
+        let pkg = "/nix/store/00000000000000000000000000000009-from-cache"
+        std.sys.Fs.make_dir_all("$pkg/bin")?
+        std.sys.write_text("$pkg/bin/cached-tool", "hi")?
+        let m = machine([])
+        m.services = [fleet.Service { name: "app", run: "cached-tool", packages: [pkg.clone()] }]
+        assert problems(BASE, m, machine([]), index(), Map.new())? == []
+        assert package_paths(m, index()).contains(pkg)
+        let t = tree(BASE, m, index(), [], Map.new())?
+        assert text_of(t, "units/app.service")?.contains("PATH=$pkg/bin:")
+        let new = system(BASE, m, index(), [], Map.new())?
+        assert references(new.archive.view_of(), [BASE, pkg.clone(), FD]).contains(pkg)
+    }
+}
+
+test "an invalid store path in packages or service packages is refused" {
     provide { std.sys.MemFs } {
         nix_store()?
         for bad in [
             "/nix/store/short",
             "/nix/store/00000000000000000000000000000009-a/../b",
+            "/nix/store/00000000000000000000000000000009-pkg.drv",
+            "/nix/store/00000000000000000000000000000009-pkg/bin/tool",
+            "/nix/store/e0000000000000000000000000000009-pkg",
+            "/nix/store/o0000000000000000000000000000009-pkg",
+            "/nix/store/t0000000000000000000000000000009-pkg",
+            "/nix/store/u0000000000000000000000000000009-pkg",
+            "/nix/store/00000000000000000000000000000009-",
+            "/nix/store/00000000000000000000000000000009",
         ] {
             let m = machine([bad.clone()])
             assert !problems(BASE, m, machine([]), index(), Map.new())?.is_empty()
+            let ms = machine([])
+            ms.services = [fleet.Service { name: "app", run: "x", packages: [bad.clone()] }]
+            assert !problems(BASE, ms, machine([]), index(), Map.new())?.is_empty()
         }
     }
 }
 
-test "build_on puts builders in agos.conf, ConnectTimeout in ssh_config.d, and never includes a private key" {
+test "build_on puts exact builders line in agos.conf, Match block in ssh_config.d, and never includes a private key" {
     provide { std.sys.MemFs } {
         nix_store()?
         let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+        let b64 = std.enc.base64_str(key, .Standard)
         let m = machine([])
-        m.parts = [fleet.build_on([fleet.Builder { host: "b1.example.test", host_key: key, jobs: 2 }])]
+        m.parts = [fleet.build_on([fleet.Builder { host: "b1.example.test", host_key: "$key root@b1", jobs: 2 }])]
         let t = tree(BASE, m, index(), [], Map.new())?
         let .Some(conf) = agos_conf_text(t)? else { assert false; return }
-        assert conf.contains("builders") && conf.contains("agent@b1.example.test")
-        assert conf.contains("/etc/ssh/ssh_host_ed25519_key")
+        assert conf == "builders = ssh-ng://agent@b1.example.test x86_64-linux /etc/ssh/ssh_host_ed25519_key 2 1 - - $b64\n"
         let all = std.text.from_utf8_lossy(nar(t).view_of())
-        assert all.contains("ConnectTimeout")
+        assert all.contains("Match host b1.example.test localuser root")
+        assert all.contains("StrictHostKeyChecking yes")
+        assert all.contains("ConnectTimeout 5")
         assert !all.contains("PRIVATE KEY")
     }
 }
