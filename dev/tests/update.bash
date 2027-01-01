@@ -4,13 +4,16 @@ builds=(dev-next dev-release-key)
 next=9.9.9
 
 # Makes a release where the updater of the VM looks, signed with this key.
-publish() { # KEY_FILE
+publish() { pack "$@" && send; } # KEY_FILE NAME=SYSTEM
+pack() {
   local web=$state/web
   rm -rf "$web"
   mkdir -p "$web/latest/download" "$web/download/v$next"
   echo "$next" >"$web/latest/download/version.txt"
-  ZSTD_CLEVEL=1 setup/pack.sh "$1" "$web/download/v$next/agos.tar.zst" "vm=${built[0]}" &&
-    du -m "$web/download" && tar -C "$web" -c . | in_vm 'rm -rf ~/web && mkdir ~/web && tar -C ~/web -x'
+  ZSTD_CLEVEL=1 setup/pack.sh "$1" "$web/download/v$next/agos.tar.zst" "$2"
+}
+send() {
+  du -m "$state/web/download"/*/* && tar -C "$state/web" -c . | in_vm 'rm -rf ~/web && mkdir ~/web && tar -C ~/web -x'
 }
 update() {
   in_vm '{ python3 -m http.server 8099 --bind 127.0.0.1 --directory ~/web >/dev/null 2>&1 & }

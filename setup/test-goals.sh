@@ -45,6 +45,12 @@ now "built, and the mark is old" 1 "S2.1 passes: mark it" ✅✅⬜⬜✅ "$all\
 now "a failure without an ID" 1 "FAIL  - lint" ✅✅⬜⬜✅ "$all\nFAIL -     lint"
 now "all marks are true" 0 "M1: 1 of 3" ✅✅⬜⬜✅ "$all"
 now "no test for it" 1 "none  S2.2 text" ✅✅⬜⬜✅ "" tests M1
+# The mark ✋ is for a test that takes too long for a pull request.
+now "by hand, and no result here" 0 "M0: 2 of 3" ✅✋⬜⬜✅ 'ok   S1.1  a\nok   S9.1  time'
+now "by hand, and it passed" 0 "M0: 3 of 3" ✅✋⬜⬜✅ "$all"
+now "by hand, and the milestone needs it" 1 "✋    S1.2 text of S1.2  [run its test by hand]" ✅✋⬜⬜✅ 'ok   S1.1  a\nok   S9.1  time' M0
+now "by hand, and it failed" 1 "FAIL  S1.2 b" ✅✋⬜⬜✅ "FAIL S1.2  b"
+now "by hand, but there is no test" 1 "none  S2.2 text" ✅✅⬜✋✅ "" tests
 git -c user.name=t -c user.email=t@localhost commit -q --allow-empty -m a && git push -q origin main:s2.2-somebody
 now "somebody works on it" 1 "S2.2 text of S2.2  [on branch s2.2-somebody]" ✅✅⬜⬜✅ "$all" M1
 old="the code has changed since .agos/check"

@@ -355,5 +355,5 @@ test "an unchanged service from the previous release keeps its unit text" {
     old.push("X-Files=9nmi5vg5rcz9l6h2aq8imfq4n0k7fhn1\n[Service]\nSlice=agos.slice\nStateDirectory=steady\nWorkingDirectory=%S/steady\n")
     old.push("Environment=\"PATH=/run/current-system/sw/bin\"\nExecStart=/bin/sh -c \"sleep infinity\"\nUser=agent\n")
     old.push("Type=exec\nRestart=always\nRestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=60\n")
-    assert service_unit(s, "/run/current-system/sw/bin") == old
+    assert service_unit(s, "/run/current-system/sw/bin", "") == old
 }

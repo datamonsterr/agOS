@@ -8,5 +8,6 @@ docs/.astro/
 docs/src/content/docs/project/
 docs/src/data/status.json
 docs/src/data/criteria-index.json
+__pycache__/
 docs/src/data/goals.json
 docs/src/content/docs/goals/g*.md

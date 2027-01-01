@@ -11,7 +11,7 @@ test "a config from before parts gives the same archive apart from agos/live and
         let _ = t.leaves.remove("agos/etc")
         let _ = t.leaves.remove("agos/live")
         let hash = std.enc.hex_str(std.crypto.sha256(nar(t).view_of()))
-        // Archive produced by 3ef3103, before compose wrote either list.
-        assert hash == "e62e9fccfcd1eb40ecff270c637e03be1d699299eecc5b09331bbb7aca226c1f"
+        // Archive produced by 88b41b3, before compose wrote either list.
+        assert hash == "79a0c4854ed77507fe46a099b05f2f89a39d3d583fb63db0c2db158acbcd73c6"
     }
 }

@@ -14,3 +14,25 @@ pub fn web_page(port: u64, html: str) -> Service {
         files: [File { path: "/etc/web-$port/index.html", text: html.clone() }]
     }
 }
+
+/// Keep the daemon and its state on this machine. The agent can sign in without sudo.
+pub fn tailscale() -> Service {
+    Service {
+        name: "tailscale"
+        user: .Root
+        packages: ["tailscale"]
+        run: "exec bash /etc/agos/tailscale"
+    }
+}
+
+priv fn server(name: str) -> Service {
+    Service {
+        name: name.clone()
+        run: "exec bash /etc/agos/server $name"
+        packages: ["curl", "jq", "openssl", "gnutar", "gzip"]
+    }
+}
+
+pub fn goat2() -> Service { server("goat2") }
+pub fn t3code() -> Service { server("t3code") }
+pub fn orca() -> Service { server("orca") }

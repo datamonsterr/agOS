@@ -23,13 +23,22 @@ echo "agos-update: $current -> $latest"
 dir=$(mktemp -d -p /var/tmp agos-update.XXXXXX)
 trap 'rm -rf "$dir"' EXIT
 mkdir "$dir/release"
-curl -fsSL --retry 3 "$releases/download/v$latest/agos.tar.zst" | zstd -dq | tar -C "$dir/release" --no-same-owner -x
+get() { curl -fsSL --retry 3 "$releases/download/v$latest/$1" | zstd -dq | tar -C "$dir/release" --no-same-owner -x; }
+get agos.tar.zst
 name=$(</proc/sys/kernel/hostname)
-[[ -e $dir/release/$name ]] || { echo "agos-update: the release has no base system for the machine \"$name\"" >&2; exit 1; }
-base=$(<"$dir/release/$name")
+# A machine from the installer has a base that all of them share, for its way to start.
+installed=/run/current-system/agos/installed
+[[ ! -e $installed ]] || name=base-$(<"$installed")
+[[ -e $dir/release/$name ]] || { echo "agos-update: the release has no base system \"$name\"" >&2; exit 1; }
+read -r base firmware <"$dir/release/$name"
 # The signature is on the store path. So this is the version that it says, and not an old one again.
 [[ $base =~ ^/nix/store/[0-9a-z]{32}-nixos-system-[0-9a-z-]+-(.*)$ && ${BASH_REMATCH[1]} == "$latest" ]] ||
   { echo "agos-update: the release has another system in it: $base" >&2; exit 1; }
+# Large, and the same in most releases. A machine in config/ has no firmware of ours.
+if [[ $firmware == /nix/store/* ]] && ! nix-store --check-validity "$firmware" 2>/dev/null; then
+  echo "agos-update: $latest has new firmware"
+  get firmware.tar.zst
+fi
 # Nix takes only what has our signature or that of the official cache.
 nix-store --add-root "$dir/root" --realise "$base" --option extra-substituters "file://$dir/release" \
   --option extra-trusted-public-keys "$(</etc/agos/release.pub)" >/dev/null

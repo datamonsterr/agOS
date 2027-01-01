@@ -8,11 +8,12 @@ stranger_is_refused() {
   local before
   before=$(in_vm readlink /run/current-system)
   nix key generate-secret --key-name agos-test-1 >"$state/stranger"
-  publish "$state/stranger" && ! update >"$state/refused" && cat "$state/refused" && grep "not signed by any" "$state/refused" &&
+  publish "$state/stranger" "vm=${built[0]}" && ! update >"$state/refused" && cat "$state/refused" && grep "not signed by any" "$state/refused" &&
     [[ $(in_vm readlink /run/current-system) == "$before" ]] && ! in_vm test -e /var/lib/agos/failed-release
 }
 new_release_is_installed() {
-  publish "${built[1]}/secret" && update && [[ $(in_vm cat /etc/agos/version) == "$next" ]] &&
+  # Only machines from the installer have firmware of ours.
+  publish "${built[1]}/secret" "vm=${built[0]}" && [[ ! -e $state/web/download/v$next/firmware.tar.zst ]] && update && [[ $(in_vm cat /etc/agos/version) == "$next" ]] &&
     [[ $(in_vm readlink /run/current-system/base) == "${built[0]}" ]] &&
     # Its config is the same, and no program has read Nix code.
     in_vm 'claude --version && cmp /run/current-system/agos/config/machines.blood ~/agos/config/machines.blood &&

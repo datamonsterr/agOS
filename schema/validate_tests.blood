@@ -52,7 +52,7 @@ test "a test machine may have no SSH key" {
     assert problems(m) == []
 }
 
-test "port 22 is refused because SSH is always open" {
+test "only ssh controls port 22" {
     let m = sample()
     m.open_ports = [22]
     assert problems(m) == [.BadPort { name: "box", port: 22 }]
@@ -143,10 +143,39 @@ test "a file outside of /etc, or one that the system writes, is refused" {
         m.files = [File { path: path.clone(), text: "" }]
         assert problems(m) == [.BadFilePath { name: "box", path: path.clone() }]
     }
-    for path in ["/etc/passwd", "/etc/static/x"] {
+    for path in [
+        "/etc/passwd", "/etc/static/x", "/etc/localtime", "/etc/localtime.mode", "/etc/hostname.mode", "/etc/ssh",
+        "/etc/ssh/authorized_keys.d", "/etc/ssh/authorized_keys.d/agent", "/etc/ssh/authorized_keys.d/agent.uid",
+    ] {
         m.files = [File { path: path.clone(), text: "" }]
         assert problems(m) == [.FileOfSystem { name: "box", path: path.clone() }]
     }
+}
+
+test "SSH can be off, but a second line in a key is never a comment" {
+    let m = sample()
+    m.ssh = false
+    m.ssh_keys = []
+    assert problems(m) == []
+    let key = "${sample().ssh_keys[0]}\nanother key"
+    m.ssh_keys = [key.clone()]
+    assert problems(m) == [.BadSshKey { name: "box", key }]
+}
+
+test "a time zone stays under zoneinfo" {
+    let m = sample()
+    for zone in ["", "../etc", "/etc/passwd", "Asia//Tokyo", "a\nb"] {
+        m.timezone = zone.clone()
+        assert problems(m) == [.BadTimeZone { name: "box", zone: zone.clone() }]
+    }
+}
+
+test "remote controls open no port on the home network" {
+    let m = with([tailscale(), goat2(), t3code(), orca()])
+    assert problems(m) == []
+    for s in m.services { assert s.open_ports == [] }
+    assert m.services[0].user == .Root
+    for i in 1..4 { assert m.services[i].user == .Agent }
 }
 
 test "a machine without a home profile gets the empty one" {

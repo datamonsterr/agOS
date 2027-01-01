@@ -15,7 +15,7 @@ own Git worktree.
 **Goal:** by 2027-03-14, three of the owner's machines run agOS. An agent changes a machine in 2 seconds and can undo any change.
 A person is needed only to sign in and to erase a disk.
 
-Each section is a user story with its acceptance criteria. ✅ has a passing test · ⬜ not built yet. Seconds are for the reference box:
+Each section is a user story with its acceptance criteria. ✅ has a passing test · ✋ passes too, by hand · ⬜ not built yet. Seconds are for the reference box:
 Intel i3-4160 from 2014, 8 GB RAM, SSD, BIOS. CI has slower computers, so there a limit below 20 s is doubled.
 
 ## S1. Fast loop for agents that build agOS
@@ -173,7 +173,10 @@ stay the same.
 
 | | Done when | |
 |---|---|---|
-| S10.1 | An empty machine runs agOS 15 minutes or less after the installer starts. A person confirms the disk, and nothing else | ⬜ |
+| S10.1 | An empty machine runs agOS 15 minutes or less after the installer starts. A person confirms the disk, and nothing else | ✋ |
 | S10.2 | One minute after its first start, it has its tools, home profile and API keys. A stick that somebody finds later opens nothing | ⬜ |
 | S10.3 | A change that passed on one machine runs on every other running machine in 60 s or less, and on the others 2 minutes after their start. Each checks it and goes back by itself. One command shows the version of each | ⬜ |
 | S10.4 | On the GTX 1060 machine, `nvidia-smi` works outside and inside a box | ⬜ |
+| S10.5 | **Without a stick:** `installer/remote USER@HOST` puts agOS over SSH on a machine that runs another Linux. A person confirms the disk, and nothing else. It loads and checks all that it needs before it erases the disk. Until then, every failure, hang or lost connection brings the old Linux back. After that, an agOS that nobody can reach gives way to the installer, which answers SSH | ⬜ |
+| S10.6 | That machine is away for 15 minutes or less, plus the copy of the files. It keeps its name, SSH host key, tailnet login, and GOAT with its threads and logins. A rule picks the files, and what stays behind is in a list before the erase. Work that is not in Git on a server is never on that list | ✋ |
+| S10.7 | That stick installs the next machine with no question, or one key when its disk has data, and never erases agOS by itself | ✋ |

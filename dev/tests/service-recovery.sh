@@ -12,7 +12,7 @@ file_follows_switch() {
 
 cut_off_switch_is_finished() {
   local before
-  config 8090 "$file" "$(page one), $steady" >/dev/null || return
+  quiet_config 8090 "$file" "$(page one), $steady" || return
   before=$(in_vm systemctl show -P MainPID web-8081)
   sed -i 's/"one"/"cut"/' "$try/config/mine.blood"
   cut_switch || return
@@ -23,7 +23,7 @@ cut_off_switch_checks_new_service() {
   local before
   config "" "" "" || return
   before=$(system)
-  sed -i 's/Vec<Service> { \[\] }/Vec<Service> { [Service { name: "cut-job", run: "exit 3" }] }/' "$try/config/mine.blood"
+  sed -i 's/Vec<Service> { \[\] }/Vec<Service> { [Service { name: "cut-job", run: "echo failed >agos-state; exit 3" }] }/' "$try/config/mine.blood"
   cut_switch "$@" || return
   if [[ ${1:-} != check ]]; then
     in_vm 'sudo systemctl daemon-reload && [[ $(systemctl show -P ActiveState cut-job) == inactive ]]' || return
@@ -66,7 +66,7 @@ SH
 }
 
 all_there_after_a_power_cut() {
-  config 8090 "$file" "$(page last), $steady, $clock, $long" >/dev/null || return
+  quiet_config 8090 "$file" "$(page last), $steady, $clock, $long" || return
   halt
   up "$(<"$state/vm")" && make_outside && [[ $(outside 8081) == last ]] && in_vm 'agos-check && cat /etc/app/app.conf && systemctl is-active clock.timer && systemctl is-active steady' &&
     in_vm 'systemd-run --quiet --user python3 -m http.server 8090 --directory /etc/agos' && outside 8090/version

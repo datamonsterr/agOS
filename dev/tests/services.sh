@@ -5,7 +5,7 @@
 
 # The time of "agos apply" on the machine.
 config_in_2s() {
-  config "$@" >"$state/applied" || return
+  quiet_config "$@" || return
   cat "$state/applied"
   (($(sed -nE 's/^--    agos apply: ([0-9]+) ms$/\1/p' "$state/applied") <= 20 * ${AGOS_TIME_PERCENT:-100}))
 }
@@ -73,6 +73,62 @@ stopped_service_starts_again() {
     undo_within 1 && in_vm "$running"
 }
 
+# Keep this session open while there is no SSH server for a new one.
+ssh_switch_and_undo() {
+  config "" "" "" || return
+  in_vm 'bash -se' <<'SH'
+cd agos/config
+off() { [[ $(systemctl show -P LoadState sshd) == masked && $(systemctl show -P ActiveState sshd) == inactive ]]; }
+pid=$(systemctl show -P MainPID sshd)
+sed -i 's/Vec<u64> { \[\]/Vec<u64> { [8092]/' mine.blood
+agos apply
+[[ $pid != 0 && $(systemctl show -P MainPID sshd) == "$pid" ]]
+if sudo grep -F sshd.service /run/agos-activate.log; then exit 1; fi
+sed -i 's/ssh_keys:/ssh: false, ssh_keys:/' machines.blood
+agos apply
+off
+sed -i 's/8092/8093/' mine.blood
+agos apply
+off
+sudo iptables -C agos-ports -p tcp --dport 8093 -j ACCEPT
+if sudo grep -F sshd.service /run/agos-activate.log; then exit 1; fi
+sed -i 's/ssh: false/ssh: true/' machines.blood
+agos apply
+systemctl is-active sshd
+agos undo
+off
+agos undo
+off
+sudo iptables -C agos-ports -p tcp --dport 8092 -j ACCEPT
+if sudo grep -F sshd.service /run/agos-activate.log; then exit 1; fi
+agos undo
+systemctl is-active sshd
+pid=$(systemctl show -P MainPID sshd)
+agos undo
+[[ $(systemctl show -P MainPID sshd) == "$pid" ]]
+if sudo grep -F sshd.service /run/agos-activate.log; then exit 1; fi
+# Off, and with a setting for it at the same time: nobody starts it for that.
+sed -i 's/Vec<Service> { \[\]/Vec<Service> { [Service { name: "sshd", run: "", env: [EnvVar { name: "A", value: "1" }] }]/' mine.blood
+sed -i 's/ssh: true/ssh: false/' machines.blood
+agos apply
+off
+agos undo
+systemctl is-active sshd
+SH
+}
+
+# Between download attempts nix/server.sh is active, but reports the last failure.
+server_retry_allows_change() {
+  local server='Service { name: "download", run: "sleep infinity" }'
+  config "" "" "$server" || return
+  in_vm 'echo "failed: download" >/var/lib/download/agos-state && systemctl is-active download && ! agos-check' |
+    grep -F "download: failed: download" || return
+  config "" "$file" "$server" && in_vm 'cat /etc/app/app.conf && systemctl is-active download' || return
+  # A different command must pass its own check, even with the same state file.
+  if config "" "$file" "${server/infinity/600}" >"$state/refused" 2>&1; then return 1; fi
+  grep -F "download: failed: download" "$state/refused"
+}
+
 own_function_on_two_machines() {
   config "" "" "" >/dev/null
   cat >"$try/config/mine.blood" <<'EOF'
@@ -110,6 +166,8 @@ tests() {
   expect - "a time that systemd does not know is refused before the switch" bad_time_is_refused
   expect - "a failed timer job can be repaired without running it" failed_job_is_repaired
   expect - "apply and undo start a wanted service that somebody stopped" stopped_service_starts_again
+  expect - "a download waiting for another try does not block a file change" server_retry_allows_change
+  expect - "SSH can stop, stay off during a port change and start again, in both directions" ssh_switch_and_undo
   timed "go back"
   expect S3.9 "your own function, on two machines, and a wrong value changes nothing" own_function_on_two_machines
 }

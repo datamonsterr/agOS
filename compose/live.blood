@@ -11,10 +11,7 @@ priv fn live_folder(path: str, rules: Map<str, str>) -> str {
 }
 
 /// Hash our texts and package links, never links of the base or the placeholder for this system.
-priv fn add_live(mut t: Tree, m: fleet.Machine, rules: Map<str, str>) {
-    let ports = m.all_ports()
-    if !ports.is_empty() { t.put_text("agos/ports", port_rules(ports)) }
-
+priv fn add_live(mut t: Tree, rules: Map<str, str>) {
     let folders: Map<str, Tree> = Map.new()
     t.leaves.for_each { path, item =>
         let name = if path == "agos/ports" && item is .File { .. } { "ports" } else { live_folder(path, rules) }

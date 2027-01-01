@@ -7,6 +7,8 @@
 # way to give us text: a test that fails with a message. "blood run" would need clang, which is 2 GB on
 # each machine, and takes longer.
 set -euo pipefail
+# A service has no HOME. This gives the one of the user, and keeps one that is set.
+export HOME=~
 with_source=
 if [[ ${1:-} == --with-source ]]; then
   with_source=1

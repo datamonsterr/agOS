@@ -10,8 +10,16 @@ trap 'rm -rf "$out"' EXIT
 
 as_agent() { timeout 30 runuser -l agent -c "$1"; }
 
+# With "ssh: false", sshd does not run at all.
+ssh_is_off() { [[ /run/current-system/units/sshd.service -ef /dev/null ]]; }
 ssh_refuses_passwords() {
   local reply
+  if ssh_is_off; then
+    reply=$(ss -Hltnp 'sport = :22')
+    echo "$reply"
+    [[ -z $reply ]]
+    return
+  fi
   # Ignore user and system SSH configs so a profile Host * block cannot break or execute as root.
   reply=$(ssh -F none -o BatchMode=yes -o PubkeyAuthentication=no -o ConnectTimeout=5 -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null agent@localhost true 2>&1) && return 1
@@ -100,6 +108,14 @@ service_runs() { # UNIT PORTS...
   journalctl --unit "$unit" --lines 10 --output cat --no-pager
   return 1
 }
+# A server that the machine downloads itself runs long before it answers. It writes how it is in its folder.
+says_how_it_is() { # UNIT
+  local state=/var/lib/${1%.service}/agos-state
+  [[ -e $state ]] || return 0
+  state=$(<"$state")
+  echo "-- ${1%.service}: $state"
+  [[ $state != failed* ]]
+}
 services_run() {
   local list=/run/current-system/agos/services unit ports pid pids=() base=() failed=0
   # A base unit may have exited just after its start succeeded.
@@ -113,7 +129,7 @@ services_run() {
     # As for no_failed_service
     ! grep -qxF "$unit" <<<"${AGOS_KNOWN_FAILED:-none}" || continue
     # shellcheck disable=SC2086
-    service_runs "$unit" $ports &
+    { ran=0; service_runs "$unit" $ports || ran=1; says_how_it_is "$unit" && ((ran == 0)); } &
     pids+=($!)
   done <"$list"
   for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
@@ -123,6 +139,8 @@ container_without_root() {
   as_agent "tar -C $SHELL_ROOT -c bin | podman import - agos-probe && podman run --rm agos-probe /bin/sh -c 'echo container-ok'; podman rmi agos-probe" |
     grep -x container-ok
 }
+# How agents and people reach the machine: over SSH, or on its console.
+still_answers() { if ssh_is_off; then as_agent true; else ssh_refuses_passwords; fi; }
 runaway_program_dies() {
   # Nix builds have their limit in the service.
   [[ $(systemctl show -p MemoryMax --value nix-daemon) != infinity ]] || { echo "Nix builds have no limit"; return 1; }
@@ -136,7 +154,7 @@ runaway_dies_in() { # SLICE
   systemctl reset-failed agos-runaway 2>/dev/null || true
   systemd-run --quiet --unit=agos-runaway --slice="$1" -- tail /dev/zero
   while [[ $(systemctl is-active agos-runaway) == active ]] && ((asked < 200)); do
-    timeout 5 "$0" --ssh || { result="still running, and SSH did not answer in 5 s"; break; }
+    timeout 5 "$0" --answers || { result="still running, and the machine did not answer in 5 s"; break; }
     asked=$((asked + 1))
     sleep 0.2
   done
@@ -144,13 +162,13 @@ runaway_dies_in() { # SLICE
   result=${result:-$(systemctl show -p Result --value agos-runaway)}
   systemctl stop agos-runaway 2>/dev/null || true
   systemctl reset-failed agos-runaway 2>/dev/null || true
-  echo "$1: SSH answered $asked times. The program: $result"
+  echo "$1: the machine answered $asked times. The program: $result"
   [[ $result == oom-kill && $asked -gt 0 ]]
   # Our limit did it, and not the kernel because the whole machine was full.
   journalctl --quiet --dmesg --since "@$start" --grep "oom_memcg=/$1" | tail -n 1 | grep .
 }
 
-if [[ ${1:-} == --ssh ]]; then ssh_refuses_passwords; exit; fi
+if [[ ${1:-} == --answers ]]; then still_answers; exit; fi
 if [[ ${1:-} == --firewall ]]; then firewall_ports; exit; fi
 
 run() {
@@ -185,6 +203,9 @@ for result in "$out"/*.result; do
   if [[ $line == FAIL* ]]; then
     failed=1
     sed 's/^/      /' "${result%.result}.log" | tail -n 20
+  elif [[ $result == */services_run.result ]]; then
+    # With bash alone: this runs in each change of a config, and one process for each check was slower.
+    while read -r line; do [[ $line != "-- "* ]] || echo "      ${line#-- }"; done <"${result%.result}.log"
   fi
 done
 ((started == 0)) || { echo "FAIL -     some checks gave no result"; failed=1; }
