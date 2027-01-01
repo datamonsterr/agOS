@@ -39,6 +39,7 @@ It takes some seconds. The plan shows the disk that it would erase and what happ
 | outside the home folder | `/etc`, `/srv`, volumes of Docker and more. It stays in the copy on your computer |
 | in no copy | Programs of the old Linux, images of containers and other downloads |
 | LOST | What a container wrote outside of its volumes. The plan names each container, so save what you need first |
+| Closed | Ports of Docker containers that were open to other machines. agOS keeps them closed until its config opens them, and the plan has the lines for it. It cannot list the ports of Podman, or of a container in the network of the machine, and says so |
 
 No person picks files. The rules are in `installer/files.tsv`, each with its reason. A Git checkout and a file with the name `.env` are always in the copy, also inside a cache.
 
