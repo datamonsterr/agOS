@@ -418,7 +418,7 @@ for ver in v1 v2; do
     podman --root "$build_store" --runroot "$build_run" import \
       --change "ENV APP_VERSION=$ver" \
       --change "ENTRYPOINT [\"$py\", \"/app/server.py\"]" \
-      - "127.0.0.1:5000/test/app:$ver" </dev/null >/dev/null
+      - "127.0.0.1:5000/test/app:$ver" >/dev/null
   podman --root "$build_store" --runroot "$build_run" push --tls-verify=false --digestfile "/run/agos-ctr-$ver.digest" "127.0.0.1:5000/test/app:$ver" </dev/null >/dev/null
 done
 [[ $(</run/agos-ctr-v1.digest) == sha256:* && $(</run/agos-ctr-v2.digest) == sha256:* ]] || { echo "missing pushed digests"; exit 1; }

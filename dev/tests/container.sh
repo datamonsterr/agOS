@@ -108,7 +108,7 @@ check_root_prune_safe() {
   local out
   out=$(remote_bash 2>&1 <<'EOF'
 shell_root=$(</run/agos-ctr-shell-root)
-tar -C "$shell_root" -c bin | podman import - agos-prune-dummy:latest </dev/null >/dev/null
+tar -C "$shell_root" -c bin | podman import - agos-prune-dummy:latest >/dev/null
 podman image exists agos-prune-dummy:latest </dev/null || { echo "FAIL: dummy image missing before prune"; exit 1; }
 podman system prune -af </dev/null >/dev/null
 if podman image exists agos-prune-dummy:latest </dev/null; then
