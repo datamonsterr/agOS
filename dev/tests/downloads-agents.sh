@@ -17,7 +17,7 @@ base_closure_clean() {
     size=$(($(nix path-info -S "$base" | awk "{ print \$2 }") / 1000000))
     echo "base: $size MB"
     # Ignore .drv recipe graphs (e.g. claude-code-2.1.352.drv or future unzip-6.0.drv); no binary outputs may leak into base.
-    leaked=$(nix path-info -r "$base" | grep -v '\.drv$' | grep -E "/[^-]+-(claude-code|opencode|unzip)-" | sort -u || true)
+    leaked=$(nix path-info -r "$base" | grep -v "\.drv\$" | grep -E "/[^-]+-(claude-code|opencode|unzip)-" | sort -u || true)
     [[ -z $leaked ]] || { echo "leaked into base: $leaked"; exit 1; }
     ((size > 500 && size <= 1800))'
 }
