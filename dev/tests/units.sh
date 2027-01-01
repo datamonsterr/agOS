@@ -33,7 +33,7 @@ env_byte_for_byte() {
   config_units "$svc, $steady" || return
   pid=$(in_vm systemctl show -P MainPID oddenv) || return
   [[ -n $pid && $pid -gt 0 ]] || { echo "oddenv MainPID=$pid"; return 1; }
-  in_vm "sudo python3 - '$pid'" <<'PY'
+  in_vm "sudo python3 - '$pid'" <<'PY' | grep -Fx env-ok
 import sys
 pairs = open(f"/proc/{sys.argv[1]}/environ", "rb").read().split(b"\0")
 env = {}
@@ -85,6 +85,11 @@ on_change_coalesce_and_remove() {
   count=$(in_vm 'sudo wc -l < /var/lib/watcher/runs') || return
   echo "--    OnChange 20 writes triggered $count runs"
   { [[ -n $count ]] && ((count >= 1 && count <= 2)); } || { echo "expected 1 or 2 runs, got $count"; return 1; }
+  # Move the watch. A write to the old file must no longer trigger it.
+  config_units "${watcher/\/flag/\/other}, $steady" || return
+  in_vm 'sudo rm -f /var/lib/watcher/runs && echo old >/run/agos-watch/flag && sleep 1 &&
+    ! sudo test -e /var/lib/watcher/runs && echo new >/run/agos-watch/other && sleep 1 &&
+    sudo test -s /var/lib/watcher/runs' || { echo "change of watched path did not take effect"; return 1; }
   # Remove the path unit and verify nothing is left behind.
   config_units "$steady" || return
   in_vm 'left=$(systemctl list-units --plain --no-legend --all "watcher.*")
@@ -169,7 +174,7 @@ wrong_directive_in_more_is_refused() {
 }
 
 on_fail_crash_and_job_once_an_hour() {
-  local boom badjob calls lines job_calls
+  local boom badjob calls lines job_calls invocation
   # Stay alive past agos-check (0.5 s) so apply commits before the crash loop begins.
   boom='Service { name: "boom", run: "sleep 0.7; for i in $$(seq 1 55); do echo \"BOOM $$INVOCATION_ID $$i\"; done; exit 7", user: .Own, on_fail: "data=$$(cat); n=$$(printf '\''%s\\n'\'' \"$$data\" | wc -l); f=$$(printf '\''%s\\n'\'' \"$$data\" | head -n1); l=$$(printf '\''%s\\n'\'' \"$$data\" | tail -n1); echo \"AGOS_HOOK_BOOM id=$$MONITOR_INVOCATION_ID n=$$n f=[$$f] l=[$$l]\"; exit 9", more: "[Service]\nRestart=always\nRestartSec=0.3\n" }'
   badjob='Service { name: "badjob", run: "for i in $$(seq 1 5); do echo \"JOB $$INVOCATION_ID $$i\"; done; exit 5", when: .At { calendar: "*:*:0/1" }, user: .Own, on_fail: "data=$$(cat); n=$$(printf '\''%s\\n'\'' \"$$data\" | wc -l); echo \"AGOS_HOOK_JOB id=$$MONITOR_INVOCATION_ID n=$$n\"" }'
@@ -182,6 +187,9 @@ on_fail_crash_and_job_once_an_hour() {
   lines=$(in_vm 'sudo journalctl -b -o cat --no-pager | grep "^AGOS_HOOK_BOOM "') || return
   echo "--    $lines"
   [[ $lines == *"id="* && $lines != *"id= "* && $lines == *"n=50 "* && $lines == *"f=[BOOM "*" 6]"* && $lines == *"l=[BOOM "*" 55]"* ]] || { echo "unexpected boom hook output: $lines"; return 1; }
+  invocation=${lines#*id=}
+  invocation=${invocation%% *}
+  [[ $lines == *"f=[BOOM $invocation 6] l=[BOOM $invocation 55]" ]] || { echo "lines came from another run"; return 1; }
   in_vm 'sudo journalctl -b -o cat --no-pager | grep "^AGOS_HOOK_JOB " | grep -q "n=5"' || { echo "unexpected badjob hook output"; return 1; }
   # A failing hook (exit 9) must not leave a failed helper unit behind.
   in_vm 'sudo systemctl reset-failed boom badjob 2>/dev/null || true; ! systemctl list-units --failed --plain --no-legend | grep -q "."' || { echo "failed helper unit left behind"; return 1; }
