@@ -358,7 +358,7 @@ pub fn test_home() -> Home {
     ln -s .my-bashrc ~/.bashrc
     agos-home link /run/current-system
     [[ $(readlink ~/.bashrc) == .my-bashrc ]] && grep -Fq "USER_BASHRC_OK=1" ~/.my-bashrc || exit 1
-    mv -Tf ~/.my-bashrc ~/.bashrc
+    rm ~/.bashrc ~/.my-bashrc
     echo __USER_WINS_OK__
   '
 }
@@ -465,7 +465,7 @@ env_and_path_roundtrip() {
   apply_shell 'namespace fleet
 
 priv fn tricky() -> str {
-    "q '\'' \" $$VAR $$(echo bad) \\ ! % \n café 雪"
+    "q '\'' \" $$VAR $$(echo bad) \\ ! % \n café 雪\t\\n $$PATH\n"
 }
 
 pub fn test_home() -> Home {
@@ -490,7 +490,7 @@ pub fn test_home() -> Home {
 import errno, fcntl, json, os, pty, select, struct, subprocess, termios, time
 
 home = os.environ["HOME"]
-want_tricky = "q '\'' \" $VAR $(echo bad) \\ ! % \n café 雪"
+want_tricky = "q '\'' \" $VAR $(echo bad) \\ ! % \n café 雪\t\\n $PATH\n"
 want_tilde = f"{home}/sub/dir with space"
 want_bare = "~"
 want_p1 = f"{home}/agos-p1"
