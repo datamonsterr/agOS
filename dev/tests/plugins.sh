@@ -91,7 +91,8 @@ pub fn test_home() -> Home {
       }
     python3 - <<'PY'
 import glob, json
-init = json.loads(open("/tmp/agos-plugins/claude.jsonl", encoding="utf-8").readline())
+lines = [json.loads(line) for line in open("/tmp/agos-plugins/claude.jsonl", encoding="utf-8") if line.strip()]
+init = next(o for o in lines if o.get("type") == "system" and o.get("subtype") == "init")
 pnames = {p.get("name") for p in init.get("plugins", [])}
 for want in ("demo", "second"):
     assert want in pnames, f"claude missing plugin {want}: {init.get('plugins')}"
@@ -200,7 +201,8 @@ h16_no_manifest_new_rev() {
       timeout 45 claude -p --output-format stream-json --verbose 'hello' </dev/null >/tmp/agos-plugins/claude-v2.jsonl
     python3 - <<'PY'
 import json
-init = json.loads(open("/tmp/agos-plugins/claude-v2.jsonl", encoding="utf-8").readline())
+lines = [json.loads(line) for line in open("/tmp/agos-plugins/claude-v2.jsonl", encoding="utf-8") if line.strip()]
+init = next(o for o in lines if o.get("type") == "system" and o.get("subtype") == "init")
 pnames = {p.get("name") for p in init.get("plugins", [])}
 assert "second" in pnames, f"plugin lost name after new rev: {init.get('plugins')}"
 cmds = set(init.get("slash_commands", []))
