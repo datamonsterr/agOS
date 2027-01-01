@@ -154,15 +154,13 @@ wait_for_pid_change() { # UNIT OLD_PID TIMEOUT_SECS
     exit 1"
 }
 
-check_unit_has_line() { # UNIT LINE
-  local unit=$1 line=$2 text rc=0
+check_unit_has_lines() { # UNIT LINE...
+  local unit=$1 line text
+  shift
   text=$(in_vm "systemctl cat '$unit'") || { echo "could not read $unit"; return 1; }
-  grep -qxF -- "$line" <<<"$text" || rc=$?
-  case $rc in
-    0) return 0 ;;
-    1) echo "$unit lacks line: $line"; return 1 ;;
-    *) echo "grep failed with exit $rc checking $unit"; return 1 ;;
-  esac
+  for line in "$@"; do
+    grep -qxF -- "$line" <<<"$text" || { echo "$unit lacks line: $line"; return 1; }
+  done
 }
 
 missing_key_waits_and_check_names_both() {
@@ -188,12 +186,11 @@ missing_key_waits_and_check_names_both() {
   check_names_pair "$check_out" keyport demo.key || return
   check_names_pair "$check_out" keysock demo.key || return
   check_names_pair "$check_out" keypath demo.key || return
-  check_unit_has_line keysvc.service 'LoadCredential=demo.key:/run/agos/keys/demo.key' || return
-  check_unit_has_line keysvc.service 'ConditionPathExists=/run/agos/keys/demo.key' || return
-  check_unit_has_line keyport.service 'LoadCredential=demo.key:/run/agos/keys/demo.key' || return
-  check_unit_has_line keyport.service 'ConditionPathExists=/run/agos/keys/demo.key' || return
-  check_unit_has_line keysock.socket 'ConditionPathExists=/run/agos/keys/demo.key' || return
-  check_unit_has_line keypath.path 'ConditionPathExists=/run/agos/keys/demo.key' || return
+  local condition='ConditionPathExists=/run/agos/keys/demo.key' load='LoadCredential=demo.key:/run/agos/keys/demo.key'
+  check_unit_has_lines keysvc.service "$load" "$condition" || return
+  check_unit_has_lines keyport.service "$load" "$condition" || return
+  check_unit_has_lines keysock.socket "$condition" || return
+  check_unit_has_lines keypath.path "$condition" || return
 }
 
 key_arrives_and_service_starts_within_5s() {
@@ -304,24 +301,24 @@ key_arrives_before_check() {
   wait_for_seen keysvc harbor-lantern-in-switch 5
 }
 
+key_pids() { in_vm systemctl show -P MainPID keysvc otherkey steady | paste -sd' '; }
+
 new_value_restarts_only_users_of_that_key() {
-  local pid_k1 pid_k2 pid_k3 pid_o1 pid_o2 pid_o3 pid_s1 pid_s2 pid_s3
+  local pids pid_k1 pid_k2 pid_k3 pid_o1 pid_o2 pid_o3 pid_s1 pid_s2 pid_s3
   require_keys_dir || return
   put_key other.key harbor-lantern-other || return
   put_key demo.key harbor-lantern-one || return
   config_keys "$steady, $keysvc, $otherkey" >/dev/null || return
   wait_for_seen keysvc harbor-lantern-one 5 || return
   wait_for_seen otherkey harbor-lantern-other 5 || return
-  pid_k1=$(in_vm systemctl show -P MainPID keysvc) || return
-  pid_o1=$(in_vm systemctl show -P MainPID otherkey) || return
-  pid_s1=$(in_vm systemctl show -P MainPID steady) || return
+  pids=$(key_pids) || return
+  read -r pid_k1 pid_o1 pid_s1 <<<"$pids"
   [[ $pid_k1 -gt 0 && $pid_o1 -gt 0 && $pid_s1 -gt 0 ]] || { echo "bad PIDs: keysvc=$pid_k1 otherkey=$pid_o1 steady=$pid_s1"; return 1; }
   put_key demo.key harbor-lantern-two || return
   wait_for_seen keysvc harbor-lantern-two 5 || return
   in_vm sleep 0.5 || return
-  pid_k2=$(in_vm systemctl show -P MainPID keysvc) || return
-  pid_o2=$(in_vm systemctl show -P MainPID otherkey) || return
-  pid_s2=$(in_vm systemctl show -P MainPID steady) || return
+  pids=$(key_pids) || return
+  read -r pid_k2 pid_o2 pid_s2 <<<"$pids"
   echo "--    new value PIDs: keysvc $pid_k1->$pid_k2 otherkey $pid_o1->$pid_o2 steady $pid_s1->$pid_s2"
   [[ $pid_k2 -gt 0 && $pid_k2 != "$pid_k1" ]] || { echo "keysvc PID did not change on new value: $pid_k1 -> $pid_k2"; return 1; }
   [[ $pid_o2 == "$pid_o1" ]] || { echo "otherkey PID changed: $pid_o1 -> $pid_o2"; return 1; }
@@ -329,9 +326,8 @@ new_value_restarts_only_users_of_that_key() {
   put_key demo.key harbor-lantern-two || return
   wait_for_pid_change keysvc "$pid_k2" 5 || return
   in_vm sleep 0.5 || return
-  pid_k3=$(in_vm systemctl show -P MainPID keysvc) || return
-  pid_o3=$(in_vm systemctl show -P MainPID otherkey) || return
-  pid_s3=$(in_vm systemctl show -P MainPID steady) || return
+  pids=$(key_pids) || return
+  read -r pid_k3 pid_o3 pid_s3 <<<"$pids"
   echo "--    same value PIDs: keysvc $pid_k2->$pid_k3 otherkey $pid_o2->$pid_o3 steady $pid_s2->$pid_s3"
   [[ $pid_k3 -gt 0 && $pid_k3 != "$pid_k2" ]] || { echo "keysvc PID did not change on same value: $pid_k2 -> $pid_k3"; return 1; }
   [[ $pid_o3 == "$pid_o2" ]] || { echo "otherkey PID changed on same value: $pid_o2 -> $pid_o3"; return 1; }
@@ -370,8 +366,7 @@ SH
     wait_for_seen keysvc "harbor-lantern-r${gap}-b" 5 || return
     settle=0.5
     ((gap != 400)) || settle=1
-    in_vm "sleep $settle" || return
-    [[ $(in_vm sudo cat /var/lib/keysvc/seen) == "harbor-lantern-r${gap}-b" ]] || {
+    [[ $(in_vm "sleep $settle && sudo cat /var/lib/keysvc/seen") == "harbor-lantern-r${gap}-b" ]] || {
       echo "keysvc did not keep last value harbor-lantern-r${gap}-b"
       return 1
     }
@@ -456,9 +451,8 @@ removed_key_keeps_running_next_start_waits() {
   pid1=$(in_vm systemctl show -P MainPID keysvc) || return
   [[ $pid1 -gt 0 ]] || { echo "bad keysvc PID: $pid1"; return 1; }
   drop_key demo.key || return
-  in_vm sleep 1 || return
-  [[ $(in_vm systemctl is-active keysvc) == active ]] || { echo "keysvc stopped when demo.key was removed"; return 1; }
-  [[ $(in_vm systemctl show -P MainPID keysvc) == "$pid1" ]] || { echo "keysvc PID changed when demo.key was removed"; return 1; }
+  [[ $(in_vm "sleep 1 && systemctl is-active --quiet keysvc && systemctl show -P MainPID keysvc") == "$pid1" ]] ||
+    { echo "keysvc stopped or changed PID when demo.key was removed"; return 1; }
   in_vm 'sudo rm -f /var/lib/keysvc/seen && sudo systemctl restart keysvc && sleep 0.5' || return
   in_vm '[[ $(systemctl is-active keysvc 2>/dev/null || true) == inactive ]] && [[ $(systemctl show -P ConditionResult keysvc) == no ]] && sudo test ! -e /var/lib/keysvc/seen' || {
     echo "keysvc did not wait on restart after demo.key was removed"
