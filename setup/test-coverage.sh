@@ -40,7 +40,7 @@ finds "name the fact that proves N1" "$modules" "$(line no N1)"
 finds "the verdict must be" "$modules" "$(line maybe U1)"
 finds "is there twice" "$modules" '3p'
 finds "has no line for these modules of core/" "$modules" '/^config\/sysctl.nix\t/d'
-finds "and no test names it" "$page" '/^| U1 /s/✅/⬜/;/^| U2 /s/⬜/✅/'
+finds "and no test names it" "$page" '/^| U1 /a| U999 | no test | 0 | ✅ |'
 finds "U1 has a test: mark it" "$page" '/^| U1 /s/✅/⬜/'
 finds "has an ID twice: U1" "$page" '/^| U1 /p'
 exit "$failed"
