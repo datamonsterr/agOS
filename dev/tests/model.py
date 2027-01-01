@@ -49,10 +49,35 @@ def openai(request):
     ]
 
 
+def openai_chat(request):
+    """https://platform.openai.com/docs/api-reference/chat-streaming"""
+    has_result = any(m.get("role") == "tool" for m in request.get("messages", []))
+    tools = [t.get("function", t).get("name") for t in request.get("tools", [])]
+    if not tools or has_result:
+        return [
+            {"id": "c1", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Done."}, "finish_reason": None}]},
+            {"id": "c1", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        ]
+    tool = next((name for name in tools if name in ("shell", "bash")), tools[0])
+    call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": tool, "arguments": json.dumps({"command": command})}}
+    return [
+        {"id": "c1", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [call]}, "finish_reason": None}]},
+        {"id": "c1", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+    ]
+
+
 class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         path = self.path.split("?")[0]
+        if path == "/v1/chat/completions":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for chunk in openai_chat(request):
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+            return
         answer = {"/v1/messages": claude, "/v1/responses": openai}.get(path)
         self.send_response(200 if answer else 404)
         self.send_header("Content-Type", "text/event-stream")

@@ -89,6 +89,26 @@ test "a package can be one file, which is its program" {
     }
 }
 
+test "an archive download directory links bin and share while keeping sibling files" {
+    provide { std.sys.MemFs } {
+        store()?
+        let pkg = "/nix/store/00000000000000000000000000000004-vendor-1.0"
+        std.sys.Fs.make_dir_all("$pkg/bin")?
+        std.sys.Fs.make_dir_all("$pkg/lib")?
+        std.sys.Fs.make_dir_all("$pkg/share/doc")?
+        std.sys.write_text("$pkg/bin/vendor", "program")?
+        std.sys.write_text("$pkg/lib/data.txt", "helper")?
+        std.sys.write_text("$pkg/share/doc/README", "hi")?
+        let more = Index { text: "${index().text}vendor\t$pkg\tvendor\n" }
+        let t = tree(BASE, machine(["vendor", "fd"]), more, [], Map.new())?
+        assert leaf_of(t, "tools/bin/vendor")? == .Link { to: "$pkg/bin/vendor" }
+        assert leaf_of(t, "tools/share/doc")? == .Link { to: "$pkg/share/doc" }
+        assert !t.leaves.contains("tools/lib/data.txt")
+        assert std.sys.Fs.read_text("$pkg/lib/data.txt")? == "helper"
+        assert leaf_of(t, "agos/tools")? == .File { bytes: b"vendor\nfd\n", run: false }
+    }
+}
+
 test "the system has the config that it was made from" {
     provide { std.sys.MemFs } {
         store()?

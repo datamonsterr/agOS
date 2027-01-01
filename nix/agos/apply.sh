@@ -73,9 +73,70 @@ realise() { # NAME OF THE ROOT, PATHS...
 is_live() {
   [[ -n $(find "$now/tools/bin/" "$now/programs/" \( -lname "$1" -o -lname "$1/*" \) -print -quit 2>/dev/null) ]]
 }
+# Non-FOD tool outputs needed by archive recipes (e.g. unzip, gnutar, xz.bin, curl.bin, cacert).
+# Fetch them in "realise others" so "realise own" stays offline (--option substitute false) and
+# never falls back to compiling unpack tools from source. Never returns FOD outputs.
+recipe_tools() { # RECIPE_DRVS...
+  python3 -IS - "$@" <<'PY'
+import json, subprocess, sys
+
+def norm(p):
+    return p if p.startswith("/nix/store/") else "/nix/store/" + p
+
+seen = set()
+outputs = []
+queue = [norm(p) for p in sys.argv[1:]]
+while queue:
+    batch = []
+    for p in queue:
+        if p not in seen:
+            seen.add(p)
+            batch.append(p)
+    queue = []
+    if not batch:
+        break
+    data = json.loads(subprocess.check_output(["nix", "derivation", "show", *batch]))
+    drvs = data.get("derivations", data)
+    by_path = {norm(k): v for k, v in drvs.items()}
+    in_map = []
+    in_all = set()
+    for p in batch:
+        d = by_path[p]
+        in_drvs = d.get("inputs", {}).get("drvs", d.get("inputDrvs", {}))
+        in_map.append(in_drvs)
+        for k in in_drvs:
+            in_all.add(norm(k))
+    if not in_all:
+        continue
+    cdata = json.loads(subprocess.check_output(["nix", "derivation", "show", *sorted(in_all)]))
+    cdrvs = cdata.get("derivations", cdata)
+    cby = {norm(k): v for k, v in cdrvs.items()}
+    for in_drvs in in_map:
+        for k, spec in in_drvs.items():
+            cp = norm(k)
+            cd = cby[cp]
+            outs = cd.get("outputs", {})
+            if cd.get("builder") == "builtin:fetchurl" or any(
+                isinstance(o, dict) and ("hash" in o or "method" in o) for o in outs.values()
+            ):
+                if cd.get("builder") != "builtin:fetchurl":
+                    queue.append(cp)
+                continue
+            wanted = spec.get("outputs", spec) if isinstance(spec, dict) else spec
+            for name in wanted:
+                o = outs.get(name, {})
+                op = o.get("path") if isinstance(o, dict) else None
+                if op:
+                    op = norm(op)
+                    if op not in outputs:
+                        outputs.append(op)
+for op in outputs:
+    print(op)
+PY
+}
 # Downloads what the machine does not have yet, and keeps it from a cleanup until the end.
 get_packages() {
-  local path paths=() others=() own=()
+  local path paths=() others=() own=() recipes=() tools_out tool
   now=$(realpath /run/current-system)
   from=${base:-$(readlink "$now/base" || echo "$now")}
   compose >"$work/packages"
@@ -88,8 +149,18 @@ get_packages() {
       others+=("$path")
     else
       own+=("$path")
+      # Skip inspecting recipes whose output is already valid in the store so offline re-adds never need GC'd unpack tools.
+      if ! nix-store --check-validity "$path" 2>/dev/null; then
+        recipes+=("$(readlink -e "$from/agos/downloads/${path##*/}")")
+      fi
     fi
   done
+  if ((${#recipes[@]})); then
+    tools_out=$(recipe_tools "${recipes[@]}")
+    while IFS= read -r tool; do
+      [[ -z $tool ]] || others+=("$tool")
+    done <<<"$tools_out"
+  fi
   # Not in one process: Nix runs a recipe in a fork of itself. What another thread has locked at that moment, for
   # example to copy from the cache, stays locked in the fork, and it waits forever. So in Nix 2.34, 2.35 and 2.36.
   realise others "${others[@]}"
