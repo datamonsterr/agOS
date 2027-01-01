@@ -10,6 +10,7 @@ pub struct Home {
     pub settings: Vec<Settings> = []
     pub folders: Vec<Folder> = []
     pub shell: Shell = empty_shell()
+    pub agents: Agents = empty_agents()
 }
 
 @derive(std.Json, Copy, Eq, Show)

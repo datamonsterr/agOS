@@ -1,0 +1,95 @@
+namespace compose
+
+priv fn sources(server: fleet.Mcp) -> Vec<str> {
+    let names: Vec<str> = []
+    for key in server.keys { if !names.contains(key.from) { names.push(key.from.clone()) } }
+    names
+}
+
+priv fn strings(args: Vec<str>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for arg in args { items.push(.Str { value: arg.clone() }) }
+    .List { items }
+}
+
+// Claude Code and OpenCode expand a variable inside a value when the program starts.
+priv fn servers(all: Vec<fleet.Mcp>, claude: bool) -> std.json.Value {
+    let servers = std.json.object()
+    for s in all {
+        let spec = std.json.object()
+        let fields = std.json.object()
+        for v in s.env { fields.push(v.name, .Str { value: v.value.clone() }) }
+        for k in s.keys {
+            let var = if claude { "$${${k.from}}" } else { "{env:${k.from}}" }
+            fields.push(k.name, .Str { value: "${k.before}$var" })
+        }
+        let field = match s.kind {
+            .Url { url } => {
+                spec.push("type", .Str { value: if claude { "http" } else { "remote" } })
+                spec.push("url", .Str { value: url.clone() })
+                "headers"
+            }
+            .Program { command, args } => {
+                if claude {
+                    spec.push("command", .Str { value: command.clone() })
+                    spec.push("args", strings(args))
+                    "env"
+                } else {
+                    let cmd: Vec<str> = [command.clone()]
+                    cmd.append_cloned(args)
+                    spec.push("type", .Str { value: "local" })
+                    spec.push("command", strings(cmd))
+                    "environment"
+                }
+            }
+        }
+        if !s.keys.is_empty() || !s.env.is_empty() { spec.push(field, std.json.ObjectBuilder.finish(move fields)) }
+        servers.push(s.name, std.json.ObjectBuilder.finish(move spec))
+    }
+    let object = std.json.object()
+    object.push(if claude { "mcpServers" } else { "servers" }, std.json.ObjectBuilder.finish(move servers))
+    std.json.ObjectBuilder.finish(move object)
+}
+
+priv fn codex_server(s: fleet.Mcp) -> std.json.Value {
+    let spec = std.json.object()
+    match s.kind {
+        .Url { url } => {
+            spec.push("url", .Str { value: url.clone() })
+            let headers = std.json.object()
+            for k in s.keys {
+                if std.text.ascii_lower_str(k.name) == "authorization" {
+                    spec.push("bearer_token_env_var", .Str { value: k.from.clone() })
+                } else {
+                    headers.push(k.name, .Str { value: k.from.clone() })
+                }
+            }
+            let value = std.json.ObjectBuilder.finish(move headers)
+            if value.len() != 0 { spec.push("env_http_headers", value) }
+        }
+        .Program { command, args } => {
+            if !s.env.is_empty() {
+                let env = std.json.object()
+                for v in s.env { env.push(v.name, .Str { value: v.value.clone() }) }
+                spec.push("env", std.json.ObjectBuilder.finish(move env))
+            }
+            if !s.keys.is_empty() { spec.push("env_vars", strings(sources(s))) }
+            // Codex only passes variables by their original name. Expand all sources before exporting any.
+            let script = ""
+            for k in s.keys {
+                if k.name == k.from && k.before.is_empty() { continue }
+                script.push(" ${k.name}=${std.os.shell_quote(k.before)}\"$$${k.from}\"")
+            }
+            if script.is_empty() {
+                spec.push("command", .Str { value: command.clone() })
+                spec.push("args", strings(args))
+            } else {
+                let words: Vec<str> = ["-c", "export$script; exec \"$$0\" \"$$@\"", command.clone()]
+                words.append_cloned(args)
+                spec.push("command", .Str { value: "/bin/sh" })
+                spec.push("args", strings(words))
+            }
+        }
+    }
+    std.json.ObjectBuilder.finish(move spec)
+}
