@@ -14,7 +14,7 @@ EOF
     sed -i "0,/packages: .*/s//packages: $2/" "$try/config/machines.blood"
   fi
   if [[ -n ${3:-} ]]; then
-    sed -i "0,/state_version: .*/s//&\n            timezone: \"$3\"/" "$try/config/machines.blood"
+    sed -i "0,/state_version: .*/s||&\n            timezone: \"$3\"|" "$try/config/machines.blood"
   fi
 }
 

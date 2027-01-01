@@ -43,10 +43,8 @@ while True:
     answer = b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x0a\x00\x04" + ans_bytes
     sock.sendto(header + question + answer, addr)
 PY
-sudo setsid python3 /tmp/ew-dns/server.py 127.0.0.2 192.0.2.42 /tmp/ew-dns/global.log </dev/null >/tmp/ew-dns/global.err 2>&1 &
-echo $! | sudo tee /tmp/ew-dns/global.pid >/dev/null
-sudo setsid python3 /tmp/ew-dns/server.py 127.0.0.3 198.51.100.77 /tmp/ew-dns/corp.log </dev/null >/tmp/ew-dns/corp.err 2>&1 &
-echo $! | sudo tee /tmp/ew-dns/corp.pid >/dev/null
+sudo sh -c 'setsid python3 /tmp/ew-dns/server.py 127.0.0.2 192.0.2.42 /tmp/ew-dns/global.log </dev/null >/tmp/ew-dns/global.err 2>&1 & echo $! >/tmp/ew-dns/global.pid'
+sudo sh -c 'setsid python3 /tmp/ew-dns/server.py 127.0.0.3 198.51.100.77 /tmp/ew-dns/corp.log </dev/null >/tmp/ew-dns/corp.err 2>&1 & echo $! >/tmp/ew-dns/corp.pid'
 sudo tee /tmp/ew-dns/mdns.py >/dev/null <<'PY'
 import socket, struct, sys
 
@@ -82,11 +80,10 @@ while True:
     answer = b"\xc0\x0c\x00\x01\x80\x01\x00\x00\x00\x78\x00\x04" + ans_bytes
     sock.sendto(header + question + answer, (group, port))
 PY
-sudo setsid python3 /tmp/ew-dns/mdns.py </dev/null >/tmp/ew-dns/mdns.err 2>&1 &
-echo $! | sudo tee /tmp/ew-dns/mdns.pid >/dev/null
+sudo sh -c 'setsid python3 /tmp/ew-dns/mdns.py </dev/null >/tmp/ew-dns/mdns.err 2>&1 & echo $! >/tmp/ew-dns/mdns.pid'
 sleep 0.2
 for p in global corp mdns; do
-  kill -0 "$(sudo cat /tmp/ew-dns/$p.pid)" || { echo "$p DNS server failed"; sudo cat /tmp/ew-dns/$p.err; exit 1; }
+  sudo kill -0 "$(sudo cat /tmp/ew-dns/$p.pid)" || { echo "$p DNS server failed"; sudo cat /tmp/ew-dns/$p.err; exit 1; }
 done
 echo DNS_READY
 SH
