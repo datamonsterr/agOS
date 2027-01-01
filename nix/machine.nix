@@ -11,6 +11,10 @@
 }:
 let
   bios = machine.boot.Bios or null;
+  steps = pkgs.writeScript "agos-steps" ''
+    #!${lib.getExe pkgs.python3} -IS
+    ${builtins.readFile ./agos/steps.py}
+  '';
   memory = {
     MemoryMax = "${toString machine.agent_memory_percent}%";
     MemorySwapMax = "1G";
@@ -157,6 +161,7 @@ in
     ln -s ${config.system.build.agosPorts} $out/agos/ports6
     ln -s ${./agos/nix.py} $out/agos/nix.py
     ln -s ${pkgs.writeShellScript "agos-setup-etc" setupEtc} $out/agos/setup-etc
+    ln -s ${steps} $out/agos/run-steps
     find -L ${config.system.build.modulesClosure}/lib/modules -name '*.ko*' -printf '%f\n' \
       | sed 's/\.ko.*//;s/-/_/g' | sort -u >$out/agos/initrd-modules
     ln -s ${box.more}/lib $out/agos/more-libs
@@ -184,7 +189,10 @@ in
   # The services of the config, before those of the base.
   boot.extraSystemdUnitPaths = [ "/run/current-system/units" ];
   systemd.slices.agos.sliceConfig = memory;
-  systemd.tmpfiles.rules = [ "d /run/agos/keys 0700 root root -" ];
+  systemd.tmpfiles.rules = [
+    "d /run/agos/keys 0700 root root -"
+    "L /run/systemd/user - - - - /run/current-system/home/units"
+  ];
   systemd.paths.agos-keys = {
     wantedBy = [ "paths.target" ];
     pathConfig.PathChanged = "/run/agos/keys";
@@ -257,6 +265,7 @@ in
     Host *
       GlobalKnownHostsFile /etc/ssh/ssh_known_hosts /run/current-system/home/ssh/known_hosts
   '';
+  systemd.services."user@".after = [ "agos-home.service" ];
   systemd.services.agos-home = {
     description = "Link the home files of the running system";
     wantedBy = [ "multi-user.target" ];
@@ -267,6 +276,7 @@ in
     serviceConfig = {
       Type = "oneshot";
       User = "agent";
+      TimeoutStartSec = 30;
       ExecStart = "${lib.getExe agos.home} link /run/current-system";
     };
   };

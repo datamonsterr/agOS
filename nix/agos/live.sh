@@ -43,7 +43,7 @@ live_folders() { # check|apply|back NEW OLD...
   shift 2
   for folder in "${!changes[@]}"; do
     case $folder in
-      ports | etc | modules | sysctl | tmpfiles | udev | dbus | sshd | nix) ;;
+      ports | session | etc | modules | sysctl | tmpfiles | udev | dbus | sshd | nix) ;;
       *) echo "unknown live step $folder" >&2; return 1 ;;
     esac
   done
@@ -60,4 +60,194 @@ live_folders() { # check|apply|back NEW OLD...
     [[ -z ${changes[$folder]-} ]] || steps+=("$folder")
   done
   ((${#steps[@]} == 0)) || python3 -IS "$LIVE_FILES" "$mode" "${steps[*]}" "$new" "$@"
+}
+
+# Commands in this manager need the agent's bus and runtime directory.
+as_user() { # SECONDS COMMAND...
+  local limit=$1
+  shift
+  if [[ -n ${session_deadline:-} ]]; then
+    ((SECONDS < session_deadline)) || return 1
+    limit=$((session_deadline - SECONDS))
+  fi
+  # Inheriting the root profile's XDG directories makes the user verifier search /root.
+  timeout -k 1 "$limit" runuser -u agent -- env -i HOME=~agent USER=agent PATH="$PATH" \
+    XDG_RUNTIME_DIR="/run/user/$session_uid" "$@"
+}
+
+user_ctl() {
+  as_user 10 systemctl --user "$@" || {
+    echo "agos-session: user manager failed or timed out on $1"
+    return 1
+  }
+}
+
+declare -A user_state=() user_shadow=() user_restore=()
+session_uid='' session_deadline='' session_reload='' session_env='' session_ready='' session_steps='' session_verify=()
+session_snapshot() {
+  local output unit='' state='' path='' key value
+  output=$(as_user 5 systemctl --user show --all -p Id,ActiveState,FragmentPath '*.service' '*.timer' '*.socket' '*.path') || return 1
+  while IFS='=' read -r key value; do
+    case $key in
+      Id) unit=$value ;;
+      ActiveState) state=$value ;;
+      FragmentPath) path=$value ;;
+      '')
+        [[ -n $unit ]] || continue
+        user_state[$unit]=$state
+        if [[ $path == /home/agent/.config/systemd/user/* || $path == /dev/null ]]; then user_restore[$unit]=1; fi
+        unit='' state='' path=''
+        ;;
+    esac
+  done <<<"$output"$'\n'
+}
+
+# A personal unit or mask takes precedence, including when a name is removed from the profile.
+user_units() { # SYSTEM BACK FROM...
+  local new=$1 back=$2 source from path unit personal known
+  shift 2
+  local -A seen=()
+  for source in "$new" "$@"; do
+    for path in "$source/home/units"/*.{service,timer,socket,path}; do
+      unit=${path##*/}
+      [[ -z ${seen[$unit]-} ]] || continue
+      seen[$unit]=1
+      personal=~agent/.config/systemd/user/$unit
+      if [[ -L $personal || -e $personal ]]; then
+        known=
+        for from in "$@"; do [[ ! -f $from/home/units/$unit ]] || known=1; done
+        if [[ -z $known$back ]]; then
+          echo "agos-session: $personal is yours. To use the profile's $unit, move it aside"
+          return 1
+        fi
+        echo "agos-session: leaving $personal alone"
+        user_shadow[$unit]=1
+        continue
+      fi
+      [[ -e $new/home/units/$unit ]] || continue
+      if [[ -n ${user_restore[$unit]-} ]]; then session_reload=1; fi
+      [[ -n $session_reload && -z $back ]] || continue
+      for from in "$@"; do
+        same_text "$from" "$new" "home/units/$unit" && continue
+        session_verify+=("$unit")
+        break
+      done
+    done
+  done
+}
+
+prepare_session() { # NEW BACK FROM...
+  local new=$1 back=$2 from result user_hooks=() environment=home/shell/environment.conf
+  shift 2
+  session_reload=${changes[session]-} session_env='' session_ready='' session_steps='' session_verify=()
+  if [[ -n $back ]]; then session_deadline=$((SECONDS + 5)); fi
+  user_state=() user_shadow=() user_restore=()
+  for from in "$@"; do
+    if [[ -f $from/$environment || -f $new/$environment ]]; then
+      same_base "$from" "$new" && same_text "$from" "$new" "$environment" || session_env=1
+    fi
+    if [[ -f $from/home/steps || -f $new/home/steps ]]; then
+      same_text "$from" "$new" home/units/agos-steps.service || session_reload=1
+      if [[ -f $new/home/steps ]] && ! same_text "$from" "$new" home/steps; then session_steps=1; fi
+    fi
+  done
+  [[ -n $session_reload$session_env || -d $new/home/units && -f $new/agos/live && $(<"$new/agos/live") == *"session "* ]] || return 0
+  session_uid=$(id -u agent) || return 1
+  if [[ -n $session_reload$session_env ]]; then
+    timeout -k 1 5 systemctl start "user@$session_uid.service" || {
+      echo "agos-session: could not start the user manager"
+      return 1
+    }
+  fi
+  if ! session_snapshot; then
+    echo "agos-session: user manager failed or gave no answer in five seconds"
+    [[ -z $session_reload$session_env ]]
+    return
+  fi
+  user_units "$new" "$back" "$@" || return 1
+  if ((${#session_verify[@]})); then
+    if ! result=$(as_user 10 env SYSTEMD_UNIT_PATH="$new/home/units:$new/etc/systemd/user:" \
+        systemd-analyze --user verify --man=no --recursive-errors=no "${session_verify[@]}" 2>&1) || [[ -n $result ]]; then
+      echo "agos-session: cannot load ${session_verify[*]}: $result"
+      return 1
+    fi
+  fi
+  for from in "$new" "$@"; do user_hooks+=("$from/home/units"/agos-failed@*.service); done
+  if ((${#user_hooks[@]})) && [[ -z ${session_lock:-} ]]; then
+    exec {session_lock}>/run/agos-session.lock
+    chmod 0644 /run/agos-session.lock && flock -xn "$session_lock" || return 1
+  fi
+  session_ready=1
+}
+
+# Import simple value changes without reloading the units. Only the generator
+# can restore PATH or remove a variable it supplied at manager startup.
+session_environment() { # NEW FROM...
+  local new=$1
+  shift
+  if [[ -n $session_env || -f $new/home/shell/box.json ]]; then
+    as_user 10 python3 -IS "$USER_VARIABLES" "$session_reload" "$new" "$@" || {
+      echo "agos-session: could not update variables in the user manager"
+      return 1
+    }
+  elif [[ -n $session_reload ]]; then
+    user_ctl daemon-reload
+  fi
+}
+
+switch_session() { # NEW FROM...
+  local new=$1 unit path loaded=() retry=() sockets=() others=()
+  local -A gone=() wanted=() restart=() changed=()
+  shift
+  [[ -n $session_ready ]] || return 0
+  if [[ -n $session_reload ]]; then
+    unit_diff home/units "$new" "$@"
+    for unit in "${!user_restore[@]}"; do
+      [[ ! -f $new/home/units/$unit ]] || restart[$unit]=1
+    done
+  else
+    for path in "$new/home/units"/*.wants/*; do wanted[${path##*/}]=1; done
+  fi
+  # A running step must finish, even when it has left the new list.
+  user_shadow[agos-steps.service]=1
+  for unit in "${!user_shadow[@]}"; do
+    unset 'gone[$unit]' 'wanted[$unit]' 'restart[$unit]' 'changed[$unit]'
+  done
+  if [[ -n $session_reload$session_env ]]; then session_environment "$new" "$@" || return 1; fi
+  for unit in "${!gone[@]}"; do
+    case ${user_state[$unit]-} in active | activating | reloading | deactivating) loaded+=("$unit") ;; esac
+  done
+  ((${#loaded[@]} == 0)) || user_ctl stop "${loaded[@]}" || return 1
+  for unit in "${!changed[@]}"; do
+    [[ -z ${gone[$unit]-} && ${user_state[$unit]-} == active ]] || unset 'changed[$unit]'
+  done
+  ((${#changed[@]} == 0)) || user_ctl --no-block try-restart "${!changed[@]}" || return 1
+  for unit in "${!wanted[@]}"; do
+    [[ -z ${restart[$unit]-} ]] || continue
+    case ${user_state[$unit]-} in
+      active | reloading) ;;
+      failed | activating | deactivating) echo "agos-session: $unit was already ${user_state[$unit]}" ;;
+      *) retry+=("$unit") ;;
+    esac
+  done
+  for unit in "${!restart[@]}"; do
+    if [[ $unit == *.socket ]]; then sockets+=("$unit"); else others+=("$unit"); fi
+    session_started+=("$unit")
+  done
+  ((${#sockets[@]} == 0)) || user_ctl restart "${sockets[@]}" || return 1
+  ((${#others[@]} == 0)) || user_ctl restart "${others[@]}" || return 1
+  ((${#retry[@]} == 0)) || user_ctl start "${retry[@]}" || echo "agos-session: could not start ${retry[*]}"
+}
+
+start_steps() {
+  local name names=()
+  [[ -n $session_steps ]] || return 0
+  if [[ -e ~agent/.config/systemd/user/agos-steps.service || -L ~agent/.config/systemd/user/agos-steps.service ]]; then return 0; fi
+  [[ -n $session_uid ]] || session_uid=$(id -u agent) || return 1
+  while read -r name _; do names+=("$name"); done <"$new/home/steps"
+  if user_ctl --no-block start agos-steps.service; then
+    say "steps run: ${names[*]}, see agos check"
+  else
+    say "could not start the home steps, see agos check"
+  fi
 }

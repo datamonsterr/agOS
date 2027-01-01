@@ -183,6 +183,7 @@ rec {
     ];
     runtimeEnv = {
       LIVE_FILES = "${./live.py}";
+      USER_VARIABLES = "${./session.py}";
       SSHD = "${lib.getExe' openssh "sshd"}";
       SYSTEMD_SYSCTL = "${systemd}/lib/systemd/systemd-sysctl";
       UDEV_LIB = "${systemd}/lib/udev";

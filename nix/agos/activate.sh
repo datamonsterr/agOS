@@ -58,13 +58,6 @@ shopt -s nullglob globstar dotglob
 same_text() {
   [[ -f $1/$3 && -f $2/$3 && $(<"$1/$3") == "$(<"$2/$3")" ]]
 }
-reload_environment() {
-  local runtime
-  runtime=/run/user/$(id -u agent) || return
-  # A manager that has not started yet will read the new file on its first start.
-  [[ -S $runtime/systemd/private ]] || return 0
-  timeout 10 runuser -u agent -- env XDG_RUNTIME_DIR="$runtime" systemctl --user daemon-reload
-}
 # Use the systems from before the switch, even on rollback. The candidate we
 # just rejected cannot explain a failure that was already there.
 checked_dropin() { # UNIT
@@ -98,14 +91,52 @@ report_deferred() {
   ((${#deferred[@]} == 0)) || say "changes to ${deferred[*]} take effect after a restart"
   while IFS= read -r line; do
     [[ $line != 'agos-files: '* ]] || say "${line#agos-files: }"
+    [[ $line != 'agos-session: '* ]] || say "${line#agos-session: }"
   done <"$log"
+}
+# The same comparison for the system and the agent. Each caller owns its sets of jobs.
+unit_diff() { # DIR NEW OLD...
+  local dir=$1 new=$2 from path unit
+  shift 2
+  for path in "$new"/"$dir"/*.wants/*; do wanted[${path##*/}]=1; done
+  for from in "$@"; do
+    for path in "$from"/"$dir"/{*.service,*.timer,*.socket,*.path,*.mount,*.wants/*}; do
+      [[ -e $new/$dir/${path#"$from/$dir/"} ]] && continue
+      # Removing a mask brings back a service of the base, such as sshd.
+      if [[ $path -ef /dev/null ]]; then restart[${path##*/}]=1
+      else gone[${path##*/}]=1
+      fi
+    done
+    for path in "$new"/"$dir"/*.wants/*; do
+      [[ -e $from/$dir/${path#"$new/$dir/"} ]] || restart[${path##*/}]=1
+    done
+    for path in "$new"/"$dir"/*.{service,timer,socket,path,mount}; do
+      unit=${path##*/}
+      if [[ $path -ef /dev/null ]]; then
+        [[ $from/$dir/$unit -ef /dev/null ]] || gone[$unit]=1
+        continue
+      fi
+      same_text "$from" "$new" "$dir/$unit" && continue
+      units=
+      if [[ -n ${wanted[$unit]-} ]]; then restart[$unit]=1
+      elif [[ $unit != agos-failed@* && -e $from/$dir/$unit ]]; then changed[$unit]=1
+      fi
+    done
+  done
+  # A socket cannot be replaced while the program still holds its old descriptor.
+  for unit in "${!restart[@]}" "${!gone[@]}"; do
+    [[ $unit == *.socket ]] || continue
+    gone[$unit]=1
+    gone[${unit%.socket}.service]=1
+    gone[agos-proxy@${unit%.socket}.service]=1
+  done
+  ((${#gone[@]} + ${#restart[@]} == 0)) || units=
 }
 # Compare with Bash alone. A change of the tools comes here too, and 45 processes made it 10% slower.
 switch() {
   local new=$1 back=${2:-} from path unit systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0
   local -A gone=() wanted=() restart=() changed=() dropins=()
-  local environment='' env_file=home/shell/environment.conf
-  for path in "$new"/units/*.wants/*; do wanted[${path##*/}]=1; done
+  local session_dirty=''
   mapfile -t systems <"$live"
   live_diff "$new" "${systems[@]}" "$default"
   # With "ssh: false" its file changes, but nothing may start it.
@@ -114,38 +145,14 @@ switch() {
   if [[ -d $new/home/merge || -e ~agent/.local/state/agos/settings ]]; then home=1; fi
   if [[ -d $new/home/shell/rc && ! -e ~agent/.bashrc && ! -L ~agent/.bashrc ]]; then home=1; fi
   for from in "${systems[@]}"; do
-    for path in "$from"/units/{*.service,*.timer,*.socket,*.path,*.mount,*.wants/*}; do
-      [[ -e $new/units/${path#"$from/units/"} ]] && continue
-      # Removing a mask brings back a service of the base, such as sshd.
-      if [[ $path -ef /dev/null ]]; then restart[${path##*/}]=1
-      else gone[${path##*/}]=1
-      fi
-    done
-    for path in "$new"/units/*.wants/*; do
-      [[ -e $from/units/${path#"$new/units/"} ]] || restart[${path##*/}]=1
-    done
-    for path in "$new"/units/*.{service,timer,socket,path,mount}; do
-      unit=${path##*/}
-      if [[ $path -ef /dev/null ]]; then
-        [[ $from/units/$unit -ef /dev/null ]] || gone[$unit]=1
-        continue
-      fi
-      same_text "$from" "$new" "units/$unit" && continue
-      units=
-      if [[ -n ${wanted[$unit]-} ]]; then restart[$unit]=1
-      elif [[ $unit != agos-failed@* && -e $from/units/$unit ]]; then changed[$unit]=1
-      fi
-    done
     same_base "$from" "$new" || base=
-    if [[ -f $from/$env_file || -f $new/$env_file ]] && { [[ -z $base ]] || ! same_text "$from" "$new" "$env_file"; }; then
-      environment=1
-    fi
     # A cut may have left links of any of these systems. Compare names, never the files in the user's home.
     if [[ -d $from/home/merge ]]; then home=1; fi
     if [[ -e $from/agos/home || -e $new/agos/home ]]; then
       [[ ${#systems[@]} == 1 && -e $from/agos/home && -e $new/agos/home && $(<"$from/agos/home") == "$(<"$new/agos/home")" ]] || home=1
     fi
   done
+  unit_diff units "$new" "${systems[@]}"
   # A cut during agos-check leaves just the candidate in agos-live. Its drop-ins
   # still need a restart and a check against the last system that passed.
   for from in "${systems[@]}" "$default"; do
@@ -158,14 +165,6 @@ switch() {
       [[ $unit != *.service.d ]] || dropins[${unit%.d}]=1
     done
   done
-  # A socket cannot be replaced while the program still holds its old descriptor.
-  for unit in "${!restart[@]}" "${!gone[@]}"; do
-    [[ $unit == *.socket ]] || continue
-    gone[$unit]=1
-    gone[${unit%.socket}.service]=1
-    gone[agos-proxy@${unit%.socket}.service]=1
-  done
-  ((${#gone[@]} + ${#restart[@]} == 0)) || units=
   # daemon-reload can apply RuntimeMaxSec to a running service immediately.
   for unit in "${!dropins[@]}"; do
     [[ -e $new/etc/systemd/system/$unit && -z ${base_state[$unit]-} ]] || continue
@@ -213,8 +212,6 @@ switch() {
     [[ -n $units ]] || systemctl daemon-reload || failed=1
   fi
   # On the way back each step still has to run, even if a previous one failed.
-  ((failed == 0)) || [[ -n $back ]] || return 1
-  [[ -z $environment ]] || reload_environment || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
   # A device or the bus can start a service immediately. Load its unit first.
   live_folders "${back:-apply}" "$new" "${systems[@]}" "$default" || failed=1
@@ -311,9 +308,16 @@ switch() {
     [[ -z ${wanted[$unit]-} || -n ${restart[$unit]-} ]] || start+=("$unit")
   done
   ((${#start[@]} == 0)) || timeout 60 systemctl start "${start[@]}" || true
+  # Restore the system first. The user manager may itself be what broke.
+  if [[ -n $back ]]; then
+    prepare_session "$new" back "${systems[@]}" "$default" || session_dirty=1
+  fi
+  if ! switch_session "$new" "${systems[@]}" "$default"; then
+    if [[ -n $back ]]; then session_dirty=1; else failed=1; fi
+  fi
   ((failed == 0)) || return
   # An undo can succeed with a link in the way. The next switch still has work to do.
-  [[ -n $home_errors ]] || echo "$new" >"$live"
+  [[ -n $home_errors$session_dirty ]] || echo "$new" >"$live"
 }
 # Makes a system the default. A new boot menu first gets the new system by its own path: at no moment does it
 # start the kernel of one system with the rest of another.
@@ -409,7 +413,7 @@ fi
 
 # Between automatic restarts a service is activating. After a cut, the link alone does not
 # tell us whether a service was already broken: its unit must match every system that ran.
-known='' stopped=()
+known='' stopped=() session_started=()
 unchanged() {
   local from
   for from in "${ran[@]}"; do same_text "$from" "$new" "units/$1" || return 1; done
@@ -429,6 +433,7 @@ if [[ $what == --undo ]]; then
     report_home
     say "back on $new"
     report_deferred
+    start_steps || true
     exit 0
   fi
   cat "$log" 2>/dev/null || true
@@ -453,11 +458,14 @@ if [[ -n $verifier ]] && { ! wait "$verifier" || [[ -s $log ]]; }; then
   exit 1
 fi
 live_folders check "$new" "${ran[@]}" || { say "cannot load the new files"; exit 1; }
+prepare_session "$new" "" "${ran[@]}" || exit 1
 # The new system brings its own check, because it knows its own tools.
 try() {
   local undone
   switch "$new" &&
-    AGOS_KNOWN_FAILED=$known AGOS_RESTARTED_BASE="${!running_base[*]}" timeout 60 "$new/sw/bin/agos-check" || return
+    AGOS_KNOWN_FAILED=$known AGOS_RESTARTED_BASE="${!running_base[*]}" AGOS_STARTED_USER="${session_started[*]}" \
+      timeout 60 "$new/sw/bin/agos-check" || return
+  [[ $new != "$default" ]] || return 0
   # What an undo left is not "before" the next system.
   undone=$(generations | while read -r n; do ((n <= current)) || echo "$n"; done)
   # shellcheck disable=SC2086
@@ -470,6 +478,7 @@ if try >>"$log" 2>&1; then
   report_deferred
   # agOS never changes a running kernel.
   [[ $(realpath /run/booted-system/kernel) == $(realpath "$new/kernel") ]] || say "restart needed for the new kernel"
+  start_steps || true
 else
   restored=1
   switch "$old" back >>"$log" 2>&1 || restored=
