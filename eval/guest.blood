@@ -6,20 +6,25 @@ pub struct Broken { pub text: str }
 
 /// How often dev/eval measures a metric: in a run of its own, and in turns with another version of agOS in
 /// a pull request. 0 turns: too slow or too uneven for that. What comes with another metric has no plan.
-pub struct Plan { pub key: str, pub times: u64, pub turns: u64 }
+/// "starts": the rounds of a run come in so many equal parts, each after a new start of the VM. 0: all in one VM.
+pub struct Plan { pub key: str, pub times: u64, pub turns: u64, pub starts: u64 = 0 }
 
 priv fn often(key: str, times: u64, turns: u64) -> Plan { Plan { key: key.clone(), times, turns } }
 
 pub fn plan(goal: str) -> Vec<Plan> fails { Broken } {
     match goal {
         "G1" => [often("command", 5, 3)]
-        "G2" => [often("see", 5, 3), often("shot", 5, 3)]
+        // An even number of turns: its middle is the lower one of two, so one slow turn less counts.
+        "G2" => [often("see", 5, 4), often("shot", 5, 6)]
         "G3" => [often("one", 10, 4), often("three", 5, 3)]
         "G4" => [often("edit", 20, 8)]
-        "G5" => [often("one", 20, 10), often("ten", 3, 6)]
+        // Podman writes twice as much in the first rounds after a start, and waits for the disk each time. One start
+        // gives 10 to 14 s for the same code, and three together stay near 13 s.
+        "G5" => [often("one", 20, 10), Plan { starts: 3, ..often("ten", 9, 6) }]
         // Today a timer looks for old worktrees every 5 minutes, so the third takes between 0 and 300 s. In
-        // turns, that would compare two moments of the timer and not two versions.
-        "G6" => [often("rm", 10, 3), often("ten", 3, 5), often("worktree", 5, 0)]
+        // turns, that would compare two moments of the timer and not two versions. So dev/eval asks "near" first.
+        // It is the last one, because it can leave a box for a while.
+        "G6" => [often("rm", 10, 8), often("ten", 3, 6), often("worktree", 5, 0)]
         "G7" => [often("memory", 5, 3)]
         "G8" => [often("ready", 5, 4)]
         _ => fail Broken { text: "there is no eval for $goal" }
@@ -110,6 +115,13 @@ pub fn round(goal: str, key: str) -> Vec<Raw>
         "G8 ready" => boot_to_work()?
         _ => fail Broken { text: "there is no eval for $goal $key" }
     }
+}
+
+/// Is it worth to compare a metric that can take minutes? Three times, because the timer can also come at once.
+pub fn near(goal: str, key: str, limit: f64) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { Broken } {
+    if "$goal $key" != "G6 worktree" { fail Broken { text: "$goal $key is always compared" } }
+    for _ in 0..3 { if !worktree_gone_within(limit)? { return false } }
+    true
 }
 
 pub fn raw(goal: str, metric: str, move samples: Vec<f64>) -> Raw {

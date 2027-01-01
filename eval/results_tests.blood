@@ -128,6 +128,39 @@ test "nine faster boxes do not hide one that takes twice as long" {
     assert v.worse && v.wins == 0 && value_of(new, "G5", m)? > value_of(old, "G5", m)?
 }
 
+test "a slow end counts, even when nearly each turn is won" {
+    // One turn of eight is slow, and the new version wins all others.
+    let m = metric("one")?
+    let old: Vec<Raw> = [measured([3900.0 for _ in 0..10]) for _ in 0..8]
+    let new: Vec<Raw> = [measured([2000.0 for _ in 0..10]) for _ in 0..7]
+    new.push(measured([8000.0 for _ in 0..10]))
+    let c = compared(old, new, "G5", m, .Some(40.0))?
+    assert c.turns.wins == 7 && !c.turns.worse && c.before == 3900.0 && c.now == 8000.0 && c.worst && c.worse
+    // The same code can look like this where the limit is higher, and where there is none.
+    assert !compared(old, new, "G5", m, .Some(110.0))?.worse && !compared(old, new, "G5", m, .None)?.worse
+    // And the other way around it is a gain.
+    assert !compared(new, old, "G5", m, .Some(40.0))?.worst
+}
+
+test "exactly the noise is not worse" { assert !is_worse(100.0, 140.0, 40.0) && is_worse(100.0, 141.0, 40.0) && is_worse(0.1, 0.12, 15.0) }
+
+priv fn named(key: str) -> Metric fails { Wrong } { Metric { key: key.clone(), ..metric("one")? } }
+
+test "each metric of the plan has a limit where it is measured" {
+    for key in ["see", "shot"] { assert noise_of("github", "G2", named(key)?)? is .Some(_) }
+    assert noise_of("github", "G6", named("rm")?)? is .None
+    assert noise_of("github", "G5", metric("left")?)? == .Some(0.0)
+    assert (try noise_of("github", "G5", named("new")?)) is .Err(_)
+    for goal in ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"] {
+        for p in plan(goal)? {
+            for w in gives(goal, p.key)? {
+                if w.metric == "left" || w.metric == "kills" { continue }
+                if noise_of("reference", goal, named(w.metric)?)? is .Some(limit) { assert limit >= 10.0 && limit <= 75.0 }
+            }
+        }
+    }
+}
+
 priv fn both(rounds: u64) -> Vec<Want> { [Want { metric: "one", rounds, samples: 1 }, Want { metric: "left", rounds, samples: 1 }] }
 priv fn left_over(n: f64) -> Raw { Raw { goal: "G5", metric: "left", samples: [n] } }
 

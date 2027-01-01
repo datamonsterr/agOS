@@ -4,6 +4,8 @@ const USAGE: str = """
     In the VM:
       eval prepare GOAL            makes what the goal needs
       eval round GOAL KEY [TIMES]  measures, and prints a JSON line for each round
+      eval near GOAL KEY MS        says "yes" when three rounds of a slow metric end in time, or "no" at the first that
+                                   does not. It deletes what that one left
     Outside:
       eval plan GOAL               the metrics of a goal: KEY TIMES TURNS
       eval finish GOALS EVAL HOST TIME GOAL <rounds    lines for docs/goals/results.jsonl. Fails when a metric,
@@ -12,10 +14,11 @@ const USAGE: str = """
       eval parts <rounds           the parts of the work, and how long the middle one of each took
       eval status GOALS RESULTS TIME              the same for the newest results. Fails when a goal is not met,
                                    or when the results are not all of one commit
-      eval met GOALS RESULTS GOAL KEY             says "yes" when the newest result meets the target, or "no"
-      eval compare GOALS OLD NEW MODE GOAL KEY:TURNS...   fails when a metric is more than 10% worse in the second
-                                   file of rounds, or when something is missing in one of them. MODE "keep-met": also
-                                   when it met its target, and now does not. Any other word: only the first two
+      eval compare GOALS OLD NEW MODE HOST GOAL KEY:TURNS...   fails when something is missing in one of the files
+                                   of rounds. MODE "worse": also when a metric is worse in the second one, by more
+                                   than 10% in the middle of the turns, or by more than the noise of HOST over all
+                                   samples, see limits.blood. "keep-met": also when it met its target, and now does
+                                   not. "table": whatever the numbers are
     """
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
@@ -37,20 +40,20 @@ priv fn act(a: Vec<str>) -> u8
     needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { Broken, Wrong, std.Malformed, std.Overflow, std.sys.IoError }
 {
-    if a.len() > 6 && a[0] == "compare" {
+    if a.len() > 7 && a[0] == "compare" {
         let goals = read_goals(std.sys.Fs.read_text(a[1])?)?
         let old = read_lines<Raw>(std.sys.Fs.read_text(a[2])?, "the old rounds")?
         let new = read_lines<Raw>(std.sys.Fs.read_text(a[3])?, "the new rounds")?
         let turns: Vec<(str, u64)> = []
-        for i in 6..a.len() {
+        for i in 7..a.len() {
             let words = a[i].split(":")
             if words.len() != 2 { fail Broken { text: "not KEY:TURNS: ${a[i]}" } }
             turns.push((words[0].clone(), number_of(words[1])?))
         }
-        return compare(goal_of(goals, a[5])?, old, new, wanted(a[5], turns)?, a[4] == "keep-met")?
+        return compare(goal_of(goals, a[6])?, old, new, wanted(a[6], turns)?, a[4], a[5])?
     }
     match if a.len() > 0 { "${a[0]} ${a.len() - 1}" } else { "" } {
-        "plan 1" => for p in plan(a[1])? { print("${p.key} ${p.times} ${p.turns}")? }
+        "plan 1" => for p in plan(a[1])? { print("${p.key} ${p.times} ${p.turns} ${p.starts}")? }
         "prepare 1" => prepare(a[1])?
         "round 2" => rounds(a[1], a[2], 1)?
         "round 3" => rounds(a[1], a[2], std.num.parse_u64(a[3])?)?
@@ -72,11 +75,7 @@ priv fn act(a: Vec<str>) -> u8
             }
             for line in lines { print(line)? }
         }
-        "met 4" => {
-            let goals = read_goals(std.sys.Fs.read_text(a[1])?)?
-            let now = standing(read_results(std.sys.Fs.read_text(a[2])?)?, a[3], find_metric(goals, a[3], a[4])?)
-            print(if now.status == .Met { "yes" } else { "no" })?
-        }
+        "near 3" => print(if near(a[1], a[2], number_of(a[3])?.to_f64())? { "yes" } else { "no" })?
         "show 1" => {
             let goals = read_goals(std.sys.Fs.read_text(a[1])?)?
             for r in read_lines<Result>(input()?, "the results")? {
@@ -157,24 +156,28 @@ priv fn goal_of(goals: Vec<Goal>, id: str) -> Goal fails { Wrong } {
     fail Wrong { text: "goals.json has no $id" }
 }
 
-priv fn compare(g: Goal, old: Vec<Raw>, new: Vec<Raw>, want: Vec<Want>, keep_met: bool) -> u8
-    needs { std.sys.Stdio } fails { std.sys.IoError, Wrong }
+priv fn compare(g: Goal, old: Vec<Raw>, new: Vec<Raw>, want: Vec<Want>, mode: str, host: str) -> u8
+    needs { std.sys.Stdio } fails { std.sys.IoError, Broken, Wrong }
 {
-    complete(old, g, want) catch { Wrong { text } => fail Wrong { text: "the old version: $text" } }
+    if mode != "worse" && mode != "keep-met" && mode != "table" { fail Broken { text: "not a mode of compare: $mode" } }
+    // Another version of the evals may take another number of samples in a round. But it must take some.
+    let of_old = if mode == "table" { [Want { samples: 0, ..w.clone() } for w in want] } else { want.clone() }
+    complete(old, g, of_old) catch { Wrong { text } => fail Wrong { text: "the old version: $text" } }
     complete(new, g, want) catch { Wrong { text } => fail Wrong { text: "the new version: $text" } }
     let failed: u8 = 0
     for w in want {
         let m = find_metric([g.clone()], g.id, w.metric)?
-        let v = judge(pairs_of(old, new, g.id, m)?, m.target == 0.0)
-        // Over all rounds together, as a result counts. dev/try keeps nothing without a gain here.
-        let before = value_of(old, g.id, m)?
-        let now = value_of(new, g.id, m)?
-        let lost = keep_met && before <= m.target && now > m.target
-        let sign = if v.worse || lost { "FAIL" } else { "ok  " }
-        let gain = if now < before { "better" } else { "not better" }
+        let c = compared(old, new, g.id, m, noise_of(host, g.id, m)?)?
+        let (v, before, now) = (c.turns, c.before, c.now)
+        let lost = mode == "keep-met" && before <= m.target && now > m.target
+        // The reader of a table decides which evals are right, so there another number is no failure.
+        let bad = mode != "table" && (c.worse || lost)
+        let sign = if bad { "FAIL" } else { "ok  " }
+        // dev/try keeps nothing without a gain here.
+        let gain = if now < before { "better" } else if c.worst { "worse" } else { "not better" }
         print("$sign ${g.id} ${m.key} change: ${v.percent} %, faster in ${v.wins} of ${v.all} (${m.of} of all ${shown(before, m.unit, m.target)}, now ${shown(now, m.unit, m.target)}, $gain)")?
         if lost { print("       it met its target of ${number(m.target)} ${m.unit}, and now it does not")? }
-        if v.worse || lost { failed = 1 }
+        if bad { failed = 1 }
     }
     failed
 }

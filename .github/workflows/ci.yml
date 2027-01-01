@@ -191,7 +191,7 @@ jobs:
           AGOS_CODE=$PWD "$eval" compare "$GOAL"
         env:
           GOAL: ${{ matrix.goal }}
-      - if: ${{ !cancelled() && startsWith(github.head_ref, 'fix-eval/') }}
+      - if: ${{ !cancelled() && startsWith(github.head_ref || github.ref_name, 'fix-eval/') }}
         run: dev/eval table "$GOAL"
         env:
           GOAL: ${{ matrix.goal }}

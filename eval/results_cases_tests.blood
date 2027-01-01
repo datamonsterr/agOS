@@ -43,6 +43,19 @@ bad a branch as commit: {"time":"2027-01-01T12:00:00Z","commit":"main","eval":"0
 bad a commit that is a number: {"time":"2027-01-01T12:00:00Z","commit":1234567,"eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
 bad a commit in capitals: {"time":"2027-01-01T12:00:00Z","commit":"0123ABC","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
 bad a short eval: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+bad the value twice: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":1,"value":718,"samples":[691,718]}
+bad the same value twice: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"value":718,"samples":[691,718]}
+bad a field of the future twice: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718],"more":1,"more":1}
+bad the value twice, and once in another spelling: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","v\u0061lue":1,"value":718,"samples":[691,718]}
+bad a name with a backslash: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718],"m\u006fre":1}
+bad a field twice in a field of the future: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718],"more":{"a":1,"a":2}}
+good the same field in two places: {"time":"2027-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718],"more":{"value":1}}
+bad the year 1600: {"time":"1600-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+bad the year 1999: {"time":"1999-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+bad the year 2100: {"time":"2100-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+bad the year 2300: {"time":"2300-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+good the last year of this century: {"time":"2099-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
+good the first year of this century: {"time":"2000-01-01T12:00:00Z","commit":"0123abc","eval":"0123456789ab","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718,"samples":[691,718]}
 bad a list: [1]
 bad null: null
 bad half a line: {"time":"2027-01-01T12:00:00Z"

@@ -161,7 +161,7 @@ folder_old=old folder_new=new looks=0
 new_start() { if [[ $2 == new ]]; then sleep 0.3 & else sleep 0 & fi; wait $!; echo "restart $1" >>starts; }
 take_turns() { looks=$((looks + 1)); [[ $looks == 1 || $(wc -l <starts) == 2 ]] || wrong "the second look did not wait for both new starts"; [[ $1$2 == G5ten ]] || touch ../wrong; cat "look$looks"; ! grep -q ^FAIL "look$looks"; }
 END
-sed -n '/^key_of() /p; /^judge_goal() {/,/^}/p' dev/eval >>"$dir/judge"
+sed -n '/^key_of() /p; /^new_starts() {/,/^}/p; /^judge_goal() {/,/^}/p' dev/eval >>"$dir/judge"
 cat >>"$dir/judge" <<'END'
 wrong() { echo "$*"; touch ../wrong; }
 judge_goal G5.ten; status=$?
@@ -186,6 +186,25 @@ looks() { # LOOKS... each is "METRIC:SIGN" with spaces
   done
   bash ../judge "$#" >out
 }
+# What one goal used of the memory, and what it left in the VM, is nothing for the next one.
+{ sed -n '/^compare() {/,/^}/p; /^key_of() /p; /^new_starts() {/,/^}/p' dev/eval; cat <<'END'
+declare -A vm_mb=()
+base=base code=code built=x
+has_base() { :; }; first_start() { :; }; build_tool() { :; }; vm() { echo state; }
+new_start() { echo "start $2" >>said; [[ $2 != "$bad" ]]; }
+judge_goal() { echo "$1" >>said; }
+bad=$1; shift
+compare "$@" >out; status=$?
+# The two starts are at the same time.
+sed 's/start .*/start/' said | paste -sd' '
+exit "$status"
+END
+} >"$dir/goals-in-turn"
+mkdir "$dir/in-turn"
+in_turn() { (cd "$dir/in-turn" && : >said && bash ../goals-in-turn "$@"); }
+want yes "one goal has the first start" test "$(in_turn - G5.ten)" = "G5.ten"
+want yes "each goal after it has a new start" test "$(in_turn - G2 G5.ten G1)" = "G2 start start G5.ten G1"
+want no "a VM that does not start again" in_turn old G2 G3
 want yes "nothing is worse, and one look is enough" looks "one:ok ten:ok"
 want yes "it was worse only once" looks "one:ok ten:FAIL" "one:ok ten:ok"
 want yes "each one was worse once" looks "one:ok ten:FAIL" "one:FAIL ten:ok"
@@ -412,58 +431,240 @@ want yes "the VM started again and again" rest "" 0
 
 # Three tries on a computer where something else works, and no number.
 mkdir -p "$dir/tries/.agos"
-{ sed -n '/^run_metric() {/,/^}/p; /^run_goal() {/,/^}/p; /^others_percent() /p; /^go() {/,/^}/p; /^end_tree() {/,/^}/p; /^end_watch() {/,/^}/p; /^share_of_others() {/,/^}/p' "$repo/dev/eval"
+{ sed -n '/^run_metric() {/,/^}/p; /^run_goal() {/,/^}/p; /^others_percent() /p; /^go() {/,/^}/p; /^end_tree() {/,/^}/p; /^end_watch() {/,/^}/p; /^was_paused() /p; /^share_of_others() {/,/^}/p' "$repo/dev/eval"
   cat <<'END'
 code=. goals=goals hash=hash host=other last=.agos/last tool=tool
-sleep() { :; }; size() { :; }; prepare() { :; }; quiet() { :; }; is_quiet() { :; }; plan() { echo "one 1 1"; }
-measure() { echo measured >>measured; until [[ -s .agos/eval-others ]]; do command sleep 0.02; done; echo '{}'; }
+sleep() { :; }; size() { :; }; prepare() { :; }; quiet() { :; }; is_quiet() { :; }; plan() { echo "$plan"; }
+cut_power() { echo "new start" >>measured; }
+measure() { echo "$3 $4" >>measured; until [[ -s .agos/eval-others ]]; do command sleep 0.02; done; echo '{}'; }
 others() { echo "1000 500 50 1400 $((600 + share * 4)) 150"; while command sleep 0.1; do :; done; }
 tool() { cat; }
-share=$1
+share=$1 plan=${2:-one 1 1 0}
 rm -f measured .agos/last
 run_goal G5
 status=$?
 echo "$(wc -l <measured) tries"
+[[ -z ${2:-} ]] || { paste -sd, measured; exit "$status"; }
 if ((share < 10)); then [[ $status == 0 && -s .agos/last && $(wc -l <measured) == 1 ]]; else [[ $status != 0 && ! -e .agos/last && $(wc -l <measured) == 3 ]]; fi
 END
 } >"$dir/tries/code"
-tries() { (cd "$dir/tries" && bash code "$1"); }
+tries() { (cd "$dir/tries" && bash code "$@"); }
 want yes "something else used 9 %, and the number counts" tries 9
 want yes "something else used 10 % in all three tries, so there is nothing to record" tries 10
 
+want yes "the rounds of ten boxes come from three starts" test "$(tries 9 "ten 9 6 3" | tail -n 1)" = "new start,ten 3,new start,ten 3,new start,ten 3"
+want yes "another try has a new start too" test "$(tries 10 "ten 9 6 3" | tail -n 1)" = "new start,ten 3,new start,ten 3,new start,ten 3"
+
 # The same for two versions in turns. And what is not compared is said.
 mkdir -p "$dir/turns/.agos"
-{ sed -n '/^take_turns() {/,/^}/p; /^turns_of_metric() {/,/^}/p; /^others_percent() /p; /^go() {/,/^}/p; /^end_tree() {/,/^}/p; /^end_watch() {/,/^}/p; /^share_of_others() {/,/^}/p' "$repo/dev/eval"
+echo '[{"id":"G6","metrics":[{"key":"rm","target":200},{"key":"worktree","target":5000}]}]' >"$dir/turns/goals"
+{ sed -n '/^take_turns() {/,/^}/p; /^is_near() {/,/^}/p; /^turns_of_metric() {/,/^}/p; /^others_percent() /p; /^go() {/,/^}/p; /^end_tree() {/,/^}/p; /^end_watch() {/,/^}/p; /^was_paused() /p; /^share_of_others() {/,/^}/p' "$repo/dev/eval"
   cat <<'END'
-folder_old=old folder_new=new built_old=x built_new=y goals=goals results=results tool=tool
+folder_old=old folder_new=new built_old=x built_new=y goals=goals tool=tool command=$5
 sleep() { :; }; size() { :; }; prepare() { :; }; quiet() { :; }; alternate() { :; }; plan() { tool plan; }
 measure() { echo "$1 $2 $3" >>measured; until [[ -s .agos/eval-others ]]; do command sleep 0.02; done; [[ $1 != "$silent" ]] && echo "$1 $3"; }
 others() { echo "1000 500 50 1400 $((600 + foreign * 4)) 150"; while command sleep 0.1; do :; done; }
 tool() {
   case $1 in
-    plan) printf '%s\n' "rm 10 2" "worktree 5 0" ;;
-    met) echo "$is_met" ;;
+    plan) printf '%s\n' "rm 10 2 0" "worktree 5 0 0" ;;
     compare) shift 4; echo "compared $*"; wc -l <.agos/eval-old; wc -l <.agos/eval-new ;;
   esac
 }
-foreign=$1 is_met=$2 silent=$3
-rm -f measured
+host() { echo github; }
+vm() { shift; echo "$*" >>asked; [[ $answer != error ]] && echo "$answer"; }
+foreign=$1 answer=$2 silent=$3
+rm -f measured asked
 take_turns G6 ${4:-}
 END
 } >"$dir/turns/code"
-turns() { (cd "$dir/turns" && unset GITHUB_ACTIONS && bash code "${@:2}" >out; cat out; grep -q "$1" out); }
-want yes "a target that is not met takes too long, and this says so" turns "G6 worktree is not compared" 0 no none
-want yes "and the rest is compared, with its number of turns" turns "^compared - G6 rm:2$" 0 no none
-want yes "a target that is met is compared" turns "^compared - G6 rm:2 worktree:3$" 0 yes none
-want yes "a metric that is named is compared" turns "^compared - G6 worktree:3$" 0 no none worktree
-want yes "both have all turns, once" turns "^5$" 0 yes none
-want yes "something else worked in all three tries of the turns" turns "^FAIL G6 rm: something else" 10 no none
-want no "and nothing is compared then" turns "^compared" 10 no none
-want no "one version gives no number" turns "^compared" 0 no new
+turns() { (cd "$dir/turns" && unset GITHUB_ACTIONS && bash code "${@:2:4}" "${command:-compare}" >out; echo "status $?" >>out; cat out; grep -q "$1" out); }
+want yes "the old version is far from its target, and this says so" turns "G6 worktree is not compared: .* 15000 ms" 0 no none ""
+want yes "it was asked, with the evals of the old side" grep -qx "ssh x near G6 worktree 15000" "$dir/turns/asked"
+want yes "and the rest is compared, with its number of turns" turns "^compared worse github G6 rm:2$" 0 no none ""
+want yes "the old version is near its target, without any result of it" turns "^compared worse github G6 rm:2 worktree:3$" 0 yes none ""
+want yes "nobody knows how near it is" turns "^status 1$" 0 error none ""
+want yes "and that is said" turns "^FAIL G6 worktree: nobody knows" 0 error none ""
+want yes "an answer that is none" turns "^status 1$" 0 "" none ""
+want yes "a metric that is named is compared" turns "^compared worse github G6 worktree:3$" 0 no none worktree
+command=table want yes "a table wants other things of the numbers" turns "^compared table github G6 rm:2$" 0 no none ""
+want yes "both have all turns, once" turns "^5$" 0 yes none ""
+want yes "something else worked in all three tries of the turns" turns "^FAIL G6 rm: something else" 10 no none ""
+want no "and nothing is compared then" turns "^compared" 10 no none ""
+want no "one version gives no number" turns "^compared" 0 no new ""
+
+# In a table another number is fine, and no number is not.
+{ sed -n '/^table() {/,/^}/p; /^key_of() /p' dev/eval; echo 'has_base() { :; }; program_of() { built=$1; }; start_vm() { :; }; base=base code=code built=x; take_turns() { echo "$1 $2"; [[ $1 != "$bad" ]]; }; bad=$1; shift; table "$@"'; } >"$dir/table"
+want yes "a table with all numbers" bash "$dir/table" none G5.one G6
+want no "a table without a number of the first goal" bash "$dir/table" G5 G5.one G6
+want no "a table without a number of the last goal" bash "$dir/table" G6 G5.one G6
 
 # CI must hear of each job that it waits for.
 heard() { diff <(sed -n 's/^    needs: \[\(rules, .*\)\]$/\1/p' "$1" | tr -d , | xargs -n 1 | sort) <(grep -oE '[a-z]+=\$\{\{ needs\.[a-z]+\.result' "$1" | cut -d= -f1 | sort); }
 want yes "ci fails when any job fails" heard "$repo/.github/workflows/ci.yml"
+
+# What a box leaves, with the same words of Bash that the eval runs in the VM.
+text=$(<eval/box.blood)
+of_blood() { local rest=${text#*"const $1: str = r#\""}; [[ $rest != "$text" ]] || return 1; printf '%s\n' "${rest%%\"#*}"; }
+mkdir -p "$dir/left"
+for name in OTHERS KEPT PLACES REMEMBER FORGIVE SHARED; do of_blood "$name" >"$dir/left/$name"; done
+# PID PARENT USER NAME. The eval is 50, and runs "bash" and "sudo".
+cat >"$dir/left/ps" <<'END'
+1 0 0 systemd
+20 1 0 sshd
+30 20 1000 sshd-session
+50 30 1000 eval
+51 50 1000 bash
+52 51 0 sudo
+53 52 0 ps
+54 51 1000 sort
+60 1 1000 systemd
+61 60 1000 (sd-pam)
+70 60 1000 bash
+71 1 1000 cat
+72 60 1000 eval
+73 60 1000 tmux: server
+80 1 0 cron
+81 1 1000 podman pause
+END
+processes() { bash -c 'eval "$(<"$1/OTHERS")"; awk -v me="$2" "$others" "$1/ps" | LC_ALL=C sort | paste -sd,' x "$dir/left" "$1"; }
+want yes "a process of a box counts, whatever its name is" test "$(processes 50)" = "process (sd-pam),process bash,process cat,process eval,process podman pause,process systemd,process tmux: server"
+want no "who looks is not there" bash -o pipefail -c 'eval "$(<"$1/OTHERS")"; awk -v me=99 "$others" "$1/ps"' x "$dir/left"
+store=/home/agent/.local/share/agos-box run=/run/user/1000/agos-box
+before=$'file /etc/passwd\nprocess systemd'
+shared=$'process dbus-broker\nprocess podman pause\n'"file $store
+file $store/live
+file $store/storage/overlay-images/images.lock
+file $store/storage/db.sql
+file $run/ready
+file $run/podman/libpod/tmp/pause.pid
+file /home/agent/.cache/uv"
+# The warm-ups of some goals in one VM. Each word is what is there before and after the box of one: "before/after".
+boxes() { # LINES-BEFORE LINES-AFTER...
+  local there
+  rm -rf "$dir/left/run"; mkdir "$dir/left/run"; cd "$dir/left/run"
+  while (($#)); do
+    sort <<<"$1" >now
+    bash -c 'eval "$(<../KEPT)"; eval "$(<../PLACES)"; eval "$(<../REMEMBER)"' || return 2
+    sort <<<"$2" >now
+    if [[ -e shared ]]; then there='^$'; else there=$(<../SHARED); fi
+    bash -c 'eval "$(<../KEPT)"; eval "$(<../FORGIVE)"' x "$there" >other || return 2
+    [[ ! -s other ]] || { cat other; return 1; }
+    shift 2
+  done
+}
+first=$before$'\n'$shared
+want yes "the first box leaves what all share" boxes "$before" "$first"
+want yes "the box of the next goal leaves nothing" boxes "$before" "$first" "$first" "$first"
+want no "a second Podman after the next goal" boxes "$before" "$first" "$first" "$first"$'\nprocess podman pause'
+want no "two of them after the first box" boxes "$before" "$first"$'\nprocess podman pause'
+want no "a Podman that still works after the first box" boxes "$before" "$first"$'\nprocess podman'
+for file in "$run/app-0123abcd.lock" "$store/live/app-0123abcd" "$store/live/app-0123abcd/log" "$store/storage/overlay-containers/0123" "$run/podman/crun/0123" "$store/storage/volumes/x" /tmp/app-0123abcd /home/agent/core; do
+  want no "the first box leaves $file" boxes "$before" "$first"$'\n'"file $file"
+done
+# It was there when the next goal began, from a box of the last one.
+boxes "$before" "$first" "$first"$'\n'"file $run/app-0123abcd.lock"$'\nfile /home/agent/project' "$first"$'\nfile /home/agent/project' >/dev/null
+want no "the lock of a box is never remembered" grep -q "app-.*lock$" "$dir/left/run/before"
+want yes "another file of the last goal is" grep -qx "file /home/agent/project" "$dir/left/run/before"
+cd "$repo"
+
+# The login worker asks for the process that reads its lines, and that is not itself.
+{ sed -n '/^with_logins() [({]/,/^[)}]/p; /^end_tree() {/,/^}/p' dev/eval; echo 'mkdir -p .agos; logins() { echo "$3 $BASHPID $PPID" >who; while [[ -e $2 ]]; do sleep 0.05; done; }; { echo begin; sleep 0.3; echo end; } | with_logins .; read -r owner self _ <who; [[ -n $owner && $owner != "$self" ]]'; } >"$dir/owner"
+mkdir "$dir/owner-folder"
+owner() { cd "$dir/owner-folder" && bash "$dir/owner"; }
+meanwhile yes "the login worker knows whose it is" owner
+
+# dev/remote takes no Git along. There, the rules say what they cannot see, and dev/remote asks it before.
+mkdir "$dir/copy"
+tar -C "$repo" -c --exclude=./.git --exclude=./.agos --exclude=./docs/node_modules --exclude=./docs/dist . | tar -C "$dir/copy" -x
+rules() { (cd "$dir/copy" && env -u GITHUB_ACTIONS "$@" GIT_CEILING_DIRECTORIES="$dir" dev/rules); }
+want yes "the rules without any Git" rules env
+want yes "and they say what was not checked" grep -q "^--   not checked here, because there is no Git" <(rules env)
+want no "no Git in CI" rules env GITHUB_ACTIONS=true
+git init -q "$dir/copy"
+want no "Git without origin/main" rules env
+rm -rf "$dir/copy/.git"
+echo "gitdir: $dir/gone" >"$dir/copy/.git"
+want no "a Git that is broken" rules env
+mkdir -p "$dir/far/dev" "$dir/far/bin"
+cp "$repo/dev/remote" "$dir/far/dev/"
+printf '#!/bin/sh\necho rules >>asked; exit 1\n' >"$dir/far/dev/rules"
+printf '#!/bin/sh\ncat >/dev/null\n' | tee "$dir/far/bin/ssh" "$dir/far/bin/rsync" >/dev/null
+chmod +x "$dir"/far/{dev,bin}/*
+far() { (cd "$dir/far" && rm -f asked && PATH=$PWD/bin:$PATH dev/remote HOST "$@" </dev/null); }
+want no "dev/remote dev/check, and the rules are broken here" far dev/check
+want yes "the other commands do not ask" far dev/vm test
+
+# The port of a VM is known only while it runs, and another start can have another one.
+{ sed -n '/^boot() {/,/^}/p' dev/eval; cat <<'END'
+built=x
+boot_id() { echo old; }; cut_power() { echo off >is; }; before_kernel() { echo 5; }; sleep() { :; }
+vm() {
+  case $2 in
+    on) echo on >is ;;
+    port) [[ $(<is) == on ]] && touch .agos/eval-hello && echo 1 ;;
+    *) echo '{}' ;;
+  esac
+}
+boot . 2>&1
+END
+} >"$dir/booted"
+mkdir -p "$dir/boot-folder/.agos"
+booted() { cd "$dir/boot-folder" && bash "$dir/booted" | grep before; }
+meanwhile yes "G8 asks for the port after the start" booted
+
+# /proc/stat counts whole ticks. A VM that does nothing wakes up with them, and then it looks like a fifth of the
+# computer. The scheduler knows the nanoseconds.
+mkdir "$dir/proc"
+echo 'cpu  400 0 600 9000 100 10 20 5 0 0' >"$dir/proc/stat"
+printf '%s\n' 'version 17' 'cpu0 0 0 0 0 0 0 1500000000 5 6' 'domain0 SMT 5 0 0 0 0 0 0 99000000000' 'cpu1 0 0 0 0 0 0 500000000 5 6' >"$dir/proc/schedstat"
+sed -n '/^work() {/,/^}/p' dev/eval >"$dir/work"
+work() { bash -c "$(sed "s|/proc/|$dir/proc/|g" "$dir/work"); work"; }
+want yes "the work of a computer is what its scheduler gave away" test "$(work)" = "10135 235"
+rm "$dir/proc/schedstat"
+want yes "a Linux without that has its ticks" test "$(work)" = "10135 1035"
+real_work() { # Somebody works for two seconds.
+  local a b
+  eval "$(<"$dir/work")"
+  a=$(work)
+  timeout 2 bash -c 'while :; do :; done'
+  b=$(work)
+  ((${b#* } - ${a#* } >= 150))
+}
+want yes "and real work is seen" real_work
+
+# Our VM is found by its folder, also when it starts later than the look. Each made-up one ends by itself, whatever
+# happens to this test.
+{ sed -n '/^work() {/,/^}/p; /^others() {/,/^}/p' dev/eval; echo 'vm() { [[ $2 == state ]] && echo "$PWD/state"; }; set -e; others .'; } >"$dir/others"
+mkdir "$dir/others-folder"
+found() {
+  cd "$dir/others-folder" || return
+  timeout 6 bash "$dir/others" >out &
+  sleep 1
+  setsid bash -c 'echo $$ >pid; exec -a qemu-fake bash -c "while ((SECONDS < 20)); do :; done" -pidfile "$PWD/state/pid"' &
+  wait %1
+  kill "$(<pid)"
+  # The sixth number is our own work, and it grows.
+  awk 'NR == 1 { first = $6 } { last = $6 } END { exit !(last > first) }' out
+}
+meanwhile yes "the work of our VM is not the one of somebody else" found
+# Something outside can stop it for a while, to save memory. Then no number of that time counts.
+{ sed -n '/^work() {/,/^}/p; /^others() {/,/^}/p; /^others_percent() /p; /^was_paused() /p; /^share_of_others() {/,/^}/p' dev/eval; cat <<'END'
+vm() { [[ $2 == state ]] && echo "$PWD/state"; }
+mkdir -p .agos
+setsid bash -c 'echo $$ >pid; exec -a qemu-fake bash -c "while ((SECONDS < 20)) && sleep 0.1; do :; done" -pidfile "$PWD/state/pid"' &
+sleep 0.5
+others . >.agos/eval-others &
+sleep 2.5
+if [[ $1 == stop ]]; then kill -STOP "$(<pid)"; sleep 1.5; kill -CONT "$(<pid)"; fi
+sleep 1.5
+kill %2 "$(<pid)"
+share_of_others G5 2>&1
+END
+} >"$dir/paused"
+mkdir "$dir"/paused-{stop,go}
+in_pause() { cd "$dir/paused-$1" && bash "$dir/paused" "$1" >said; local status=$?; cat said; [[ $1 == go ]] || grep -q "paused our VM" said || return 0; return "$status"; }
+meanwhile no "a VM that was paused for a moment gives no number" in_pause stop
+meanwhile yes "a VM that works all the time gives one" in_pause go
 
 # Recording. The hashes of a folder without Git must be the ones that Git has.
 mkdir -p "$dir/git/dev" "$dir/git/nix" "$dir/git/.agos" "$dir/git/docs/goals"

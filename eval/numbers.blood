@@ -91,3 +91,7 @@ pub fn judge(pairs: Vec<Pair>, none_allowed: bool) -> Verdict requires pairs.len
     let middle = percentile(ratios, 50).to_u64()
     Verdict { percent: (middle / 10).to_i64() - 100, wins, all: pairs.len(), worse: middle > 1100 }
 }
+
+/// Is the number that the goal is about worse by more than this many percent? Each turn can win, and the worst boxes
+/// of all turns together still take twice as long.
+pub fn is_worse(before: f64, now: f64, percent: f64) -> bool { now * 100.0 > before * (100.0 + percent) }

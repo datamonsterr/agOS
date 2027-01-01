@@ -48,6 +48,13 @@ results_grow() { # FILE, and the old one as input
 if [[ ${1:-} == results ]]; then results_grow "$2"; exit "$broken"; fi
 if [[ ${1:-} == evals ]]; then evals_alone "${2:-}"; exit "$broken"; fi
 if [[ ${1:-} == protected ]]; then protected "${2:-}"; exit "$broken"; fi
+# dev/remote takes no Git along, and asks the history here before it goes. Only where there is no .git at all: one
+# without the base, or one that Git cannot read, is an error below.
+history=1
+if [[ ! -e .git && -z ${GITHUB_ACTIONS:-} ]] && ! git rev-parse --git-dir >/dev/null 2>&1; then
+  history=
+  echo "--   not checked here, because there is no Git: who changed the evals, lines that are gone from results.jsonl, a core/ that grew, and the texts and addresses of the commits"
+fi
 # Our own files: not the fork, and not the skill that comes with Blood.
 ours() {
   find . \( -path './docs/node_modules' -o -path './docs/dist' -o -path './docs/.astro' -o \
@@ -59,7 +66,8 @@ in_ours() { ours -not -path './dev/rules' -print0 | xargs -0 grep -nIE -- "$1"; 
 # The fork of NixOS only shrinks: areas move to Blood, not back.
 if [[ -s core/module-limit && -s core/nixos/modules/module-list.nix ]]; then
   now=$(grep -c '^  \./' core/nixos/modules/module-list.nix) limit=$(<core/module-limit)
-  before=$(git show "$base:core/module-limit" 2>/dev/null || echo 9999)
+  before=9999
+  [[ -z $history ]] || before=$(git show "$base:core/module-limit") || { rule "$base has no core/module-limit to compare with"; before=9999; }
   ((now == limit)) || rule "core/ has $now modules, and core/module-limit says $limit. Set it to the real number"
   ((limit <= before)) || rule "core/ grew from $before to $limit modules. Build it in Blood instead"
 else
@@ -79,7 +87,7 @@ for skill in .agents/skills/*/; do
 done
 # Agents read the first two in every session, and all of these at once.
 while read -r file limit; do
-  words=$(wc -w <"$file")
+  words=$(wc -w <"$file") || { rule "There is no $file"; continue; }
   ((words <= limit)) || rule "$file has $words words, and at most $limit are allowed. Say it shorter, or put it into the docs"
 done <<<$'SPEC.md 3500\nAGENTS.md 520\ndocs/src/content/docs/architecture/decisions-and-parts.md 1700'
 # How it is built and what comes first change for other reasons than what it must do.
@@ -109,7 +117,10 @@ found=$(dev/coverage check) || rule "$found"
 
 # Goals.
 milestone=$(grep -oE '^\| \*\*M[0-9]+' docs/milestones.md | grep -oE 'M[0-9]+' | head -n 1)
-missing=$(dev/goals tests "$milestone" | grep '^none')
+# It ends with an error when one is missing, and then its last line still has the sum.
+tests=$(dev/goals tests "$milestone")
+grep -q '^M[0-9]*: .* criteria have a test' <<<"$tests" || rule "dev/goals does not say which criteria of $milestone have a test"
+missing=$(grep '^none' <<<"$tests")
 [[ -z $missing ]] || rule "Criteria of $milestone without a test: $missing"
 # Only a person sees the result of these, so at least their tests must be there.
 missing=$(dev/goals tests | sed -nE 's/^(S[0-9.]+) is ✋.*/\1/p')
@@ -136,11 +147,13 @@ while read -r reason; do
 done < <(sed -n '/enum Invalid/,/^}/s/^ *\([A-Z][A-Za-z]*\).*/\1/p' schema/validate.blood schema/machine.blood)
 
 # This repository is public, and so are the logs of CI. So this prints only the places.
+messages=''
+[[ -z $history ]] || messages=$(git log --format=%B "$base..HEAD") || rule "Git does not say what the commits say"
 private() { # KIND PERL_PATTERN
   local found
   found=$(ours -not -path './dev/rules' -not -path './nix/index.json' -print0 | xargs -0 grep -nIP -- "$2" | cut -d: -f1,2 | paste -sd' ')
   [[ -z $found ]] || rule "$1: $found"
-  ! git log --format=%B "$base..HEAD" 2>/dev/null | grep -qP -- "$2" || rule "$1: in a commit message"
+  ! grep -qP -- "$2" <<<"$messages" || rule "$1: in a commit message"
 }
 private "A private key" '-----BEGIN [A-Z ]*PRIVATE KEY|\bAGE-SECRET-KEY-1'
 private "A token" '\b(gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}|sk-[A-Za-z0-9_-]{24}|xox[abp]-[0-9]|AKIA[0-9A-Z]{16}|tskey-[a-z]+-[A-Za-z0-9]{8})'
@@ -149,11 +162,14 @@ private "A mail address" '[A-Za-z0-9._%+-]+@(gmail|outlook|icloud|yahoo|proton|p
 private "A home folder" '(?<!\w)/(home|Users)/(?!(agent|box|user|you|runner)\b)[a-z][a-z0-9_-]*'
 # Names of real machines and people, one on each line. Here they would be public, so they are a secret of CI.
 while read -r word; do [[ -z $word ]] || private "A private word" "(?i)(?<![a-z0-9])\Q$word\E(?![a-z0-9])"; done <<<"${PRIVATE_WORDS:-}"
-# GitHub makes a merge commit only for the test, and dev/merge keeps the address out of main.
-git log --no-merges --format='%ae%n%ce' "$base..HEAD" 2>/dev/null | grep -qvE '@users\.noreply\.github\.com$|^noreply@github\.com$' &&
-  rule "A commit has a private e-mail address. Use the GitHub noreply address, before you push: git commit --amend --reset-author"
-results_grow docs/goals/results.jsonl < <(git show "$base:docs/goals/results.jsonl" 2>/dev/null)
-protected "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-$(git branch --show-current)}}"
+if [[ -n $history ]]; then
+  # GitHub makes a merge commit only for the test, and dev/merge keeps the address out of main.
+  addresses=$(git log --no-merges --format='%ae%n%ce' "$base..HEAD") || rule "Git does not say who made the commits"
+  [[ -z $addresses ]] || ! grep -qvE '@users\.noreply\.github\.com$|^noreply@github\.com$' <<<"$addresses" ||
+    rule "A commit has a private e-mail address. Use the GitHub noreply address, before you push: git commit --amend --reset-author"
+  if old=$(git show "$base:docs/goals/results.jsonl"); then results_grow docs/goals/results.jsonl <<<"$old"; else rule "$base has no docs/goals/results.jsonl to compare with"; fi
+  protected "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-$(git branch --show-current)}}"
+fi
 # The program of dev/eval comes from there, and flake.nix is not protected.
 [[ $(grep -E '\beval = ' flake.nix | xargs) == 'eval = pkgs.callPackage ./nix/eval.nix { };' ]] ||
   rule "flake.nix must take the evals from nix/eval.nix, as they are: eval = pkgs.callPackage ./nix/eval.nix { };"

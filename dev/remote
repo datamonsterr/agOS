@@ -24,6 +24,8 @@ rsync -a --delete --mkpath --exclude /.agos/base/.agos --exclude .git --exclude 
   --exclude /docs/node_modules --exclude /docs/dist --exclude /docs/.astro \
   --include /.agos/ --include '/.agos/base/***' --exclude '/.agos/*' ./ "$host:.cache/agos-dev/$copy/"
 status=0
+# The other side has no Git. So the rules that need the history are asked here.
+if [[ $1 == dev/check && ${2:-all} == all ]]; then dev/rules || { echo "FAIL -     dev/rules, on this computer"; status=1; }; fi
 # shellcheck disable=SC2029 # the quoted command goes to the other side on purpose
 ssh "$host" "bash -s -- $copy $(printf '%q ' "$@")" <<'REMOTE' || status=$?
 set -euo pipefail

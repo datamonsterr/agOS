@@ -1,0 +1,39 @@
+namespace eval
+
+/// The noise of a computer: by how many percent the number of a goal, over all samples of all turns, can be worse
+/// with the same code. It is the smallest limit, in steps of 5, with which the same code loses at most about 3 of 100
+/// looks. The samples are of 24 looks at the same code on 8 computers of GitHub, and of the reference box, on
+/// 2027-01-01. "-": a doubled number would be lost in the noise, so there only the middle of the turns counts.
+/// New limits need new samples, and belong to a fix-eval/ branch.
+const LIMITS: str = """
+    metric      github reference
+    G1.command  ?      ?
+    G1.slowest  ?      ?
+    G1.ssh      ?      ?
+    G2.see      15     ?
+    G2.shot     35     ?
+    G3.one      ?      ?
+    G3.three    ?      ?
+    G4.edit     ?      ?
+    G5.one      40     ?
+    G5.ten      40     ?
+    G6.rm       -      ?
+    G6.ten      35     ?
+    G6.worktree ?      ?
+    G7.memory   ?      ?
+    G7.cpu      ?      ?
+    G8.ready    ?      ?
+    """
+
+/// None: too uneven for a limit. A count has no noise. Another computer gets the limits of the reference box.
+pub fn noise_of(host: str, goal: str, m: Metric) -> Option<f64> fails { Broken } {
+    if m.target == 0.0 { return .Some(0.0) }
+    for line in LIMITS.lines() {
+        let words = line.split_whitespace()
+        if words.len() != 3 || words[0] != "$goal.${m.key}" { continue }
+        let limit = if host == "github" { words[1].clone() } else { words[2].clone() }
+        if limit == "-" { return .None }
+        if limit != "?" { return .Some(number_of(limit)?.to_f64()) }
+    }
+    fail Broken { text: "nobody measured how uneven $goal ${m.key} is on this computer ($host), see eval/limits.blood" }
+}

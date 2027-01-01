@@ -14,9 +14,25 @@ const isText = value => typeof value === 'string' && value !== '';
 const isNumber = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 /** Only a count of things can be 0. A time, a size or a share of 0 means that nothing was measured. */
 const isSample = unit => value => isNumber(value) && (value > 0 || unit === 'count');
-/** One form only, because times are sorted as text. And JavaScript takes 2027-02-31 for a day in March. */
-const isTime = time => isText(time) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(time) &&
+/** One form only, because times are sorted as text. And JavaScript takes 2027-02-31 for a day in March. This century,
+ * because dev/eval counts nanoseconds and knows only some years. */
+const isTime = time => isText(time) && /^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(time) &&
   !Number.isNaN(Date.parse(time)) && new Date(time).toISOString() === time.replace('Z', '.000Z');
+
+/** The first name that is there twice, or is written with a backslash. JSON.parse takes the last of two without a word,
+ * and dev/eval refuses the line. */
+function badKey(line) {
+  const seen = [new Set()];
+  const tokens = [...line.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]:]/g)].map(([token]) => token);
+  for (const [i, token] of tokens.entries()) {
+    if (token === '{' || token === '[') seen.push(new Set());
+    else if (token === '}' || token === ']') seen.pop();
+    else if (token !== ':' && tokens[i + 1] === ':') {
+      if (seen.at(-1).has(token) || token.includes('\\')) return token;
+      seen.at(-1).add(token);
+    }
+  }
+}
 
 export function parseGoals(text) {
   const goals = JSON.parse(text);
@@ -63,6 +79,8 @@ export function parseResults(text) {
     let result;
     try { result = JSON.parse(line); } catch (error) { refuse(error.message); }
     if (!result || typeof result !== 'object') refuse('it is not a JSON object');
+    const bad = badKey(line);
+    if (bad) refuse(`${bad} is there twice, or has a backslash`);
 
     const { time, host, goal, metric, unit, of, commit, value, samples, note } = result;
     if (!isTime(time)) refuse(`the time must be like 2027-01-01T02:00:00Z, not ${time}`);

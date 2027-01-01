@@ -455,7 +455,7 @@ timeout 5 bash -c 'cd vm && PATH=$PWD/bin:$PATH dev/vm on' >log 2>&1 </dev/null 
 printf '#!/bin/sh\ncat >/dev/null\n' >vm/bin/ssh
 one_runs 2
 [[ $(cat "$state/disk.qcow2") == mine ]] || out="${out:-on took another disk}"
-grep -q '^init=/nix/var/nix/profiles/system/init$' "$state/params" || out="on does not start the default system"
+grep -q '^init=/nix/var/nix/profiles/system/init ' "$state/params" || out="on does not start the default system"
 say "off keeps the disk, and on starts it again" "$out"
 out=
 # The start is slow to write down its VM. "on" must not end before that, or "off" would not know it.
@@ -480,8 +480,8 @@ one_runs 3
 say "restart ends the VM first, and can give it more memory" "$out"
 out=
 ours port || out="port failed"
-[[ $(<log) == $((20000 + $(cksum <<<"$dir/vm" | cut -d' ' -f1) % 20000)) ]] || out="It is another one"
-say "the port is the one of this folder" "$out"
+[[ -s log && $(<log) == "$(cut -d' ' -f3 "$state/process")" ]] || out="It is another one"
+say "the port is the one of the VM that runs" "$out"
 # A lock that the caller has open. Ours is file 8, and the one of somebody else has any number.
 out=
 for command in restart on; do
