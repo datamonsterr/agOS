@@ -39,6 +39,9 @@ in
     ) ([ "hello" ] ++ lib.concatMap (m: m.packages) (lib.importJSON ../generated/fleet.json));
   };
   # A public test key. It is safe here: dev/vm opens the SSH port only to the host itself.
+  # QEMU gives everything from this computer one address. A few early tries during a start, and SSH would
+  # refuse all of it for a while.
+  services.openssh.settings.PerSourcePenalties = "no";
   users.users.agent.openssh.authorizedKeys.keys = [ keys.snakeOilEd25519PublicKey ];
   environment.etc."agos/release.pub".source = "${releaseKey}/public";
   system.build.releaseKey = releaseKey;

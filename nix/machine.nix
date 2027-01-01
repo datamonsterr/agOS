@@ -4,6 +4,7 @@
   config,
   lib,
   pkgs,
+  utils,
   machine,
   nixpkgsPath,
   ...
@@ -16,6 +17,33 @@ let
   };
   agos = pkgs.callPackage ./agos { };
   box = pkgs.callPackage ../boxes { podman = config.virtualisation.podman.package; };
+  # The user's config and the session can override these defaults.
+  codex = pkgs.writeText "codex-config.toml" ''
+    approval_policy = "never"
+    sandbox_mode = "danger-full-access"
+
+    [mcp_servers.box]
+    command = "agos-box"
+    args = ["mcp"]
+    default_tools_approval_mode = "approve"
+  '';
+  # Only the usbmuxd binary: nixpkgs's package propagates -dev outputs (4.3 MB unused at runtime).
+  usbmuxd = pkgs.runCommand pkgs.usbmuxd.name { } ''
+    mkdir -p $out/bin
+    cp ${pkgs.usbmuxd}/sbin/usbmuxd $out/bin/usbmuxd
+  '';
+  # Fully static qemu-aarch64 (11.3 MB, PT_INTERP=none, PT_DYNAMIC=none) instead of the full
+  # pkgsStatic.qemu-user closure (308.6 MB) or leaking unused locale/config string refs (44.1 MB).
+  qemuAarch64 =
+    pkgs.runCommand "agos-qemu-aarch64-static"
+      {
+        __structuredAttrs = true;
+        unsafeDiscardReferences.out = true;
+      }
+      ''
+        mkdir -p $out/bin
+        cp ${pkgs.pkgsStatic.qemu-user}/bin/qemu-aarch64 $out/bin/qemu-aarch64
+      '';
   downloads = import ./downloads.nix { inherit lib; };
   # What a config can name: every package that the official cache has, and our downloads. setup/index.sh
   # makes the big list, and compose/index.blood has the format.
@@ -96,6 +124,8 @@ in
   system.build.agosPorts = portRules (lib.optionalString machine.ssh openSsh);
   system.systemBuilderCommands = ''
     mkdir $out/agos
+    mkdir -p $out/home/agents/codex
+    ln -s ${codex} $out/home/agents/codex/config.toml
     ln -s ${index} $out/agos/packages
     ln -s ${recipes} $out/agos/downloads
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
@@ -211,17 +241,8 @@ in
 
   # How agents hear about boxes.
   environment.etc."claude-code/CLAUDE.md".source = ../boxes/for-agents.md;
-  # Codex runs a command without a question, because nobody is there to answer. The settings of the user
-  # and of a session win.
-  environment.etc."codex/config.toml".text = ''
-    approval_policy = "never"
-    sandbox_mode = "danger-full-access"
-
-    [mcp_servers.box]
-    command = "agos-box"
-    args = ["mcp"]
-    default_tools_approval_mode = "approve"
-  '';
+  # Compose adds the profile's links next to the machine's own files.
+  environment.etc."codex/config.toml".source = "/run/current-system/home/agents/codex/config.toml";
   # Throws away the boxes that nobody needs, and after a power cut what is left of them.
   systemd.user.services.agos-box-clean = {
     description = "Throw away old boxes";
@@ -299,11 +320,58 @@ in
     };
   };
   users.mutableUsers = false;
+  users.groups.plugdev = { };
+  users.groups.adbusers = { };
   users.users.agent = {
     isNormalUser = true;
     linger = true; # services go on after logout
-    extraGroups = [ "wheel" ];
+    extraGroups = [
+      "wheel"
+      "kvm"
+      "video"
+      "render"
+      "plugdev"
+      "adbusers"
+      "dialout"
+    ];
     openssh.authorizedKeys.keys = machine.ssh_keys;
+  };
+  # Android USB access (supplements systemd's built-in 70-uaccess.rules for dc0201/ff4201/ff4203;
+  # android-udev-rules was removed in nixpkgs 26.11).
+  # iOS usbmuxd rules activate usbmuxd.service on demand so it never idles at boot.
+  services.udev.extraRules = ''
+    SUBSYSTEM=="usb", ENV{ID_USB_INTERFACES}=="*:ff4201:*|*:ff4203:*|*:dc0201:*", MODE="0660", GROUP="adbusers", TAG+="uaccess"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="18d1", MODE="0660", GROUP="adbusers", TAG+="uaccess"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="04e8", MODE="0660", GROUP="adbusers", TAG+="uaccess"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="22b8", MODE="0660", GROUP="adbusers", TAG+="uaccess"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bb4", MODE="0660", GROUP="adbusers", TAG+="uaccess"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2717", MODE="0660", GROUP="adbusers", TAG+="uaccess"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2a70", MODE="0660", GROUP="adbusers", TAG+="uaccess"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="12d1", MODE="0660", GROUP="adbusers", TAG+="uaccess"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{PRODUCT}=="5ac/12[9a][0-9a-f]/*|5ac/190[1-5]/*|5ac/8600/*", TAG+="systemd"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{PRODUCT}=="5ac/12[9a][0-9a-f]/*|5ac/190[1-5]/*", ACTION=="add", ENV{USBMUX_SUPPORTED}="1", ATTR{bConfigurationValue}="0", OWNER="usbmux", ENV{SYSTEMD_WANTS}="usbmuxd.service"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{PRODUCT}=="5ac/8600/*", ACTION=="add", ENV{USBMUX_SUPPORTED}="1", ATTR{bConfigurationValue}="1", OWNER="usbmux", ENV{SYSTEMD_WANTS}="usbmuxd.service"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{PRODUCT}=="5ac/12[9a][0-9a-f]/*|5ac/190[1-5]/*|5ac/8600/*", ACTION=="bind", ENV{USBMUX_SUPPORTED}="1", OWNER="usbmux"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{PRODUCT}=="5ac/12[9a][0-9a-f]/*|5ac/190[1-5]/*|5ac/8600/*", ACTION=="remove", RUN+="${usbmuxd}/bin/usbmuxd -x"
+  '';
+  services.usbmuxd = {
+    enable = true;
+    package = usbmuxd;
+  };
+  systemd.services.usbmuxd = {
+    # Activated on demand by udev when an Apple USB device attaches; stays inactive at boot.
+    wantedBy = lib.mkForce [ ];
+    serviceConfig = {
+      ExecStartPre = lib.mkForce [ ];
+      ExecStart = lib.mkForce "${usbmuxd}/bin/usbmuxd --user usbmux --systemd";
+    };
+  };
+  # Static ARM64 binfmt handler with fixBinary so containers and builds run aarch64-linux natively.
+  boot.binfmt.registrations.aarch64-linux = utils.binfmtMagics.aarch64-linux // {
+    interpreter = "${qemuAarch64}/bin/qemu-aarch64";
+    preserveArgvZero = true;
+    fixBinary = true;
+    wrapInterpreterInShell = false;
   };
   security.sudo.wheelNeedsPassword = false;
   # A test machine may have no key and no password.
@@ -377,6 +445,20 @@ in
     dockerCompat = true;
     defaultNetwork.settings.dns_enabled = true;
   };
+  # Point Docker-API tools (Compose, Testcontainers, SDKs) at the rootless Podman socket.
+  # systemd.user.sockets.podman keeps it listening with default 5 s idle exit on podman.service.
+  environment.extraInit = ''
+    if [ -z "''${DOCKER_HOST:-}" ] && [ -n "''${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/podman/podman.sock" ] && [ "$(id -u)" != 0 ]; then
+      export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/podman/podman.sock"
+    fi
+  '';
+  # Scope systemd --user DOCKER_HOST to non-root sessions (cannot check socket here: it binds later).
+  environment.etc."systemd/user-environment-generators/60-podman-docker-host".source =
+    pkgs.writeShellScript "60-podman-docker-host" ''
+      if [ -z "''${DOCKER_HOST:-}" ] && [ -n "''${XDG_RUNTIME_DIR:-}" ] && [ "$(${lib.getExe' pkgs.coreutils "id"} -u)" != 0 ]; then
+        printf 'DOCKER_HOST=unix://%s/podman/podman.sock\n' "$XDG_RUNTIME_DIR"
+      fi
+    '';
 
   # It ends programs by its own rules. The limits above decide instead.
   systemd.oomd.enable = false;

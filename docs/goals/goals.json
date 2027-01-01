@@ -19,7 +19,7 @@
   { "id": "G5", "title": "Box ready", "page": "G5-box-ready", "due": "2027-01-31", "spec": ["S8.1"],
     "metrics": [
       { "key": "one", "label": "One usable box, p95", "unit": "ms", "target": 500, "samples": 20 },
-      { "key": "ten", "label": "Each of ten boxes at once, p95", "unit": "ms", "target": 3000, "samples": 30 }] },
+      { "key": "ten", "label": "Each of ten boxes at once, p95", "unit": "ms", "target": 3000, "samples": 90 }] },
   { "id": "G6", "title": "Clean up", "page": "G6-clean-up", "due": "2027-01-31", "spec": ["S8.5"],
     "metrics": [
       { "key": "rm", "label": "Throw away a used box, worst", "unit": "ms", "target": 200, "samples": 10, "of": "max" },
@@ -28,8 +28,8 @@
       { "key": "left", "label": "Things that are left", "unit": "count", "target": 0, "samples": 10, "of": "max" }] },
   { "id": "G7", "title": "Idle", "page": "G7-idle", "due": "2027-02-21", "spec": [],
     "metrics": [
-      { "key": "memory", "label": "Memory without file cache, median", "unit": "MiB", "target": 100, "samples": 3, "of": "median" },
-      { "key": "cpu", "label": "Busy time of all processors, median", "unit": "%", "target": 0.1, "samples": 3, "of": "median" }] },
+      { "key": "memory", "label": "Memory without file cache, median", "unit": "MiB", "target": 100, "samples": 5, "of": "median" },
+      { "key": "cpu", "label": "Busy time of all processors, median", "unit": "%", "target": 0.1, "samples": 5, "of": "median" }] },
   { "id": "G8", "title": "Boot to work", "page": "G8-boot", "due": "2027-02-21", "spec": [],
     "metrics": [
       { "key": "ready", "label": "Kernel start until a login has a usable box, worst", "unit": "ms", "target": 6000, "samples": 5, "of": "max" }] }

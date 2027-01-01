@@ -1,0 +1,236 @@
+namespace eval
+
+/// Something did not work, so there is no number. Fast and broken is not fast.
+@derive(Eq, Show)
+pub struct Broken { pub text: str }
+
+/// How often dev/eval measures a metric: in a run of its own, and in turns with another version of agOS in
+/// a pull request. 0 turns: too slow or too uneven for that. What comes with another metric has no plan.
+/// "starts": the rounds of a run come in so many equal parts, each after a new start of the VM. 0: all in one VM.
+pub struct Plan { pub key: str, pub times: u64, pub turns: u64, pub starts: u64 = 0 }
+
+priv fn often(key: str, times: u64, turns: u64) -> Plan { Plan { key: key.clone(), times, turns } }
+
+pub fn plan(goal: str) -> Vec<Plan> fails { Broken } {
+    match goal {
+        "G1" => [often("command", 5, 3)]
+        // An even number of turns: its middle is the lower one of two, so one slow turn less counts.
+        "G2" => [often("see", 5, 4), often("shot", 5, 4)]
+        "G3" => [often("one", 10, 4), often("three", 5, 3)]
+        "G4" => [often("edit", 20, 8)]
+        // Podman writes twice as much in the first rounds after a start, and waits for the disk each time. One start
+        // gives 10 to 14 s for the same code, and three together stay near 13 s.
+        "G5" => [often("one", 20, 10), Plan { starts: 3, ..often("ten", 9, 4) }]
+        // Today a timer looks for old worktrees every 5 minutes, so the third takes between 0 and 300 s. In
+        // turns, that would compare two moments of the timer and not two versions. So dev/eval asks "near" first.
+        // It is the last one, because it can leave a box for a while.
+        "G6" => [often("rm", 10, 8), often("ten", 3, 6), often("worktree", 5, 0)]
+        "G7" => [often("memory", 5, 3)]
+        "G8" => [often("ready", 5, 4)]
+        _ => fail Broken { text: "there is no eval for $goal" }
+    }
+}
+
+/// What one round of a key prints: each metric, and its number of samples. 0: as many as there was time for.
+pub fn gives(goal: str, key: str) -> Vec<Want> fails { Broken } {
+    let of: Vec<(str, u64)> = match "$goal $key" {
+        "G1 command" => [("command", 10 * commands_of_an_agent()), ("slowest", 1), ("kills", 1), ("ssh", 0)]
+        "G2 see" | "G2 shot" => [(key.clone(), 5)]
+        "G5 ten" => [("ten", 10)]
+        "G6 rm" | "G6 worktree" => [(key.clone(), 1), ("left", 1)]
+        "G6 ten" => [("ten", 10), ("left", 1)]
+        "G7 memory" => [("memory", 1), ("cpu", 1)]
+        "G3 one" | "G3 three" | "G4 edit" | "G5 one" | "G8 ready" => [(key.clone(), 1)]
+        _ => fail Broken { text: "there is no eval for $goal $key" }
+    }
+    [Want { metric: m.clone(), rounds: 1, samples: n } for (m, n) in of]
+}
+
+/// All that some keys give in their turns. "left" comes with three of them.
+pub fn wanted(goal: str, turns: Vec<(str, u64)>) -> Vec<Want> fails { Broken } {
+    let out: Vec<Want> = []
+    for (key, n) in turns {
+        for w in gives(goal, key)? {
+            if out.find_index({ o => o.metric == w.metric }) is .Some(i) { out[i].rounds += n } else { out.push(Want { rounds: n, ..w.clone() }) }
+        }
+    }
+    out
+}
+
+/// What the goal needs before its first round. Doing it again changes nothing.
+pub fn prepare(goal: str) needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Broken } {
+    right_size(goal)?
+    let _ = sh_with(FIRST_SYSTEM, [goal.clone()], "/")?
+    if goal == "G4" { return }
+    if goal == "G7" {
+        let _ = sh("agos-check", "/")?
+        return
+    }
+    let _ = sh(PROJECT, home()?)?
+    // The first box after a start takes longer. G8 counts that one.
+    remember()?
+    let _ = timed("agos box run -- true", app()?)?
+    let _ = timed("agos box rm", app()?)?
+    remember_shared()?
+    match goal {
+        "G1" => for k in 0..10 { let _ = work(k, k + 1)? }
+        "G2" => show(serve(app()?)?)?
+        "G3" => { let _ = by_hand(0)? }
+        _ => {}
+    }
+    let _ = timed("agos box rm", app()?)?
+    no_box()?
+}
+
+/// Alone or after all others, a goal measures the same system: the one that the VM had before its first goal. G4
+/// changes it, so dev/eval measures that one last.
+const FIRST_SYSTEM: str = r#"now=$(realpath -e /run/current-system) || exit 1
+[[ -e ~/.agos-eval-system ]] || echo "$now" >~/.agos-eval-system
+[[ $1 == G4 || $now == "$(<~/.agos-eval-system)" ]] || { echo "this VM has another system than before its first goal: $now" >&2; exit 1; }"#
+
+/// The pages of the goals name this memory. A bigger or smaller VM gives other numbers, also after a new start.
+pub fn right_size(goal: str) needs { std.sys.Process } fails { Broken } {
+    let megabytes = number_of(sh("awk '/^MemTotal/ { print int($2 / 1024) }' /proc/meminfo", "/")?)?
+    let wanted: u64 = if goal == "G1" { 4096 } else { 2048 }
+    if megabytes > wanted || megabytes < wanted * 9 / 10 { fail Broken { text: "$goal needs a VM with $wanted MiB, and this one has $megabytes" } }
+    if number_of(sh("nproc", "/")?)? != 4 { fail Broken { text: "the VM must have 4 processors" } }
+}
+
+/// Measures one metric, and maybe others that come with it.
+pub fn round(goal: str, key: str) -> Vec<Raw>
+    needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError }
+{
+    match "$goal $key" {
+        "G1 command" => ten_agents()?
+        "G2 see" | "G2 shot" => {
+            let ms = act_and_see(key)?
+            let _ = timed("agos box rm", app()?)?
+            [raw(goal, key, move ms)]
+        }
+        "G3 one" => {
+            let parts = by_hand(0)?
+            nothing_left()?
+            parts
+        }
+        "G3 three" => three_by_hand()?
+        "G5 one" => one_box()?
+        "G5 ten" => ten_boxes()?
+        "G6 rm" => throw_away()?
+        "G6 ten" => throw_ten_away()?
+        "G6 worktree" => worktree_gone()?
+        "G7 memory" => idle()?
+        "G8 ready" => boot_to_work()?
+        _ => fail Broken { text: "there is no eval for $goal $key" }
+    }
+}
+
+/// Is it worth to compare a metric that can take minutes? Three times, because the timer can also come at once.
+pub fn near(goal: str, key: str, limit: f64) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { Broken } {
+    if "$goal $key" != "G6 worktree" { fail Broken { text: "$goal $key is always compared" } }
+    for _ in 0..3 { if !worktree_gone_within(limit)? { return false } }
+    true
+}
+
+pub fn raw(goal: str, metric: str, move samples: Vec<f64>) -> Raw {
+    Raw { goal: goal.clone(), metric: metric.clone(), samples }
+}
+
+/// A part of the work, in milliseconds. It says where the time goes, and has no target.
+pub fn part(goal: str, name: str, ms: f64) -> Raw {
+    Raw { goal: goal.clone(), metric: name.clone(), samples: [std.num.max(ms, 0.0)], part: true }
+}
+
+/// A project as agents have it: 3000 files in Git, and ten worktrees beside it.
+const PROJECT: str = r#"set -e
+[[ ! -e eval/ready ]] || exit 0
+rm -rf eval; mkdir -p eval/app/src; cd eval/app; git init -q
+for ((i = 0; i < 3000; i++)); do
+  for j in 1 2 3 4 5 6 7 8; do echo "line $j of file $i needle$((i % 97))"; done >"src/f$i.txt"
+done
+git add -A; git -c user.name=a -c user.email=a@example.org commit -q -m start
+for k in 0 1 2 3 4 5 6 7 8 9; do git worktree add -q --detach "../w$k"; done
+sync; touch ../ready"#
+
+pub fn home() -> str needs { std.sys.Env } fails { Broken } {
+    std.sys.Env.var("HOME") ?? fail Broken { text: "there is no HOME" }
+}
+/// This program, for what starts it once more.
+pub fn me() -> str needs { std.sys.Process } fails { Broken } {
+    std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail Broken { text: "the eval does not find itself" } }
+}
+/// Eight letters and digits that nobody can know before.
+pub fn random_word() -> str needs { std.sys.Process } fails { Broken } {
+    sh("od -An -N4 -tx1 /dev/urandom | tr -d ' \\n'", "/")?
+}
+pub fn pause(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+/// A time in the text of another program.
+pub fn milliseconds(text: str) -> f64 fails { Broken } {
+    std.num.parse_f64(text.trim()) catch { _ => fail Broken { text: "not a time: $text" } }
+}
+pub fn number_of(text: str) -> u64 fails { Broken } {
+    std.num.parse_u64(text.trim()) catch { _ => fail Broken { text: "not a number: $text" } }
+}
+pub fn app() -> str needs { std.sys.Env } fails { Broken } { "${home()?}/eval/app" }
+pub fn worktree(k: u64) -> str needs { std.sys.Env } fails { Broken } { "${home()?}/eval/w$k" }
+
+pub fn command(words: str, cwd: str) -> std.sys.Command {
+    let all = words.split(" ")
+    let c = std.sys.command(all[0])
+    for i in 1..all.len() { std.sys.arg(mut c, all[i]) }
+    std.sys.in_dir(mut c, cwd)
+    std.sys.timeout(mut c, 120_000_000_000)
+    c
+}
+
+pub fn finished(c: std.sys.Command) -> std.sys.Output needs { std.sys.Process } fails { Broken } {
+    std.sys.Process.run(c) catch {
+        std.sys.Nonzero { output } => fail Broken { text: "${c.program} ${std.text.join(c.args, " ")}: ${output.stdout} ${output.stderr}" }
+        std.sys.IoError { kind, .. } => fail Broken { text: "${c.program}: ${kind.message()}" }
+    }
+}
+
+pub fn sh(script: str, cwd: str) -> str needs { std.sys.Process } fails { Broken } {
+    let c = std.sys.command("bash")
+    std.sys.arg(mut c, "-c")
+    std.sys.arg(mut c, script)
+    std.sys.in_dir(mut c, cwd)
+    std.sys.timeout(mut c, 120_000_000_000)
+    finished(c)?.stdout.clone()
+}
+
+/// A script with arguments, so that nothing in them is read as code.
+pub fn sh_with(script: str, args: Vec<str>, cwd: str) -> str needs { std.sys.Process } fails { Broken } {
+    let c = command("bash -c", cwd)
+    std.sys.arg(mut c, script)
+    std.sys.arg(mut c, "bash")
+    for a in args { std.sys.arg(mut c, a) }
+    finished(c)?.stdout.clone()
+}
+
+/// Milliseconds since a time of std.perf.now_ns().
+pub fn since(start: u64) -> f64 { (std.perf.now_ns() - start).to_f64() / 1_000_000.0 }
+
+/// Milliseconds that a command takes.
+pub fn timed(words: str, cwd: str) -> f64 needs { std.sys.Process } fails { Broken } {
+    let c = command(words, cwd)
+    let start = std.perf.now_ns()
+    let _ = finished(c)?
+    since(start)
+}
+
+/// Starts all of them at once, and gives the milliseconds until each one ended.
+pub fn at_once(all: Vec<std.sys.Command>) -> Vec<std.sys.Output> needs { std.sys.Process } fails { Broken } {
+    let done = std.sys.run_batch(all, all.len()) catch {
+        std.sys.IoError { kind, .. } => fail Broken { text: "cannot start ${all.len()} programs: ${kind.message()}" }
+    }
+    for o in done {
+        if o.status != (.Code { code: 0 }) { fail Broken { text: "one of ${all.len()} at once: ${o.stdout} ${o.stderr}" } }
+    }
+    done
+}
+
+pub fn in_ten_worktrees(words: str) -> Vec<f64> needs { std.sys.Env, std.sys.Process } fails { Broken } {
+    let all: Vec<std.sys.Command> = []
+    for k in 0..10 { all.push(command(words, worktree(k)?)) }
+    [o.elapsed_ms.to_f64() for o in at_once(all)?]
+}

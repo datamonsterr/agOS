@@ -1,7 +1,9 @@
 namespace fleet
 
-priv fn is_host_name(name: str) -> bool {
-    if name.len() == 0 || name.len() > 63 { return false }
+priv fn is_host_name(name: str) -> bool { label(name, 63) }
+
+priv fn label(name: str, limit: u64) -> bool {
+    if name.len() == 0 || name.len() > limit { return false }
     if name.starts_with("-") || name.ends_with("-") { return false }
     for i in 0..name.len() {
         let b = name.byte(i)
@@ -168,9 +170,13 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
             found.push(.SecretInHome { name: m.name.clone(), path: folder.path.clone() })
         }
     }
-    for s in m.home.settings {
+    let settings = m.home.all_settings()
+    for i in 0..settings.len() {
+        let s = settings[i]
         if !home_path(mut found, mut paths, m.name, s.path) { continue }
         if s.keep { let _ = reserved.insert("${s.path}.agos-new") }
+        // agents_problems checks the whole table, including its managed settings.
+        if i >= m.home.settings.len() { continue }
         if (s.format is .Lines { between } && secret(between)) || secret_value(s.value) {
             found.push(.SecretInHome { name: m.name.clone(), path: s.path.clone() })
         } else if s.keep && s.format != .Json {
@@ -217,6 +223,7 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
     if git.lfs && !m.packages.contains("git-lfs") { found.push(.NoGitLfs { name: m.name.clone() }) }
     check_shell(mut found, m.name, m.home.shell, m.packages)
     check_ssh(mut found, m.name, m.home.ssh)
+    for problem in agents_problems(m) { found.push(problem.to_invalid()) }
 }
 
 /// Everything about one machine that would lock you out or never start.

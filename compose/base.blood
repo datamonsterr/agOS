@@ -33,7 +33,14 @@ priv fn in_base(base: str, path: str) -> Option<str> needs { std.sys.Fs } fails 
     .Some(at)
 }
 
-priv fn check_base(base: str, m: fleet.Machine, built_for: fleet.Machine, mut found: Vec<Problem>) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn agent_conflict(file: str, path: str) -> bool {
+    if file == path || file.starts_with("$path/") || path.starts_with("$file/") { return true }
+    // setup-etc stages links in .tmp, reads .mode, and uses .uid and .gid for copies.
+    file == "$path.tmp" || file == "$path.mode" || (agent_copy(path) && (file == "$path.uid" || file == "$path.gid")) || path == "$file.tmp" ||
+        path == "$file.mode" || path == "$file.uid" || path == "$file.gid"
+}
+
+priv fn check_base(base: str, m: fleet.Machine, built_for: fleet.Machine, folders: Map<str, str>, mut found: Vec<Problem>) needs { std.sys.Fs } fails { std.sys.IoError } {
     for s in m.services {
         let exists = std.sys.Fs.exists("$base/etc/systemd/system/${s.name}.service")?
         if s.run.is_empty() && !s.forwards() {
@@ -44,8 +51,19 @@ priv fn check_base(base: str, m: fleet.Machine, built_for: fleet.Machine, mut fo
             found.push(.ServiceOfBase { machine: m.name.clone(), name: s.name.clone() })
         }
     }
-    for f in m.all_files() {
-        if in_base(base, f.path)? is .Some(at) { found.push(.FileOfBase { machine: m.name.clone(), path: f.path.clone(), base: at }) }
+    let files = m.all_files()
+    let agents: Map<str, str> = Map.new()
+    if !files.is_empty() && m.home.agents != fleet.empty_agents() {
+        agent_links(mut agents, m.home.agents, agent_leaves(m.home, ""), folders)?
+    }
+    let paths = ["/etc/$at" for at in agents.keys_view()]
+    for f in files {
+        if fleet.secret(f.path) { continue }
+        if paths.any({ p => agent_conflict(f.path, p) }) {
+            found.push(.FileOfAgents { machine: m.name.clone(), path: f.path.clone() })
+        } else if in_base(base, f.path)? is .Some(at) {
+            found.push(.FileOfBase { machine: m.name.clone(), path: f.path.clone(), base: at })
+        }
     }
     let installed = built_for.name.is_empty()
     if installed {

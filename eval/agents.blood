@@ -1,0 +1,151 @@
+namespace eval
+
+/// What agents run most (see docs/goals/G1-ten-agents.md). A replay: no model, so it costs nothing and repeats.
+const COMMANDS: str = r#"grep -rn needle42 src | head -50
+cat src/f1.txt src/f2.txt
+ls -la src | head
+git status --short
+git log --oneline -5
+git diff
+sed -n 1,5p src/f9.txt
+find src -name "f1*.txt" | wc -l
+python3 -c "print(1)"
+node -e 1
+rg -n needle7 src | wc -l"#
+
+/// How often an agent runs all of them.
+const TIMES: u64 = 2
+
+pub fn commands_of_an_agent() -> u64 { TIMES * COMMANDS.lines().len() }
+
+/// The memory of the program that an agent is: 150 MiB. Half of each page is random, so a compressed swap
+/// saves about half, as with real programs.
+const WORDS: u64 = 150 * 1024 * 1024 / 8
+
+priv fn hold_memory() -> Vec<u64> {
+    let memory: Vec<u64> = Vec.with_capacity(WORDS)
+    let x: u64 = 88172645463325252
+    for i in 0..WORDS {
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        memory.push(if i % 512 < 256 { x } else { 1 })
+    }
+    memory
+}
+
+/// Reads one word of each page, so that all of it must be there.
+priv fn read_again(memory: Vec<u64>) fails { Broken } {
+    let pages: u64 = 0
+    let at: u64 = 511
+    while at < memory.len() {
+        pages += memory[at]
+        at += 512
+    }
+    if pages != WORDS / 512 { fail Broken { text: "the memory of an agent has changed" } }
+}
+
+/// One agent of some: all commands, some times. It starts when all of them have their memory. Prints the
+/// milliseconds of each command, "killed" for one that was killed, and the time of the whole list.
+pub fn agent(cwd: str, count: u64) needs { std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    let memory = hold_memory()
+    let _ = sh_with(r#"touch ../go/${PWD##*/}; for ((i = 0; i < 6000; i++)); do all=(../go/*); ((${#all[@]} < $1)) || exit 0; sleep 0.01; done; exit 1"#, ["$count"], cwd)?
+    let all = std.perf.now_ns()
+    for i in 0..TIMES {
+        for script in COMMANDS.lines() {
+            let c = command("bash -c", cwd)
+            std.sys.arg(mut c, "set -o pipefail; $script")
+            let start = std.perf.now_ns()
+            let status = std.sys.Process.run_status(c) catch {
+                std.sys.IoError { kind, .. } => fail Broken { text: "$script: ${kind.message()}" }
+            }
+            std.sys.Stdio.write_out("${since(start)}\n")?
+            // "head" closes the pipe early, and the program before it ends with SIGPIPE: 128 + 13.
+            match status.status {
+                .Code { code } => {
+                    if code == 137 { std.sys.Stdio.write_out("killed\n")? } else if code != 0 && code != 141 {
+                        fail Broken { text: "$script: ends with $code: ${status.stderr}" }
+                    }
+                }
+                _ => std.sys.Stdio.write_out("killed\n")?
+            }
+            read_again(memory)?
+        }
+        // So that Git has something to find.
+        let _ = sh("echo $i >>src/f1.txt", cwd)?
+    }
+    std.sys.Stdio.write_out("list ${since(all)}\n")?
+}
+
+/// What some agents did: each command, the whole list of each agent, and what was killed.
+pub struct Work { pub ms: Vec<f64>, pub lists: Vec<f64>, pub killed: u64 }
+
+/// Reads what one agent has said. One that was killed for its memory needed all of the round.
+pub fn Work.add(mut w: Work, said: str, round: f64) fails { Broken } {
+    let list = round
+    let ended = false
+    for line in said.lines() {
+        if line == "killed" {
+            w.killed += 1
+            continue
+        }
+        let is_list = line.starts_with("list ")
+        let text = if is_list { line[5..].clone() } else { line.clone() }
+        let ms = milliseconds(text)?
+        if is_list {
+            list = ms
+            ended = true
+        } else { w.ms.push(ms) }
+    }
+    if !ended { w.killed += 1 }
+    w.lists.push(list)
+}
+
+/// The agents "first" to "last" - 1 at the same time.
+pub fn work(first: u64, last: u64) -> Work needs { std.sys.Env, std.sys.Process } fails { Broken } {
+    let _ = sh("rm -rf go; mkdir go", "${home()?}/eval")?
+    let all: Vec<std.sys.Command> = []
+    for k in first..last { all.push(command("${me()?} agent ${worktree(k)?} ${last - first}", home()?)) }
+    let start = std.perf.now_ns()
+    let done = std.sys.run_batch(all, all.len()) catch {
+        std.sys.IoError { kind, .. } => fail Broken { text: "cannot start the agents: ${kind.message()}" }
+    }
+    let round = since(start)
+    for k in first..last { let _ = sh("git checkout -q src/f1.txt", worktree(k)?)? }
+    let w = Work { ms: [], lists: [], killed: 0 }
+    for a in done {
+        if a.status is .Code { code } && code != 0 { fail Broken { text: "an agent: ${a.stderr}" } }
+        w.add(a.stdout, round)?
+    }
+    if w.ms.len() == 0 { fail Broken { text: "all agents were killed" } }
+    w
+}
+
+priv fn killed_so_far() -> u64 needs { std.sys.Process } fails { Broken } {
+    number_of(sh("awk '/^oom_kill / { print $2 }' /proc/vmstat", "/")?)?
+}
+
+/// G1: ten agents at once. Between "begin" and "end", dev/eval tries to log in from outside.
+pub fn ten_agents() -> Vec<Raw> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    let before = killed_so_far()?
+    let one = work(0, 1)?
+    std.sys.Stdio.write_out("begin\n")?
+    let ten = work(0, 10)?
+    std.sys.Stdio.write_out("end\n")?
+    let kills = std.num.max(killed_so_far()? - before, one.killed + ten.killed)
+    [
+        part("G1", "one agent alone, p95 of a command", percentile(one.ms, 95))
+        part("G1", "one agent alone, the whole list", one.lists[0])
+        part("G1", "ten agents, the whole list of the middle one", value(ten.lists, "median"))
+        part("G1", "slowest list against the middle one, %", 100.0 * value(ten.lists, "max") / value(ten.lists, "median"))
+        raw("G1", "slowest", [slowest(ten.lists)])
+        raw("G1", "kills", [kills.to_f64()])
+        raw("G1", "command", ten.ms.clone())
+    ]
+}
+
+/// The mean time of a command for the slowest agent, from the times of whole lists. Not a ratio to the others,
+/// because that gets better when the others get slower.
+pub fn slowest(lists: Vec<f64>) -> f64 requires lists.len() > 0 {
+    value(lists, "max") / commands_of_an_agent().to_f64()
+}
