@@ -73,15 +73,31 @@ no_failed_service() {
   echo "$failed"
   [[ -z $failed ]]
 }
+# A key can arrive after systemd skipped the start. Its watcher waits for the
+# switch lock, so only the recorded result of that key's condition can tell us.
+key_was_missing() { # UNIT
+  local bus=org.freedesktop.systemd1 path conditions key
+  path=$(busctl call "$bus" /org/freedesktop/systemd1 "$bus.Manager" GetUnit s "$1") || return
+  path=${path#*\"}
+  conditions=$(busctl get-property "$bus" "${path%\"}" "$bus.Unit" Conditions) || return
+  for key in ${keys[${1%.*}]}; do
+    [[ $conditions != *"\"ConditionPathExists\" false false \"/run/agos/keys/$key\" -1"* ]] || return 0
+  done
+  return 1
+}
 # A service of the config runs when it listens on its ports, or did not end for half a second. systemd
 # starts one that ends again and again, and never calls it failed.
 service_runs() { # UNIT PORTS...
   local unit=$1 port uptime value mine age delay start=$SECONDS
-  local ActiveState='' ActiveEnterTimestampMonotonic='' NRestarts=''
+  local ActiveState='' ActiveEnterTimestampMonotonic='' NRestarts='' ConditionResult=''
   shift
   while ((SECONDS - start < 10)); do
     ActiveState='' delay=0.05
-    for value in $(systemctl show -p ActiveState -p ActiveEnterTimestampMonotonic -p NRestarts "$unit"); do declare "$value"; done
+    for value in $(systemctl show -p ActiveState,ActiveEnterTimestampMonotonic,NRestarts,ConditionResult "$unit"); do declare "$value"; done
+    if [[ -v AGOS_KNOWN_FAILED && $ActiveState == inactive && $ConditionResult == no && -n ${keys[${unit%.*}]-} ]]; then
+      key_was_missing "$unit" && return 0
+      break
+    fi
     case $unit in
       *.timer | *.socket | *.path) [[ $ActiveState == active ]]; return ;;
     esac
@@ -174,9 +190,10 @@ if [[ ${1:-} == --answers ]]; then still_answers; exit; fi
 if [[ ${1:-} == --firewall ]]; then firewall_ports; exit; fi
 
 # Successful checks print only their result, so report waiting services here.
-declare -A waiting=()
+declare -A waiting=() keys=()
 if [[ -e /run/current-system/agos/keys ]]; then
   while read -ra row; do
+    keys[${row[0]}]=${row[*]:1}
     for key in "${row[@]:1}"; do
       [[ -e /run/agos/keys/$key ]] && continue
       echo "--    ${row[0]} is waiting for key $key"
