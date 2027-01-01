@@ -3,17 +3,26 @@
 # shellcheck source=dev/tests/files.bash
 . dev/tests/files.bash
 
+refuse_file() { # EXPECTED DIAGNOSTIC, PART
+  if config_files "$2" >"$state/refused" 2>&1; then echo "accepted $2"; return 1; fi
+  if ! grep -Fqi "$1" "$state/refused" || grep -q 'so this machine is back on' "$state/refused"; then
+    cat "$state/refused"
+    return 1
+  fi
+}
+
 silent_warnings_are_refused() {
   local before
   before=$(system) || return
   [[ -n $before ]] || return
   # sysctl write-only, tmpfiles missing /sys and duplicate, udev bad MODE and missing RUN, no_module wrong name.
-  ! config_files 'sysctl("vm.drop_caches", "3")' >/dev/null 2>&1 || return
-  ! config_files 'sys_value("/sys/agos-missing/file", "1")' >/dev/null 2>&1 || return
-  ! config_files 'Part { files: [File { path: "/etc/tmpfiles.d/90-dup.conf", text: "d /srv/dup 0755 agent - -\nd /srv/dup 0755 agent - -\n" }] }' >/dev/null 2>&1 || return
-  ! config_files 'Part { files: [File { path: "/etc/udev/rules.d/90-badmode.rules", text: "SUBSYSTEM==\"net\", MODE=\"rw\"\n" }] }' >/dev/null 2>&1 || return
-  ! config_files 'Part { files: [File { path: "/etc/udev/rules.d/90-missing-run.rules", text: "SUBSYSTEM==\"net\", RUN+=\"/nonexistent/agos-prog\"\n" }] }' >/dev/null 2>&1 || return
-  ! config_files 'no_module("agos_no_such_module_xyz")' >/dev/null 2>&1 || return
+  refuse_file 'vm.drop_caches' 'sysctl("vm.drop_caches", "3")' || return
+  refuse_file '/sys/agos-missing/file' 'sys_value("/sys/agos-missing/file", "1")' || return
+  refuse_file 'duplicate' 'Part { files: [File { path: "/etc/tmpfiles.d/90-dup.conf", text: "d /srv/dup 0755 agent - -\nd /srv/dup 0755 agent - -\n" }] }' || return
+  refuse_file 'duplicate' 'Part { files: [File { path: "/etc/tmpfiles.d/90-dup.conf", text: "d /srv/dup 0755 agent - -\nd /srv/dup 0700 root - -\n" }] }' || return
+  refuse_file 'mode' 'Part { files: [File { path: "/etc/udev/rules.d/90-badmode.rules", text: "SUBSYSTEM==\"net\", MODE=\"rw\"\n" }] }' || return
+  refuse_file '/nonexistent/agos-prog' 'Part { files: [File { path: "/etc/udev/rules.d/90-missing-run.rules", text: "SUBSYSTEM==\"net\", RUN+=\"/nonexistent/agos-prog\"\n" }] }' || return
+  refuse_file 'agos_no_such_module_xyz' 'no_module("agos_no_such_module_xyz")' || return
   [[ $(system) == "$before" ]]
 }
 
