@@ -85,13 +85,17 @@ direnv_child_shells() {
     . "$BASH_ENV"
     [[ $STAGE == project && $PATH == "$PWD/tools:$HOME/bin:"* ]]
     failed=0
-    for cmd in "bash -c" "bash -lc" "bash -ic" "zsh -c" "fish -c"; do
-      read -r sh mode <<<"$cmd"
-      got=$("$sh" "$mode" "printenv STAGE PATH" </dev/null)
-      if [[ $got != "project"$'\''\n'\''"$PWD/tools:$HOME/bin:"* ]]; then
-        echo "$cmd lost the project environment: $got"
-        failed=1
-      fi
+    # After a switch the parent agent still has the old profile stamp.
+    for stamp in "$__AGOS_ENV" old; do
+      export __AGOS_ENV=$stamp
+      for cmd in "bash -c" "bash -lc" "bash -ic" "zsh -c" "fish -c"; do
+        read -r sh mode <<<"$cmd"
+        got=$("$sh" "$mode" "printenv STAGE PATH" </dev/null)
+        if [[ $got != "project"$'\''\n'\''"$PWD/tools:$HOME/bin:"* ]]; then
+          echo "$cmd lost the project environment with stamp $stamp: $got"
+          failed=1
+        fi
+      done
     done
     ((failed == 0))
     echo __CHILD_OK__
@@ -111,6 +115,21 @@ direnv_background() {
       exit 1
     }
     [[ $(<result) == yes ]] && kill -0 "$(<pid)" || exit 1
+    kill "$(<pid)"
+    : >pid
+
+    # Claude Code waits for EOF on both outputs. A foreground diagnostic must still arrive.
+    echo "echo project-warning >&2" >>.envrc
+    set -o pipefail
+    bash -c "printenv STARTED" </dev/null 2>&1 | timeout 3 cat >captured || {
+      echo "the output pipe stayed open after bash -c finished"
+      cat captured
+      exit 1
+    }
+    grep -Fxq yes captured && grep -Fxq project-warning captured && kill -0 "$(<pid)" || {
+      cat captured
+      exit 1
+    }
     echo __BACKGROUND_OK__
   '
 }
@@ -298,8 +317,8 @@ pub fn test_home() -> Home { shell_home() }" "$direnv_pkgs" || return
 tests() {
   expect H9 "BASH_ENV loads .envrc for bash -c, -lc and scripts with at most 1 ms overhead" direnv_bash_env_and_modes
   expect H9 "Claude Code uses each project’s variables and tools after changing directories" direnv_claude
-  expect H9 "child Bash, Zsh and Fish keep project overrides ahead of the profile" direnv_child_shells
-  expect H9 "bash -c returns while a program started by .envrc still runs" direnv_background
+  expect H9 "child Bash, Zsh and Fish keep project overrides even with an old profile stamp" direnv_child_shells
+  expect H9 "bash -c and its output pipe finish while a program started by .envrc still runs" direnv_background
   expect H9 "bash -c with socket stdin and no SHLVL loads a trusted .envrc" direnv_socket_without_shlvl
   expect H9 "trusted project loads and unloads while neighbour, untrusted and escaping .envrc stay blocked" direnv_trusted_neighbour_and_leave
   expect H9 "use flake loads a project devShell with nix-direnv" direnv_use_flake
