@@ -20,7 +20,7 @@ pub fn plan(goal: str) -> Vec<Plan> fails { Broken } {
         "G4" => [often("edit", 20, 8)]
         // Podman writes twice as much in the first rounds after a start, and waits for the disk each time. One start
         // gives 10 to 14 s for the same code, and three together stay near 13 s.
-        "G5" => [often("one", 20, 10), Plan { starts: 3, ..often("ten", 9, 6) }]
+        "G5" => [often("one", 20, 10), Plan { starts: 3, ..often("ten", 9, 4) }]
         // Today a timer looks for old worktrees every 5 minutes, so the third takes between 0 and 300 s. In
         // turns, that would compare two moments of the timer and not two versions. So dev/eval asks "near" first.
         // It is the last one, because it can leave a box for a while.
