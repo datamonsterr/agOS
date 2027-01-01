@@ -59,6 +59,7 @@ rm -rf "$dir"
 mkdir -p "$dir"
 chmod 0700 "$dir"
 
+umask 077
 "$wg" genkey >"$dir/host.key"
 "$wg" pubkey <"$dir/host.key" >"$dir/host.pub"
 "$wg" genkey >"$dir/peer.key"
@@ -131,7 +132,9 @@ threading.Thread(target=oneshot, daemon=True).start()
 persist()
 PY
 token=$((6 * 7))
-systemd-run --quiet --unit=agos-wg-peer-srv --collect -- ip netns exec "$ns" python3 "$dir/server.py" "$ptun" "$token"
+py=$(command -v python3)
+ip_bin=$(command -v ip)
+systemd-run --quiet --unit=agos-wg-peer-srv --collect -- "$ip_bin" netns exec "$ns" "$py" "$dir/server.py" "$ptun" "$token"
 for _ in $(seq 1 50); do
   if ip netns exec "$ns" ss -Hltn 'sport = :19001' | grep -q . && ip netns exec "$ns" ss -Hltn 'sport = :19002' | grep -q .; then
     echo PEER_READY
@@ -140,6 +143,7 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 echo "peer echo servers did not start"
+journalctl -u agos-wg-peer-srv --no-pager -n 20 -o cat || true
 exit 1
 SH
 }
@@ -252,8 +256,10 @@ second = f.readline().decode().strip()
 open("/run/agos-wg-conn/second", "w").write(second + "\n")
 s.close()
 PY
-systemd-run --quiet --unit=agos-wg-hold --collect -- python3 /run/agos-wg-conn/hold.py "$ptun"
+py=$(command -v python3)
+systemd-run --quiet --unit=agos-wg-hold --collect -- "$py" /run/agos-wg-conn/hold.py "$ptun"
 for _ in $(seq 1 50); do [[ -s /run/agos-wg-conn/first ]] && break; sleep 0.1; done
+[[ -s /run/agos-wg-conn/first ]] || { echo "hold client did not connect"; journalctl -u agos-wg-hold --no-pager -n 20 -o cat || true; exit 1; }
 first=$(</run/agos-wg-conn/first)
 [[ $first == "pong:conn=1:ping-1" ]] || { echo "unexpected first response: $first"; exit 1; }
 echo CONN_OPEN_OK
