@@ -343,16 +343,23 @@ def sshd():
         run("systemctl", "restart", "sshd.service")
         return
     config = new / "etc/ssh/sshd_config"
+    # A later edit to an included file or a different peer could change the answer.
+    if any(line.replace('"', '').lstrip().lower().startswith(("include", "match")) for line in records([config])):
+        raise ValueError(f"{config}: remove Include and Match")
     output = run(os.environ["SSHD"], "-T", "-f", config, "-C", "user=agent,host=localhost,addr=127.0.0.1",
                  files=[config])
     # OpenSSH versions print different capitalization for the keywords.
-    keys = [(key.lower(), values) for key, *values in map(str.split, output.splitlines())]
-    if (("port", ["22"]) not in keys or ("pubkeyauthentication", ["yes"]) not in keys
+    keys = {(key.lower(), *values) for key, *values in map(str.split, output.splitlines())}
+    required = {("port", "22"), ("listenaddress", "0.0.0.0:22"), ("listenaddress", "[::]:22"),
+                ("pubkeyauthentication", "yes"), ("usepam", "yes"), ("authenticationmethods", "any"),
+                ("forcecommand", "none"), ("chrootdirectory", "none")}
+    if (not required <= keys
             or not any(key == "authorizedkeysfile" and "/etc/ssh/authorized_keys.d/%u" in values
-                       for key, values in keys)
-            or any(key in ("allowusers", "denyusers", "allowgroups", "denygroups") for key, _ in keys)):
+                       for key, *values in keys)
+            or any(key in ("allowusers", "denyusers", "allowgroups", "denygroups") for key, *_ in keys)):
+        missing = ", ".join(" ".join(entry) for entry in sorted(required - keys))
         raise ValueError(f"{config}: keep port 22 and public key login with authorized_keys.d/%u, "
-                         "without allow or deny lists for users or groups")
+                         "without allow or deny lists for users or groups" + (f". Required: {missing}" if missing else ""))
 
 
 actions = {step.__name__: step for step in (etc, modules, sysctl, tmpfiles, udev, dbus, sshd)}

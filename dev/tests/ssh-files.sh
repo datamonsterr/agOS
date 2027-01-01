@@ -39,7 +39,8 @@ login_survives() {
   config_files "Part { files: [File { path: \"/etc/ssh/sshd_config\", text: $text }] }" || return
   key_login && in_vm 'ss -Hlnt "sport = :2228" | grep -q .' || return
   for directive in 'no UsePAM' 'ListenAddress 127.0.0.1' 'ListenAddress 0.0.0.0' 'ListenAddress ::' \
-    'AuthenticationMethods publickey' 'ForceCommand /bin/false' 'ChrootDirectory /' '  mAtCh all' '  iNcLuDe /etc/ssh/extra.conf'; do
+    'AuthenticationMethods publickey' 'ForceCommand /bin/false' 'ChrootDirectory /' '  mAtCh all' 'Match=all' \
+    '  iNcLuDe /etc/ssh/extra.conf' 'In"clude" /etc/ssh/extra.conf'; do
     echo "--    refusing $directive"
     extra=
     text="$config"$'\n'"$directive"
