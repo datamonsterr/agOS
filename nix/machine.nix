@@ -63,11 +63,18 @@ let
   loadPorts = "-${lib.getExe agos.loadPorts} /run/current-system/agos/ports";
   # What NixOS does for /etc in each activation, for the folder in $1. It does not follow a link there, and
   # would find nothing and delete /etc/sudoers and the SSH keys.
-  setupEtc =
-    lib.replaceStrings
-      [ "${config.system.build.etc}/etc" "${setupEtcScript}" ]
-      [ "\"$(realpath \"$1\")\"" "${liveSetupEtcScript}" ]
-      config.system.build.etcActivationCommands;
+  setupEtc = replace "${setupEtcScript}" "${liveSetupEtcScript}" (
+    replace "${config.system.build.etc}/etc" "\"$(realpath \"$1\")\"" upstreamSetupEtc
+  );
+  upstreamSetupEtc = config.system.build.etcActivationCommands;
+  # A new nixpkgs can change the text, and then nothing would be replaced. With the overlay, NixOS has no such script.
+  replace =
+    from: to: text:
+    let
+      new = lib.replaceStrings [ from ] [ to ] text;
+      lost = new == text && !config.system.etc.overlay.enable;
+    in
+    lib.throwIf lost "nix/machine.nix: NixOS no longer has this text: ${from}" new;
   # Use the files of the NixOS module, with one link per file even in the base.
   # An undo must never try to replace a folder holding a hand-written rule with a link.
   entries = target: {
@@ -78,7 +85,7 @@ let
   # NixOS deletes a link to a folder before it makes the new one. Here systemd reads its units at the same time.
   # Without /etc/systemd/system it loses D-Bus, and nobody can log in. Rename replaces such a link in one step.
   liveSetupEtcScript = builtins.toFile "setup-etc.pl" (
-    lib.replaceStrings [ "-l $_ && -d $target" ] [ "-l $_ && -d $target && ! -l $target" ] (
+    replace "-l $_ && -d $target" "-l $_ && -d $target && ! -l $target" (
       builtins.readFile setupEtcScript
     )
   );
@@ -97,6 +104,8 @@ in
     ln -s ${pkgs.writeShellScript "agos-setup-etc" setupEtc} $out/agos/setup-etc
     find -L ${config.system.build.modulesClosure}/lib/modules -name '*.ko*' -printf '%f\n' \
       | sed 's/\.ko.*//;s/-/_/g' | sort -u >$out/agos/initrd-modules
+    ln -s ${box.more}/lib $out/agos/more-libs
+    ln -s ${box.desktop}/lib $out/agos/desktop-libs
   '';
   environment.etc."udev/rules.d".enable = false;
   environment.etc."agos-rules" = entries "udev/rules.d";
@@ -356,13 +365,59 @@ in
     skipDangerousModePermissionPrompt = true;
   };
 
-  # Programs that are not from nixpkgs, such as npm and pip downloads, find a loader.
-  programs.nix-ld.enable = true;
+  # Foreign scripts often use #!/bin/bash. A symlink costs nothing (unlike envfs).
+  system.activationScripts.binbash = lib.stringAfter [ "stdio" ] ''
+    mkdir -p /bin
+    chmod 0755 /bin
+    ln -sfn "${pkgs.bashInteractive}/bin/bash" /bin/.bash.tmp
+    mv /bin/.bash.tmp /bin/bash
+  '';
+
+  # Programs that are not from nixpkgs, such as npm, pip/uv, Playwright, and Android SDK downloads, find a loader
+  # and the libraries they expect in interactive, SSH, and PAM sessions. Reuse the box's desktop library links
+  # via /run/current-system/agos/ (unsafeDiscardReferences keeps chromium and mesa out of the base closure, and
+  # symlinks follow updates/rollbacks for lingering user services) plus core libraries already in the base closure.
+  programs.nix-ld = {
+    enable = true;
+    libraries = with pkgs; [
+      expat
+      glib
+      ncurses
+      sqlite
+    ];
+  };
+  environment.sessionVariables = {
+    NIX_LD_LIBRARY_PATH = lib.mkForce (
+      lib.concatStringsSep ":" [
+        "/run/current-system/agos/more-libs"
+        "/run/current-system/agos/desktop-libs"
+        "/run/current-system/sw/share/nix-ld/lib"
+        "/run/opengl-driver/lib"
+      ]
+    );
+    PLAYWRIGHT_BROWSERS_PATH = "$HOME/.cache/ms-playwright";
+    # Keep uv off nixpkgs python3 so standalone Python uses /lib64/ld-linux-x86-64.so.2 (nix-ld).
+    UV_PYTHON_PREFERENCE = "only-managed";
+  };
   virtualisation.podman = {
     enable = true;
     dockerCompat = true;
     defaultNetwork.settings.dns_enabled = true;
   };
+  # Point Docker-API tools (Compose, Testcontainers, SDKs) at the rootless Podman socket.
+  # systemd.user.sockets.podman keeps it listening with default 5 s idle exit on podman.service.
+  environment.extraInit = ''
+    if [ -z "''${DOCKER_HOST:-}" ] && [ -n "''${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/podman/podman.sock" ] && [ "$(id -u)" != 0 ]; then
+      export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/podman/podman.sock"
+    fi
+  '';
+  # Scope systemd --user DOCKER_HOST to non-root sessions (cannot check socket here: it binds later).
+  environment.etc."systemd/user-environment-generators/60-podman-docker-host".source =
+    pkgs.writeShellScript "60-podman-docker-host" ''
+      if [ -z "''${DOCKER_HOST:-}" ] && [ -n "''${XDG_RUNTIME_DIR:-}" ] && [ "$(${lib.getExe' pkgs.coreutils "id"} -u)" != 0 ]; then
+        printf 'DOCKER_HOST=unix://%s/podman/podman.sock\n' "$XDG_RUNTIME_DIR"
+      fi
+    '';
 
   # It ends programs by its own rules. The limits above decide instead.
   systemd.oomd.enable = false;

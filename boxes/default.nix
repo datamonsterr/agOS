@@ -210,6 +210,7 @@ runCommand "agos-box"
   {
     nativeBuildInputs = [ python3.pkgs.pyflakes ];
     meta.mainProgram = "agos-box";
+    passthru = { inherit desktop more; };
   }
   ''
     code=$out/lib/agos-box
