@@ -179,6 +179,14 @@ test "old Nix names cannot set an option a second time" {
     }
 }
 
+test "neither name of substitute may be set, even when offline Nix already says false" {
+    for key in ["substitute", "build-use-substitutes"] {
+        let found = problems(nix_machine([Part { nix: "$key = false\n" }]))
+        assert found.len() == 1
+        assert explain(found[0]).contains("setting \"$key\"")
+    }
+}
+
 test "a public key that is not NAME: followed by 44 base64 chars is refused" {
     let bad_keys: Vec<str> = [
         "garbage",

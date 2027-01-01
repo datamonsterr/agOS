@@ -172,6 +172,14 @@ silent_cache_behavior() {
   [[ $(system) == "$before" ]]
 }
 
+offline_nix_settings() {
+  # Only the command applying the settings is offline. The SSH connection stays up.
+  apply_nix '["hello", "git"]' 'Part { nix: "max-jobs = 5\n" }' 30 'unshare --net' || return
+  in_vm 'test "$(nix config show max-jobs)" = 5' </dev/null || return
+  refuse_nix "unknown setting offline" '["hello", "git"]' \
+    'Part { nix: "max-jbos = 5\n" }' 'max-jbos' '' 'unshare --net'
+}
+
 running_build_survives_and_single_restart() {
   local old_daemon old_sock new_daemon new_sock starts_before starts_after out
   apply_nix '["hello", "git"]' 'Part { nix: "max-jobs = 2\n" }' || return
@@ -324,6 +332,7 @@ tests() {
   expect - "a built package from the test cache works for agent and untrusted nobody via daemon" built_package_and_daemon_user
   expect - "an unsigned store path already on the machine is accepted without a signature" unsigned_local_package_works
   expect - "a silent cache does not slow no-download changes and fails downloads in 30 s" silent_cache_behavior
+  expect - "offline, a valid Nix change works and an unknown setting is still refused" offline_nix_settings
   expect - "a running build survives a nix.conf change and combined drop-in restarts nix-daemon once" running_build_survives_and_single_restart
   expect - "a hanging nix-daemon restart hits the 10 s limit and rolls back" daemon_restart_limit
   expect - "undo restores the previous nix settings in agos.conf" undo_restores_nix_conf

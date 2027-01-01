@@ -47,6 +47,7 @@ compose() { "$from/agos/compose" "$from" "$(</proc/sys/kernel/hostname)" "$@" <<
 show_nix() {
   local status=0
   "$from/sw/bin/nix" config show --json >"$1" 2>"$work/errors" || status=$?
+  [[ ! -s $work/errors ]] || sed -i "/^warning: you don't have Internet access; disabling some network-dependent features$/d" "$work/errors"
   if ((status != 0)) || [[ -s $work/errors ]]; then
     cat "$work/errors" >&2
     echo "agos apply: cannot use the Nix settings, nothing changed" >&2

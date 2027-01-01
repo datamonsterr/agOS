@@ -100,7 +100,7 @@ priv fn nix_line(name: str, place: str, raw: str, files: Vec<File>, mut seen: Se
     let value = text[(text.find("=") ?? 0) + 1..].trim()
     match plain {
         "builders" if key == "builders" => return builders(name, value, files)
-        "builders" | "plugin-files" | "netrc-file" => return .Some(.RefusedSetting {
+        "builders" | "plugin-files" | "netrc-file" | "substitute" | "build-use-substitutes" => return .Some(.RefusedSetting {
             name: name.clone(), key, reason: "leave this setting to the base"
         })
         "trusted-public-keys" | "binary-cache-public-keys" => {
