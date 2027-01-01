@@ -64,7 +64,8 @@ remember_stops() {
       [[ ! -e $from/units/agos-failed@$unit ]] || hooks[$unit]=1
     done
   done <"$live"
-  ((${#hooks[@]} == 0)) || systemctl show -P InvocationID "${!hooks[@]}" >>/run/agos-stopped
+  # ExecStopPost reads this as the service's user. The IDs are public systemd properties.
+  ((${#hooks[@]} == 0)) || (umask 022; exec systemctl show -P InvocationID "${!hooks[@]}" >>/run/agos-stopped)
 }
 # Keep these through a rollback. A failed restart can leave a formerly active service stopped.
 declare -A running_base=()

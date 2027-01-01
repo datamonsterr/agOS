@@ -1,10 +1,18 @@
 namespace compose
 
+/// On a restart, OnFailure can already see the next run's ID. Only the ending run
+/// knows for sure whether the switch asked it to stop.
+priv fn note_stop(name: str) -> str {
+    let dir = "agos-exit-$name"
+    let check = "file=/run/$dir/stopped; PATH=/run/current-system/sw/bin; "
+    check.push("if test -n \"$$INVOCATION_ID\" && grep -qsxF -- \"$$INVOCATION_ID\" /run/agos-stopped; then : >$$file; else rm -f $$file; fi")
+    "RuntimeDirectory=$dir\nRuntimeDirectoryPreserve=restart\nExecStopPost=-/bin/sh -c ${argument(check)}\n"
+}
+
 /// The helper starts for a failure, never at boot. Skip failures during a switch and keep
 /// one stamp per service until the next boot.
 priv fn failure_unit(s: fleet.Service, path: str) -> str {
     let gate = "PATH=/run/current-system/sw/bin; exec 8>>/run/agos-activate.lock; flock -sn 8 || exit 1; stamp=/run/agos-hour-${s.name}; "
-    gate.push("if test -n \"$$MONITOR_INVOCATION_ID\" && grep -qsxF \"$$MONITOR_INVOCATION_ID\" /run/agos-stopped; then exit 1; fi; ")
     gate.push("if test -e $$stamp && test $$(( $$(date +%s) - $$(stat -c%Y $$stamp) )) -lt 3600; then exit 1; fi; touch $$stamp")
 
     // Only root can read the journal. Finish the file in /run before giving it to the helper.
@@ -17,7 +25,8 @@ priv fn failure_unit(s: fleet.Service, path: str) -> str {
     let start = "-/run/current-system/sw/bin/env"
     for v in s.env { start.push(" ${argument("${v.name}=${v.value}")}") }
     start.push(" /bin/sh -c ${argument(run)} sh ${argument(s.on_fail)}")
-    let out = "[Unit]\nStartLimitIntervalSec=0\n${service_section(s, path, start, false)}"
+    let out = "[Unit]\nStartLimitIntervalSec=0\nConditionPathExists=!/run/agos-exit-${s.name}/stopped\n"
+    out.push(service_section(s, path, start, false))
     out.push("Type=oneshot\nRuntimeDirectory=$dir\nRuntimeDirectoryMode=0700\n")
     out.push("ExecCondition=+/bin/sh -c ${argument(gate)}\nExecStartPre=+/bin/sh -c ${argument(read)}\n")
     out

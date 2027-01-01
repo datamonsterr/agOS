@@ -60,6 +60,7 @@ pub fn service_unit(s: fleet.Service, path: str) -> str {
     let start = if s.when is .OnConnect { to } && s.run.is_empty() { proxy(to) } else { "/bin/sh -c ${argument(s.run)}" }
     out.push(service_section(s, path, start, true))
     out.push(environment(s))
+    if !s.on_fail.is_empty() { out.push(note_stop(s.name)) }
     out.push(match s.when {
         .Always => "Type=exec\nRestart=always\nRestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=60\n"
         .At { .. } | .OnChange { .. } => "Type=oneshot\n"
