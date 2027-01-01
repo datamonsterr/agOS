@@ -120,6 +120,8 @@ in
   environment.etc."fish/config.fish".source = ./shell/config.fish;
   environment.etc."systemd/user-environment-generators/20-agos".source =
     pkgs.writeShellScript "agos-user-environment" (builtins.readFile ./shell/user-environment);
+  # After NixOS sets PATH in 50-systemd-path.conf, before the user's later overrides.
+  environment.etc."environment.d/60-agos.conf".text = ''PATH="$__AGOS_PATH$PATH"'';
   systemd.services.agos-home = {
     description = "Link the home files of the running system";
     wantedBy = [ "multi-user.target" ];

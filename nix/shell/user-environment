@@ -4,10 +4,11 @@
 file=/run/current-system/home/shell/environment.conf
 if [[ $HOME == /home/agent && -f $file ]]; then
   text=$(<"$file")
-  # env_d doubles literal dollars. Only the final PATH assignment refers to the old PATH.
+  # Save just the prefix for 60-agos.conf. The last line is PATH="prefix:$PATH".
   path_ref=":\$PATH\""
   if [[ $text == *"$path_ref" ]]; then
-    text=${text%"$path_ref"}:$PATH'"'
+    path=${text##*$'\n'}
+    text=${text%"$path"}__AGOS_${path%"$path_ref"}:'"'
   fi
   printf '%s\n' "${text//'$$'/'$'}"
 fi
