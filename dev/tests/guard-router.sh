@@ -9,7 +9,7 @@ router_stays_away() {
   before=$(system)
   config "$(root another "true")"
   tar -C "$try" -c workspace.blood config schema compose | in_vm 'rm -rf agos && mkdir agos && tar -C agos -xm && date >work && agos apply agos/config' || return
-  [[ $(system) != "$before" ]] && in_vm "$(away 95)" || return
+  [[ $(system) != "$before" ]] && away 95 || return
   sleep 90
   for _ in {1..20}; do in_vm true 2>/dev/null && break; sleep 1; done
   echo "the old system was live after $(in_vm cat /run/changed-after) s"

@@ -52,7 +52,7 @@ echo never
 SH
   in_vm 'systemd-run --quiet --user --unit=look --property=StandardOutput=file:/home/agent/looked --setenv=PATH="$PATH" bash look'
   sleep $((short + 40))
-  in_vm cat looked | tee "$state/looked"
+  { for _ in {1..10}; do in_vm cat looked && break; sleep 2; done; } | tee "$state/looked"
   [[ $(<"$state/looked") =~ ^[0-9]+$ ]] && (($(<"$state/looked") <= 90)) && as_before "$before"
 }
 second_is_off() {
@@ -62,7 +62,8 @@ second_is_off() {
   applied "$short"
   now=$(system)
   in_vm 'sudo grep -q "\"second\"" /var/lib/agos/trial.json' || { echo "the second machine was not asked"; return 1; }
-  in_vm "sudo systemd-run --quiet --collect sh -c 'systemctl stop second; iptables -I OUTPUT -o eth0 ! -d $(router)/24 -j REJECT'"
+  later "systemctl stop second; iptables -I OUTPUT -o eth0 ! -d $(router)/24 -j REJECT" && sleep 2
+  in_vm '! ssh -n -o BatchMode=yes -o ConnectTimeout=1 second true && sudo iptables -C OUTPUT -o eth0 ! -d '"$(router)"'/24 -j REJECT' || { echo "they are not away"; return 1; }
   sleep $((short * 2 + 10))
   in_vm 'sudo journalctl -q -b -o cat -t sshd -t sshd-session --since=-20s | grep "^Accepted .* 198.51.100.2 "' && stays "$now"
 }

@@ -365,7 +365,10 @@ def restore_firewall(before):
     for table, rules in before["input"].items():
         if rules and run(table, "-w", "2", "-S", "INPUT").stdout != rules:
             policy, *lines = rules.splitlines()
-            run(f"{table}-restore", "-w", "2", "--noflush", input="\n".join(["*filter", f":INPUT {policy.split()[-1]} [0:0]", *lines, "COMMIT", ""]))
+            # --noflush keeps the other chains, and also the lines of this one.
+            done = run(f"{table}-restore", "-w", "2", "--noflush", input="\n".join(["*filter", f":INPUT {policy.split()[-1]} [0:0]", "-F INPUT", *lines, "COMMIT", ""]))
+            if done.returncode:
+                say(done.stderr.strip())
 
 
 # The steps of a trial.

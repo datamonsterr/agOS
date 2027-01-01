@@ -19,6 +19,8 @@ BLOOD
 root() { echo "Service { name: \"$1\", run: \"${2//\"/\\\"}; sleep infinity\", user: .Root }"; }
 system() { in_vm readlink /run/current-system; }
 default() { in_vm realpath /nix/var/nix/profiles/system; }
+# Goes on without us, as root.
+later() { in_vm "sudo systemd-run --quiet --collect --setenv=PATH=\"\$PATH\" bash -c '$1'"; }
 # As root from the start, because sudo drops the setting.
 applied() { # SECONDS TO WAIT
   tar -C "$try" -c workspace.blood config schema compose | in_vm 'rm -rf agos && mkdir agos && tar -C agos -xm && date >work'
@@ -38,7 +40,7 @@ comes_back() { # LIMIT [MAYBE]: with MAYBE, it can be too short to see
         return
       fi
       last=$EPOCHSECONDS
-      [[ -z ${2:-} || -n $(jobs -rp) ]] || return 0
+      [[ -z ${2:-} || -d /proc/$job ]] || return 0
     else
       lost=1
     fi
@@ -52,7 +54,7 @@ trusted() { in_vm 'agos guard accept; sudo rm -f /var/lib/agos/went-back; date >
 went_back() { in_vm cat /var/lib/agos/went-back; }
 as_before() { # SYSTEM
   in_vm 'for i in $(seq 50); do sudo flock /run/agos-activate.lock true; [[ $(readlink /run/current-system) == '"$1"' ]] && break; sleep 0.2; done
-    sudo journalctl -q -b -o cat -t agos-guard | tail -n 20; test -s work && agos-check >/run/user/$UID/check || { cat /run/user/$UID/check; exit 1; }' || return
+    sudo journalctl -q -o short-monotonic -t agos-guard | tail -n 25; test -s work && agos-check >/run/user/$UID/check || { cat /run/user/$UID/check; exit 1; }' || return
   echo "live $(system), default $(default), before $1"
   [[ $(system) == "$1" && $(default) == "$1" ]]
 }
@@ -75,8 +77,9 @@ goes_back() { # SECONDS TO WAIT, SERVICES
   before=$(system)
   config "$2"
   applied "$1" &
-  comes_back 90 || { wait; return 1; }
-  wait
+  job=$!
+  comes_back 90 || { wait "$job"; return 1; }
+  wait "$job"
   as_before "$before" && went_back | tee -a /dev/stderr | grep -q " went back to $before: "
 }
 
@@ -98,16 +101,17 @@ ssh_stopped() {
   before=$(system)
   config "$(root stop "systemctl stop sshd")"
   applied "$short" &
-  comes_back 90 maybe || { wait; return 1; }
-  wait
+  job=$!
+  comes_back 90 maybe || { wait "$job"; return 1; }
+  wait "$job"
   as_before "$before" && grep "so this machine is back on $before" "$state/applied"
 }
 killed() {
   local before
   trusted
   before=$(system)
-  in_vm "sudo systemd-run --quiet --collect bash -c 'while systemctl is-active --quiet sshd; do sleep 0.05; done; pkill -KILL -f [a]gos-activate && touch /run/killed'
-    sudo systemd-run --quiet --collect --setenv=AGOS_GUARD_WAIT=$short --unit=switch agos-activate ${built[0]}" || return
+  later "while systemctl is-active --quiet sshd; do sleep 0.05; done; pkill -KILL -f [a]gos-activate && touch /run/killed" &&
+    in_vm "sudo systemd-run --quiet --collect --setenv=AGOS_GUARD_WAIT=$short --unit=switch agos-activate ${built[0]}" || return
   comes_back 90 && as_before "$before" && in_vm test -e /run/killed && went_back | tee -a /dev/stderr | grep "^${built[0]} went back to $before: "
 }
 # Without the guard, the new system would start again and again.
@@ -126,10 +130,12 @@ restart_in_the_trial() {
 
 # A command that lets nothing out, as if the router was away, and writes down how long the system stays that runs now.
 away() { # SECONDS
-  echo "sudo systemd-run --quiet --collect sh -c 'sleep 1; tc qdisc add dev eth0 clsact; tc filter add dev eth0 egress matchall action drop
-    now=\$(readlink /run/current-system); i=0
-    while [ \$i -lt $1 ]; do sleep 1; i=\$((i + 1)); [ \$(readlink /run/current-system) = \$now ] || { echo \$i >/run/changed-after; now=; break; }; done
-    [ \$i -ge $1 ] || sleep \$(($1 - i)); tc qdisc del dev eth0 clsact'"
+  later "sleep 1; rm -f /run/changed-after; now=\$(readlink /run/current-system); tc qdisc add dev eth0 clsact; tc filter add dev eth0 egress matchall action drop
+    for ((i = 1; i <= $1; i++)); do
+      sleep 1
+      [[ -e /run/changed-after || \$(readlink /run/current-system) == \$now ]] || echo \$i >/run/changed-after
+    done
+    tc qdisc del dev eth0 clsact"
 }
 router_starts_again() {
   local now
@@ -137,7 +143,7 @@ router_starts_again() {
   config "$(root other "true")"
   tar -C "$try" -c workspace.blood config schema compose | in_vm 'rm -rf agos && mkdir agos && tar -C agos -xm && agos apply agos/config' || return
   now=$(system)
-  in_vm "$(away 40)"
+  away 40
   sleep 3
   ! timeout 4 "$0" ssh true || { echo "the router was not away"; return 1; }
   comes_back 60 && ((gone >= 30)) && stays "$now"
