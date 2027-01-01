@@ -57,16 +57,21 @@ sudo sh -c "nix key generate-secret --key-name good-1 >'$key_dir/good.sec' &&
   nix key convert-secret-to-public <'$key_dir/wrong.sec' >'$key_dir/wrong.pub'"
 sudo chmod 644 "$key_dir/good.pub" "$key_dir/wrong.pub"
 
-bash_bin=$(readlink -f "$(command -v bash)")
-coreutils_bin=$(dirname "$(readlink -f "$(command -v mkdir)")")
+bash_pkg=$(readlink -f "$(command -v bash)")
+bash_pkg=${bash_pkg%/bin/*}
+coreutils_pkg=$(readlink -f "$(command -v mkdir)")
+coreutils_pkg=${coreutils_pkg%/bin/*}
 
 build_pkg() { # NAME MARKER_NUM
   local name=$1 n=$2
-  nix-build --no-out-link --option substitute false -E "derivation {
+  nix-build --no-out-link --option substitute false -E "let
+    bash = builtins.storePath $bash_pkg;
+    coreutils = builtins.storePath $coreutils_pkg;
+  in derivation {
     name = \"$name\";
     system = \"x86_64-linux\";
-    builder = \"$bash_bin\";
-    args = [\"-c\" \"export PATH=$coreutils_bin; mkdir -p \$out/bin; printf '#!/bin/sh\\\\necho built-%s\\\\n' \$((6 * $n)) >\$out/bin/$name; chmod +x \$out/bin/$name\"];
+    builder = \"\${bash}/bin/bash\";
+    args = [\"-c\" \"export PATH=\${coreutils}/bin; mkdir -p \$out/bin; printf '#!/bin/sh\\\\necho built-%s\\\\n' \$((6 * $n)) >\$out/bin/$name; chmod +x \$out/bin/$name\"];
   }"
 }
 
@@ -107,10 +112,13 @@ sudo systemctl reset-failed agos-test-cache agos-test-silent 2>/dev/null || true
 sudo systemd-run --quiet --unit=agos-test-cache \
   "$(command -v python3)" -I -m http.server "$cache_port" --bind 127.0.0.1 --directory "$cache_dir"
 
-# Silent TCP server: accepts connections and never sends a byte.
+# Silent TCP server: accepts connections, records each hit, and never sends a byte.
+: | sudo tee "$key_dir/silent.hits" >/dev/null
+sudo chmod 644 "$key_dir/silent.hits"
 sudo systemd-run --quiet --unit=agos-test-silent \
   "$(command -v python3)" -I -c "
 import socket
+hits = '$key_dir/silent.hits'
 s = socket.socket()
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(('127.0.0.1', $silent_port))
@@ -118,6 +126,8 @@ s.listen(64)
 conns = []
 while True:
     c, _ = s.accept()
+    with open(hits, 'a') as f:
+        f.write('1\n')
     conns.append(c)
     if len(conns) > 128:
         conns.pop(0).close()
@@ -147,7 +157,10 @@ base_relative_include() {
   local out
   out=$(remote_bash <<'SH'
 # The base nix.conf must contain the exact relative optional include line.
-grep -Fx '!include agos.conf' /etc/nix/nix.conf
+if ! grep -Fx '!include agos.conf' /etc/nix/nix.conf; then
+  echo "missing '!include agos.conf' in /etc/nix/nix.conf" >&2
+  exit 1
+fi
 
 err=$(mktemp)
 tmp=$(mktemp -d)
@@ -242,6 +255,10 @@ wrong_key_is_refused() {
     echo "package signed by untrusted key entered the store" >&2
     return 1
   fi
+  if grep -q 'there is no package' "$state/nix-wrong"; then
+    echo "wrong key test stopped in compose (store path not accepted)" >&2
+    return 1
+  fi
   grep -Eq 'could not download|signature|untrusted|not signed|valid' "$state/nix-wrong"
 }
 
@@ -263,30 +280,42 @@ garbage_key_is_refused() {
 }
 
 silent_cache_behavior() {
-  local before start elapsed rc
+  local before start elapsed rc hits_before hits_after
   before=$(system) || return
+  in_vm ": | sudo tee '$key_dir/silent.hits' >/dev/null" </dev/null || return
 
-  # Nothing to download: must finish quickly without waiting for the silent cache.
+  # Nothing to download: must finish quickly without touching the silent cache.
   start=${EPOCHREALTIME/./}
   apply_nix '["hello", "git"]' \
     "Part { nix: \"max-jobs = 2\\nextra-substituters = http://127.0.0.1:$silent_port\\n\" }" 30 || return
   elapsed=$(((${EPOCHREALTIME/./} - start) / 1000))
-  echo "--    silent cache (nothing to download): $elapsed ms"
+  hits_after=$(in_vm "wc -l <'$key_dir/silent.hits'" </dev/null) || return
+  echo "--    silent cache (nothing to download): $elapsed ms, hits=$hits_after"
   if ((elapsed > 10000)); then
     echo "apply with nothing to download waited ${elapsed} ms on silent cache" >&2
     return 1
   fi
+  if ((hits_after != 0)); then
+    echo "no-download apply contacted silent cache $hits_after times" >&2
+    return 1
+  fi
 
-  # With a missing download: must fail within 30 s (not hang 25 minutes).
+  # With a missing download: must contact the silent cache and fail within 30 s.
   before=$(system) || return
+  hits_before=$hits_after
   start=${EPOCHREALTIME/./}
   rc=0
   apply_nix '["hello", "git", "/nix/store/00000000000000000000000000000001-agos-silent-missing"]' \
-    "Part { nix: \"substituters = https://cache.nixos.org/ http://127.0.0.1:$silent_port\\n\" }" 40 \
+    "Part { nix: \"extra-substituters = http://127.0.0.1:$silent_port\\n\" }" 40 \
     >"$state/nix-silent" 2>&1 || rc=$?
   elapsed=$(((${EPOCHREALTIME/./} - start) / 1000))
-  echo "--    silent cache (missing download): exit=$rc after $elapsed ms"
+  hits_after=$(in_vm "wc -l <'$key_dir/silent.hits'" </dev/null) || return
+  echo "--    silent cache (missing download): exit=$rc after $elapsed ms, hits=$((hits_after - hits_before))"
   cat "$state/nix-silent"
+  if ((hits_after <= hits_before)); then
+    echo "silent cache was never contacted (missing store-path package support or extra-substituters)" >&2
+    return 1
+  fi
   if ((rc == 0 || rc == 124)); then
     echo "silent cache download failed with wrong exit=$rc" >&2
     return 1
@@ -295,6 +324,7 @@ silent_cache_behavior() {
     echo "silent cache download took ${elapsed} ms (limit 30000 ms)" >&2
     return 1
   fi
+  grep -q 'could not download' "$state/nix-silent" || { echo "expected 'could not download' error" >&2; return 1; }
   [[ $(system) == "$before" ]]
 }
 
@@ -341,21 +371,28 @@ running_build_survives_change() {
 
   # Start a slow build in the background inside the VM.
   remote_bash <<'SH'
-rm -f /tmp/agos-slow-build.out /tmp/agos-slow-build.err /tmp/agos-slow-build.pid
-bash_bin=$(readlink -f "$(command -v bash)")
-coreutils_bin=$(dirname "$(readlink -f "$(command -v sleep)")")
-nohup nix-build --no-out-link --option substitute false -E "derivation {
-  name = \"agos-slow-build-$(date +%s%N)\";
+rm -f /tmp/agos-slow-build.out /tmp/agos-slow-build.err /tmp/agos-slow-build.pid /tmp/agos-slow-build.rc
+bash_pkg=$(readlink -f "$(command -v bash)")
+bash_pkg=${bash_pkg%/bin/*}
+coreutils_pkg=$(readlink -f "$(command -v sleep)")
+coreutils_pkg=${coreutils_pkg%/bin/*}
+name="agos-slow-build-$(date +%s%N)"
+nohup bash -c "r=0; nix-build --no-out-link --option substitute false -E 'let
+  bash = builtins.storePath $bash_pkg;
+  coreutils = builtins.storePath $coreutils_pkg;
+in derivation {
+  name = \"$name\";
   system = \"x86_64-linux\";
-  builder = \"$bash_bin\";
-  args = [\"-c\" \"export PATH=$coreutils_bin; sleep 6; printf 'done-%s\\n' \$((6 * 7)) >\$out\"];
-}" </dev/null >/tmp/agos-slow-build.out 2>/tmp/agos-slow-build.err &
+  builder = \"\${bash}/bin/bash\";
+  args = [\"-c\" \"export PATH=\${coreutils}/bin; sleep 6; printf done-%s\\\\n \$((6 * 7)) >\$out\"];
+}' >/tmp/agos-slow-build.out 2>/tmp/agos-slow-build.err || r=\$?; echo \$r >/tmp/agos-slow-build.rc" </dev/null >/dev/null 2>&1 &
 echo $! >/tmp/agos-slow-build.pid
-# Wait until the daemon starts running the builder.
+# Wait until the sandboxed sleep builder is actually running.
 for _ in $(seq 1 50); do
-  if pgrep -af 'agos-slow-build' >/dev/null 2>&1; then echo agos-slow-started; exit 0; fi
+  if pgrep -x sleep >/dev/null 2>&1; then echo agos-slow-started; exit 0; fi
   sleep 0.1
 done
+cat /tmp/agos-slow-build.err >&2 || true
 echo "slow build did not start" >&2
 exit 1
 SH
@@ -381,9 +418,11 @@ for _ in $(seq 1 150); do
   sleep 0.1
 done
 if kill -0 "$pid" 2>/dev/null; then echo "slow build hung" >&2; exit 1; fi
+rc=$(cat /tmp/agos-slow-build.rc)
+if [[ $rc != 0 ]]; then cat /tmp/agos-slow-build.err >&2; echo "slow build exited $rc" >&2; exit 1; fi
 path=$(cat /tmp/agos-slow-build.out)
 cat "$path"
-rm -f /tmp/agos-slow-build.pid /tmp/agos-slow-build.out /tmp/agos-slow-build.err
+rm -f /tmp/agos-slow-build.pid /tmp/agos-slow-build.out /tmp/agos-slow-build.err /tmp/agos-slow-build.rc
 SH
   ) || return
   [[ $out == "done-42" ]] || { echo "expected done-42, got $out" >&2; return 1; }

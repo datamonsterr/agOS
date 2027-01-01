@@ -139,13 +139,18 @@ build_runs_on_second_machine() {
   # Opposite: with max-jobs = 0 and no remote builder, a fresh build fails.
   apply_builder 'Part { nix: "max-jobs = 0\n" }' || return
   if remote_bash <<'SH'
-bash_bin=$(readlink -f "$(command -v bash)")
-coreutils_bin=$(dirname "$(readlink -f "$(command -v printf)")")
-timeout 15 nix-build --no-out-link --option substitute false -E "derivation {
+bash_pkg=$(readlink -f "$(command -v bash)")
+bash_pkg=${bash_pkg%/bin/*}
+coreutils_pkg=$(readlink -f "$(command -v printf)")
+coreutils_pkg=${coreutils_pkg%/bin/*}
+timeout 15 nix-build --no-out-link --option substitute false -E "let
+  bash = builtins.storePath $bash_pkg;
+  coreutils = builtins.storePath $coreutils_pkg;
+in derivation {
   name = \"agos-local-should-fail-$(date +%s%N)\";
   system = \"x86_64-linux\";
-  builder = \"$bash_bin\";
-  args = [\"-c\" \"export PATH=$coreutils_bin; printf local >\$out\"];
+  builder = \"\${bash}/bin/bash\";
+  args = [\"-c\" \"export PATH=\${coreutils}/bin; printf local >\$out\"];
 }" >/dev/null 2>&1
 SH
   then
@@ -167,13 +172,18 @@ if sudo grep -rn 'PRIVATE KEY' /etc/nix/agos.conf /etc/ssh/ssh_config.d/ 2>/dev/
 fi
 
 name="agos-remote-build-$(date +%s%N)"
-bash_bin=$(readlink -f "$(command -v bash)")
-coreutils_bin=$(dirname "$(readlink -f "$(command -v printf)")")
-result=$(timeout 30 nix-build --no-out-link --option substitute false -E "derivation {
+bash_pkg=$(readlink -f "$(command -v bash)")
+bash_pkg=${bash_pkg%/bin/*}
+coreutils_pkg=$(readlink -f "$(command -v printf)")
+coreutils_pkg=${coreutils_pkg%/bin/*}
+result=$(timeout 30 nix-build --no-out-link --option substitute false -E "let
+  bash = builtins.storePath $bash_pkg;
+  coreutils = builtins.storePath $coreutils_pkg;
+in derivation {
   name = \"$name\";
   system = \"x86_64-linux\";
-  builder = \"$bash_bin\";
-  args = [\"-c\" \"export PATH=$coreutils_bin; printf 'remote-%s\\n' \$((6 * 7)) >\$out\"];
+  builder = \"\${bash}/bin/bash\";
+  args = [\"-c\" \"export PATH=\${coreutils}/bin; printf 'remote-%s\\\\n' \$((6 * 7)) >\$out\"];
 }")
 content=$(cat "$result")
 [[ $content == "remote-42" ]] || { echo "expected remote-42, got $content" >&2; exit 1; }
@@ -196,13 +206,18 @@ silent_builder_fails_in_30s() {
   in_vm 'sudo ip netns exec agos-bld iptables -I INPUT -p tcp --dport 22 -j DROP' </dev/null || return
   start=${EPOCHREALTIME/./}
   remote_bash <<'SH' || rc=$?
-bash_bin=$(readlink -f "$(command -v bash)")
-coreutils_bin=$(dirname "$(readlink -f "$(command -v printf)")")
-timeout 35 nix-build --no-out-link --option substitute false -E "derivation {
+bash_pkg=$(readlink -f "$(command -v bash)")
+bash_pkg=${bash_pkg%/bin/*}
+coreutils_pkg=$(readlink -f "$(command -v printf)")
+coreutils_pkg=${coreutils_pkg%/bin/*}
+timeout 35 nix-build --no-out-link --option substitute false -E "let
+  bash = builtins.storePath $bash_pkg;
+  coreutils = builtins.storePath $coreutils_pkg;
+in derivation {
   name = \"agos-silent-builder-$(date +%s%N)\";
   system = \"x86_64-linux\";
-  builder = \"$bash_bin\";
-  args = [\"-c\" \"export PATH=$coreutils_bin; printf silent >\$out\"];
+  builder = \"\${bash}/bin/bash\";
+  args = [\"-c\" \"export PATH=\${coreutils}/bin; printf silent >\$out\"];
 }"
 SH
   elapsed=$(((${EPOCHREALTIME/./} - start) / 1000))
