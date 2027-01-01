@@ -183,8 +183,18 @@ switch() {
   # A oneshot job can take hours. Only wait for systemd to accept the restart.
   ((${#changed[@]} == 0)) || timeout 60 systemctl --no-block try-restart "${!changed[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
-  # The attempted start may have used up the base service's start limit.
-  if [[ -n $back ]] && ((${#running_base[@]})); then systemctl reset-failed "${!running_base[@]}" || failed=1; fi
+  if [[ -n $back && $what != --undo ]] && ((${#running_base[@]})); then
+    # A service start limit also fails its sockets. Restore those it just took down
+    # in the same systemd transaction, so the service gets its descriptors back.
+    local triggers result
+    systemctl reset-failed "${!running_base[@]}" || failed=1
+    triggers=$(systemctl show -P TriggeredBy "${!running_base[@]}") || failed=1
+    for unit in $triggers; do
+      [[ $unit == *.socket && $known$'\n' != *$'\n'"$unit"$'\n'* ]] || continue
+      result=$(systemctl show -P Result "$unit") || { failed=1; continue; }
+      [[ $result != service-start-limit-hit ]] || restart[$unit]=1
+    done
+  fi
   ((${#restart[@]} == 0)) || timeout 60 systemctl restart "${!restart[@]}" || failed=1
   # Someone stopped an unchanged service. Try it again, but its failure is not new.
   local start=()
