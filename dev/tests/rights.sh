@@ -360,7 +360,8 @@ single_writer_and_swap_safety() {
 # Stale dangling /run/wrappers/bin-tmp and real folder must not break the swap.
 sudo ln -sfn /nonexistent/agos-cut /run/wrappers/bin-tmp
 
-# Hammer sudo continuously while restarting suid-sgid-wrappers.service 5 times.
+# Hammer sudo continuously while restarting suid-sgid-wrappers.service 2 times (dangling bin-tmp, then stale dir).
+# Keep total starts (including SIGKILL recovery below) under systemd's default StartLimitBurst=5/10s.
 ok_count=0
 fail_log=$(mktemp /tmp/agos-sudo-fail.XXXXXX)
 count_file=$(mktemp /tmp/agos-sudo-cnt.XXXXXX)
@@ -390,7 +391,7 @@ trap cleanup_hammer EXIT
 ) </dev/null >/dev/null 2>&1 &
 hammer=$!
 
-for i in 1 2 3 4 5; do
+for i in 1 2; do
   if ! timeout 30 sudo systemctl restart suid-sgid-wrappers.service; then
     echo "suid-sgid-wrappers.service failed on restart $i" >&2
     exit 1
@@ -399,7 +400,7 @@ for i in 1 2 3 4 5; do
     echo "stale /run/wrappers/bin-tmp remained after restart $i" >&2
     exit 1
   fi
-  if ((i == 2)); then
+  if ((i == 1)); then
     sudo mkdir -p /run/wrappers/bin-tmp
     sudo touch /run/wrappers/bin-tmp/leftover
   fi
@@ -411,6 +412,7 @@ sudo systemctl kill -s KILL suid-sgid-wrappers.service 2>/dev/null || true
 [[ $(sudo -n id -u) == "0" ]]
 sudo systemctl reset-failed suid-sgid-wrappers.service 2>/dev/null || true
 timeout 30 sudo systemctl restart suid-sgid-wrappers.service
+sudo systemctl reset-failed suid-sgid-wrappers.service 2>/dev/null || true
 
 touch "$stop_file"
 wait "$hammer"
@@ -423,7 +425,7 @@ if [[ -s $fail_log ]]; then
 fi
 rm -f "$fail_log" "$count_file"
 trap - EXIT
-echo "--    sudo calls during 5 wrapper swaps + SIGKILL recovery: $ok_count ok, 0 failed"
+echo "--    sudo calls during 2 wrapper swaps + SIGKILL recovery: $ok_count ok, 0 failed"
 ((ok_count > 0)) || { echo "sudo loop did not run" >&2; exit 1; }
 
 # Restarting suid-sgid-wrappers.service must KEEP our wrappers (single writer).
