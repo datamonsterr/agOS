@@ -62,8 +62,11 @@ keep_going_on_the_way_back() {
   in_vm 'sudo rmdir /srv/must-be-a-directory && echo mine | sudo tee /srv/must-be-a-directory' || return
   bad="sysctl(\"vm.swappiness\", \"15\"), Part { files: [File { path: \"/etc/ssh/sshd_config\", text: $(blood_str "$config"$'\nPort 2225\n') }], services: [Service { name: \"refuse\", run: \"exit 1\" }] }"
   ! config_files "$bad" >"$state/refused" 2>&1 || return
-  grep -q 'rollback was incomplete' "$state/refused" &&
-    grep -q 'expected a directory' "$state/refused" && [[ $(system) == "$before" ]] || { cat "$state/refused"; return 1; }
+  if ! grep -q 'rollback was incomplete' "$state/refused" ||
+    ! grep -q 'expected a directory' "$state/refused" || [[ $(system) != "$before" ]]; then
+    cat "$state/refused"
+    return 1
+  fi
   in_vm 'test "$(cat /proc/sys/vm/swappiness)" = 14 && grep -x mine /srv/must-be-a-directory &&
     ! ss -Hlt "sport = :2225" | grep -q . && sudo rm /srv/must-be-a-directory' || return
   config_files "$old" || return
