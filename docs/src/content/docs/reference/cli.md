@@ -78,7 +78,7 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 | `agos-check` | Print each check with status, ID, name and time |
 | `agos-check --all` | Also start a container and exercise memory exhaustion |
 | `sudo agos-update` | Check the latest release and switch if eligible. After exit 3, the next run retries the same release |
-| `agos box run -- COMMAND` | Run in the worktree’s box, creating it if needed |
+| `agos box run [--device DEV] -- COMMAND` | Run in the worktree’s box, creating it if needed. Repeatable `--device` (`kvm`, `gpu`, `usbmux`, `adb`) opts into host device or phone socket passthrough |
 | `agos box add NAME` | Install a package from the official NixOS cache in the box |
 | `agos box shot [FILE]` | Write a PNG and print its path |
 | `agos box open URL` | Open a page in the box’s Chromium profile (CDP listens on box loopback port 9222) |
