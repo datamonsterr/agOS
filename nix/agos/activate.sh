@@ -53,25 +53,6 @@ same_files() {
 same_unit() {
   [[ -f $1/units/$3 && -f $2/units/$3 && $(<"$1/units/$3") == "$(<"$2/units/$3")" ]]
 }
-# Check the candidate and its siblings together, while the old system still runs.
-verify_units() {
-  local path from unit check=() output status=0
-  for path in "$new"/units/*.{service,timer,socket,path,mount} "$new"/units/*.d/zz-agos.conf; do
-    unit=${path#"$new/units/"}
-    for from in "${ran[@]}"; do
-      same_unit "$from" "$new" "$unit" && continue
-      check+=("${unit%.d/zz-agos.conf}")
-      break
-    done
-  done
-  ((${#check[@]})) || return 0
-  output=$(cd "$new/units" && SYSTEMD_UNIT_PATH="$new/units:$new/etc/systemd/system:" \
-    timeout 60 systemd-analyze verify --man=no --recursive-errors=no "${check[@]}" 2>&1) || status=$?
-  [[ $status == 0 && -z $output ]] && return 0
-  say "cannot load ${check[*]} (systemd-analyze returned $status)"
-  echo "$output" >&2
-  return 1
-}
 # Compare with Bash alone. A change of the tools comes here too, and 45 processes made it 10% slower.
 switch() {
   local new=$1 back=${2:-} from path unit systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0
@@ -188,12 +169,30 @@ keep() { # SYSTEM NIX-ENV-ARGUMENTS...
   sync "${profile%/*}"
 }
 
-# Between automatic restarts a service is activating. After a cut, the link alone does not
-# tell us whether a service was already broken: its unit must match every system that ran.
-known='' stopped=()
 mapfile -t ran <"$live"
 # During agos-check the live file already names only the new system. The default passed its check.
 ran+=("$default")
+# Check the candidate units together while reading the old system's state.
+verify=() verifier=
+if [[ $what != --undo ]]; then
+  for path in "$new"/units/*.{service,timer,socket,path,mount} "$new"/units/*.d/zz-agos.conf; do
+    unit=${path#"$new/units/"}
+    for from in "${ran[@]}"; do
+      same_unit "$from" "$new" "$unit" && continue
+      verify+=("${unit%.d/zz-agos.conf}")
+      break
+    done
+  done
+  if ((${#verify[@]})); then
+    (cd "$new/units" && SYSTEMD_UNIT_PATH="$new/units:$new/etc/systemd/system:" \
+      exec timeout 60 systemd-analyze verify --man=no --recursive-errors=no "${verify[@]}") >"$log" 2>&1 &
+    verifier=$!
+  fi
+fi
+
+# Between automatic restarts a service is activating. After a cut, the link alone does not
+# tell us whether a service was already broken: its unit must match every system that ran.
+known='' stopped=()
 while read -r unit _ state _; do
   if [[ -e $new/units/$unit ]]; then
     for from in "${ran[@]}"; do same_unit "$from" "$new" "$unit" || continue 2; done
@@ -214,10 +213,15 @@ if [[ $what == --undo ]]; then
   exit 1
 fi
 
-verify_units || exit 1
 if ! firewall=$(agos-check --firewall); then
   say "firewall before the switch: $firewall"
   known+=$'\n'$firewall
+fi
+# systemd-analyze also reports warnings with a zero exit code.
+if [[ -n $verifier ]] && { ! wait "$verifier" || [[ -s $log ]]; }; then
+  say "cannot load ${verify[*]}"
+  cat "$log" >&2
+  exit 1
 fi
 # The new system brings its own check, because it knows its own tools.
 try() {
