@@ -146,14 +146,30 @@ pub fn Agents.user_settings(a: Agents) -> Vec<Settings> {
 
 // Read just the two required top-level fields. The rest of the file belongs to the agent.
 priv fn frontmatter_value(raw: str) -> str {
+    if !raw.starts_with(" ") && !raw.starts_with("\t") { return "" }
     let text = raw.trim()
     if text.starts_with("\"") { return std.json.decode<str>(text) ?? "" }
     if text.starts_with("'") {
         if text.len() < 2 || !text.ends_with("'") { return "" }
         return text[1..text.len() - 1].clone().replace("''", "'")
     }
-    if text.starts_with("#") { return "" }
-    text
+    if text.starts_with("#") || text.starts_with("[") || text.starts_with("{") { return "" }
+    let value = text[0..(text.find(" #") ?? text.len())].trim()
+    if value == "~" || std.text.ascii_lower_str(value) == "null" { return "" }
+    value
+}
+
+priv fn has_description(lines: Vec<str>, at: u64) -> bool {
+    let raw = lines[at][12..]
+    let value = frontmatter_value(raw)
+    if value.trim().is_empty() { return false }
+    if !raw.trim().starts_with("|") && !raw.trim().starts_with(">") { return true }
+    // A folded or literal description needs text on an indented line.
+    for i in at + 1..lines.len() {
+        if lines[i].trim().is_empty() { continue }
+        return lines[i].starts_with(" ")
+    }
+    false
 }
 
 pub fn Skill.matches(skill: Skill, text: str) -> bool {
@@ -168,8 +184,7 @@ pub fn Skill.matches(skill: Skill, text: str) -> bool {
             if named || frontmatter_value(line[5..]) != skill.name { return false }
             named = true
         } else if line.starts_with("description:") {
-            let value = frontmatter_value(line[12..])
-            if described || value.trim().is_empty() { return false }
+            if described || !has_description(lines, i) { return false }
             described = true
         }
     }
@@ -211,6 +226,13 @@ priv fn AgentCheck.settings(mut c: AgentCheck, program: str, table: std.json.Val
     let errors: Vec<Invalid> = []
     check_settings(mut errors, name, "agents.$program", format, table)
     for error in errors { c.found.push(.BadAgentSetting { text: explain(error) }) }
+    if program == "claude" {
+        for key in ["env", "permissions"] {
+            if table.get_view(key) is .Some(value) && !value.is_object() {
+                c.found.push(.AgentSettingsNotTable { name: name.clone(), program: "claude.$key" })
+            }
+        }
+    }
     for key in reserved {
         let parts = key.split(".")
         if (parts.len() == 1 && table.get_view(key).is_some()) ||
@@ -299,6 +321,6 @@ pub fn agents_problems(m: Machine) -> Vec<AgentsInvalid> {
         "mcpServers", "managedMcpServers",
     ])
     c.settings("codex", a.codex, ["developer_instructions", "mcp_servers", "approval_policy", "sandbox_mode"])
-    c.settings("opencode", a.opencode, ["instructions", "mcp"])
+    c.settings("opencode", a.opencode, ["instructions", "mcp", "skills", "commands", "agents"])
     c.found
 }
