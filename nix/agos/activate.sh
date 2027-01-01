@@ -155,6 +155,8 @@ keep() { # SYSTEM NIX-ENV-ARGUMENTS...
 # tell us whether a service was already broken: its unit must match every system that ran.
 known='' stopped=()
 mapfile -t ran <"$live"
+# During agos-check the live file already names only the new system. The default passed its check.
+ran+=("$default")
 while read -r unit _ state _; do
   if [[ -e $new/units/$unit ]]; then
     for from in "${ran[@]}"; do same_unit "$from" "$new" "$unit" || continue 2; done

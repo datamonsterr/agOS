@@ -111,12 +111,29 @@ file_follows_switch() {
   config "" "${file/100/200}" "" && in_vm 'cat /etc/app/app.conf' | grep -Fx '200% "$HOME"'
 }
 
-# End the switch after the new link, before the services start again.
+# Cut at the new link, or during the check after the services started.
 cut_switch() {
-  tar -C "$try" -c config | in_vm "tar -C agos -xm"
-  in_vm 'before=$(readlink /run/current-system)
-    sudo timeout 20 bash -c "until [[ \$(realpath /run/current-system) != $before ]]; do :; done; pkill -KILL -f [a]gos-activate" &
-    ! agos apply agos/config; wait; cat /run/agos-live; [[ $(wc -l </run/agos-live) == 2 ]]' || { echo "it was not cut off"; return 1; }
+  tar -C "$try" -c config | in_vm "tar -C agos -xm" || return
+  in_vm "bash -s -- ${1:-link}" <<'SH'
+before=$(readlink /run/current-system)
+sudo timeout 20 bash -c '
+  until [[ $(realpath /run/current-system) != "$1" ]]; do :; done
+  if [[ $2 == check ]]; then
+    new=$(realpath /run/current-system)
+    until [[ $(</run/agos-live) == "$new" ]] && pgrep -f "$new/sw/bin/agos-check" >/dev/null; do sleep 0.02; done
+  fi
+  pkill -KILL -f "[a]gos-activate"
+' bash "$before" "$1" &
+killer=$! status=0
+agos apply agos/config </dev/null || status=$?
+wait "$killer" && ((status != 0)) || { echo "it was not cut off"; exit 1; }
+cat /run/agos-live
+if [[ $1 == check ]]; then
+  [[ $(</run/agos-live) == "$(realpath /run/current-system)" && /nix/var/nix/profiles/system -ef $before ]]
+else
+  [[ $(wc -l </run/agos-live) == 2 ]]
+fi
+SH
 }
 cut_off_switch_is_finished() {
   local before
@@ -132,9 +149,11 @@ cut_off_switch_checks_new_service() {
   config "" "" "" || return
   before=$(system)
   sed -i 's/Vec<Service> { \[\] }/Vec<Service> { [Service { name: "cut-job", run: "exit 3" }] }/' "$try/config/mine.blood"
-  cut_switch || return
-  in_vm 'sudo systemctl daemon-reload && [[ $(systemctl show -P ActiveState cut-job) == inactive ]]' || return
-  ! in_vm agos apply agos/config >"$state/refused" 2>&1 || return
+  cut_switch "$@" || return
+  if [[ ${1:-} != check ]]; then
+    in_vm 'sudo systemctl daemon-reload && [[ $(systemctl show -P ActiveState cut-job) == inactive ]]' || return
+  fi
+  if in_vm agos apply agos/config >"$state/refused" 2>&1; then cat "$state/refused"; return 1; fi
   cat "$state/refused"
   grep -q 'cut-job.service does not run' "$state/refused" &&
     [[ $(in_vm realpath /nix/var/nix/profiles/system) == "$before" && $(system) == "$before" ]]
@@ -185,6 +204,7 @@ tests() {
   expect - "a time that systemd does not know goes back" bad_time_goes_back
   expect - "a switch that was cut off is finished by the next one (S3.5)" cut_off_switch_is_finished
   expect - "a new service that fails after a cut is still refused" cut_off_switch_checks_new_service
+  expect - "a broken service is still refused after a cut during agos-check" cut_off_switch_checks_new_service check
   expect - "a change of text repairs an old link in /etc" file_follows_switch
   expect - "a failed timer job can be repaired without running it" failed_job_is_repaired
   expect - "a service that keeps restarting does not block a file change" restarting_service_allows_change
