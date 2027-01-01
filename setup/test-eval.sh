@@ -208,9 +208,14 @@ cat >dev/vm <<'END'
 #!/usr/bin/env bash
 # What a start does: a long process, in a session of its own.
 cd "$(dirname "$0")/.."
-echo "${1:-start}" >>said
-case ${1:-} in
-  down) [[ ! -e pid ]] || kill "$(<pid)" 2>/dev/null; rm -f pid ;;
+echo "${*:-start}" >>said
+# The other version has its VM in the folder of ours.
+[[ $PWD != */.agos/base || $AGOS_STATE == "${PWD%/.agos/base}/vm/other" ]] || { echo "wrong folder: ${AGOS_STATE:-}" >>said; exit 1; }
+stop() { [[ ! -e $1/pid ]] || kill "$(<"$1/pid")" 2>/dev/null; rm -f "$1/pid"; }
+case "${*:-}" in
+  state) echo "$PWD/vm" ;;
+  down) stop .agos/base; stop . ;;
+  "down other") stop .agos/base ;;
   '') [[ ! -e broken ]] || exit 1
     setsid sleep 987.6 & echo $! >pid; [[ -e quick ]] || sleep 5 ;;
   # Everything in the VM hangs, or fails at once.
@@ -263,7 +268,8 @@ two() { # BROKEN, or "" to end it when both start
   fi
   wait "$pid" && return 1
   sleep 0.3
-  { nobody_left "$PWD" && [[ $(tail -n 1 said) == down && $(tail -n 1 .agos/base/said) == down ]]; } || { cat log said .agos/base/said; return 1; }
+  # Our dev/vm stops both. The one of the other version can have a fault in its "down".
+  { nobody_left "$PWD" && [[ $(tail -n 1 said) == down ]] && grep -q start .agos/base/said && ! grep -E 'down|wrong' .agos/base/said; } || { cat log said .agos/base/said; return 1; }
 }
 meanwhile yes "the old version does not start" in_copy old two .agos/base/broken
 meanwhile yes "the new version does not start" in_copy new two broken
@@ -272,6 +278,20 @@ meanwhile yes "somebody ends it during the start" in_copy start two ""
 meanwhile yes "a goal cannot be prepared" in_copy fails one fails
 meanwhile yes "somebody ends it while the VM works" in_copy hangs one hangs
 cd "$repo"
+
+# The second look at a version that has no "dev/vm restart": each gets a new VM, and the other one goes on.
+mkdir -p "$dir/again/dev" "$dir/again/.agos/base/dev"
+cp "$dir/two/dev/vm" "$dir/again/dev/"
+cp "$dir/two/dev/vm" "$dir/again/.agos/base/dev/"
+{ echo 'code=$PWD base=$PWD/.agos/base other=$PWD/vm/other'; sed -n '/^vm() {/,/^}/p; /^go() {/,/^}/p; /^only_late() {/,/^}/p; /^first_start() {/,/^}/p; /^new_start() {/,/^}/p' dev/eval; echo 'new_start "${!1}" x'; } >"$dir/again/code.sh"
+again() ( # code|base WANTED-OF-OURS WANTED-OF-THE-BASE
+  cd "$dir/again" && : >said && : >.agos/base/said && touch broken .agos/base/broken
+  # It does not start here, and this looks only at what was stopped.
+  bash code.sh "$1"
+  [[ $(paste -sd, said) == "$2" && $(paste -sd, .agos/base/said) == "$3" ]] || { cat said .agos/base/said; exit 1; }
+)
+want yes "a new VM for the other version leaves ours" again base "down other" start
+want yes "a new VM for ours leaves the other one" again code "off,start" ""
 
 # Somebody else works here all the time.
 { echo 'wait_limit=$1 timing_lock=$2; go() { "$@"; }; sleep() { SECONDS=$((SECONDS + $1)); }; is_quiet() { busy=22; return 1; }'; sed -n '/^quiet() {/,/^}/p; /^busiest() /p' dev/eval; echo quiet; } >"$dir/quiet"
@@ -285,8 +305,8 @@ mkdir -p "$dir/vms/agos-vm-$EUID-"{live,starting,gone}
 echo "$dir" >"$dir/vms/agos-vm-$EUID-live/path"
 echo "$dir/not-there" >"$dir/vms/agos-vm-$EUID-gone/path"
 : >"$dir/vms/agos-vm-$EUID-starting/path"
-{ echo 'state=mine; running() { return 1; }'; sed -n '/^halt() {/,/^}/p; /^down() /p; /^down_orphans() {/,/^}/p' dev/vm | sed "s|/tmp/|$dir/vms/|"; echo down_orphans; } >"$dir/orphans"
-bash "$dir/orphans" >/dev/null
+{ echo "set -eu; state=mine vms=$dir/vms/agos-vm-$EUID; running() { return 1; }"; sed -n '/^halt() {/,/^}/p; /^halt_other() /p; /^down() {/,/^}/p; /^down_orphans() {/,/^}/p' dev/vm; echo down_orphans; } >"$dir/orphans"
+want yes "looking for the VMs of folders that are gone" bash "$dir/orphans"
 want yes "only the VM of a folder that is gone goes" test "$(cd "$dir/vms" && echo *)" = "agos-vm-$EUID-live agos-vm-$EUID-starting"
 sed -n '/^only_late() {/,/^}/p' dev/eval >"$dir/late"
 late() { bash -c 'source "$1"; only_late "$2"' late "$dir/late" <(printf '%s\n' "$@"); }

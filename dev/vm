@@ -187,7 +187,7 @@ up() {
   start=$(echo "$vm"/bin/run-*-vm)
   if ((mb != 2048)); then
     # QEMU wants the same size for the memory and for the file that it shares with its helpers.
-    sed -E "s/(-m |,size=)2048(M,| )/\1$mb\2/" "$start" >"$state/start-vm"
+    sed -E "s/(-m |,size=)2048(M,| )/\1$mb\2/g" "$start" >"$state/start-vm"
     chmod +x "$state/start-vm"
     start=$state/start-vm
   fi

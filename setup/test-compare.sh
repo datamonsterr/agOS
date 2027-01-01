@@ -187,7 +187,7 @@ echo '[{"packages": ["a"]}]' >generated/fleet.json
 printf '#!/bin/sh\necho 1\n' >dev/goals
 mkdir -p system/bin
 # It hangs, and gives no sign of its own.
-printf '#!/bin/sh\ntouch "$NIX_DISK_IMAGE"\necho $$ >hangs\necho $$ >>"%s"\nset -- $QEMU_OPTS\n[ "$1" != -pidfile ] || echo $$ >"$2"\nexec sleep 300\n' "$dir/started" >system/bin/run-test-vm
+printf '#!/bin/sh\ntouch "$NIX_DISK_IMAGE"\necho "-m 2048 ,size=2048M," >memory\necho "$QEMU_KERNEL_PARAMS" >params\necho $$ >hangs\necho $$ >>"%s"\nset -- $QEMU_OPTS\n[ "$1" != -pidfile ] || echo $$ >"$2"\nexec sleep 300\n' "$dir/started" >system/bin/run-test-vm
 printf '#!/bin/sh\nprintf "%%s\\n" "%s" "%s" "%s"\n' "$PWD/system" "$PWD/flake.nix" "$PWD/system" >bin/nix
 printf '#!/bin/sh\nexit 1\n' >bin/ssh
 # As root, dev/vm starts the VM as another user, who must reach this folder. There may be no KVM here.
@@ -433,6 +433,69 @@ start_ours || out="It did not start"
 [[ ! -e $state/pid ]] || out="Its number is still there"
 say "off leaves no number for an older dev/vm" "$out"
 left_over | xargs -r kill -KILL
+
+# "off" keeps the disk for "on", and "on" does not wait for an answer.
+ours() { (cd vm && PATH=$PWD/bin:$PATH dev/vm "$@") >log 2>&1 </dev/null; }
+one_runs() { # STARTS
+  local i
+  # The VM itself says it a moment after "on".
+  for ((i = 0; i < 50; i++)); do (($(wc -l <started) < $1)) || break; sleep 0.1; done
+  [[ $(wc -l <started) == "$1" ]] || out="Wanted $1 starts, and not $(wc -l <started)"
+  [[ $(left_over | wc -l) == 1 ]] || out="Wanted one VM, and not $(left_over | wc -l)"
+}
+out=
+start_ours || out="It did not start"
+echo mine >"$state/disk.qcow2"
+ours off || out="off failed"
+[[ -z $(left_over) ]] || out="off left the VM"
+[[ $(cat "$state/disk.qcow2") == mine ]] || out="off took the disk"
+printf '#!/bin/sh\nexit 1\n' >vm/bin/ssh
+timeout 5 bash -c 'cd vm && PATH=$PWD/bin:$PATH dev/vm on' >log 2>&1 </dev/null || out="on waits for an answer"
+[[ -s $state/process && $(cut -d' ' -f22 "/proc/$(cut -d' ' -f1 "$state/process")/stat") == "$(cut -d' ' -f2 "$state/process")" ]] || out="on did not write down its VM"
+printf '#!/bin/sh\ncat >/dev/null\n' >vm/bin/ssh
+one_runs 2
+[[ $(cat "$state/disk.qcow2") == mine ]] || out="${out:-on took another disk}"
+grep -q '^init=/nix/var/nix/profiles/system/init$' "$state/params" || out="on does not start the default system"
+say "off keeps the disk, and on starts it again" "$out"
+out=
+# The start is slow to write down its VM. "on" must not end before that, or "off" would not know it.
+echo 'cd() { builtin cd "$@" && { [[ $1 != "${state:-}" ]] || command sleep 0.5; }; }' >slow-cd
+BASH_ENV=$dir/slow-cd ours on || out="on failed"
+ours off || out="off failed"
+sleep 1
+[[ -z $(left_over) ]] || out="The VM still runs"
+say "off right after on finds the VM" "$out"
+out=
+start_ours || out="It did not start"
+one_runs 1
+[[ $(<"$state/disk.qcow2") != mine ]] || out="It has the old disk"
+say "after off, the next dev/vm starts a new VM" "$out"
+out=
+AGOS_VM_MB=4096 ours restart || out="restart failed"
+one_runs 2
+[[ $(<"$state/memory") == "-m 4096 ,size=4096M," ]] || out="It has another memory: $(<"$state/memory")"
+ours restart || out="restart failed"
+one_runs 3
+[[ $(<"$state/memory") == "-m 2048 ,size=2048M," ]] || out="It keeps the memory: $(<"$state/memory")"
+say "restart ends the VM first, and can give it more memory" "$out"
+out=
+ours port || out="port failed"
+[[ $(<log) == $((20000 + $(cksum <<<"$dir/vm" | cut -d' ' -f1) % 20000)) ]] || out="It is another one"
+say "the port is the one of this folder" "$out"
+# A lock that the caller has open. Ours is file 8, and the one of somebody else has any number.
+out=
+for command in restart on; do
+  (exec 8>lock8 12>lock12; flock 8; flock 12; ours "$command") || out="$command failed"
+  for lock in lock8 lock12; do flock -n "$lock" true || out="The VM of $command holds $lock"; done
+done
+say "the VM holds no lock of the caller" "$out"
+ours down || say "down after all of it" "It failed"
+[[ -z $(left_over) ]] || say "down after all of it" "A VM is left"
+left_over | xargs -r kill -KILL
+out=
+if ours on; then out="It passed"; fi
+grep -q '^There is no VM' log || out="It failed for another reason"
+say "on without a VM" "$out"
 
 fake "vms/agos-vm-$EUID-3/other" "$dir/vm/.agos/base"
 echo "$dir/gone" >"vms/agos-vm-$EUID-3/path"

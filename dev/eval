@@ -62,9 +62,16 @@ go() { # COMMAND...
   wait $!
 }
 # Not with our lock: the VM goes on after this script.
-vm() { (cd "$1" && shift && dev/vm "$@" 7>&-); }
+# The VM of .agos/base is inside the folder of ours, and our dev/vm deletes it: the one of the other version may
+# have a fault that is repaired since then. A dev/vm before 0.3 needs AGOS_STATE to find that folder.
+vm() { # FOLDER WORDS...
+  if [[ $1 != "$base" ]]; then (cd "$1" && shift && dev/vm "$@" 7>&-)
+  elif [[ ${2:-} == down ]]; then (cd "$code" && dev/vm down other 7>&-)
+  else (cd "$1" && shift && AGOS_STATE=$other dev/vm "$@" 7>&-); fi
+}
+other=
 start_vm() { # FOLDER LOG
-  go vm "$1" down
+  go vm "$1" down || return
   first_start "$@"
 }
 # It runs, and every check passed. Only its download took too long for S1.1.
@@ -73,7 +80,8 @@ only_late() { # LOG
 }
 first_start() { # FOLDER LOG
   # Not with the time limits of dev/vm: a download, or another VM that starts, is not what we measure.
-  AGOS_TIME_PERCENT=10000 go vm "$1" >"$2" 2>&1 || only_late "$2" || { echo "The VM of $1 does not start:"; tail -n 30 "$2"; return 1; }
+  # A start here says nothing about S1.1. An older dev/vm knows only the percent.
+  AGOS_START_LIMIT=9999 AGOS_TIME_PERCENT=10000 go vm "$1" >"$2" 2>&1 || only_late "$2" || { echo "The VM of $1 does not start:"; tail -n 30 "$2"; return 1; }
 }
 
 # Others use this computer too, and then a number says nothing about agOS. Heavy work there takes a lock, but
@@ -438,8 +446,10 @@ alternate() { # FOLDER GOAL TOOL
   AGOS_VM_MB=4096 go cut_power "$1" restart && vm_mb[$1]=4096 && built=$3 go prepare "$1" "$2"
 }
 new_start() { # FOLDER old|new
-  # A version from before "dev/vm restart" gets a whole new VM.
-  if grep -q '^#   dev/vm restart' "$1/dev/vm"; then go cut_power "$1" restart; else start_vm "$1" ".agos/eval-again-$2"; fi
+  if grep -q '^#   dev/vm restart' "$1/dev/vm"; then go cut_power "$1" restart; return; fi
+  # A version from before "dev/vm restart" gets a whole new VM. Not with "down" of ours, which ends both.
+  if [[ $1 == "$base" ]]; then go vm "$1" down; else go vm "$1" off; fi || return
+  first_start "$1" ".agos/eval-again-$2"
 }
 # One start of a VM can be slow for all of its life, mostly on the computers of GitHub: the same code was 110% "slower"
 # there once, in each of five turns. More turns cannot see that. So what looks worse is measured again after new
@@ -472,9 +482,10 @@ has_base() { [[ -d $base ]] || { echo "Run this first: dev/compare prepare origi
 compare() {
   local goal failed=0 old new
   has_base || return
-  used=("$code" "$base")
-  # "down" of this code also ends the VM of the base, so it comes before both.
-  vm "$code" down && vm "$base" down || return 1
+  # "down" of ours ends both VMs. It deletes the folder, so "state" makes it again before two starts could do it at once.
+  used=("$code")
+  vm "$code" down || return
+  other=$(vm "$code" state)/other || { echo "The dev/vm of $code is too old for two VMs"; return 1; }
   first_start "$base" .agos/eval-vm-old &
   old=$!
   first_start "$code" .agos/eval-vm &
