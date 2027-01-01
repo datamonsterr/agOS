@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034,SC2154
-# NFS mount from a second network namespace, and silent server behavior during switch, undo and check.
+# NFS mount from a second network namespace, silent server (service-only, check, busy+silent, undo) and missing NFS on reboot.
 builds=(test-nfs)
 
 try=$state/try
@@ -35,11 +35,24 @@ nfs_tool_path() {
   echo "${dirs[*]}:/run/current-system/sw/bin"
 }
 
+check_apply_ms() { # MAX_SEC LOG LABEL
+  local max_sec=$1 log=$2 label=$3 ms limit_ms
+  ms=$(sed -nE 's/^--    agos apply: ([0-9]+) ms$/\1/p' "$log" | tail -n 1)
+  if [[ -z $ms ]]; then
+    echo "$label: missing agos apply time in output"
+    cat "$log"
+    return 1
+  fi
+  limit_ms=$((max_sec * 10 * ${AGOS_TIME_PERCENT:-100}))
+  echo "--    $label: ${ms} ms (limit ${limit_ms} ms)"
+  ((ms <= limit_ms)) || { echo "$label took ${ms} ms (limit ${limit_ms} ms)"; return 1; }
+}
+
 setup_nfs_netns() {
   local path
   know "${built[@]}" || return
   path=$(nfs_tool_path)
-  remote_bash <<EOF | grep -Fx nfs-ready || return
+  remote_bash <<EOF
 export PATH="$path"
 ip netns del nfs 2>/dev/null || true
 ip link del nfs-host 2>/dev/null || true
@@ -66,7 +79,7 @@ ip netns exec nfs bash -euo pipefail -c '
 $export_dir 192.0.2.1(rw,sync,no_subtree_check,no_root_squash,fsid=0)
 EXPORTS
   exportfs -ra
-  rpc.nfsd --no-nfs-version 3 2
+  rpc.nfsd --no-nfs-version 3 --grace-time 10 2
   rpc.mountd --no-nfs-version 3
 '
 # Verify the server answers before testing agOS mount support.
@@ -75,7 +88,6 @@ got=\$(cat /var/tmp/agos-nfs-probe/token)
 umount /var/tmp/agos-nfs-probe
 rmdir /var/tmp/agos-nfs-probe
 if [[ \$got != nfs-42 ]]; then echo "probe token=\$got want=nfs-42"; exit 1; fi
-echo nfs-ready
 EOF
 }
 
@@ -89,61 +101,85 @@ refuses_nfs_without_package() {
 
 mounts_nfs_from_netns() {
   config_net_mounts "Part { mounts: [Mount { to: \"/srv/nfs\", from: \"192.0.2.2:/\", kind: \"nfs4\", options: \"soft,timeo=20,retrans=1\" }] }" '["nfs-utils"]' || return
-  remote_bash <<'EOF' | grep -Fx nfs-mounted || return
-for _ in $(seq 1 30); do
+  remote_bash <<'EOF'
+for _ in $(seq 1 75); do
   if mountpoint -q /srv/nfs; then break; fi
   sleep 0.2
 done
 if ! mountpoint -q /srv/nfs; then echo "/srv/nfs is not mounted"; exit 1; fi
 got=$(cat /srv/nfs/token)
 if [[ $got != nfs-42 ]]; then echo "nfs token=$got want=nfs-42"; exit 1; fi
-echo nfs-mounted
 EOF
 }
 
 silent_nfs_does_not_hang_switch_undo_or_check() {
-  local start elapsed
-  remote_bash <<'EOF' | grep -Fx nfs-present || return
-if ! mountpoint -q /srv/nfs; then echo "/srv/nfs is not mounted before silencing"; exit 1; fi
-echo nfs-present
+  local pid ms limit_ms
+  # Switch to hard mount options while server still answers, and hold an open file for the busy+silent check.
+  config_net_mounts "Part { mounts: [Mount { to: \"/srv/nfs\", from: \"192.0.2.2:/\", kind: \"nfs4\", options: \"hard,timeo=600\" }] }" '["nfs-utils"]' || return
+  pid=$(remote_bash <<'EOF'
+for _ in $(seq 1 75); do
+  if mountpoint -q /srv/nfs; then break; fi
+  sleep 0.2
+done
+if ! mountpoint -q /srv/nfs; then echo "/srv/nfs is not mounted before silencing" >&2; exit 1; fi
+sleep 300 </srv/nfs/token >/dev/null 2>&1 &
+pid=$!
+echo "$pid" >/run/agos-nfs-holder.pid
+sleep 0.2
+if ! kill -0 "$pid" 2>/dev/null; then echo "nfs holder exited" >&2; exit 1; fi
+ip netns exec nfs iptables -I INPUT -j DROP
+echo "$pid"
 EOF
-  remote_bash <<'EOF' | grep -Fx nfs-silenced || return
-iptables -I OUTPUT -d 192.0.2.2 -j DROP
-iptables -I INPUT -s 192.0.2.2 -j DROP
-echo nfs-silenced
-EOF
+  ) || return
 
-  start=$SECONDS
+  # 1. Service-only change (NFS mount unchanged; must consult mountinfo before inspecting folder).
   config_net_mounts "Part {
     mounts: [Mount { to: \"/srv/nfs\", from: \"192.0.2.2:/\", kind: \"nfs4\", options: \"hard,timeo=600\" }],
     services: [Service { name: \"nfs-side\", run: \"exec sleep infinity\" }],
-  }" '["nfs-utils"]' || return
-  elapsed=$((SECONDS - start))
-  echo "--    switch with silent NFS: ${elapsed} s"
-  ((elapsed <= 15)) || { echo "switch hung for ${elapsed} s"; return 1; }
+  }" '["nfs-utils"]' >"$state/svc-only" 2>&1 || { cat "$state/svc-only"; return 1; }
+  check_apply_ms 3 "$state/svc-only" "service-only switch with silent NFS" || return
 
-  start=$SECONDS
-  in_vm 'sudo agos-check' </dev/null >"$state/check" 2>&1 || { cat "$state/check"; return 1; }
-  elapsed=$((SECONDS - start))
-  echo "--    agos-check with silent NFS: ${elapsed} s"
-  ((elapsed <= 15)) || { echo "agos-check hung for ${elapsed} s"; return 1; }
+  # 2. agos-check with silent NFS.
+  limit_ms=$((3 * 10 * ${AGOS_TIME_PERCENT:-100}))
+  ms=$(in_vm 's=${EPOCHREALTIME/./}; sudo agos-check >/tmp/agos-nfs-check 2>&1 || { cat /tmp/agos-nfs-check >&2; exit 1; }; echo $(((${EPOCHREALTIME/./} - s) / 1000))') || return
+  echo "--    agos-check with silent NFS: ${ms} ms (limit ${limit_ms} ms)"
+  ((ms <= limit_ms)) || { echo "agos-check hung for ${ms} ms (limit ${limit_ms} ms)"; return 1; }
 
-  start=$SECONDS
-  in_vm 'sudo agos undo' </dev/null >"$state/undo" 2>&1 || { cat "$state/undo"; return 1; }
-  elapsed=$((SECONDS - start))
-  echo "--    undo with silent NFS: ${elapsed} s"
-  ((elapsed <= 15)) || { echo "undo hung for ${elapsed} s"; return 1; }
+  # 3. Remove mount while silent AND busy (must use /proc/PID/fd, not fuser -m).
+  config_net_mounts "" '["nfs-utils"]' >"$state/rm-silent" 2>&1 || { cat "$state/rm-silent"; return 1; }
+  check_apply_ms 5 "$state/rm-silent" "mount removal while silent and busy" || return
+  grep -q 'after a restart' "$state/rm-silent" || { echo "removal did not say 'after a restart'"; cat "$state/rm-silent"; return 1; }
+  if ! grep -qE "(^|[^0-9])${pid}([^0-9]|$)" "$state/rm-silent"; then
+    echo "removal did not name holder PID $pid"
+    cat "$state/rm-silent"
+    return 1
+  fi
+
+  # 4. Undo while silent.
+  limit_ms=$((3 * 10 * ${AGOS_TIME_PERCENT:-100}))
+  ms=$(in_vm 's=${EPOCHREALTIME/./}; sudo agos undo >/tmp/agos-nfs-undo 2>&1 || { cat /tmp/agos-nfs-undo >&2; exit 1; }; echo $(((${EPOCHREALTIME/./} - s) / 1000))') || return
+  echo "--    undo with silent NFS: ${ms} ms (limit ${limit_ms} ms)"
+  ((ms <= limit_ms)) || { echo "undo hung for ${ms} ms (limit ${limit_ms} ms)"; return 1; }
 
   remote_bash <<'EOF' || true
-iptables -D OUTPUT -d 192.0.2.2 -j DROP 2>/dev/null || true
-iptables -D INPUT -s 192.0.2.2 -j DROP 2>/dev/null || true
+ip netns exec nfs iptables -D INPUT -j DROP 2>/dev/null || true
+if [[ -f /run/agos-nfs-holder.pid ]]; then
+  pid=$(cat /run/agos-nfs-holder.pid)
+  kill "$pid" 2>/dev/null || true
+  for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  rm -f /run/agos-nfs-holder.pid
+fi
 EOF
 }
 
 cleanup_nfs() {
   remote_bash <<'EOF' || true
-iptables -D OUTPUT -d 192.0.2.2 -j DROP 2>/dev/null || true
-iptables -D INPUT -s 192.0.2.2 -j DROP 2>/dev/null || true
+ip netns exec nfs iptables -D INPUT -j DROP 2>/dev/null || true
+if [[ -f /run/agos-nfs-holder.pid ]]; then
+  pid=$(cat /run/agos-nfs-holder.pid)
+  kill "$pid" 2>/dev/null || true
+  rm -f /run/agos-nfs-holder.pid
+fi
 if mountpoint -q /srv/nfs; then umount -l /srv/nfs 2>/dev/null || true; fi
 ip netns exec nfs sh -c 'pkill -x rpc.mountd 2>/dev/null || true; umount /proc/fs/nfsd 2>/dev/null || true' 2>/dev/null || true
 ip netns del nfs 2>/dev/null || true
@@ -152,11 +188,33 @@ rm -rf /var/tmp/agos-nfs-export /var/lib/nfs-test
 EOF
 }
 
+missing_nfs_boots_and_check_names_it() {
+  cleanup_nfs
+  halt
+  up "$(<"$state/vm")" || return
+  remote_bash <<'EOF' || return
+if mountpoint -q /srv/nfs; then echo "/srv/nfs unexpectedly mounted without server"; exit 1; fi
+EOF
+  in_vm 'sudo agos-check' </dev/null >"$state/check-missing" 2>&1 || { cat "$state/check-missing"; return 1; }
+  if grep -q '^FAIL .*no_failed_service' "$state/check-missing"; then
+    echo "agos-check counted missing NFS mount as failed service"
+    cat "$state/check-missing"
+    return 1
+  fi
+  grep -qF 'srv-nfs.mount' "$state/check-missing" || {
+    echo "agos-check did not name srv-nfs.mount"
+    cat "$state/check-missing"
+    return 1
+  }
+}
+
 tests() {
   expect - "start NFSv4 server in a second network namespace" setup_nfs_netns
   expect - "nfs4 mount without nfs-utils is refused" refuses_nfs_without_package
   expect - "NFSv4 share from second namespace mounts and serves its token" mounts_nfs_from_netns
-  expect - "silent NFS server leaves switch, agos-check and undo fast" silent_nfs_does_not_hang_switch_undo_or_check
+  expect - "silent NFS server leaves service switch, check, busy removal and undo fast" silent_nfs_does_not_hang_switch_undo_or_check
+  expect - "missing NFS server boots cleanly and agos-check names srv-nfs.mount" missing_nfs_boots_and_check_names_it
   cleanup_nfs
+  ((failed != 0)) || expect U20 "network mounts behave as specified" true
   timed "mounts-net"
 }

@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034,SC2154
-# Mounts: image, folder, LVM, RAID 1 (full and degraded), missing disk across boot, busy forward/undo.
+# Mounts: image, raw file, folder, LVM, RAID 1 (full, degraded, missing), dirty folder, RequiresMountsFor, busy forward/undo, failed mount.
 builds=(test-mounts)
 
 work_dir=/var/tmp/agos-mounts-test
@@ -26,7 +26,7 @@ remote_bash() {
 }
 
 tool_path() {
-  local p d dirs=()
+  local d dirs=()
   for d in "${built[0]}"/*; do
     [[ -d $d/bin ]] && dirs+=("$d/bin")
     [[ -d $d/sbin ]] && dirs+=("$d/sbin")
@@ -35,29 +35,55 @@ tool_path() {
   echo "${dirs[*]}:/run/current-system/sw/bin"
 }
 
+wait_mount_snippet() {
+  cat <<'EOF'
+wait_mount() {
+  local dir=$1 secs=${2:-15} i unit
+  for ((i = 0; i < secs * 5; i++)); do
+    if mountpoint -q "$dir"; then return 0; fi
+    sleep 0.2
+  done
+  unit=$(systemd-escape --path --suffix=mount "$dir")
+  echo "not mounted after ${secs}s: $dir"
+  systemctl status --no-pager "$unit" || true
+  journalctl --no-pager -n 20 -u "$unit" || true
+  return 1
+}
+EOF
+}
+
 prepare_disks() {
   local path
   know "${built[@]}" || return
   path=$(tool_path)
-  remote_bash <<EOF | grep -Fx disks-ready || return
+  remote_bash <<EOF
 export PATH="$path"
 rm -rf "$work_dir"
-mkdir -p "$work_dir/src"
+mkdir -p "$work_dir/src" "$work_dir/src2" "$work_dir/m"
 echo "bind-\$((6 * 7))" >"$work_dir/src/token"
+echo "bind2-\$((6 * 7))" >"$work_dir/src2/token"
 
-# 1. Image file (ext4)
+# 1. Image file (ext4) with a loop device attached
 truncate -s 32M "$work_dir/img.raw"
 mkfs.ext4 -q -F "$work_dir/img.raw"
 img_loop=\$(losetup --find --show "$work_dir/img.raw")
 img_uuid=\$(blkid -s UUID -o value "\$img_loop")
-mkdir -p "$work_dir/m"
 mount "\$img_loop" "$work_dir/m"
 echo "img-\$((6 * 7))" >"$work_dir/m/token"
 umount "$work_dir/m"
 echo "\$img_uuid" >"$work_dir/img.uuid"
 echo "\$img_loop" >"$work_dir/img.loop"
 
-# 2. LVM volume on a loop file
+# 2. Image file (ext4) without any attached loop device
+truncate -s 32M "$work_dir/rawimg.raw"
+mkfs.ext4 -q -F "$work_dir/rawimg.raw"
+raw_loop=\$(losetup --find --show "$work_dir/rawimg.raw")
+mount "\$raw_loop" "$work_dir/m"
+echo "rawimg-\$((6 * 7))" >"$work_dir/m/token"
+umount "$work_dir/m"
+losetup -d "\$raw_loop"
+
+# 3. LVM volume on a loop file: deactivate and re-attach so udev must activate it
 truncate -s 48M "$work_dir/lvm.raw"
 lvm_loop=\$(losetup --find --show "$work_dir/lvm.raw")
 pvcreate -q "\$lvm_loop"
@@ -67,9 +93,14 @@ mkfs.ext4 -q -F /dev/agostest/data
 mount /dev/agostest/data "$work_dir/m"
 echo "lvm-\$((6 * 7))" >"$work_dir/m/token"
 umount "$work_dir/m"
+vgchange -an -q agostest
+losetup -d "\$lvm_loop"
+udevadm settle --timeout=5
+lvm_loop=\$(losetup --find --show "$work_dir/lvm.raw")
+udevadm settle --timeout=5
 echo "\$lvm_loop" >"$work_dir/lvm.loop"
 
-# 3. RAID 1 of two files
+# 4. RAID 1 of two files
 truncate -s 32M "$work_dir/raid1.raw"
 truncate -s 32M "$work_dir/raid2.raw"
 r1=\$(losetup --find --show "$work_dir/raid1.raw")
@@ -81,36 +112,91 @@ echo "raid-\$((6 * 7))" >"$work_dir/m/token"
 umount "$work_dir/m"
 raid_uuid=\$(mdadm --detail --export /dev/md0 | sed -n 's/^MD_UUID=//p')
 mdadm --stop /dev/md0
+udevadm settle --timeout=5
 echo "\$raid_uuid" >"$work_dir/raid.uuid"
 echo "\$r1" >"$work_dir/raid1.loop"
 echo "\$r2" >"$work_dir/raid2.loop"
 rmdir "$work_dir/m"
-echo disks-ready
 EOF
 }
 
 mount_image_folder_lvm_and_raid() {
-  local img_uuid raid_uuid
+  local img_uuid raid_uuid path
   img_uuid=$(in_vm "cat $work_dir/img.uuid") || return
   raid_uuid=$(in_vm "cat $work_dir/raid.uuid") || return
+  path=$(tool_path)
   config_mounts "
     raid(\"agostest\", \"$raid_uuid\"),
-    Part { mounts: [
-      Mount { to: \"/srv/img\", from: \"/dev/disk/by-uuid/$img_uuid\", kind: \"ext4\" },
-      Mount { to: \"/srv/bind\", from: \"$work_dir/src\" },
-      Mount { to: \"/srv/lvm\", from: \"/dev/agostest/data\", kind: \"ext4\" },
-      Mount { to: \"/srv/raid\", from: \"/dev/md/agostest\", kind: \"ext4\" },
-    ] }
+    Part {
+      mounts: [
+        Mount { to: \"/srv/img\", from: \"UUID=$img_uuid\", kind: \"ext4\" },
+        Mount { to: \"/srv/bind\", from: \"$work_dir/src\" },
+        Mount { to: \"/srv/lvm\", from: \"/dev/agostest/data\", kind: \"ext4\" },
+        Mount { to: \"/srv/raid\", from: \"/dev/md/agostest\", kind: \"ext4\" },
+      ],
+      services: [
+        Service { name: \"mount-user\", run: \"exec sleep infinity\", more: \"[Unit]\\nRequiresMountsFor=/srv/bind\\n\" },
+      ],
+    }
   " || return
-  remote_bash <<'EOF' | grep -Fx all-mounted || return
+  remote_bash <<EOF || return
+export PATH="$path"
+$(wait_mount_snippet)
 for pair in "/srv/img:img-42" "/srv/bind:bind-42" "/srv/lvm:lvm-42" "/srv/raid:raid-42"; do
-  dir=${pair%%:*}
-  want=${pair#*:}
-  if ! mountpoint -q "$dir"; then echo "not mounted: $dir"; exit 1; fi
-  got=$(cat "$dir/token")
-  if [[ $got != "$want" ]]; then echo "$dir token=$got want=$want"; exit 1; fi
+  dir=\${pair%%:*}
+  want=\${pair#*:}
+  wait_mount "\$dir" 15
+  got=\$(cat "\$dir/token")
+  if [[ \$got != "\$want" ]]; then echo "\$dir token=\$got want=\$want"; exit 1; fi
 done
-echo all-mounted
+detail=\$(mdadm --detail /dev/md/agostest)
+if ! grep -qE 'Active Devices[[:space:]]*:[[:space:]]*2$' <<<"\$detail"; then
+  echo "expected 2 active devices in healthy RAID:"
+  echo "\$detail"
+  exit 1
+fi
+state=\$(systemctl show -P ActiveState mount-user.service)
+if [[ \$state != active ]]; then echo "mount-user.service state=\$state want=active"; exit 1; fi
+EOF
+
+  # Changing a mount must bring back a service with RequiresMountsFor= on it.
+  config_mounts "
+    raid(\"agostest\", \"$raid_uuid\"),
+    Part {
+      mounts: [
+        Mount { to: \"/srv/img\", from: \"UUID=$img_uuid\", kind: \"ext4\" },
+        Mount { to: \"/srv/bind\", from: \"$work_dir/src2\" },
+        Mount { to: \"/srv/lvm\", from: \"/dev/agostest/data\", kind: \"ext4\" },
+        Mount { to: \"/srv/raid\", from: \"/dev/md/agostest\", kind: \"ext4\" },
+      ],
+      services: [
+        Service { name: \"mount-user\", run: \"exec sleep infinity\", more: \"[Unit]\\nRequiresMountsFor=/srv/bind\\n\" },
+      ],
+    }
+  " || return
+  remote_bash <<EOF
+$(wait_mount_snippet)
+wait_mount /srv/bind 15
+got=\$(cat /srv/bind/token)
+if [[ \$got != bind2-42 ]]; then echo "/srv/bind token=\$got want=bind2-42"; exit 1; fi
+for _ in \$(seq 1 50); do
+  if [[ \$(systemctl show -P ActiveState mount-user.service) == active ]]; then exit 0; fi
+  sleep 0.2
+done
+echo "mount-user.service was not restarted after /srv/bind changed: \$(systemctl show -P ActiveState mount-user.service)"
+exit 1
+EOF
+}
+
+mount_image_file_without_loop() {
+  config_mounts "Part { mounts: [Mount { to: \"/srv/rawimg\", from: \"$work_dir/rawimg.raw\", kind: \"ext4\" }] }" || return
+  remote_bash <<EOF
+$(wait_mount_snippet)
+wait_mount /srv/rawimg 15
+got=\$(cat /srv/rawimg/token)
+if [[ \$got != rawimg-42 ]]; then echo "/srv/rawimg token=\$got want=rawimg-42"; exit 1; fi
+src=\$(findmnt -no SOURCE /srv/rawimg)
+if [[ \$src != /dev/loop* ]]; then echo "/srv/rawimg source=\$src want /dev/loop*"; exit 1; fi
 EOF
 }
 
@@ -119,23 +205,49 @@ raid_degraded_with_one_file_missing() {
   raid_uuid=$(in_vm "cat $work_dir/raid.uuid") || return
   path=$(tool_path)
   config_mounts "" || return
-  remote_bash <<EOF | grep -Fx degraded-detached || return
+  remote_bash <<EOF || return
 export PATH="$path"
-if mountpoint -q /srv/raid; then umount /srv/raid; fi
-if [[ -e /dev/md/agostest ]]; then mdadm --stop /dev/md/agostest; fi
-if [[ -e /dev/md0 ]]; then mdadm --stop /dev/md0; fi
+if mountpoint -q /srv/raid; then echo "/srv/raid is still mounted after removing it"; exit 1; fi
+for dev in /dev/md/* /dev/md[0-9]*; do
+  [[ -e \$dev ]] || continue
+  u=\$(mdadm --detail --export "\$dev" 2>/dev/null | sed -n 's/^MD_UUID=//p' || true)
+  if [[ \$u == "$raid_uuid" ]]; then mdadm --stop "\$dev"; fi
+done
+udevadm settle --timeout=5
 losetup -d "\$(cat "$work_dir/raid2.loop")"
-echo degraded-detached
+udevadm settle --timeout=5
+if losetup -j "$work_dir/raid2.raw" | grep -q .; then
+  echo "raid2.raw is still attached to a loop device:"
+  losetup -j "$work_dir/raid2.raw"
+  exit 1
+fi
 EOF
   config_mounts "
     raid(\"agostest\", \"$raid_uuid\"),
     Part { mounts: [Mount { to: \"/srv/raid\", from: \"/dev/md/agostest\", kind: \"ext4\" }] }
   " || return
-  remote_bash <<'EOF' | grep -Fx degraded-ok || return
-if ! mountpoint -q /srv/raid; then echo "degraded raid not mounted"; exit 1; fi
-got=$(cat /srv/raid/token)
-if [[ $got != raid-42 ]]; then echo "raid token=$got want=raid-42"; exit 1; fi
-echo degraded-ok
+  remote_bash <<EOF
+export PATH="$path"
+$(wait_mount_snippet)
+wait_mount /srv/raid 15
+check_degraded() {
+  local detail
+  detail=\$(mdadm --detail /dev/md/agostest)
+  if ! grep -qi 'degraded' <<<"\$detail"; then
+    echo "RAID is not degraded:"
+    echo "\$detail"
+    exit 1
+  fi
+  if ! grep -qE 'Active Devices[[:space:]]*:[[:space:]]*1$' <<<"\$detail"; then
+    echo "expected 1 active device in degraded RAID:"
+    echo "\$detail"
+    exit 1
+  fi
+}
+check_degraded
+got=\$(cat /srv/raid/token)
+if [[ \$got != raid-42 ]]; then echo "raid token=\$got want=raid-42"; exit 1; fi
+check_degraded
 EOF
 }
 
@@ -156,11 +268,24 @@ EOF
     return 1
   fi
   grep -q '/etc' "$state/refused" || { cat "$state/refused"; return 1; }
+  if config_mounts 'Part { mounts: [Mount { to: "/etc/ssh", from: "/var/tmp/agos-mounts-test/src" }] }' >"$state/refused" 2>&1; then
+    echo "accepted subpath /etc/ssh"
+    return 1
+  fi
+  grep -q '/etc/ssh' "$state/refused" || { cat "$state/refused"; return 1; }
   if config_mounts 'Part { mounts: [Mount { to: "/srv/x", from: "/var/tmp/agos-mounts-test/src", options: "x-systemd.automount" }] }' >"$state/refused" 2>&1; then
     echo "accepted x-systemd.automount"
     return 1
   fi
   grep -q 'x-systemd' "$state/refused" || { cat "$state/refused"; return 1; }
+  if config_mounts 'Part {
+    mounts: [Mount { to: "/srv/missing-req", from: "UUID=00000000-0000-0000-0000-00000000cafe", kind: "ext4" }],
+    services: [Service { name: "needs-missing", run: "exec sleep infinity", more: "[Unit]\nRequiresMountsFor=/srv/missing-req\n" }],
+  }' >"$state/refused" 2>&1; then
+    echo "accepted service with RequiresMountsFor on a missing mount"
+    return 1
+  fi
+  grep -qE 'srv-missing\\x2dreq\.mount|/srv/missing-req' "$state/refused" || { cat "$state/refused"; return 1; }
   [[ $(in_vm readlink /run/current-system) == "$before" ]] || { echo "system changed after refusal"; return 1; }
   remote_bash <<'EOF' || return
 rm -rf /srv/nonempty
@@ -168,62 +293,165 @@ EOF
 }
 
 busy_mount_forward_and_undo() {
-  local img_uuid
+  local img_uuid pid
   img_uuid=$(in_vm "cat $work_dir/img.uuid") || return
-  config_mounts "Part { mounts: [Mount { to: \"/srv/img\", from: \"/dev/disk/by-uuid/$img_uuid\", kind: \"ext4\" }] }" || return
-  remote_bash <<'EOF' | grep -Fx busy-held || return
-if ! mountpoint -q /srv/img; then echo "/srv/img is not mounted"; exit 1; fi
-exec -a agos-holder sleep 300 </srv/img/token >/dev/null 2>&1 &
-echo $! >/run/agos-holder.pid
+  config_mounts "Part { mounts: [Mount { to: \"/srv/img\", from: \"UUID=$img_uuid\", kind: \"ext4\" }] }" || return
+  pid=$(remote_bash <<EOF
+$(wait_mount_snippet)
+wait_mount /srv/img 15
+sleep 300 </srv/img/token >/dev/null 2>&1 &
+pid=\$!
+echo "\$pid" >/run/agos-holder.pid
 sleep 0.2
-if ! kill -0 "$(cat /run/agos-holder.pid)" 2>/dev/null; then echo "holder exited"; exit 1; fi
-echo busy-held
+if ! kill -0 "\$pid" 2>/dev/null; then echo "holder exited" >&2; exit 1; fi
+echo "\$pid"
 EOF
+  ) || return
   config_mounts "" >"$state/fwd" 2>&1 || { cat "$state/fwd"; return 1; }
   grep -q 'after a restart' "$state/fwd" || { echo "forward switch did not say 'after a restart'"; cat "$state/fwd"; return 1; }
-  if ! grep -qE 'agos-holder|sleep' "$state/fwd"; then
-    echo "forward switch did not name the program using the mount"
+  if ! grep -qE "(^|[^0-9])${pid}([^0-9]|$)" "$state/fwd"; then
+    echo "forward switch did not name holder PID $pid"
     cat "$state/fwd"
     return 1
   fi
-  in_vm 'sudo agos undo' </dev/null >"$state/back" 2>&1 || { cat "$state/back"; return 1; }
-  in_vm 'sudo kill "$(cat /run/agos-holder.pid)" 2>/dev/null || true; sudo rm -f /run/agos-holder.pid' </dev/null || return
-  # Undo direction when removing a busy mount.
-  config_mounts "" || return
-  config_mounts "Part { mounts: [Mount { to: \"/srv/img\", from: \"/dev/disk/by-uuid/$img_uuid\", kind: \"ext4\" }] }" || return
-  remote_bash <<'EOF' | grep -Fx busy-undo-held || return
-if ! mountpoint -q /srv/img; then echo "/srv/img is not mounted"; exit 1; fi
-exec -a agos-holder-undo sleep 300 </srv/img/token >/dev/null 2>&1 &
-echo $! >/run/agos-holder.pid
-sleep 0.2
-if ! kill -0 "$(cat /run/agos-holder.pid)" 2>/dev/null; then echo "holder exited"; exit 1; fi
-echo busy-undo-held
+  remote_bash <<'EOF' || return
+if ! mountpoint -q /srv/img; then echo "busy /srv/img was unmounted during forward switch"; exit 1; fi
 EOF
+  in_vm 'sudo agos undo' </dev/null >"$state/back" 2>&1 || { cat "$state/back"; return 1; }
+  remote_bash <<'EOF' || return
+pid=$(cat /run/agos-holder.pid)
+kill "$pid" 2>/dev/null || true
+for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+rm -f /run/agos-holder.pid
+EOF
+  config_mounts "" || return
+  remote_bash <<'EOF' || return
+if mountpoint -q /srv/img; then echo "/srv/img is still mounted after non-busy removal"; exit 1; fi
+EOF
+
+  # Undo direction when removing a busy mount.
+  config_mounts "Part { mounts: [Mount { to: \"/srv/img\", from: \"UUID=$img_uuid\", kind: \"ext4\" }] }" || return
+  pid=$(remote_bash <<EOF
+$(wait_mount_snippet)
+wait_mount /srv/img 15
+sleep 300 </srv/img/token >/dev/null 2>&1 &
+pid=\$!
+echo "\$pid" >/run/agos-holder.pid
+sleep 0.2
+if ! kill -0 "\$pid" 2>/dev/null; then echo "holder exited" >&2; exit 1; fi
+echo "\$pid"
+EOF
+  ) || return
   in_vm 'sudo agos undo' </dev/null >"$state/undo" 2>&1 || { cat "$state/undo"; return 1; }
   grep -q 'after a restart' "$state/undo" || { echo "undo did not say 'after a restart'"; cat "$state/undo"; return 1; }
-  if ! grep -qE 'agos-holder-undo|sleep' "$state/undo"; then
-    echo "undo did not name the program using the mount"
+  if ! grep -qE "(^|[^0-9])${pid}([^0-9]|$)" "$state/undo"; then
+    echo "undo did not name holder PID $pid"
     cat "$state/undo"
     return 1
   fi
-  in_vm 'sudo kill "$(cat /run/agos-holder.pid)" 2>/dev/null || true; sudo rm -f /run/agos-holder.pid' </dev/null || return
+  remote_bash <<'EOF' || return
+if ! mountpoint -q /srv/img; then echo "busy /srv/img was unmounted during undo"; exit 1; fi
+pid=$(cat /run/agos-holder.pid)
+kill "$pid" 2>/dev/null || true
+for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+rm -f /run/agos-holder.pid
+EOF
+  config_mounts "" || return
+  remote_bash <<'EOF' || return
+if mountpoint -q /srv/img; then echo "/srv/img is still mounted after non-busy cleanup"; exit 1; fi
+EOF
 }
 
-missing_disk_boots_and_check_names_it() {
-  config_mounts 'Part { mounts: [Mount { to: "/srv/missing", from: "/dev/disk/by-uuid/00000000-0000-0000-0000-00000000dead", kind: "ext4" }] }' || return
+missing_and_failed_mounts_and_dirty_folder() {
+  local img_uuid raid_unit
+  img_uuid=$(in_vm "cat $work_dir/img.uuid") || return
+  config_mounts "
+    raid(\"missingraid\", \"00000000:00000000:00000000:0000dead\"),
+    Part { mounts: [
+      Mount { to: \"/srv/bind\", from: \"$work_dir/src\" },
+      Mount { to: \"/srv/missing\", from: \"UUID=00000000-0000-0000-0000-00000000dead\", kind: \"ext4\" },
+      Mount { to: \"/srv/badfs\", from: \"UUID=$img_uuid\", kind: \"xfs\" },
+      Mount { to: \"/srv/missingraid\", from: \"/dev/md/missingraid\", kind: \"ext4\" },
+    ] }
+  " || return
+  raid_unit=$(in_vm 'grep -E "missingraid.*\.service$" /run/current-system/agos/mounts | head -n 1') || return
+  [[ -n $raid_unit ]] || { echo "missingraid service unit not listed in agos/mounts"; return 1; }
+  remote_bash <<'EOF' || return
+for _ in $(seq 1 50); do
+  if [[ $(systemctl show -P ActiveState srv-badfs.mount) == failed ]]; then break; fi
+  sleep 0.2
+done
+got=$(systemctl show -P ActiveState srv-badfs.mount)
+if [[ $got != failed ]]; then
+  echo "srv-badfs.mount ActiveState=$got want=failed (test requires a real mount failure)"
+  exit 1
+fi
+tmo=$(systemctl show -P JobRunningTimeoutUSec 'dev-disk-by\x2duuid-00000000\x2d0000\x2d0000\x2d0000\x2d00000000dead.device')
+if [[ $tmo != 5s && $tmo != 5000000 ]]; then
+  echo "missing device JobRunningTimeoutUSec=$tmo want=5s"
+  exit 1
+fi
+EOF
+  in_vm 'sudo agos-check' </dev/null >"$state/check-live" 2>&1 || { cat "$state/check-live"; return 1; }
+  if grep -q '^FAIL .*no_failed_service' "$state/check-live"; then
+    echo "agos-check counted failed/missing mounts as failed service"
+    cat "$state/check-live"
+    return 1
+  fi
+  for unit in srv-badfs.mount srv-missing.mount srv-missingraid.mount "$raid_unit"; do
+    grep -qF "$unit" "$state/check-live" || {
+      echo "agos-check did not name $unit"
+      cat "$state/check-live"
+      return 1
+    }
+  done
+
+  # A program wrote into an already-configured missing mount folder; the next change must pass and name it.
+  remote_bash <<'EOF' || return
+mkdir -p /srv/missing
+echo written >/srv/missing/dirty
+EOF
+  config_mounts "
+    raid(\"missingraid\", \"00000000:00000000:00000000:0000dead\"),
+    Part {
+      mounts: [
+        Mount { to: \"/srv/bind\", from: \"$work_dir/src\" },
+        Mount { to: \"/srv/missing\", from: \"UUID=00000000-0000-0000-0000-00000000dead\", kind: \"ext4\" },
+        Mount { to: \"/srv/missingraid\", from: \"/dev/md/missingraid\", kind: \"ext4\" },
+      ],
+      services: [Service { name: \"after-dirty\", run: \"exec sleep infinity\" }],
+    }
+  " >"$state/dirty" 2>&1 || { cat "$state/dirty"; return 1; }
+  grep -qF '/srv/missing' "$state/dirty" || {
+    echo "switch did not name /srv/missing with files inside it"
+    cat "$state/dirty"
+    return 1
+  }
+
+  # Reboot with a real mount (/srv/bind) plus missing disk and missing RAID.
   halt
   up "$(<"$state/vm")" || return
+  remote_bash <<EOF || return
+$(wait_mount_snippet)
+wait_mount /srv/bind 15
+got=\$(cat /srv/bind/token)
+if [[ \$got != bind-42 ]]; then echo "/srv/bind after reboot token=\$got want=bind-42"; exit 1; fi
+if mountpoint -q /srv/missing; then echo "/srv/missing unexpectedly mounted"; exit 1; fi
+if mountpoint -q /srv/missingraid; then echo "/srv/missingraid unexpectedly mounted"; exit 1; fi
+EOF
   in_vm 'sudo agos-check' </dev/null >"$state/check" 2>&1 || { cat "$state/check"; return 1; }
   if grep -q '^FAIL .*no_failed_service' "$state/check"; then
-    echo "agos-check counted missing mount as failed service"
+    echo "agos-check counted missing mount or RAID as failed service after reboot"
     cat "$state/check"
     return 1
   fi
-  grep -q 'srv-missing.mount' "$state/check" || {
-    echo "agos-check did not name srv-missing.mount"
-    cat "$state/check"
-    return 1
-  }
+  for unit in srv-missing.mount srv-missingraid.mount "$raid_unit"; do
+    grep -qF "$unit" "$state/check" || {
+      echo "agos-check after reboot did not name $unit"
+      cat "$state/check"
+      return 1
+    }
+  done
 }
 
 cleanup_disks() {
@@ -231,7 +459,7 @@ cleanup_disks() {
   path=$(tool_path)
   remote_bash <<EOF || true
 export PATH="$path"
-for d in /srv/img /srv/bind /srv/lvm /srv/raid; do
+for d in /srv/img /srv/rawimg /srv/bind /srv/lvm /srv/raid /srv/badfs; do
   if mountpoint -q "\$d"; then umount -l "\$d" 2>/dev/null || true; fi
 done
 if [[ -e /dev/md/agostest ]]; then mdadm --stop /dev/md/agostest 2>/dev/null || true; fi
@@ -239,17 +467,19 @@ if vgs agostest >/dev/null 2>&1; then vgremove -f -q agostest 2>/dev/null || tru
 for f in "$work_dir"/*.loop; do
   [[ -e \$f ]] && losetup -d "\$(cat "\$f")" 2>/dev/null || true
 done
-rm -rf "$work_dir"
+rm -rf "$work_dir" /srv/missing/dirty
 EOF
 }
 
 tests() {
-  expect - "prepare ext4 image, folder, LVM and RAID 1 loop files" prepare_disks
-  expect - "image, folder, LVM and RAID 1 mount with their own tokens" mount_image_folder_lvm_and_raid
-  expect - "RAID 1 mounts with one backing file missing" raid_degraded_with_one_file_missing
-  expect - "non-empty folder, system folder and x-systemd options are refused" refuses_bad_and_nonempty_mounts
-  expect - "busy mount passes forward change and undo and names the program" busy_mount_forward_and_undo
-  expect - "missing disk is kept, machine boots without it, and agos-check names it" missing_disk_boots_and_check_names_it
+  expect - "prepare ext4 image, raw file, folder, LVM and RAID 1 loop files" prepare_disks
+  expect - "image, folder, LVM and RAID 1 mount and RequiresMountsFor service restarts on change" mount_image_folder_lvm_and_raid
+  expect - "image file without a pre-attached loop device mounts" mount_image_file_without_loop
+  expect - "RAID 1 mounts degraded with one backing file missing" raid_degraded_with_one_file_missing
+  expect - "non-empty folder, /etc, /etc/ssh, x-systemd and RequiresMountsFor on missing mount are refused" refuses_bad_and_nonempty_mounts
+  expect - "busy mount passes forward change and undo and names the holder PID" busy_mount_forward_and_undo
+  expect - "failed mount, missing disk, missing RAID, dirty folder and mount survive reboot" missing_and_failed_mounts_and_dirty_folder
   cleanup_disks
+  ((failed != 0)) || expect U20 "mounts behave as specified" true
   timed "mounts"
 }

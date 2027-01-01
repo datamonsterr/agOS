@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034,SC2154
-# Swap: file, disk and zram, 1.5 GB swap for agent and box, agos-check --all, undo and restart.
+# Swap: file, resize, disk, missing disk and zram, 1.5 GB swap for agent and box, agos-check --all, undo and restart.
 builds=()
 
 try=$state/try
@@ -32,13 +32,18 @@ allocate_1_5g() { # MODE(agent|box) WANT(ok|fail)
     ((rc == 0)) && grep -q "tag=${mode}-swap-42" "$out" &&
       awk -F'[ =]' '/swap_kb=/{exit !($2 >= 1500000)}' "$out"
   else
-    ((rc != 0))
+    ((rc != 0)) || { echo "$mode unexpectedly succeeded without extra swap"; return 1; }
+    if grep -q 'swap_kb=' "$out"; then
+      echo "$mode printed swap_kb= instead of hitting OOM"
+      return 1
+    fi
+    grep -qi 'oom' "$out" || { echo "$mode failed without reporting oom"; return 1; }
   fi
 }
 
 check_swap_limits() { # EXPECTED_BYTES
   local want=$1
-  remote_bash <<EOF | grep -Fx limits-ok || return
+  remote_bash <<EOF
 for unit in user.slice machine.slice agos.slice nix-daemon.service; do
   got=\$(systemctl show -P MemorySwapMax "\$unit")
   if [[ \$got != "$want" ]]; then
@@ -46,8 +51,20 @@ for unit in user.slice machine.slice agos.slice nix-daemon.service; do
     exit 1
   fi
 done
-echo limits-ok
 EOF
+}
+
+check_box_swap_limit() { # EXPECTED_BYTES
+  local want=$1 got
+  got=$(in_vm 'if [[ ! -d ~/dev/swaptest/.git ]]; then mkdir -p ~/dev/swaptest && git -C ~/dev/swaptest init -q && git -C ~/dev/swaptest config user.name Agent && git -C ~/dev/swaptest config user.email agent@example.org && git -C ~/dev/swaptest commit -q --allow-empty -m start; fi && cd ~/dev/swaptest && agos box run --memory 256M -- cat /sys/fs/cgroup/memory.swap.max' </dev/null 2>&1) || {
+    printf '%s\n' "$got"
+    return 1
+  }
+  got=$(tail -n 1 <<<"$got")
+  if [[ $got != "$want" ]]; then
+    echo "box memory.swap.max=$got want=$want"
+    return 1
+  fi
 }
 
 without_swap_cannot_use_1_5g() {
@@ -58,6 +75,7 @@ cat /proc/swaps
 EOF
   config_swap "" || return
   check_swap_limits 1073741824 || return
+  check_box_swap_limit 1073741824 || return
   allocate_1_5g agent fail || return
   allocate_1_5g box fail
 }
@@ -65,77 +83,147 @@ EOF
 file_swap_allows_1_5g_for_agent_and_box() {
   config_swap '.File { gb: 2 }' || return
   check_swap_limits 3221225472 || return
-  remote_bash <<'EOF' | grep -Fx swapfile-active || return
+  check_box_swap_limit 3221225472 || return
+  remote_bash <<'EOF' || return
 file=$(awk 'NR>1 && $2=="file"{print $1; exit}' /proc/swaps)
 if [[ -z $file ]]; then echo "no swap file active in /proc/swaps"; cat /proc/swaps; exit 1; fi
 echo "$file" >/run/agos-test-swapfile
 echo "--    active swap file: $file"
-echo swapfile-active
 EOF
   allocate_1_5g agent ok || return
   allocate_1_5g box ok
 }
 
 refuses_swap_file_leaving_under_25_percent() {
-  local before
+  local before gb
   before=$(in_vm readlink /run/current-system) || return
-  if config_swap '.File { gb: 100 }' >"$state/refused" 2>&1; then
-    echo "accepted 100 GB swap file on 8 GB disk"
+  gb=$(remote_bash <<'EOF'
+read -r size avail < <(df -B1 --output=size,avail / | tail -n 1)
+python3 - "$size" "$avail" <<'PY'
+import sys
+size, avail = int(sys.argv[1]), int(sys.argv[2])
+gib = 1024 ** 3
+gb = int((avail - 0.10 * size) // gib)
+assert gb >= 1, f"disk too small: size={size} avail={avail}"
+left = avail - gb * gib
+assert 0 < left < 0.25 * size, f"computed gb={gb} leaves {left}/{size}"
+print(gb)
+PY
+EOF
+  ) || return
+  echo "--    testing refusal with .File { gb: $gb } (~10% free left)"
+  if config_swap ".File { gb: $gb }" >"$state/refused" 2>&1; then
+    echo "accepted ${gb} GB swap file leaving less than 25% free"
     return 1
   fi
-  grep -qiE '25%|free|space' "$state/refused" || { cat "$state/refused"; return 1; }
+  grep -qF '25%' "$state/refused" || { cat "$state/refused"; return 1; }
   [[ $(in_vm readlink /run/current-system) == "$before" ]]
 }
 
 agos_check_all_with_swap_on() {
-  remote_bash <<'EOF' | grep -Fx swap-on || return
+  remote_bash <<'EOF' || return
 if [[ ! -s /run/agos-test-swapfile ]]; then echo "no swap file recorded"; exit 1; fi
 file=$(cat /run/agos-test-swapfile)
-if ! grep -qF "$file" /proc/swaps; then echo "swap file not active: $file"; exit 1; fi
-echo swap-on
+if ! grep -qF "$file" /proc/swaps; then echo "swap file not active: $file"; cat /proc/swaps; exit 1; fi
 EOF
   in_vm 'sudo agos-check --all' </dev/null
 }
 
-undo_disk_memory_and_restart_removes_file() {
-  local swapfile disk_uuid
-  swapfile=$(in_vm 'cat /run/agos-test-swapfile') || return
+resize_disk_zram_restart_and_undo() {
+  local swapfile1 swapfile2 disk_uuid missing_swap
+  swapfile1=$(in_vm 'cat /run/agos-test-swapfile') || return
   in_vm 'sudo agos undo' </dev/null >"$state/undo" 2>&1 || { cat "$state/undo"; return 1; }
   grep -q 'restart' "$state/undo" || { echo "undo did not say swap leaves after restart"; cat "$state/undo"; return 1; }
   check_swap_limits 1073741824 || return
 
-  # Prepare a swap disk (loop file with UUID) and test .Disk + .Memory.
-  remote_bash <<EOF | grep -Fx swapdisk-ready || return
+  # Prepare a swap disk (loop file with UUID) and test .File (new size) + .Disk + .Memory.
+  remote_bash <<EOF || return
 rm -rf "$swap_work"
 mkdir -p "$swap_work"
 truncate -s 256M "$swap_work/swap.raw"
 loop=\$(losetup --find --show "$swap_work/swap.raw")
 mkswap -q "\$loop" >/dev/null
+udevadm settle --timeout=5
 uuid=\$(blkid -s UUID -o value "\$loop")
+for _ in \$(seq 1 25); do
+  if [[ -e /dev/disk/by-uuid/\$uuid ]]; then break; fi
+  sleep 0.2
+done
+if [[ ! -e /dev/disk/by-uuid/\$uuid ]]; then echo "missing /dev/disk/by-uuid/\$uuid"; exit 1; fi
 echo "\$uuid" >"$swap_work/swap.uuid"
 echo "\$loop" >"$swap_work/swap.loop"
-echo swapdisk-ready
 EOF
   disk_uuid=$(in_vm "cat $swap_work/swap.uuid") || return
-  config_swap ".Disk { from: \"UUID=$disk_uuid\", gb: 1 }, .Memory { gb: 1 }" || return
-  check_swap_limits 3221225472 || return
-  remote_bash <<'EOF' | grep -Fx zram-conf-ok || return
+  config_swap ".File { gb: 1 }, .Disk { from: \"UUID=$disk_uuid\", gb: 1 }, .Memory { gb: 2 }" || return
+  check_swap_limits 5368709120 || return
+  swapfile2=$(remote_bash <<EOF
+disk_dev=\$(readlink -f "/dev/disk/by-uuid/$disk_uuid")
+if ! awk -v d="\$disk_dev" 'NR>1 && \$1==d{found=1} END{exit !found}' /proc/swaps; then
+  echo "swap disk \$disk_dev is not active in /proc/swaps:"
+  cat /proc/swaps
+  exit 1
+fi
 if [[ ! -e /etc/systemd/zram-generator.conf ]]; then echo "missing /etc/systemd/zram-generator.conf"; exit 1; fi
-grep -q 'zram-size' /etc/systemd/zram-generator.conf
-echo zram-conf-ok
+if ! grep -Fxq 'zram-size=2048' /etc/systemd/zram-generator.conf; then
+  echo "expected zram-size=2048 in /etc/systemd/zram-generator.conf:"
+  cat /etc/systemd/zram-generator.conf
+  exit 1
+fi
+newfile=\$(awk -v old="$swapfile1" 'NR>1 && \$2=="file" && \$1!=old{print \$1; exit}' /proc/swaps)
+if [[ -z \$newfile ]]; then
+  echo "no new swap file distinct from $swapfile1 active in /proc/swaps:"
+  cat /proc/swaps
+  exit 1
+fi
+echo "\$newfile"
 EOF
+  ) || return
+  [[ $swapfile2 == *1* && $swapfile2 != "$swapfile1" ]] || {
+    echo "expected resized swap file name to include size 1 and differ from $swapfile1, got $swapfile2"
+    return 1
+  }
+
+  # Restart with .File { gb: 1 }, .Memory { gb: 2 }, and a missing .Disk.
+  config_swap '.File { gb: 1 }, .Disk { from: "UUID=00000000-0000-0000-0000-00000000dead", gb: 1 }, .Memory { gb: 2 }' || return
+  missing_swap=$(in_vm 'for u in /run/current-system/units/*.swap; do if grep -q "00000000-0000-0000-0000-00000000dead" "$u"; then basename "$u"; break; fi; done') || return
+  [[ -n $missing_swap ]] || { echo "could not find missing .swap unit in /run/current-system/units"; return 1; }
+  halt
+  up "$(<"$state/vm")" || return
+  remote_bash <<EOF || return
+if [[ -e "$swapfile1" ]]; then echo "old swap file $swapfile1 still exists after restart"; exit 1; fi
+if ! awk -v f="$swapfile2" 'NR>1 && \$1==f{found=1} END{exit !found}' /proc/swaps; then
+  echo "swap file $swapfile2 is not active after restart:"
+  cat /proc/swaps
+  exit 1
+fi
+zram_size=\$(cat /sys/block/zram0/disksize)
+if [[ \$zram_size != 2147483648 ]]; then
+  echo "/sys/block/zram0/disksize=\$zram_size want=2147483648"
+  exit 1
+fi
+EOF
+  in_vm 'sudo agos-check' </dev/null >"$state/check-missing-swap" 2>&1 || { cat "$state/check-missing-swap"; return 1; }
+  if grep -q '^FAIL .*no_failed_service' "$state/check-missing-swap"; then
+    echo "agos-check counted missing swap disk as failed service"
+    cat "$state/check-missing-swap"
+    return 1
+  fi
+  grep -qF "$missing_swap" "$state/check-missing-swap" || {
+    echo "agos-check did not name missing swap unit $missing_swap"
+    cat "$state/check-missing-swap"
+    return 1
+  }
+
+  # Remove all swap and restart: limits return immediately, file disappears after restart.
   config_swap "" >"$state/swap-off" 2>&1 || { cat "$state/swap-off"; return 1; }
   grep -q 'restart' "$state/swap-off" || { echo "removing swap did not say after restart"; cat "$state/swap-off"; return 1; }
   check_swap_limits 1073741824 || return
-
-  # After restart, the swap file must be gone and inactive.
   halt
   up "$(<"$state/vm")" || return
-  remote_bash <<EOF | grep -Fx swapfile-gone || return
-if [[ -e "$swapfile" ]]; then echo "swap file still exists after restart: $swapfile"; exit 1; fi
-if grep -qF "$swapfile" /proc/swaps; then echo "swap file still active after restart"; cat /proc/swaps; exit 1; fi
+  remote_bash <<EOF
+if [[ -e "$swapfile2" ]]; then echo "swap file still exists after restart: $swapfile2"; exit 1; fi
+if grep -qF "$swapfile2" /proc/swaps; then echo "swap file still active after restart"; cat /proc/swaps; exit 1; fi
 rm -rf "$swap_work"
-echo swapfile-gone
 EOF
 }
 
@@ -144,6 +232,7 @@ tests() {
   expect - "with a 2 GB swap file, agent and box both use 1.5 GB of swap" file_swap_allows_1_5g_for_agent_and_box
   expect - "swap file leaving less than 25% free disk is refused" refuses_swap_file_leaving_under_25_percent
   expect - "agos-check --all passes with swap on" agos_check_all_with_swap_on
-  expect - "undo restores limits, disk and memory swap work, and restart deletes swap file" undo_disk_memory_and_restart_removes_file
+  expect - "resize, disk and zram swap work across restart, missing swap disk is named, and removal deletes file" resize_disk_zram_restart_and_undo
+  ((failed != 0)) || expect U28 "swap behaves as specified" true
   timed "swap"
 }
