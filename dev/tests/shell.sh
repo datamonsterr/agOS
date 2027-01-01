@@ -695,13 +695,14 @@ pub fn test_home() -> Home {
 direnv_trusted_neighbour_and_leave() {
   check_vm __SETUP_OK__ '
     set -eu
-    rm -rf ~/dev/app ~/dev-other/app ~/untrusted ~/outside-target
-    mkdir -p ~/dev/app ~/dev-other/app ~/untrusted ~/outside-target
+    rm -rf ~/dev/app ~/dev/linked ~/dev/escape ~/dev-other/app ~/untrusted ~/outside-target
+    mkdir -p ~/dev/app ~/dev/linked ~/dev/escape ~/dev-other/app ~/untrusted ~/outside-target
     printf "export TRUSTED=yes\n" >~/dev/app/.envrc
     printf "export NEIGHBOUR=evil\n" >~/dev-other/app/.envrc
     printf "export UNTRUSTED=evil\n" >~/untrusted/.envrc
     printf "export ESCAPED=evil\n" >~/outside-target/.envrc
-    ln -s ~/outside-target/.envrc ~/dev/app/linked-envrc
+    ln -s ~/outside-target/.envrc ~/dev/escape/.envrc
+    ln -s ~/dev/app/.envrc ~/dev/linked/.envrc
     echo __SETUP_OK__
   ' || return
 
@@ -719,12 +720,9 @@ direnv_trusted_neighbour_and_leave() {
   # Symlinked .envrc inside trusted tree pointing outside must not load.
   check_vm __SYMLINK_OK__ '
     set -eu
-    mv ~/dev/app/.envrc ~/dev/app/.envrc.real
-    mv ~/dev/app/linked-envrc ~/dev/app/.envrc
-    out=$(cd ~/dev/app && bash -c "printf %s \"\${ESCAPED:-OFF}\"" </dev/null 2>/dev/null)
-    rm -f ~/dev/app/.envrc
-    mv ~/dev/app/.envrc.real ~/dev/app/.envrc
-    [[ $out == OFF ]] || { echo "escaping symlink .envrc loaded: $out"; exit 1; }
+    out=$(cd ~/dev/escape && bash -c "printf %s \"\${ESCAPED:-OFF}\"" </dev/null 2>&1)
+    [[ $out == OFF ]] || { echo "escaping symlink .envrc loaded or noisy: $out"; exit 1; }
+    [[ $(cd ~/dev/linked && bash -c "printenv TRUSTED" </dev/null) == yes ]]
     echo __SYMLINK_OK__
   ' || return
 
@@ -763,6 +761,7 @@ def visit(shell):
     try:
         step("~/dev/app", "TRUSTED", "yes")
         step("~", "TRUSTED", "OFF")
+        step("~/dev/escape", "ESCAPED", "OFF")
         step("~/dev-other/app", "NEIGHBOUR", "OFF")
         step("~/untrusted", "UNTRUSTED", "OFF")
     finally:
