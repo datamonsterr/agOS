@@ -291,6 +291,19 @@ key_example() {
   in_vm 'sudo systemctl start key-check'
 }
 
+key_arrives_before_check() {
+  # Make the delivery part of the switch, after the condition failed and before agos-check.
+  local deliver='Service {
+    name: "deliver", user: .Root,
+    run: "until [ \"$$(systemctl show -P ConditionResult keysvc)\" = no ]; do sleep 0.05; done; mv /run/agos-key-for-switch /run/agos/keys/demo.key",
+    more: "[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\nTimeoutStartSec=5s\n"
+  }'
+  drop_key demo.key || return
+  printf %s harbor-lantern-in-switch | in_vm 'sudo sh -c "umask 077; cat >/run/agos-key-for-switch"' || return
+  config_keys "$steady, $keysvc, $deliver" || return
+  wait_for_seen keysvc harbor-lantern-in-switch 5
+}
+
 new_value_restarts_only_users_of_that_key() {
   local pid_k1 pid_k2 pid_k3 pid_o1 pid_o2 pid_o3 pid_s1 pid_s2 pid_s3
   require_keys_dir || return
@@ -537,6 +550,7 @@ tests() {
   expect - "a job whose time comes while missing skips it, stays ok, and runs at its next time" job_waits_for_next_time
   expect - "a key read via EnvironmentFile gives the service its variable and updates on change" env_file_key_as_variable
   expect U30 "the reference service reads a file and a variable by name and sees both replacements" key_example
+  expect - "a key delivered after the start was skipped and before agos check keeps the change" key_arrives_before_check
   expect - "a new value or the same value changes the PID of who uses it and of nobody else" new_value_restarts_only_users_of_that_key
   expect - "two new values within 0.1 s and across restart gaps leave the last one running" two_rapid_values_keep_the_last
   expect - "a key restart of a service that exits 1 on TERM does not call on_fail" key_update_with_trap_term_skips_on_fail
