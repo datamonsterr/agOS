@@ -203,6 +203,47 @@ updates() { # MODE NEXT_BASE RELEASE_KEY
       sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos apply ~/agos/config | grep 'live already'"
 }
 
+# Until an agOS that came over SSH has confirmed itself, its boot menu has the way back to the installer. So nothing
+# changes the base: no update, no "agos apply --base" and no undo.
+keeps_way_back() {
+  in_vm 'bash -s' <<'GUEST'
+    menu() { sudo find /boot \( -name grub.cfg -o -path "*/entries/*" \) -exec sha256sum {} + | sort; }
+    now=$(readlink /run/current-system) entries=$(menu) failed=0 other=
+    for system in /nix/var/nix/profiles/system-*-link; do
+      [[ $system/base -ef $now/base ]] || other=$(readlink "$system/base")
+    done
+    [[ -n $other ]] || { echo "there is no other base here"; exit 1; }
+    sudo mkdir /.agos-remote && sudo touch /.agos-remote/confirm || exit 1
+    for try in "agos apply --base $other $HOME/agos/config" "agos undo"; do
+      said=$($try 2>&1) && status=0 || status=$?
+      echo "$try: $status: $said"
+      [[ $status == 3 && $said == *"journalctl -u agos-confirm"* ]] || failed=1
+      [[ $(readlink /run/current-system) == "$now" && $(menu) == "$entries" ]] || { echo "it changed something"; failed=1; }
+    done
+    sudo rm -r /.agos-remote
+    exit "$failed"
+GUEST
+}
+# What decides about the way back finds its programs also when the config has none.
+way_back_has_its_programs() {
+  in_vm 'bash -s' <<'GUEST'
+    failed=0
+    for unit in agos-confirm agos-way-in; do
+      path=$(systemctl show -P Environment "$unit" | tr ' ' '\n' | sed -n 's/^PATH=//p')
+      script=$(systemctl show -P ExecStart "$unit" | sed -n 's/.* path=\([^ ;]*\).*/\1/p')
+      path+=:$(sed -n 's/^export PATH=$PATH://p' "$script")
+      [[ $path != *current-system/tools* ]] || { echo "$unit uses the tools of the config"; failed=1; }
+      for program in agos-check bash cat curl date grep grub-editenv head ip journalctl jq mv rm sed sleep ss sync systemctl timeout touch; do
+        # Words of the script, so that this list stays the one of the script.
+        grep -qw -e "$program" "$script" || continue
+        PATH=$path type -P "$program" >/dev/null || { echo "$unit has no $program"; failed=1; }
+      done
+      echo "$unit: $path"
+    done
+    exit "$failed"
+GUEST
+}
+
 # Tailscale lets everything of its network in, with a rule before ours. This is another computer behind such a rule.
 # What refuses it at once has no program behind it, because our firewall gives no answer.
 peer='peer() { sudo ip netns exec peer timeout 5 bash -c "</dev/tcp/192.0.2.1/$1 && echo open" 2>&1; }'
@@ -424,7 +465,9 @@ disk_tests() (
     expect - "GOAT 2 listens on the tailnet only when its owner wants it" goat_on_the_tailnet
   fi
   expect - "the $mode installation has its config and takes an edit" installed
+  expect - "the way back to the installer needs no tool of the config" way_back_has_its_programs
   expect - "a new release brings its $mode base, and the config stays" updates "$mode" "$next_base" "$release_key"
+  expect - "an agOS that has not confirmed itself keeps its base" keeps_way_back
   expect - "auto_update turns the timer on and off" updates_alone
   expect - "another computer in the tailnet gets past the firewall" add_peer
   expect - "change SSH keys and access without a new base" rotate_key

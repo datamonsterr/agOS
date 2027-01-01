@@ -10,7 +10,7 @@ printf '%s  %s\n' "$1" /.agos-remote/store.squashfs "$2" /.agos-remote/state.tar
 cfg=/boot/grub/custom.cfg
 [[ ! -e $cfg || $(head -n 1 "$cfg") == "# agOS" ]] || die "$cfg has entries that are not ours"
 where=$(grub-mkrelpath /boot/agos-remote)
-cat >"$cfg" <<GRUB
+cat >"$cfg.new" <<GRUB
 # agOS
 menuentry "agOS installer" --id agos-remote {
   search --no-floppy --set=root --fs-uuid $(findmnt -no UUID -T /boot)
@@ -21,7 +21,8 @@ menuentry "agOS installer" --id agos-remote {
   reboot
 }
 GRUB
-grub-script-check "$cfg"
+grub-script-check "$cfg.new" || { rm "$cfg.new"; die "GRUB cannot read the entry of the installer"; }
+mv "$cfg.new" "$cfg"
 grub-reboot agos-remote
 grub-editenv /boot/grub/grubenv list | grep -qx 'next_entry=agos-remote' || die "GRUB did not take the one-shot entry"
 # Only together with the restart. If this program stops here, a restart on another day is not the installer.

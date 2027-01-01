@@ -11,9 +11,13 @@ entries=/boot/loader/entries
 # See FIRST_STARTS in live.py. From the next start on, only the config says what the kernel gets.
 first_starts=' panic=10 boot.panic_on_fail systemd.watchdog_sec=60'
 
+# What "tailscale status" says, from the service itself: that program is only there when the config has the package.
+tailnet_state() {
+  curl -s --max-time 10 --unix-socket /run/tailscale/tailscaled.sock 'http://local-tailscaled.sock/localapi/v0/status?peers=false' | jq -r .BackendState
+}
 complete() {
   if reachable; then
-    [[ -e $way/tailnet && $(timeout 10 tailscale status --json --peers=false | jq -r .BackendState) != Running ]] || return 0
+    [[ -e $way/tailnet && $(tailnet_state) != Running ]] || return 0
     missing="Tailscale is not signed in"
   fi
   if [[ $missing != "$said" ]]; then echo "Not all is well: $missing"; fi

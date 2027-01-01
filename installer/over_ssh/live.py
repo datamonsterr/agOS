@@ -604,14 +604,15 @@ def erase(serial):
             install.install(None, {}, shown, step, lambda percent, text: note(f"{percent}% {text}"), note, config=f"{WORK}/config/config", more=more,
                             before_erase=take_the_disk, begun=lambda device: keep_installer(device, shown))  # fmt: skip
             break
-        except Exception as error:  # noqa: BLE001 - whatever it was, a second try costs nothing now
+        except Exception as error:  # noqa: BLE001 - whatever it was, the disk starts nothing now, so a second try costs nothing
             traceback.print_exc()
             note(f"FAILED: {error}")
             if decided() != "erase":
                 # Nothing is written, so the old Linux can come back.
                 state(error=str(error))
                 raise
-            if not left:
+            # The installer on the new disk is the way back, and a second try would erase it. So somebody looks first.
+            if not left or state()["on_disk"]:
                 state(phase="failed", error=str(error))
                 raise
             step("Once more, from the start")
@@ -674,10 +675,18 @@ def more():
     touch(f"{root}/var/lib/agos/restored")
     step("Start agOS from the disk")
     run("sync", "-f", root)
-    run("agos-install-system", "--boot", root)
-    way_back(root, machine)
+    boot_agos(root, machine)
     touch(f"{root}/.agos-remote/installed")
     touch(f"{root}/var/lib/agos/restored")
+
+
+def boot_agos(root, machine):
+    """With BIOS, the disk starts the installer until the menu of agOS has the way back. With UEFI, the new menu comes
+    without it, and way_back() adds it at once."""
+    run("agos-install-system", "--menu", root)
+    way_back(root, machine)
+    run("sync", "-f", f"{root}/boot")
+    run("agos-install-system", "--start", root)
 
 
 def touch(path):

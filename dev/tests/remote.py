@@ -916,7 +916,8 @@ def goes_on(firmware):
         assert "also comes back after a restart" in said, said
         window = re.findall(r"could start nothing for (\d+) s", ssh("root", "cat /.agos-remote/log"))
         print(f"--    {name}: the disk could start nothing for {' and '.join(window)} s")
-        assert len(window) == 2 and max(map(int, window)) <= 120, f"two installs, with at most 120 s each: {window}"
+        # The way back is on the disk then, so it does not erase it again by itself.
+        assert len(window) == 1 and int(window[0]) <= 120, f"one install, with at most 120 s: {window}"
         # Before the erase and after it, a laptop with a closed lid does not sleep.
         login = "org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager"
         asleep = ssh("root", f"busctl call {login} CanSuspend; busctl get-property {login} HandleLidSwitch").split()
@@ -949,7 +950,8 @@ def new_config(firmware):
     machines = out / "config/machines.blood"
     text = machines.read_text()
     assert "services: []" in text, text
-    machines.write_text(text.replace("services: []", f"services: [{BROKEN}]"))
+    # The service has its package, and the machine does not.
+    machines.write_text(text.replace("services: []", f"services: [tailscale(), {BROKEN}]"))
     return out / "config"
 
 
@@ -962,13 +964,16 @@ def new_boot(user, seconds, before):
 
 def stays(firmware):
     """Somebody can reach this agOS, but agos-check fails. Nothing takes it away: no short starts, and no other install. Then
-    its network goes away while it runs. By itself, the installer comes back, and says what is new on the disk."""
+    its network goes away while it runs. By itself, the installer comes back, and says what is new on the disk.
+    The machine is in a tailnet, and its config gives nobody the program tailscale."""
     name, boot_id = f"{firmware}-stays", "cat /proc/sys/kernel/random/boot_id"
-    with vm(name, firmware, disk(firmware, name)) as machine:
+    with tailnet(), vm(name, firmware, disk(firmware, name)) as machine:
         wait_for("user", 300)
         ssh("user", NO_GOAT)
+        sign_in()
         said = Command("--erase", SERIAL[firmware], "--config", new_config(firmware), log=name).end(3000, "agOS answers, but it has not confirmed itself")
         assert "broken" in said, said
+        assert ssh("agent", "type -P tailscale jq; test -e /.agos-remote/tailnet && echo tailnet").split() == ["tailnet"], "the config has the program itself"
         ssh("agent", "echo made in agOS >~/new-work && sync")
         starts = lambda: machine.console.read_text(errors="replace").count(STARTED)  # noqa: E731
         before = starts()
@@ -1008,7 +1013,7 @@ def stays(firmware):
         for words in ("Restarting, because nobody can get in: there is no network", "Nobody could reach this machine for the second time"):
             assert words in said, f"{words!r} is not in the journal:\n{said}"
         # Somebody takes the cause away, and then it is an agOS as every other one.
-        ssh("agent", f"cd ~/agos/config && sed -i 's/{BROKEN}//' machines.blood && agos apply", seconds=900)
+        ssh("agent", f"cd ~/agos/config && sed -i 's/, {BROKEN}//' machines.blood && agos apply", seconds=900)
         ssh("agent", "sudo systemctl restart agos-confirm", seconds=400)
         text = Command(log=name).end(300)
         assert "runs agOS: ssh agent@studio" in text, text

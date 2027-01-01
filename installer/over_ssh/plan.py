@@ -152,5 +152,6 @@ def wrong_config(facts, fleet):
         (not facts["tailnet"] or "tailscale" in services, "services must have tailscale(), because the machine is in a tailnet"),
         (user == "agent" or any(f["path"].startswith("/etc/tmpfiles.d/") and link in f["text"].splitlines() for f in machine["files"]),
          f'files must have a file in /etc/tmpfiles.d with the line "{link}"'),
+        (not machine.get("home", {}).get("folders"), "home.folders must be empty: an install over SSH does not bring those folders yet. Add them in agOS, with agos apply"),
     ]  # fmt: skip
     return [text for passed, text in checks if not passed]

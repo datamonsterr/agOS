@@ -1,7 +1,15 @@
 # In both installed bases. It does nothing on a machine that was not installed over SSH.
 { pkgs, ... }:
 let
-  path = "export PATH=$PATH:/run/current-system/tools/bin:${pkgs.grub2}/bin:/run/wrappers/bin";
+  # Without the tools of the config: it can have others, or none.
+  path = [
+    pkgs.bash
+    pkgs.curl
+    pkgs.grub2
+    pkgs.iproute2
+    pkgs.jq
+    "/run/current-system/sw"
+  ];
   alive = time: interval: probes: ''
     ${pkgs.procps}/bin/sysctl -q net.ipv4.tcp_keepalive_time=${time} net.ipv4.tcp_keepalive_intvl=${interval} net.ipv4.tcp_keepalive_probes=${probes}
   '';
@@ -17,10 +25,9 @@ in
     unitConfig.ConditionPathExists = "/.agos-remote/confirm";
     restartIfChanged = false;
     stopIfChanged = false;
-    path = [ "/run/current-system/sw" ];
+    inherit path;
     preStart = alive "60" "20" "6";
     script = ''
-      ${path}
       ${builtins.readFile ./reach.sh}
       ${builtins.readFile ./way-in.sh}
     '';
@@ -36,13 +43,12 @@ in
     unitConfig.ConditionPathExists = "/.agos-remote/confirm";
     restartIfChanged = false;
     stopIfChanged = false;
-    path = [ "/run/current-system/sw" ];
+    inherit path;
     serviceConfig = {
       Type = "oneshot";
       TimeoutStartSec = "infinity";
     };
     script = ''
-      ${path}
       ${builtins.readFile ./reach.sh}
       ${builtins.readFile ./confirm.sh}
     '';

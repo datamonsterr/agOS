@@ -35,6 +35,7 @@ again	.opencode/bin	agOS has OpenCode.
 first	.goat2	GOAT: which host it is, threads, worktrees and logins.
 first	.local/share/goat2-host	State of the GOAT server.
 first	.local/share/goat2-provider-tools	Providers that GOAT has set up.
+first	.t3/userdata	T3 Code: state and logins. Its worktrees can be large, so they come with the rest.
 first	.ssh	SSH keys and settings.
 first	.config	Settings and sign-ins, such as the one of GitHub.
 first	.codex	Codex: sign-in and sessions.

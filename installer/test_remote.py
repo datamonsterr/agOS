@@ -144,6 +144,15 @@ class Plan(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertEqual(len(plan.wrong_config(dict(facts, **change), [machine])), 1)
 
+    def test_an_own_config_with_folders_is_refused_with_the_reason(self):
+        link = dict(path="/etc/tmpfiles.d/agos-old-home.conf", text="L /home/user - - - - /home/agent\n")
+        machine = dict(name="studio", ssh=True, ssh_keys=[KEY], boot={"Bios": {"disk": ready()["disk"]}}, files=[link], services=[])
+        folder = {"path": ".config/night", "from": "themes/night"}
+        self.assertEqual(plan.wrong_config(ready(), [dict(machine, home=dict(folders=[]))]), [])
+        said = plan.wrong_config(ready(), [dict(machine, home=dict(folders=[folder]))])
+        self.assertEqual(len(said), 1)
+        self.assertIn("home.folders", said[0])
+
 
 def asks(**given):
     return argparse.Namespace(**dict(dict(erase=None, config=None, discard_agos=False, start_agos=False), **given))
@@ -395,6 +404,27 @@ class Steps(unittest.TestCase):
         now = dict(STATE, phase="done", step="", error="", next_address="192.0.2.77")
         machine = self.in_memory(dict(STATE, phase="ready", step="", error=""), now, 0)
         self.assertIn("192.0.2.77", machine.addresses())
+
+    def test_agos_has_the_usual_port_for_every_user(self):
+        """The old Linux can have had another one, and its user can have the name that agOS or the installer has."""
+        for user, what in (("agent", "agos"), ("root", "memory"), ("user", "agos")):
+            with self.subTest(user=user):
+                folder = self.folder / user
+                folder.mkdir()
+                (folder / "known_hosts").write_text("agos-machine ssh-ed25519 test\n")
+                machine, asked = remote.Machine(user, "studio", folder), []
+                machine.record = dict(id="1", facts=ready())
+
+                def run(command, asked=asked, what=what, **_):
+                    asked.append(command)
+                    return answer(out=what.encode()) if "Port=22" in command else answer(255, err=b"Connection refused")
+
+                with mock.patch.object(remote.subprocess, "run", side_effect=run):
+                    self.assertEqual(machine.look([user])[0], what)
+                # Its host key still says who it is, on each port.
+                for command in asked:
+                    self.assertIn("StrictHostKeyChecking=yes", command)
+                    self.assertIn("HostKeyAlias=agos-machine", command)
 
     def test_a_failed_install_is_called_that(self):
         state = dict(STATE, phase="failed", step="", error="no space")
@@ -728,6 +758,34 @@ class Live(unittest.TestCase):
                 self.assertIn("agos.recovery", start)
                 self.assertIn(f"agos.state={live.hashlib.sha256(b'state').hexdigest()} ", start)
 
+    def test_a_disk_with_the_installer_is_not_erased_again(self):
+        """It is the way back. Until it is there, a second try is the only way out of an empty disk."""
+        erased = []
+
+        def install(*_, before_erase=lambda: None, begun=lambda device: None, **__):
+            before_erase()
+            erased.append(live.state()["on_disk"])
+            if fails == "early":
+                raise live.Failed("the disk said no")
+            begun("/dev/sdx")
+            raise live.Failed("no space")
+
+        for fails, tries in (("early", 2), ("late", 1)):
+            with self.subTest(fails=fails):
+                self.new_disk("bios")
+                erased.clear()
+                now, decided = self.erase(install)
+                self.assertEqual((len(erased), now["phase"], now["on_disk"], decided), (tries, "failed", fails == "late", "erase"))
+
+    def test_grub_gets_the_disk_when_its_menu_has_the_way_back(self):
+        for firmware in ("bios", "uefi"):
+            with self.subTest(firmware=firmware):
+                root, order = self.new_disk(firmware), []
+                with mock.patch.object(live, "run", side_effect=lambda *words, **_: order.append(" ".join(words[:2]))), \
+                        mock.patch.object(live, "way_back", side_effect=lambda *_: order.append("way back")):  # fmt: skip
+                    live.boot_agos(str(root), live.facts())
+                self.assertEqual([step for step in order if not step.startswith("sync")], ["agos-install-system --menu", "way back", "agos-install-system --start"])
+
     def new_disk(self, firmware):
         import install as stick
 
@@ -913,6 +971,24 @@ class Scripts(unittest.TestCase):
             done = subprocess.run(["bash", "-c", f"{words}{entry}\nwait", "x", *"1234567"], capture_output=True, text=True)
             self.assertEqual(done.stdout.split()[-1:], [last], f"{fails}: {done.stdout}{done.stderr}")
 
+    def test_a_menu_with_an_error_changes_nothing(self):
+        root = self.folder
+        (root / "grub").mkdir()
+        menu = root / "grub/custom.cfg"
+        for name, text in (("findmnt", "echo id"), ("grub-mkrelpath", "echo /agos-remote"), ("sha256sum", ":"), ("sync", ":"), ("systemctl", ":"), ("systemd-run", ":"),
+                           ("grub-reboot", ":"), ("grub-editenv", "echo next_entry=agos-remote")):  # fmt: skip
+            self.program(name, text)
+        script = "set -- 1 2 3 4 id ext4 words\n" + (HERE / "over_ssh/start.sh").read_text()
+        for before in (None, "# agOS\nthe last one\n"):
+            for works in (False, True):
+                with self.subTest(before=before, works=works):
+                    menu.unlink(missing_ok=True) if before is None else menu.write_text(before)
+                    self.program("grub-script-check", f"grep -q menuentry $1 && exit {int(not works)}")
+                    done = self.bash(script, ("/boot/grub/", f"{root}/grub/"))
+                    self.assertEqual(done.returncode == 0, works, done.stderr)
+                    now = menu.read_text() if menu.exists() else None
+                    self.assertIn("menuentry", now) if works else self.assertEqual(now, before)
+
     def confirm(self, up, check=0, route=True, tailnet=None, login=(), firmware="bios"):
         """One start of agOS. Gives the files that it leaves, and whether it restarts."""
         root = self.folder
@@ -924,7 +1000,9 @@ class Scripts(unittest.TestCase):
         if tailnet is not None:
             (root / "way/tailnet").touch()
         self.program("ip", self.ip("echo default via here" if route else ":"))
-        self.program("tailscale", f"echo '{json.dumps(dict(BackendState='Running' if tailnet else 'Starting'))}'")
+        # Its client comes with a package of the config, so it can be missing.
+        self.program("tailscale", "exit 127")
+        self.program("curl", f"echo '{json.dumps(dict(BackendState='Running' if tailnet else 'Starting'))}'")
         self.program("jq", 'grep -oE "Running|Starting"')
         self.program("agos-check", f"exit {check}")
         self.program("journalctl", self.logins(login))
@@ -1016,6 +1094,12 @@ class Scripts(unittest.TestCase):
         # Not all is well, so the way back stays.
         self.assertTrue((self.folder / "way/reached").exists())
         self.assertTrue(self.confirm(20, tailnet=False)[0])
+
+    def test_it_needs_no_program_of_the_config_to_see_its_tailnet(self):
+        self.new_boot()
+        restarts, said = self.confirm(20, tailnet=True)
+        self.assertFalse(restarts, said)
+        self.assertFalse((self.folder / "way").exists(), said)
 
     def test_a_login_of_the_machine_itself_reaches_nothing(self):
         self.new_boot()

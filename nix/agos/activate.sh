@@ -39,6 +39,17 @@ same_base() {
   [[ -e $two ]] || two=$2
   [[ $one -ef $two ]]
 }
+# The boot menu names the profile, so only a change of the base writes it again.
+same_menu() { # SYSTEM
+  same_base "$(realpath "$profile")" "$1" && grep -qs "init=$profile/init" /boot/grub/grub.cfg /boot/loader/entries/*.conf
+}
+# After an install over SSH, the menu of now has the way back to the installer, see confirm.sh. Nobody writes a new one
+# before agOS has confirmed itself. 3 is for a cause that can go away: agos-update tries this release again.
+if [[ -e /.agos-remote/confirm ]] && ! same_menu "$new"; then
+  echo "agos-activate: nothing changed. This agOS has not confirmed itself since its install, and a change of the base would" \
+    "delete the way back to the installer. To see why: journalctl -u agos-confirm. When all is well: sudo systemctl restart agos-confirm" >&2 || true
+  exit 3
+fi
 # The system that runs. While a switch works, also the one it goes to: when it fails or is cut off, parts
 # of both can run, and the next switch looks at the differences to both.
 live=/run/agos-live
@@ -148,13 +159,12 @@ switch() {
   # An undo can succeed with a link in the way. The next switch still has work to do.
   [[ -n $home_errors ]] || echo "$new" >"$live"
 }
-# Makes a system the default. The boot menu names the profile, so it changes only with the base. Then it
-# first gets the new system by its own path: at no moment does it start the kernel of one system with
-# the rest of another.
+# Makes a system the default. A new boot menu first gets the new system by its own path: at no moment does it
+# start the kernel of one system with the rest of another.
 keep() { # SYSTEM NIX-ENV-ARGUMENTS...
   local system=$1
   shift
-  if ! same_base "$(realpath "$profile")" "$system" || ! grep -qs "init=$profile/init" /boot/grub/grub.cfg /boot/loader/entries/*.conf; then
+  if ! same_menu "$system"; then
     timeout 60 "$system/bin/switch-to-configuration" boot &&
       nix-env --profile "$profile" "$@" &&
       timeout 60 "$system/bin/switch-to-configuration" boot || return
