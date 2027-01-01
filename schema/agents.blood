@@ -163,16 +163,16 @@ priv fn frontmatter_value(raw: str) -> str {
 }
 
 priv fn has_description(lines: Vec<str>, at: u64) -> bool {
-    let raw = lines[at][12..]
-    let value = frontmatter_value(raw)
-    if value.trim().is_empty() { return false }
-    if !raw.trim().starts_with("|") && !raw.trim().starts_with(">") { return true }
-    // A folded or literal description needs text on an indented line.
+    let raw = lines[at][12..].clone()
+    let block = raw.trim().starts_with("|") || raw.trim().starts_with(">")
+    // A quoted or plain value can continue on the next indented line.
     for i in at + 1..lines.len() {
         if lines[i].trim().is_empty() { continue }
-        return lines[i].starts_with(" ")
+        if !lines[i].starts_with(" ") { break }
+        if block { return true }
+        raw.push(" ${lines[i].trim()}")
     }
-    false
+    !block && !frontmatter_value(raw).trim().is_empty()
 }
 
 pub fn Skill.matches(skill: Skill, text: str) -> bool {
