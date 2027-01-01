@@ -142,6 +142,20 @@ test "a slow end counts, even when nearly each turn is won" {
     assert !compared(new, old, "G5", m, .Some(40.0))?.worst
 }
 
+test "a slow end that is not refused is said" {
+    let m = metric("one")?
+    let old: Vec<Raw> = [measured([1000.0 for _ in 0..10]) for _ in 0..8]
+    let new: Vec<Raw> = [measured([900.0 for _ in 0..10]) for _ in 0..7]
+    new.push(measured([1230.0 for _ in 0..10]))
+    assert slow_end(compared(old, new, "G5", m, .None)?, .None) == .Some("the slow end is 23 % worse, too noisy to refuse")
+    assert slow_end(compared(old, new, "G5", m, .Some(40.0))?, .Some(40.0)) == .Some("the slow end is 23 % worse, too noisy to refuse under 40 %")
+    // What is refused has its own line, and a tenth more is nothing to say.
+    assert slow_end(compared(old, new, "G5", m, .Some(20.0))?, .Some(20.0)) is .None
+    new[7] = measured([1100.0 for _ in 0..10])
+    assert slow_end(compared(old, new, "G5", m, .None)?, .None) is .None
+    assert slow_end(compared(new, old, "G5", m, .None)?, .None) is .None
+}
+
 test "exactly the noise is not worse" { assert !is_worse(100.0, 140.0, 40.0) && is_worse(100.0, 141.0, 40.0) && is_worse(0.1, 0.12, 15.0) }
 
 priv fn named(key: str) -> Metric fails { Wrong } { Metric { key: key.clone(), ..metric("one")? } }

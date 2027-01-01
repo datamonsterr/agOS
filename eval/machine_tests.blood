@@ -1,10 +1,23 @@
 namespace eval
 
-test "busy is all that is not idle or waiting for the disk" {
-    let before = "cpu  100 0 100 1000 50 0 0 0 0 0"
-    assert busy_percent(before, "cpu  110 0 110 1170 60 0 0 0 0 0")? == 10.0
+test "busy is the time that tasks and interrupts took, to the nanosecond" {
+    let before = "100.00\ncpu 1 2 3 4 5 6 7 8 0 0\ncpu0 0 0 9 9 9 9 1000000000 7 7\ncpu1 0 0 9 9 9 9 2000000000 7 7\n"
+    // 1 + 0.5 s of tasks and 0.3 + 0.2 s of interrupts in 10 s of 2 processors. Whole ticks say something else.
+    let after = "110.00\ncpu 901 2 3 5 5 36 27 8 0 0\ncpu0 0 0 9 9 9 9 2000000000 7 7\ncpu1 0 0 9 9 9 9 2500000000 7 7\n"
+    assert busy_percent(before, after)? == 10.0
     assert (try busy_percent(before, before)) is .Err(_)
-    assert (try busy_percent("cpu0 1 2", before)) is .Err(_)
+    assert (try busy_percent(after, before)) is .Err(_)
+    assert (try busy_percent(before, "110.00\ncpu 1 2 3 4 5 6 7 8 0 0\ncpu0 0 0 9 9 9 9 2000000000 7 7\n")) is .Err(_)
+    assert (try busy_percent("100.00\ncpu 1 2 3 4 5 6 7 8 0 0\n", "110.00\ncpu 1 2 3 4 5 6 7 8 0 0\n")) is .Err(_)
+}
+
+test "a small load is the same number in step with the tick and between two ticks" {
+    // Read in a VM with 4 processors, 20 s apart. One program ran for 0.2 ms each 20 ms, so 1 % of a processor and
+    // 0.25 % of all. /proc/stat said 1.26 % when that was just when the tick came, and 0.04 % when it was not.
+    let in_step = busy_percent("110.33\ncpu  520 0 859 37502 4792 123 29 332 0 0\ncpu0 0 0 0 0 0 0 5379539655 1913366961 27606\ncpu1 0 0 0 0 0 0 4739779949 3736802781 23198\ncpu2 0 0 0 0 0 0 3937138767 1896937974 29698\ncpu3 0 0 0 0 0 0 3072350480 1316573371 62429\n", "130.32\ncpu  618 0 859 45471 4793 126 30 332 0 0\ncpu0 0 0 0 0 0 0 5382823509 1913840058 27722\ncpu1 0 0 0 0 0 0 4940485537 3736913491 24246\ncpu2 0 0 0 0 0 0 3940789933 1897318464 29835\ncpu3 0 0 0 0 0 0 3079565362 1317189756 62689\n")?
+    let between = busy_percent("133.34\ncpu  620 0 860 46677 4793 126 30 332 0 0\ncpu0 0 0 0 0 0 0 5382900838 1913870996 27731\ncpu1 0 0 0 0 0 0 4952873672 3736946299 24267\ncpu2 0 0 0 0 0 0 3940865448 1897332976 29843\ncpu3 0 0 0 0 0 0 3081433594 1317358049 62741\n", "153.34\ncpu  620 0 860 54655 4793 128 31 332 0 0\ncpu0 0 0 0 0 0 0 5386830124 1914315914 27883\ncpu1 0 0 0 0 0 0 5138893445 3737610020 25533\ncpu2 0 0 0 0 0 0 3941351591 1897380206 29890\ncpu3 0 0 0 0 0 0 3085261775 1317636509 62861\n")?
+    assert in_step > 0.25 && in_step < 0.35
+    assert between > 0.25 && between < 0.35
 }
 
 test "the file cache is not memory in use, and files in memory are" {

@@ -297,6 +297,13 @@ pub fn compared(old: Vec<Raw>, new: Vec<Raw>, goal: str, m: Metric, noise: Optio
     Compared { turns, before, now, worse: turns.worse || worst, worst }
 }
 
+/// A loss over all samples that is not refused must not pass in silence, or only we would know of it.
+pub fn slow_end(c: Compared, noise: Option<f64>) -> Option<str> {
+    if c.worst || c.before <= 0.0 || !is_worse(c.before, c.now, 10.0) { return .None }
+    let under = if noise is .Some(percent) { " under ${number(percent)} %" } else { "" }
+    .Some("the slow end is ${number(rounded(100.0 * (c.now / c.before - 1.0), "ms"))} % worse, too noisy to refuse$under")
+}
+
 /// The first round of the old version with the first one of the new, and so on. A round counts as goals.json says:
 /// with the middle one of ten boxes, nine fast ones would hide one that got twice as slow.
 pub fn pairs_of(old: Vec<Raw>, new: Vec<Raw>, goal: str, m: Metric) -> Vec<Pair> fails { Wrong } {

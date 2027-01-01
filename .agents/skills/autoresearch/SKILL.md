@@ -25,6 +25,7 @@ met. None is more important than another, and one never pays for another. You ar
 2. `dev/try --goal G5.ten HOST`. HOST is the reference box, because only it counts. It checks everything, compares old and new
    in turns, and keeps or takes back the commit.
 3. Read the log also after a success. When the gain is not where you expected it, you do not understand it yet: find out.
+   "the slow end is 23 % worse, too noisy to refuse" means that nobody knows: measure that metric again with more turns.
    A target that was met and is missed in only one of two looks does not drop the commit. The next full run decides.
 4. Five tries in a row without a gain: measure the parts again, or look how others solve it, and give the new plan to new goldfish. After ten, write what you learned
    under "Tried" on the page of the goal, finish as below, and take the next metric.

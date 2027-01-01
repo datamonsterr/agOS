@@ -167,7 +167,8 @@ priv fn compare(g: Goal, old: Vec<Raw>, new: Vec<Raw>, want: Vec<Want>, mode: st
     let failed: u8 = 0
     for w in want {
         let m = find_metric([g.clone()], g.id, w.metric)?
-        let c = compared(old, new, g.id, m, noise_of(host, g.id, m)?)?
+        let noise = noise_of(host, g.id, m)?
+        let c = compared(old, new, g.id, m, noise)?
         let (v, before, now) = (c.turns, c.before, c.now)
         let lost = mode == "keep-met" && before <= m.target && now > m.target
         // The reader of a table decides which evals are right, so there another number is no failure.
@@ -177,6 +178,7 @@ priv fn compare(g: Goal, old: Vec<Raw>, new: Vec<Raw>, want: Vec<Want>, mode: st
         let gain = if now < before { "better" } else if c.worst { "worse" } else { "not better" }
         print("$sign ${g.id} ${m.key} change: ${v.percent} %, faster in ${v.wins} of ${v.all} (${m.of} of all ${shown(before, m.unit, m.target)}, now ${shown(now, m.unit, m.target)}, $gain)")?
         if lost { print("       it met its target of ${number(m.target)} ${m.unit}, and now it does not")? }
+        if slow_end(c, noise) is .Some(text) { print("--   ${g.id} ${m.key} $text")? }
         if bad { failed = 1 }
     }
     failed

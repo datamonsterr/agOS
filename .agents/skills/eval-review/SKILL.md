@@ -39,7 +39,8 @@ Give each line 0, 1 or 2, with evidence: a file and line, or a command that **yo
 
 **R4, the control for each kind of metric:** time: make the measured step 20% slower. Count (`left`, `kills`): leave one process behind, or
 let one be killed. Memory: a service that holds 20 MiB. Processor: a loop that uses 1%. `slowest`: slow down one agent of the ten.
-Do it for every metric that the change touches.
+Do it for every metric that the change touches, and look if its number moves. `dev/eval compare` alone is not enough: it said `FAIL` for a
+20% slower G5 `one` in only 3 of 5 runs.
 
 **R5, the formula:** the recorded values A and B of two whole runs on the reference box: |A - B| / the smaller one. Both 0 is steady (2), and only one 0 is a 0. Counts
 must be equal.

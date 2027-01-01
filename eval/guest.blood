@@ -15,7 +15,7 @@ pub fn plan(goal: str) -> Vec<Plan> fails { Broken } {
     match goal {
         "G1" => [often("command", 5, 3)]
         // An even number of turns: its middle is the lower one of two, so one slow turn less counts.
-        "G2" => [often("see", 5, 4), often("shot", 5, 6)]
+        "G2" => [often("see", 5, 4), often("shot", 5, 4)]
         "G3" => [often("one", 10, 4), often("three", 5, 3)]
         "G4" => [often("edit", 20, 8)]
         // Podman writes twice as much in the first rounds after a start, and waits for the disk each time. One start

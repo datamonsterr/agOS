@@ -6,7 +6,7 @@
 #   dev/try [HOST]     HOST: run it there, through dev/remote
 #   dev/try --goal G5 [HOST]    not edit to live, but the first metric of this goal must be better, or the
 #                      one that you name, as in G5.ten. No other metric of any goal may get worse, as
-#                      "dev/eval compare" says it, or miss a target that it met
+#                      far as "dev/eval compare" can see it in the noise, or miss a target that it met
 # The whole log of a commit that it keeps is in .agos/proof-COMMIT.log.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -75,4 +75,6 @@ if [[ -n $goal ]] && ! step "${run[@]}" env KEEP_MET=1 dev/eval compare "${other
   tail -n 30 .agos/try.log
   finish drop "$change %, but it makes another goal worse"
 fi
+# The proof has it too, but nobody reads that of a commit that stays.
+grep " the slow end is " "$proof" | sort -u || true
 finish keep "${goal:+$goal $metric }$change %"

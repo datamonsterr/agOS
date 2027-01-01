@@ -23,6 +23,7 @@ git init -q -b main .
 git add -A
 git commit -q -m start
 
+mkdir -p .agos
 failed=0 arguments=() kept=()
 try() { # NAME WANTED CHECK COMPARE8 COMPARE24 VM
   local before after
@@ -31,7 +32,7 @@ try() { # NAME WANTED CHECK COMPARE8 COMPARE24 VM
   date +%N >change
   git add -A
   git commit -q -m "$1"
-  dev/try "${arguments[@]}" >/dev/null 2>&1 || true
+  dev/try "${arguments[@]}" >.agos/said 2>&1 || true
   after=$(git rev-parse HEAD)
   if [[ $2 == keep && $after != "$before" || $2 == drop && $after == "$before" ]] && tail -n 1 .agos/tries.tsv | grep -q "	$2	.*	$1$"; then
     echo "ok: $1"
@@ -98,6 +99,11 @@ try_goal "a small gain of G5, but not over all samples" drop "$(one "$maybe")" "
 # Two looks, because another metric was worse in the first. Only the second one says how G5 one is.
 try_goal "G5 faster only in the first of two looks" drop "$(one "$yes" "--   ${ten#ok   }")"$'\n'"--   G5 one ${no/-/}"$'\n'"$ten" none "$fine" ok
 try_goal "G5 faster in the second of two looks" keep "$(one "$no" "--   ${ten#ok   }")"$'\n'"$(one "$yes")" none "$fine" ok
+
+# Nobody reads the log of a commit that stays. So what was too noisy to refuse is said at the end.
+noisy="--   G4 edit the slow end is 23 % worse, too noisy to refuse"
+try_goal "G5 faster, and maybe a slower end of G4" keep "$(one "$yes")" none "$fine"$'\n'"$noisy" ok
+grep -qxF -e "$noisy" .agos/said || { echo "wrong: dev/try keeps a slower end of G4 without a word"; failed=1; }
 
 # A metric that is named must have the gain itself.
 arguments=(--goal G5.ten)

@@ -48,10 +48,10 @@ sidebar: { order: 1 }
 | `dev/eval [G5 ...]` | Measure goals from `docs/goals/goals.json` in a new VM. Only the reference box counts |
 | `dev/eval record` | Append the last results to `docs/goals/results.jsonl`. Only for a commit of `origin/main` |
 | `dev/eval status` | Show where each goal stands. Succeeds only when one commit and one eval meet all targets and agOS has not changed since |
-| `dev/eval compare G5 ...` | Measure `.agos/base` and this code in turns and fail when a metric is worse, also after new starts: by more than 10% in the middle of the turns, or by more than the noise of this computer (`eval/limits.blood`) over all samples. `G5.ten` is one metric |
+| `dev/eval compare G5 ...` | Measure `.agos/base` and this code in turns and fail when a metric is worse, also after new starts: by more than 10% in the middle of the turns, or by more than the noise of this computer (`eval/limits.blood`) over all samples. A smaller loss passes, and one over 10% is printed. `G5.ten` is one metric |
 | `dev/eval table G5 ...` | Measure this agOS with the evals of `.agos/base` and with its own, for a change of the evals |
 | `dev/eval hash [HEAD]` | Print the fingerprint of the evals and targets that a review passes |
-| `dev/try --goal G5[.ten] [HOST]` | Keep the latest commit only if the named metric (or the first of the goal) is better, and no metric gets worse in `dev/eval compare` or misses a target that it met. The log is in `.agos/proof-COMMIT.log` |
+| `dev/try --goal G5[.ten] [HOST]` | Keep the latest commit only if the named metric (or the first of the goal) is better, and `dev/eval compare` sees no metric get worse or miss a target that it met. The log is in `.agos/proof-COMMIT.log` |
 | `dev/try [HOST]` | Test the latest commit and take it back unless it passes and improves speed |
 | `dev/goals [M1]` | Compare specification marks with recorded test results. With a milestone, also list what is not built and which branch works on it |
 | `dev/goals code` | Print the hash that ties a result to the code it tested |
