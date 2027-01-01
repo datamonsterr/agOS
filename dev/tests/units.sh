@@ -263,12 +263,17 @@ retry_cut_dropin() { # With a start limit, or between automatic restarts.
   if [[ ${1:-} == loop ]]; then
     in_vm 'for i in {1..50}; do [[ $(systemctl show -P SubState nix-daemon) == auto-restart ]] && exit 0; sleep 0.05; done; exit 1' || return
   else daemon_at_limit || return; fi
+  if [[ ${1:-} == other ]]; then
+    write_units "$steady, Service { name: \"after-cut\", run: \"exit 42\" }" || return
+    tar -C "$try" -c config | in_vm "tar -C agos -xm" || return
+  fi
   if in_vm agos apply agos/config >"$state/retry" 2>&1; then
     cat "$state/retry"
     echo "retry kept a broken drop-in"
     return 1
   fi
   cat "$state/retry"
+  [[ ${1:-} != other ]] || grep -q "after-cut.service does not run" "$state/retry" || return 1
   grep -F "so this machine is back on $before" "$state/retry" &&
     [[ $(system) == "$before" ]] && daemon_restored
 }
@@ -533,6 +538,7 @@ tests() {
   expect - "removing a drop-in repairs a daemon and its socket after a late start limit" repair_after_limit apply
   expect - "retry after a cut in agos-check rejects the broken drop-in and restores the daemon and socket" retry_cut_dropin
   expect - "retry after a cut also rejects a drop-in between automatic restarts" retry_cut_dropin loop
+  expect - "a different bad config after a cut returns to the last default" retry_cut_dropin other
   expect - "a hanging hook ends at 30 seconds and leaves no failed helper" slow_hook_times_out
   steady=${steady%", $slow_hook"}
   expect U32 "a wrong directive name in more is refused before anything changes" wrong_directive_in_more_is_refused

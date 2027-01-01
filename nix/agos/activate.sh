@@ -271,7 +271,9 @@ keep() { # SYSTEM NIX-ENV-ARGUMENTS...
 }
 
 mapfile -t ran <"$live"
-# During agos-check the live file already names only the new system. The default passed its check.
+# A cut during agos-check leaves only the unchecked candidate in agos-live.
+# Even a different change must go back to the last system that passed.
+if [[ -e $default/agos && ( $old == "$new" || " ${ran[*]} " != *" $default "* ) ]]; then old=$default; fi
 ran+=("$default")
 # Check the candidate units together while reading the old system's state.
 verify=() verifier=
@@ -351,8 +353,6 @@ if try >>"$log" 2>&1; then
   [[ $(realpath /run/booted-system/kernel) == $(realpath "$new/kernel") ]] || say "restart needed for the new kernel"
 else
   restored=1
-  # A retry after a cut can already point at the system that just failed its check.
-  if [[ $old == "$new" && -e $default/agos ]]; then old=$default; fi
   switch "$old" back >>"$log" 2>&1 || restored=
   [[ -z $home_errors ]] || restored=
   if [[ $(realpath "$profile") != "$default" ]]; then keep "$default" --set "$default" >>"$log" 2>&1 || restored=; fi
