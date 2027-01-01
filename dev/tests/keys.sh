@@ -483,7 +483,31 @@ key_update_with_trap_term_skips_on_fail() {
   in_vm sleep 1.5 || return
   jlog_hook=$(in_vm 'sudo journalctl -b -o cat --no-pager') || return
   no_match_text "$jlog_hook" "AGOS_HOOK_TRAPSIG_RAN" "journal after key restart" || return
+  # A crash without the key must skip the hook and leave its hourly allowance intact.
+  drop_key demo.key || return
+  in_vm 'sudo bash -s' <<'SH' || return
+set -euo pipefail
+hook=agos-failed@trapsig.service
+before=$(systemctl show -P ConditionTimestampMonotonic "$hook")
+pid=$(systemctl show -P MainPID trapsig)
+((pid > 0))
+kill -TERM "$pid"
+for ((i = 0; i < 50; i++)); do
+  if (( $(systemctl show -P ConditionTimestampMonotonic "$hook") > before )); then
+    [[ $(systemctl show -P ConditionResult "$hook") == no && ! -e /run/agos-hour-trapsig ]] || exit 1
+    [[ $(systemctl show -P Result "$hook") == success ]] ||
+      { echo "the hook tried to load the missing key"; exit 1; }
+    exit 0
+  fi
+  sleep 0.1
+done
+echo "systemd did not check the failure hook"
+exit 1
+SH
+  put_key demo.key harbor-lantern-trap-returned || return
+  wait_for_seen trapsig harbor-lantern-trap-returned 5 || return
   pid2=$(in_vm systemctl show -P MainPID trapsig) || return
+  [[ $pid2 -gt 0 ]] || { echo "bad trapsig PID: $pid2"; return 1; }
   in_vm "sudo kill -TERM '$pid2'" || return
   in_vm 'for ((i = 0; i < 50; i++)); do
       if sudo journalctl -b -o cat --no-pager | grep -qxF "AGOS_HOOK_TRAPSIG_RAN"; then exit 0; fi

@@ -117,7 +117,7 @@ test "agos/keys lists one line per service with keys, including jobs and parts, 
     }
 }
 
-test "on_fail helper unit receives the service keys via LoadCredential without a condition" {
+test "on_fail checks for the service keys before it loads them" {
     provide { std.sys.MemFs } {
         store()?
         let m = machine([])
@@ -133,7 +133,7 @@ test "on_fail helper unit receives the service keys via LoadCredential without a
         let helper_name = target.replace("%N", "boom").replace("%n", "boom.service")
         let helper = text_of(t, "units/$helper_name")?
         assert key_section_of(helper, "LoadCredential=hook.key:/run/agos/keys/hook.key") == "Service"
-        assert !helper.contains("ConditionPathExists=")
+        assert key_section_of(helper, "ConditionPathExists=/run/agos/keys/hook.key") == "Unit"
     }
 }
 
