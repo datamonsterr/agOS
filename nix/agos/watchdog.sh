@@ -3,9 +3,10 @@
 #   steady   5 minutes later: this start was good
 #   stop     at a clean stop
 #   on, off  for a person: "agos watchdog on"
+#   nothing  says whether a hang ends by itself. Fails when the config wants that, and it does not
 # The time comes from the config, in $conf. Off is a file in /run that wins over it, so nothing is left without us.
 root=${AGOS_ROOT:-}
-[[ -n $root || $EUID == 0 ]] || exec sudo -n "$0" "$@"
+[[ -n $root || -z ${1:-} || $EUID == 0 ]] || exec sudo -n "$0" "$@"
 home=$root/var/lib/agos/watchdog
 conf=$root/etc/systemd/system.conf.d/60-agos-watchdog.conf
 off=$root/run/systemd/system.conf.d/90-agos-watchdog.conf
@@ -29,9 +30,26 @@ turn_off() {
   systemctl daemon-reload
 }
 
-mkdir -p "$home"
 secs=$(wanted)
 secs=${secs:-0}
+if [[ -z ${1:-} ]]; then
+  if ((secs == 0)); then
+    echo "The config has no watchdog: watchdog_secs is 0. A hang of this machine does not end by itself."
+  elif [[ -e $home/off ]]; then
+    echo "The watchdog is off, because the last starts of this machine ended too soon, or somebody turned it off. A hang does not end by itself. Turn it on with: agos watchdog on"
+    exit 1
+  elif [[ ! -e $card ]]; then
+    echo "This machine has no watchdog that the kernel knows, so a hang does not end by itself. Look for one in the BIOS."
+    exit 1
+  elif [[ $(text "$card/state") != active ]]; then
+    echo "The watchdog of this machine does not run, so a hang does not end by itself. See: journalctl -b _PID=1 | grep -i watchdog"
+    exit 1
+  else
+    echo "On: after a hang of $secs s, or twice that, $(text "$card/identity") restarts this machine."
+  fi
+  exit
+fi
+mkdir -p "$home"
 case ${1:-} in
   start)
     before=$(text "$home/running")
@@ -79,5 +97,5 @@ case ${1:-} in
     rm -f "$off"
     systemctl daemon-reload
     ;;
-  *) echo "Use: agos watchdog on, or agos watchdog off" >&2; exit 1 ;;
+  *) echo "Use: agos watchdog, agos watchdog on, or agos watchdog off" >&2; exit 1 ;;
 esac

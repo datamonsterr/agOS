@@ -83,6 +83,16 @@ boot; ok "one without a clean stop does" says "without a clean stop"
 echo 32 >"$AGOS_ROOT/sys/class/watchdog/watchdog0/bootstatus"
 boot; ok "the watchdog knows that it was it" says "the watchdog restarted"
 
+machine owner 0
+ok "without one in the config, it says so, and that is fine" eval 'tool && says "watchdog_secs is 0"'
+config 25; echo inactive >"$AGOS_ROOT/sys/class/watchdog/watchdog0/state"
+ok "one that does not run is an error" eval '! tool && says "does not run"'
+echo active >"$AGOS_ROOT/sys/class/watchdog/watchdog0/state"; echo iTCO_wdt >"$AGOS_ROOT/sys/class/watchdog/watchdog0/identity"
+ok "one that runs is fine, and has a name" eval 'tool && says "^On: .*iTCO_wdt"'
+boot; tool off; ok "one that is off is an error" eval '! tool && says "agos watchdog on"'
+tool on; rm -r "$AGOS_ROOT/sys/class/watchdog/watchdog0"
+ok "a machine without one says so" eval '! tool && says "has no watchdog"'
+
 machine torn 25
 resets 2
 echo "no number" >"$AGOS_ROOT/var/lib/agos/watchdog/count"

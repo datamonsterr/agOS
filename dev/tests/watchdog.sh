@@ -32,7 +32,7 @@ broken_turns_itself_off() {
     reset && resets=$((resets + 1)) && another_start "$boot" 90 || return
   done
   echo "off after $resets resets"
-  time_is off && ((resets == 3)) && in_vm 'sudo journalctl -q -b -o cat -u agos-watchdog | tee /dev/stderr | grep "is turned off now" && agos-check | tee /dev/stderr | grep "^Warning: the watchdog is off"'
+  time_is off && ((resets == 3)) && in_vm 'sudo journalctl -q -b -o cat -u agos-watchdog | tee /dev/stderr | grep "is turned off now" && agos-check | tee /dev/stderr | grep "^Warning: The watchdog is off"'
 }
 # Restarts that somebody wants do not count.
 on_again() { in_vm 'agos watchdog on && cat /var/lib/agos/watchdog/running && [[ ! -e /var/lib/agos/watchdog/count ]]' && time_is 25; }

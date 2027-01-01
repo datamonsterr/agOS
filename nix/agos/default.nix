@@ -69,6 +69,7 @@ rec {
       openssh
       systemd
       util-linux
+      watchdog
     ];
     runtimeEnv = {
       FOREIGN = foreign;
