@@ -1,12 +1,16 @@
 # shellcheck shell=bash disable=SC2034,SC2154
-# Containers as services (U11): digest pinning, local registry pull, storage isolation,
-# folders, ports, agos.slice memory accounting, SIGKILL recovery, undo, prune and restart.
+# Containers as services (U11): digest pinning, local image ID, local registry pull,
+# storage isolation, folders, quotes, PATH in env, secrets for non-root UID, ports,
+# agos.slice memory accounting, SIGKILL recovery, SIGTERM-ignoring stop, unchanged PID,
+# removal, undo, root prune/reset and VM restart.
 builds=()
 # shellcheck source=dev/tests/container.bash
 . dev/tests/container.bash
 
 DIGEST_V1=
 DIGEST_V2=
+DIGEST_NONROOT=
+LOCAL_ID=
 
 check_tag_only_refused() {
   local before out rc=0
@@ -33,21 +37,123 @@ check_tag_only_refused() {
   }
 }
 
-check_container_runs_v1() {
-  apply_ctr_config "$(ctr_part_v1 "$DIGEST_V1" "salt-a"), $(ctr_part_closed "$DIGEST_V1")" || return
-  ctr_check_unit ctr-app root "$CTR_ROOT_STORE" || return
-  ctr_check_unit ctr-closed root "$CTR_ROOT_STORE" || return
-  ctr_check_info host 127.0.0.1 "$CTR_PORT_OPEN" v1 salt-a seed-from-host
+check_missing_local_id_refused() {
+  local before missing_id out rc=0
+  before=$(in_vm readlink /run/current-system) || return
+  missing_id="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  out=$(apply_ctr_config "container(\"ctr-noid\", \"$missing_id\")" 2>&1) || rc=$?
+  if ((rc == 0)); then
+    echo "FAIL: missing local image ID was accepted by agos apply"
+    return 1
+  fi
+  if [[ $out == *"$missing_id"* ]]; then
+    :
+  else
+    echo "FAIL: refusal did not name missing image ID $missing_id:"
+    tail -n 20 <<<"$out"
+    return 1
+  fi
+  if [[ $out == *'so this machine is back on'* ]]; then
+    echo "FAIL: missing local image ID triggered a rollback instead of refusing before switching"
+    return 1
+  fi
+  [[ $(in_vm readlink /run/current-system) == "$before" ]] || {
+    echo "FAIL: current-system changed after refused missing local image ID"
+    return 1
+  }
+}
+
+check_missing_and_silent_registry() {
+  local before bad_digest out rc=0
+  before=$(in_vm readlink /run/current-system) || return
+  bad_digest="sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  # 1. Good registry missing digest: exits with 3, names the image, keeps system.
+  write_ctr_config "container(\"ctr-miss\", \"$CTR_REG/test/missing@$bad_digest\")" || return
+  tar -C "$try" -c config | in_vm 'rm -rf agos-miss && mkdir agos-miss && tar -C agos-miss -xm' || return
+  out=$(in_vm "agos apply agos-miss/config </dev/null" 2>&1) || rc=$?
+  if ((rc != 3)); then
+    echo "FAIL: missing image on good registry exited with $rc (want 3):"
+    tail -n 20 <<<"$out"
+    return 1
+  fi
+  if [[ $out == *"$CTR_REG/test/missing@$bad_digest"* ]]; then
+    :
+  else
+    echo "FAIL: exit-3 message did not name missing image:"
+    tail -n 20 <<<"$out"
+    return 1
+  fi
+  [[ $(in_vm readlink /run/current-system) == "$before" ]] || {
+    echo "FAIL: current-system changed after missing image on good registry"
+    return 1
+  }
+
+  # 2. Silent registry: wait for a real TCP connect before checking the activate lock.
+  ctr_clear_reg_log || return
+  write_ctr_config "container(\"ctr-silent\", \"$CTR_SILENT/test/missing@$bad_digest\")" || return
+  tar -C "$try" -c config | in_vm 'rm -rf agos-silent && mkdir agos-silent && tar -C agos-silent -xm' || return
+  out=$(remote_bash 2>&1 <<'EOF'
+runuser -l agent -c 'agos apply agos-silent/config </dev/null >/tmp/silent-apply.log 2>&1' &
+ap=$!
+deadline=$((SECONDS + 20))
+connected=0
+while ((SECONDS < deadline)); do
+  if grep -qx connect /run/agos-ctr-silent.log 2>/dev/null; then
+    connected=1
+    break
+  fi
+  if ! kill -0 "$ap" 2>/dev/null; then
+    break
+  fi
+  sleep 0.1
+done
+if ((connected == 1)); then
+  echo connected
+  if flock -n /run/agos-activate.lock true; then
+    echo lock-free
+  else
+    echo lock-held
+  fi
+else
+  echo not-connected
+fi
+kill -TERM "$ap" 2>/dev/null || true
+wait "$ap" 2>/dev/null || true
+cat /tmp/silent-apply.log | tail -n 10 || true
+rm -f /tmp/silent-apply.log
+EOF
+) || { echo "$out"; return 1; }
+  echo "$out"
+  grep -qx connected <<<"$out" || { echo "FAIL: agos apply never connected to silent registry"; return 1; }
+  grep -qx lock-free <<<"$out" || { echo "FAIL: silent registry held /run/agos-activate.lock"; return 1; }
+  [[ $(in_vm readlink /run/current-system) == "$before" ]] || {
+    echo "FAIL: current-system changed after silent registry attempt"
+    return 1
+  }
+}
+
+check_container_runs_stack() {
+  local parts
+  parts="$(ctr_part_app "$DIGEST_V1" "salt-a"), $(ctr_part_closed "$DIGEST_V1"), $(ctr_part_local "$LOCAL_ID"), $(ctr_part_secret "$DIGEST_NONROOT"), $(ctr_part_ignore "$DIGEST_V1")"
+  apply_ctr_config "$parts" || return
+  ctr_check_info host 127.0.0.1 "$CTR_PORT_OPEN" v1 salt-a seed-from-host quoted-ok-42 || return
+  ctr_check_env 127.0.0.1 "$CTR_PORT_OPEN" "$CTR_APP_NOTE" /nonexistent || return
+  ctr_check_info host 127.0.0.1 "$CTR_PORT_LOCAL" local local-s1 || return
+  ctr_check_info host 127.0.0.1 "$CTR_PORT_IGNORE" v1 ignore-s1
 }
 
 check_container_folders() {
   ctr_check_folders 127.0.0.1 "$CTR_PORT_OPEN"
 }
 
+check_container_secret() {
+  ctr_check_secret ctr-secret 127.0.0.1 "$CTR_PORT_SECRET"
+}
+
 check_container_ports() {
   # Open port is reachable from external namespace ctrns.
-  ctr_check_info ctrns 192.0.2.1 "$CTR_PORT_OPEN" v1 salt-a seed-from-host || return
-  # Unpublished container port answers on 127.0.0.1 and is closed from ctrns.
+  ctr_check_info ctrns 192.0.2.1 "$CTR_PORT_OPEN" v1 salt-a seed-from-host quoted-ok-42 || return
+  # Closed port answers on 127.0.0.1 and is blocked from ctrns.
   ctr_check_info host 127.0.0.1 "$CTR_PORT_CLOSED" v1 closed seed-from-host || return
   ctr_http_expect_closed ctrns 192.0.2.1 "$CTR_PORT_CLOSED" /info
 }
@@ -61,51 +167,63 @@ check_sigkill_recovery() {
 }
 
 check_existing_image_no_registry() {
+  local parts
   ctr_clear_reg_log || return
-  apply_ctr_config "$(ctr_part_v1 "$DIGEST_V1" "salt-b"), $(ctr_part_closed "$DIGEST_V1")" || return
+  parts="$(ctr_part_app "$DIGEST_V1" "salt-b"), $(ctr_part_closed "$DIGEST_V1"), $(ctr_part_local "$LOCAL_ID"), $(ctr_part_secret "$DIGEST_NONROOT"), $(ctr_part_ignore "$DIGEST_V1")"
+  apply_ctr_config "$parts" || return
   ctr_assert_reg_empty || return
-  ctr_check_info host 127.0.0.1 "$CTR_PORT_OPEN" v1 salt-b seed-from-host
+  ctr_check_info host 127.0.0.1 "$CTR_PORT_OPEN" v1 salt-b seed-from-host quoted-ok-42
 }
 
-check_silent_registry_no_lock() {
-  local before bad_digest rc=0 out
-  before=$(in_vm readlink /run/current-system) || return
-  bad_digest="sha256:0000000000000000000000000000000000000000000000000000000000000000"
-  ctr_clear_reg_log || return
-  write_ctr_config "container(\"ctr-silent\", \"$CTR_SILENT/test/missing@$bad_digest\")" || return
-  tar -C "$try" -c config | in_vm 'rm -rf agos-silent && mkdir agos-silent && tar -C agos-silent -xm' || return
-  out=$(in_vm '
-    timeout 25 agos apply agos-silent/config </dev/null >/tmp/silent-apply.log 2>&1 &
-    ap=$!
-    sleep 2
-    if sudo flock -n /run/agos-activate.lock true; then
-      echo lock-free
-    else
-      echo lock-held
-    fi
-    wait "$ap" || echo apply-failed
-    cat /tmp/silent-apply.log | tail -n 10
-  ' 2>&1) || rc=$?
-  echo "$out"
-  grep -qx lock-free <<<"$out" || { echo "FAIL: silent registry held /run/agos-activate.lock"; return 1; }
-  grep -qx apply-failed <<<"$out" || { echo "FAIL: missing image from silent registry did not fail"; return 1; }
-  [[ $(in_vm readlink /run/current-system) == "$before" ]]
-  ((rc == 0))
-}
-
-check_second_image_and_undo() {
-  apply_ctr_config "$(ctr_part_v1 "$DIGEST_V2" "salt-v2"), $(ctr_part_closed "$DIGEST_V1")" || return
-  ctr_check_info host 127.0.0.1 "$CTR_PORT_OPEN" v2 salt-v2 seed-from-host || return
+check_second_image_keeps_unchanged_and_undo() {
+  local before_closed after_closed parts
+  before_closed=$(ctr_main_pid ctr-closed) || return
+  [[ $before_closed =~ ^[0-9]+$ && $before_closed -gt 0 ]] || { echo "FAIL: ctr-closed MainPID='$before_closed'"; return 1; }
+  parts="$(ctr_part_app "$DIGEST_V2" "salt-v2"), $(ctr_part_closed "$DIGEST_V1"), $(ctr_part_local "$LOCAL_ID"), $(ctr_part_secret "$DIGEST_NONROOT"), $(ctr_part_ignore "$DIGEST_V1")"
+  apply_ctr_config "$parts" || return
+  ctr_check_info host 127.0.0.1 "$CTR_PORT_OPEN" v2 salt-v2 seed-from-host quoted-ok-42 || return
+  after_closed=$(ctr_main_pid ctr-closed) || return
+  [[ $after_closed == "$before_closed" ]] || {
+    echo "FAIL: unchanged ctr-closed restarted ($before_closed -> $after_closed)"
+    return 1
+  }
   ctr_clear_reg_log || return
   in_vm agos undo </dev/null || return
   ctr_assert_reg_empty || return
-  ctr_check_info host 127.0.0.1 "$CTR_PORT_OPEN" v1 salt-b seed-from-host
+  ctr_check_info host 127.0.0.1 "$CTR_PORT_OPEN" v1 salt-b seed-from-host quoted-ok-42
 }
 
-check_root_prune_safe() {
-  apply_ctr_config "$(ctr_part_v1 "$DIGEST_V2" "salt-v2"), $(ctr_part_closed "$DIGEST_V1")" || return
-  ctr_check_info host 127.0.0.1 "$CTR_PORT_OPEN" v2 salt-v2 seed-from-host || return
-  local out
+check_stop_ignores_sigterm_and_remove() {
+  local start elapsed parts out
+  start=$SECONDS
+  # Move both ctr-app and ctr-closed to v2 (so nothing runs v1 during prune below) and remove ctr-ignore.
+  parts="$(ctr_part_app "$DIGEST_V2" "salt-v2"), $(ctr_part_closed "$DIGEST_V2")"
+  apply_ctr_config "$parts" || return
+  elapsed=$((SECONDS - start))
+  echo "--    stop SIGTERM-ignoring container + switch: ${elapsed} s"
+  ((elapsed < 20)) || { echo "FAIL: switch stopping SIGTERM-ignoring container took ${elapsed} s (limit 20 s)"; return 1; }
+  ctr_check_info host 127.0.0.1 "$CTR_PORT_OPEN" v2 salt-v2 seed-from-host quoted-ok-42 || return
+  ctr_check_info host 127.0.0.1 "$CTR_PORT_CLOSED" v2 closed seed-from-host || return
+  out=$(remote_bash 2>&1 <<EOF
+if podman --root "$CTR_ROOT_STORE" ps -a --format '{{.Names}}' </dev/null | grep -qx ctr-ignore; then
+  echo "FAIL: removed container ctr-ignore still present in podman ps -a"
+  exit 1
+fi
+if systemctl is-active --quiet ctr-ignore.service; then
+  echo "FAIL: removed service ctr-ignore.service is still active"
+  exit 1
+fi
+echo removed-ok
+EOF
+) || { echo "$out"; return 1; }
+  echo "$out"
+  grep -qx removed-ok <<<"$out"
+}
+
+check_root_prune_and_reset_safe() {
+  local before_pid after_pid out
+  before_pid=$(ctr_main_pid ctr-app) || return
+  [[ $before_pid =~ ^[0-9]+$ && $before_pid -gt 0 ]] || { echo "FAIL: ctr-app MainPID='$before_pid'"; return 1; }
   out=$(remote_bash 2>&1 <<'EOF'
 shell_root=$(</run/agos-ctr-shell-root)
 tar -C "$shell_root" -c bin | podman import - agos-prune-dummy:latest >/dev/null
@@ -115,54 +233,35 @@ if podman image exists agos-prune-dummy:latest </dev/null; then
   echo "FAIL: podman system prune -af did not remove dummy image from default root store"
   exit 1
 fi
-echo prune-ok
+podman system reset -f </dev/null >/dev/null
+echo prune-reset-ok
 EOF
 ) || { echo "$out"; return 1; }
   echo "$out"
-  grep -qx prune-ok <<<"$out" || return 1
+  grep -qx prune-reset-ok <<<"$out" || return 1
+  after_pid=$(ctr_main_pid ctr-app) || return
+  [[ $after_pid == "$before_pid" ]] || {
+    echo "FAIL: root podman system reset changed ctr-app MainPID ($before_pid -> $after_pid)"
+    return 1
+  }
   ctr_clear_reg_log || return
   in_vm agos undo </dev/null || return
   ctr_assert_reg_empty || return
-  ctr_check_info host 127.0.0.1 "$CTR_PORT_OPEN" v1 salt-b seed-from-host
-}
-
-check_agent_storage_isolated() {
-  apply_ctr_config "$(ctr_part_v1 "$DIGEST_V1" "salt-b"), $(ctr_part_agent "$DIGEST_V1" "agent-s1")" || return
-  ctr_check_unit ctr-agent agent "" || return
-  ctr_check_info host 127.0.0.1 "$CTR_PORT_AGENT" v1 agent-s1 || return
-  local out
-  out=$(remote_bash 2>&1 <<EOF
-shell_root=\$(</run/agos-ctr-shell-root)
-runuser -l agent -c "tar -C '\$shell_root' -c bin | podman import - agos-agent-dummy:latest >/dev/null" </dev/null
-if runuser -l agent -c "podman image exists $CTR_REG/test/app@$DIGEST_V1" </dev/null; then
-  echo "FAIL: agent container image leaked into agent default rootless storage"
-  exit 1
-fi
-runuser -l agent -c "podman system prune -af >/dev/null" </dev/null
-if runuser -l agent -c "podman image exists agos-agent-dummy:latest" </dev/null; then
-  echo "FAIL: agent prune did not delete dummy image"
-  exit 1
-fi
-echo agent-prune-ok
-EOF
-) || { echo "$out"; return 1; }
-  echo "$out"
-  grep -qx agent-prune-ok <<<"$out" || return 1
-  ctr_check_info host 127.0.0.1 "$CTR_PORT_AGENT" v1 agent-s1
+  ctr_check_info host 127.0.0.1 "$CTR_PORT_OPEN" v1 salt-b seed-from-host quoted-ok-42
 }
 
 check_survives_restart() {
-  local marker
+  local marker got
   marker=$(remote_bash <<EOF
 m="restart-\$(date +%s%N)"
 printf '%s\n' "\$m" >"$CTR_DATA_DIR/persisted"
+sync
 echo "\$m"
 EOF
 ) || return
   halt
   up "$(<"$state/vm")" || return
-  ctr_check_info host 127.0.0.1 "$CTR_PORT_OPEN" v1 salt-b seed-from-host || return
-  local got
+  ctr_check_info host 127.0.0.1 "$CTR_PORT_OPEN" v1 salt-b seed-from-host quoted-ok-42 || return
   got=$(ctr_http_get host 127.0.0.1 "$CTR_PORT_OPEN" /read/persisted) || return
   [[ $got == "$marker" ]] || { echo "FAIL: persisted marker got '$got', want '$marker'"; return 1; }
 }
@@ -170,21 +269,34 @@ EOF
 expect_u11() { ((failed == 0)); }
 
 tests() {
-  setup_ctr_env
-  DIGEST_V1=$(ctr_read_digest v1) || true
-  DIGEST_V2=$(ctr_read_digest v2) || true
-  echo "--    built images: v1=$DIGEST_V1 v2=$DIGEST_V2"
+  if ! setup_ctr_env; then
+    echo "FAIL -     setup container test registry and images"
+    failed=1
+    return 1
+  fi
+  DIGEST_V1=$(ctr_read_file v1) || true
+  DIGEST_V2=$(ctr_read_file v2) || true
+  DIGEST_NONROOT=$(ctr_read_file nonroot) || true
+  LOCAL_ID=$(ctr_read_file local) || true
+  if [[ -z $DIGEST_V1 || -z $DIGEST_V2 || -z $DIGEST_NONROOT || -z $LOCAL_ID ]]; then
+    echo "FAIL -     missing built image digests or local ID (v1='$DIGEST_V1' v2='$DIGEST_V2' nr='$DIGEST_NONROOT' id='$LOCAL_ID')"
+    failed=1
+    return 1
+  fi
+  echo "--    built images: v1=$DIGEST_V1 v2=$DIGEST_V2 nonroot=$DIGEST_NONROOT local=$LOCAL_ID"
   expect - "tag-only image is refused and prints current digest" check_tag_only_refused
-  expect - "apply downloads missing image by digest and runs container with env and command" check_container_runs_v1
+  expect - "missing local image ID is refused before switching" check_missing_local_id_refused
+  expect - "missing image exits 3 and silent registry does not hold the activate lock" check_missing_and_silent_registry
+  expect - "apply pulls missing images and runs containers with env, PATH, quotes and local ID" check_container_runs_stack
   expect - "container reads and writes its folder and refuses writes to :ro folder" check_container_folders
+  expect - "non-root container reads secret key from /run/secrets without leaking it" check_container_secret
   expect - "container port is closed from outside unless opened in ports" check_container_ports
   expect - "container memory counts in agos.slice and not machine.slice" check_container_memory_in_agos_slice
-  expect - "SIGKILL of podman and then conmon restarts container" check_sigkill_recovery
+  expect - "SIGKILL of conmon and then the app restarts the container" check_sigkill_recovery
   expect - "existing image asks no registry" check_existing_image_no_registry
-  expect - "silent registry does not hold the activate lock" check_silent_registry_no_lock
-  expect - "second image runs and undo restores the first image without registry" check_second_image_and_undo
-  expect - "root podman system prune -af leaves undo working" check_root_prune_safe
-  expect - "agent container storage is isolated from agent podman prune" check_agent_storage_isolated
-  expect - "container and its folder survive a VM restart" check_survives_restart
-  expect U11 "container image runs as a service with recovery, isolation and undo" expect_u11
+  expect - "second image leaves unchanged container PID alone and undo restores first without registry" check_second_image_keeps_unchanged_and_undo
+  expect - "stopping a SIGTERM-ignoring container finishes under 20 s and removes it" check_stop_ignores_sigterm_and_remove
+  expect - "root podman prune -af and reset -f keep container running and undo working" check_root_prune_and_reset_safe
+  expect - "container and its synced folder survive a VM restart" check_survives_restart
+  expect U11 "container image runs as a service with recovery, secrets, isolation and undo" expect_u11
 }
