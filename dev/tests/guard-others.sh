@@ -42,7 +42,8 @@ second_cannot_log_in() {
   in_vm 'cat >look' <<'SH'
 last=$SECONDS lost=
 while ((SECONDS < 150)); do
-  if ssh -n -o BatchMode=yes -o ConnectTimeout=2 second ssh -o BatchMode=yes -o ConnectTimeout=2 agent@192.0.2.1 true; then
+  # A login that has begun when the rule comes would wait for ever.
+  if timeout 5 ssh -n -o BatchMode=yes -o ConnectTimeout=2 second ssh -o BatchMode=yes -o ConnectTimeout=2 agent@192.0.2.1 true; then
     [[ -z $lost ]] || { echo $((SECONDS - last)); exit; }
     last=$SECONDS
   else lost=1; fi
@@ -54,6 +55,7 @@ SH
   sleep $((short + 40))
   { for _ in {1..10}; do in_vm test -s looked && break; sleep 2; done; in_vm cat looked; } >"$state/looked"
   echo "--    the other machine could not log in for $(<"$state/looked") s"
+  in_vm 'sudo journalctl -q -b -o short-monotonic -t agos-guard | tail -n 15'
   [[ $(<"$state/looked") =~ ^[0-9]+$ ]] && (($(<"$state/looked") <= 90)) && as_before "$before"
 }
 second_is_off() {
