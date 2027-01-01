@@ -133,8 +133,10 @@ pub fn managed_setting(program: str, key: str) -> bool {
     key == "permissions" || (program == "claude" && (key == "env" || key == "hooks"))
 }
 
-pub fn Agents.user_settings(a: Agents) -> Vec<Settings> {
-    let settings: Vec<Settings> = []
+/// The owner's files followed by the user settings of the agents.
+pub fn Home.all_settings(h: Home) -> Vec<Settings> {
+    let settings = h.settings.clone()
+    let a = h.agents
     for (program, path, table) in [
         ("claude", ".claude/settings.json", a.claude.clone()),
         ("opencode", ".config/opencode/opencode.json", a.opencode.clone()),

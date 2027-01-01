@@ -159,10 +159,6 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
     let reserved: Set<str> = Set.new()
     let _ = reserved.insert(".local/state/agos/settings")
     if !m.home.git.ignore.is_empty() { let _ = paths.insert(".config/git/ignore") }
-    for setting in m.home.agents.user_settings() {
-        let _ = paths.insert(setting.path.clone())
-        let _ = reserved.insert("${setting.path}.agos-new")
-    }
     for file in m.home.files {
         let ok = home_path(mut found, mut paths, m.name, file.path)
         if (ok || (is_ssh_config_path(file.path) && !secret(file.path))) && secret(file.text) {
@@ -174,9 +170,13 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
             found.push(.SecretInHome { name: m.name.clone(), path: folder.path.clone() })
         }
     }
-    for s in m.home.settings {
+    let settings = m.home.all_settings()
+    for i in 0..settings.len() {
+        let s = settings[i]
         if !home_path(mut found, mut paths, m.name, s.path) { continue }
         if s.keep { let _ = reserved.insert("${s.path}.agos-new") }
+        // agents_problems checks the whole table, including its managed settings.
+        if i >= m.home.settings.len() { continue }
         if (s.format is .Lines { between } && secret(between)) || secret_value(s.value) {
             found.push(.SecretInHome { name: m.name.clone(), path: s.path.clone() })
         } else if s.keep && s.format != .Json {

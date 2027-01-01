@@ -341,7 +341,8 @@ test "H13 claude splits managed and H7 settings, codex appends settings and rule
     assert json_field(cl_managed, "model") == .None
     assert json_field(cl_managed, "statusLine") == .None
 
-    let .Some(cl_user) = agent_leaf(leaves, "merge/.claude/settings.json") else { assert false; return }
+    let home = home_leaves(h)
+    let .Some((cl_user, false)) = find_leaf(home, "merge/.claude/settings.json") else { assert false; return }
     assert json_str_at(cl_user, ["model"]) == .Some("claude-sonnet-5-5")
     assert json_str_at(cl_user, ["statusLine", "command"]) == .Some("echo \"STATUS café\"")
 
@@ -356,7 +357,7 @@ test "H13 claude splits managed and H7 settings, codex appends settings and rule
     let .Some(oc_etc) = agent_leaf(leaves, "agents/opencode/opencode.json") else { assert false; return }
     assert json_field(oc_etc, "permissions") is .Some(_)
     assert json_field(oc_etc, "model") == .None
-    let .Some(oc_user) = agent_leaf(leaves, "merge/.config/opencode/opencode.json") else { assert false; return }
+    let .Some((oc_user, false)) = find_leaf(home, "merge/.config/opencode/opencode.json") else { assert false; return }
     assert json_str_at(oc_user, ["model"]) == .Some("fake/prof-model")
     assert json_field(oc_user, "permissions") == .None
 
@@ -404,7 +405,7 @@ test "H12 a plugin keeps Claude env and only names the variables needed at start
     assert find_plugin_mcp(leaves).is_some()
     let .Some(managed) = agent_leaf(leaves, "agents/claude-code/managed-settings.d/profile.json") else { assert false; return }
     assert json_str_at(managed, ["env", "PLAIN"]) == .Some("kept")
-    assert agent_leaf(leaves, "merge/.claude/settings.json").is_none()
+    assert find_leaf(home_leaves(h), "merge/.claude/settings.json").is_none()
     assert agent_leaf(leaves, "agents/mcp-keys") == .Some("sample SOURCE\n")
 }
 
