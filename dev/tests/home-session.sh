@@ -17,7 +17,7 @@ user_service_env_and_isolation() {
       exit 1
     fi
     for _ in $(seq 1 50); do [[ -s ~/.local/state/session-probe ]] && grep -q podman= ~/.local/state/session-probe && break; sleep 0.1; done
-    cat ~/.local/state/session-probe
+    cat ~/.local/state/session-probe || { journalctl --user-unit session-probe.service --no-pager -n 10 -o cat; exit 1; }
     grep -Fxq "pwd=/home/agent" ~/.local/state/session-probe
     grep -Fxq "h5=from-h5" ~/.local/state/session-probe
     grep -Fxq "bus=ok" ~/.local/state/session-probe
@@ -73,7 +73,11 @@ user_services_sockets_timers_and_restart() {
   echo "pids before=$pids_before after-env=$pids_after reloads $reloads_before->$reloads_after"
   [[ $pids_after =~ ^[1-9][0-9]*\ [1-9][0-9]*$ ]] || { echo "invalid pids: [$pids_after]"; return 1; }
   [[ ${pids_after% *} != "${pids_before% *}" && ${pids_after#* } == "${pids_before#* }" ]] || return
-  ((reloads_after == reloads_before + 1)) || { echo "expected exactly 1 daemon-reload on unit change: $reloads_before -> $reloads_after"; return 1; }
+  ((reloads_after == reloads_before + 1)) || {
+    echo "expected exactly 1 daemon-reload on unit change: $reloads_before -> $reloads_after"
+    in_vm 'sudo journalctl -b _PID="$(systemctl show -P MainPID user@1000.service)" -o cat --no-pager | grep -i reload | tail'
+    return 1
+  }
   check_vm SVC_A_TWO 'set -eu; grep -q "^two:" ~/.local/state/svc-a; echo SVC_A_TWO' || return
 
   pids_before=$pids_after
