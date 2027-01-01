@@ -87,7 +87,9 @@ sshd_says() {
       said=$(sudo journalctl -q -b -o short-monotonic --since=-60s -t sshd -t sshd-session | grep -vE "Accepted|pam_unix|Received disconnect|Disconnected from")
       why="MaxStartups|penalt|drop connection"
       if grep -qiE "$why" <<<"$said"; then grep -iE "$why" <<<"$said" | tail -n 6; else echo "no reason"; fi
-      grep -ivE "$why" <<<"$said" | tail -n 6' 2>/dev/null && return
+      grep -ivE "$why" <<<"$said" | tail -n 6
+      echo "The network, the guard, and how busy the machine is: $(cut -d" " -f1-3 /proc/loadavg), of 100 ticks $(awk "/^cpu /{s=0; for(i=2;i<=9;i++)s+=\$i; printf \"%.1f were taken by the host\", 100*\$9/s}" /proc/stat)"
+      sudo journalctl -q -b -o short-monotonic --since=-60s | grep -E " (dhcpcd|agos-guard|kernel)\[?|sshd.service" | cut -c1-180 | tail -n 40' 2>/dev/null && return
     sleep 1
   done
   echo "sshd lets nobody in to say why"
@@ -98,7 +100,7 @@ whole() { # CASE...
   # Else ssh says nothing when sshd closes a connection at once.
   local ssh_says=INFO
   "$@" || {
-    ! grep -qE "Connection (closed|reset) by|Connection refused" "$state/out" || sshd_says
+    ! grep -qE "Connection (closed|reset) by|Connection refused|timed out" "$state/out" || sshd_says
     return 1
   }
   in_vm 'sudo journalctl -q -o short-monotonic _PID=1 | grep -E "agos-guard[^ ]*\.service: (Main process exited|Failed with|Scheduled restart)" || exit 0
