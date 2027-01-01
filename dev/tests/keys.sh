@@ -2,10 +2,13 @@
 # Keys that a service sees in /run/agos/keys (part of U30; U30 prints "-" until S7 delivers).
 try=$state/try
 steady='Service { name: "steady", run: "exec sleep infinity" }'
-otherkey='Service { name: "otherkey", run: "cat \"$$CREDENTIALS_DIRECTORY/other.key\" >seen; exec sleep infinity", keys: ["other.key"] }'
-keysvc='Service { name: "keysvc", run: "cat \"$$CREDENTIALS_DIRECTORY/demo.key\" >seen; echo started >>runs; exec sleep infinity", keys: ["demo.key"], on_fail: "echo AGOS_HOOK_KEYSVC_MISSING" }'
-keysock='Service { name: "keysock", run: "echo sock >>runs; exec sleep infinity", when: .OnConnect {}, keys: ["demo.key"], more: "[Socket]\nListenStream=127.0.0.1:18098\n" }'
-keypath='Service { name: "keypath", run: "echo path >>runs; exec sleep infinity", when: .OnChange { path: "/run/agos-key-watch/flag" }, keys: ["demo.key"] }'
+otherkey='Service { name: "otherkey", run: "cat \"$$CREDENTIALS_DIRECTORY/other.key\" >seen.tmp && mv -f seen.tmp seen; exec sleep infinity", keys: ["other.key"] }'
+keysvc='Service { name: "keysvc", run: "cat \"$$CREDENTIALS_DIRECTORY/demo.key\" >seen.tmp && mv -f seen.tmp seen; echo started >>runs; exec sleep infinity", keys: ["demo.key"], on_fail: "echo AGOS_HOOK_KEYSVC_MISSING" }'
+keyport='Service { name: "keyport", run: "cat \"$$CREDENTIALS_DIRECTORY/demo.key\" >seen.tmp && mv -f seen.tmp seen; exec python3 -m http.server 18099 --bind 127.0.0.1 --directory /etc/agos", packages: ["python3"], open_ports: [18099], keys: ["demo.key"] }'
+keysock='Service { name: "keysock", run: "cat \"$$CREDENTIALS_DIRECTORY/demo.key\" >seen.tmp && mv -f seen.tmp seen; echo sock >>runs; exec sleep infinity", when: .OnConnect {}, open_ports: [18098], keys: ["demo.key"] }'
+keypath='Service { name: "keypath", run: "cat \"$$CREDENTIALS_DIRECTORY/demo.key\" >seen.tmp && mv -f seen.tmp seen; echo path >>runs", when: .OnChange { path: "/run/agos-key-watch/flag" }, keys: ["demo.key"] }'
+envkey='Service { name: "envkey", run: "printf '\''%s'\'' \"$$MY_KEY_VAR\" >seen.tmp && mv -f seen.tmp seen; exec sleep infinity", keys: ["env.key"], more: "[Service]\nEnvironmentFile=/run/agos/keys/env.key\n" }'
+trapsig='Service { name: "trapsig", run: "trap '\''exit 1'\'' TERM; cat \"$$CREDENTIALS_DIRECTORY/demo.key\" >seen.tmp && mv -f seen.tmp seen; sleep infinity & wait $$!", keys: ["demo.key"], on_fail: "echo AGOS_HOOK_TRAPSIG_RAN" }'
 
 config_keys() { # SERVICES (Blood list items)
   rm -rf "$try"
@@ -17,6 +20,18 @@ pub fn my_services() -> Vec<Service> { [$1] }
 EOF
   sed -i '0,/open_ports: .*/s//open_ports: [], services: my_services()/' "$try/config/machines.blood"
   apply "$try"
+}
+
+require_keys_dir() {
+  local mode owner
+  if in_vm 'sudo test -d /run/agos/keys'; then
+    mode=$(in_vm 'sudo stat -c %a /run/agos/keys') || return
+    owner=$(in_vm 'sudo stat -c %U /run/agos/keys') || return
+    [[ $mode == 700 && $owner == root ]] || { echo "/run/agos/keys is $owner:$mode (want root:700)"; return 1; }
+  else
+    echo "/run/agos/keys does not exist"
+    return 1
+  fi
 }
 
 put_key() { # NAME VALUE
@@ -41,6 +56,67 @@ never_started() { # UNIT
 
 system() { in_vm readlink /run/current-system; }
 
+check_names_pair() { # TEXT SERVICE KEY
+  awk -v svc="$2" -v key="$3" '
+    index($0, key) > 0 && ($0 ~ ("(^|[^A-Za-z0-9_-])" svc "(\\.(service|socket|path|timer))?([^A-Za-z0-9_-]|$)")) { found = 1 }
+    END { exit found ? 0 : 1 }
+  ' <<<"$1" || {
+    echo "agos-check has no single line naming both $2 and $3:"
+    echo "$1"
+    return 1
+  }
+}
+
+no_match_text() { # TEXT NEEDLE LABEL
+  local rc=0
+  grep -qF -- "$2" <<<"$1" || rc=$?
+  case $rc in
+    1) return 0 ;;
+    0) echo "$3 unexpectedly contained $2"; return 1 ;;
+    *) echo "grep failed with exit $rc checking $3"; return 1 ;;
+  esac
+}
+
+no_needle_in_files() { # NEEDLE PATH...
+  local needle=$1 rc=0
+  shift
+  grep -qF -- "$needle" "$@" || rc=$?
+  case $rc in
+    1) return 0 ;;
+    0) echo "found secret value in $*"; return 1 ;;
+    *) echo "grep failed with exit $rc on $*"; return 1 ;;
+  esac
+}
+
+no_needle_in_vm_paths() { # NEEDLE PATH...
+  local needle=$1
+  shift
+  printf '%s' "$needle" | in_vm "sudo bash -c 'set -euo pipefail
+needle=\$(cat)
+rc=0
+grep -rqIF -- \"\$needle\" \"\$@\" || rc=\$?
+case \$rc in
+  1) exit 0 ;;
+  0) echo \"found secret value in \$*\"; exit 1 ;;
+  *) echo \"grep failed with exit \$rc on \$*\"; exit 1 ;;
+esac' _ $(printf '%q ' "$@")"
+}
+
+no_needle_in_vm_journal() { # NEEDLE
+  printf '%s' "$1" | in_vm "sudo bash -c 'set -euo pipefail
+needle=\$(cat)
+jlog=\$(mktemp -p /run agos-jlog-XXXXXX)
+trap \"rm -f \\\$jlog\" EXIT
+journalctl -b --no-pager >\"\$jlog\"
+rc=0
+grep -qF -- \"\$needle\" \"\$jlog\" || rc=\$?
+case \$rc in
+  1) exit 0 ;;
+  0) echo \"found secret value in journal\"; exit 1 ;;
+  *) echo \"grep failed with exit \$rc on journal\"; exit 1 ;;
+esac'"
+}
+
 wait_for_seen() { # SERVICE WANT TIMEOUT_SECS
   local svc=$1 want=$2 secs=$3
   in_vm "for ((i = 0; i < $((secs * 10)); i++)); do
@@ -51,76 +127,160 @@ wait_for_seen() { # SERVICE WANT TIMEOUT_SECS
     exit 1"
 }
 
+wait_for_active() { # UNIT TIMEOUT_SECS
+  local unit=$1 secs=$2
+  in_vm "for ((i = 0; i < $((secs * 10)); i++)); do
+      if [[ \$(systemctl is-active '$unit' 2>/dev/null || true) == active ]]; then exit 0; fi
+      sleep 0.1
+    done
+    echo '$unit did not become active within ${secs}s (state: '\$(systemctl is-active '$unit' 2>/dev/null || true)')'
+    exit 1"
+}
+
+wait_for_file() { # PATH TIMEOUT_SECS
+  local path=$1 secs=$2
+  in_vm "for ((i = 0; i < $((secs * 10)); i++)); do
+      if sudo test -s '$path'; then exit 0; fi
+      sleep 0.1
+    done
+    echo '$path was not written within ${secs}s'
+    exit 1"
+}
+
+wait_for_pid_change() { # UNIT OLD_PID TIMEOUT_SECS
+  local unit=$1 old=$2 secs=$3
+  in_vm "for ((i = 0; i < $((secs * 10)); i++)); do
+      pid=\$(systemctl show -P MainPID '$unit') || exit 1
+      if [[ \$pid -gt 0 && \$pid != '$old' ]]; then exit 0; fi
+      sleep 0.1
+    done
+    echo '$unit PID did not change from $old within ${secs}s (now: '\$(systemctl show -P MainPID '$unit')')'
+    exit 1"
+}
+
+check_unit_has_line() { # UNIT LINE
+  local unit=$1 line=$2 text rc=0
+  text=$(in_vm "systemctl cat '$unit'") || { echo "could not read $unit"; return 1; }
+  grep -qxF -- "$line" <<<"$text" || rc=$?
+  case $rc in
+    0) return 0 ;;
+    1) echo "$unit lacks line: $line"; return 1 ;;
+    *) echo "grep failed with exit $rc checking $unit"; return 1 ;;
+  esac
+}
+
 missing_key_waits_and_check_names_both() {
-  local mode owner check_out
+  local check_out jlog_hook
+  require_keys_dir || return
   in_vm 'sudo rm -rf /run/agos-key-watch && sudo install -d -m 1777 /run/agos-key-watch' || return
-  if in_vm 'sudo test -d /run/agos/keys'; then
-    mode=$(in_vm 'sudo stat -c %a /run/agos/keys') || return
-    owner=$(in_vm 'sudo stat -c %U /run/agos/keys') || return
-    [[ $mode == 700 && $owner == root ]] || { echo "/run/agos/keys is $owner:$mode (want root:700)"; return 1; }
-    drop_key demo.key || return
-    drop_key other.key || return
-  else
-    echo "/run/agos/keys does not exist"
-    return 1
-  fi
-  config_keys "$steady, $keysvc, $keysock, $keypath" >"$state/apply-missing" 2>&1 || {
+  drop_key demo.key || return
+  drop_key other.key || return
+  config_keys "$steady, $keysvc, $keyport, $keysock, $keypath" >"$state/apply-missing" 2>&1 || {
     echo "change with missing key was refused or rolled back"
     tail -n 20 "$state/apply-missing"
     return 1
   }
   never_started keysvc || return
+  never_started keyport || return
   never_started keysock.service || return
   never_started keypath.service || return
-  in_vm '! sudo test -e /var/lib/keysvc/runs && ! sudo test -e /var/lib/keysock/runs && ! sudo test -e /var/lib/keypath/runs' || { echo "a waiting service ran without its key"; return 1; }
-  in_vm '! systemctl is-active keysock.socket && ! systemctl is-active keypath.path' || { echo "socket or path started without its key"; return 1; }
+  in_vm 'sudo test ! -e /var/lib/keysvc/runs && sudo test ! -e /var/lib/keysock/runs && sudo test ! -e /var/lib/keypath/runs' || { echo "a waiting service ran without its key"; return 1; }
+  in_vm '[[ $(systemctl is-active keysock.socket 2>/dev/null || true) != active && $(systemctl is-active keypath.path 2>/dev/null || true) != active ]]' || { echo "socket or path started without its key"; return 1; }
   in_vm 'echo trigger >/run/agos-key-watch/flag && sleep 1' || return
   never_started keypath.service || return
-  in_vm '[[ $(sudo journalctl -b -o cat --no-pager | grep -c "^AGOS_HOOK_KEYSVC_MISSING$" || true) == 0 ]]' || { echo "on_fail ran while key was missing"; return 1; }
+  jlog_hook=$(in_vm 'sudo journalctl -b -o cat --no-pager') || return
+  no_match_text "$jlog_hook" "AGOS_HOOK_KEYSVC_MISSING" "journal" || return
   check_out=$(in_vm 'sudo agos-check') || { echo "agos-check failed with missing key"; return 1; }
-  { echo "$check_out" | grep -q 'keysvc' && echo "$check_out" | grep -q 'demo.key'; } || {
-    echo "agos-check did not name both keysvc and demo.key:"
-    echo "$check_out"
-    return 1
-  }
-  in_vm 'systemctl cat keysvc.service' | grep -q 'LoadCredential=demo.key:/run/agos/keys/demo.key' || { echo "keysvc.service lacks LoadCredential"; return 1; }
-  in_vm 'systemctl cat keysvc.service' | grep -q 'ConditionPathExists=/run/agos/keys/demo.key' || { echo "keysvc.service lacks ConditionPathExists"; return 1; }
-  in_vm 'systemctl cat keysock.socket' | grep -q 'ConditionPathExists=/run/agos/keys/demo.key' || { echo "keysock.socket lacks ConditionPathExists"; return 1; }
-  in_vm 'systemctl cat keypath.path' | grep -q 'ConditionPathExists=/run/agos/keys/demo.key' || { echo "keypath.path lacks ConditionPathExists"; return 1; }
+  check_names_pair "$check_out" keysvc demo.key || return
+  check_names_pair "$check_out" keyport demo.key || return
+  check_names_pair "$check_out" keysock demo.key || return
+  check_names_pair "$check_out" keypath demo.key || return
+  check_unit_has_line keysvc.service 'LoadCredential=demo.key:/run/agos/keys/demo.key' || return
+  check_unit_has_line keysvc.service 'ConditionPathExists=/run/agos/keys/demo.key' || return
+  check_unit_has_line keyport.service 'LoadCredential=demo.key:/run/agos/keys/demo.key' || return
+  check_unit_has_line keyport.service 'ConditionPathExists=/run/agos/keys/demo.key' || return
+  check_unit_has_line keysock.socket 'ConditionPathExists=/run/agos/keys/demo.key' || return
+  check_unit_has_line keypath.path 'ConditionPathExists=/run/agos/keys/demo.key' || return
 }
 
 key_arrives_and_service_starts_within_5s() {
-  in_vm 'sudo test -d /run/agos/keys' || { echo "/run/agos/keys does not exist"; return 1; }
+  local check_out rc=0
+  require_keys_dir || return
   in_vm 'systemctl cat keysvc.service >/dev/null 2>&1' || { echo "keysvc is not configured (missing-key apply failed)"; return 1; }
+  in_vm 'sudo rm -f /var/lib/keysock/runs /var/lib/keypath/runs /var/lib/keysock/seen /var/lib/keypath/seen' || return
   put_key demo.key harbor-lantern-one || return
   wait_for_seen keysvc harbor-lantern-one 5 || return
-  in_vm '! cat /run/agos/keys/demo.key >/dev/null 2>&1' || { echo "agent could read /run/agos/keys/demo.key directly"; return 1; }
-  in_vm 'out=$(sudo agos-check) && ! grep -q "demo.key" <<<"$out"' || { echo "agos-check still reports demo.key missing after arrival"; return 1; }
+  wait_for_seen keyport harbor-lantern-one 5 || return
+  in_vm 'for ((i = 0; i < 30; i++)); do
+      if curl -fsS --max-time 1 http://127.0.0.1:18099/version | cmp -s - /etc/agos/version; then exit 0; fi
+      sleep 0.1
+    done
+    echo "keyport did not serve on 18099 within 3s"
+    exit 1' || return
+  wait_for_active keysock.socket 5 || return
+  wait_for_active keypath.path 5 || return
+  in_vm 'sleep 0.5' || return
+  never_started keysock.service || return
+  never_started keypath.service || return
+  in_vm 'sudo test ! -e /var/lib/keysock/runs && sudo test ! -e /var/lib/keypath/runs' || { echo "keysock or keypath service started on key arrival before a trigger"; return 1; }
+  in_vm 'cat /run/agos/keys/demo.key >/dev/null 2>&1' || rc=$?
+  [[ $rc != 0 && $rc != 255 ]] || { echo "agent could read /run/agos/keys/demo.key directly (rc=$rc)"; return 1; }
+  check_out=$(in_vm 'sudo agos-check') || { echo "agos-check failed after demo.key arrived"; return 1; }
+  no_match_text "$check_out" "demo.key" "agos-check" || return
+  in_vm 'exec 3<>/dev/tcp/127.0.0.1/18098; exec 3<&- 3>&-' || { echo "could not connect to keysock on 18098"; return 1; }
+  wait_for_file /var/lib/keysock/runs 5 || return
+  wait_for_seen keysock harbor-lantern-one 5 || return
+  in_vm 'echo after-arrival >/run/agos-key-watch/flag' || return
+  wait_for_file /var/lib/keypath/runs 5 || return
+  wait_for_seen keypath harbor-lantern-one 5 || return
 }
 
 job_waits_for_next_time() {
-  local now target target_cal job remaining
-  in_vm 'sudo test -d /run/agos/keys' || { echo "/run/agos/keys does not exist"; return 1; }
+  local now t1 t2 t1_cal t2_cal job rem1 rem2 check_out
+  require_keys_dir || return
   drop_key job.key || return
   now=$(in_vm date -u +%s) || return
-  target=$((now + 15))
-  target_cal=$(date -u -d "@$target" '+%Y-%m-%d %H:%M:%S')
-  job="Service { name: \"keyjob\", run: \"cat \\\"\$\$CREDENTIALS_DIRECTORY/job.key\\\" >seen; echo ran >>runs\", when: .At { calendar: \"$target_cal\" }, keys: [\"job.key\"] }"
+  t1=$((now + 7))
+  t2=$((now + 17))
+  t1_cal=$(date -u -d "@$t1" '+%Y-%m-%d %H:%M:%S')
+  t2_cal=$(date -u -d "@$t2" '+%Y-%m-%d %H:%M:%S')
+  job="Service { name: \"keyjob\", run: \"cat \\\"\$\$CREDENTIALS_DIRECTORY/job.key\\\" >seen.tmp && mv -f seen.tmp seen; echo ran >>runs\", when: .At { calendar: \"$t1_cal\" }, keys: [\"job.key\"], more: \"[Timer]\\nOnCalendar=$t2_cal\\n\" }"
   config_keys "$steady, $keysvc, $job" >/dev/null || { echo "apply with missing job.key failed"; return 1; }
+  rem1=$((t1 - $(in_vm date -u +%s)))
+  ((rem1 >= 1)) || { echo "first timer fired before apply finished (remaining=${rem1}s)"; return 1; }
   never_started keyjob.service || return
+  in_vm "while ((\$(date -u +%s) < $((t1 + 2)))); do sleep 0.2; done" || return
+  never_started keyjob.service || return
+  in_vm 'sudo test ! -e /var/lib/keyjob/runs' || { echo "keyjob ran while job.key was missing"; return 1; }
+  check_out=$(in_vm 'sudo agos-check') || { echo "agos-check counted missing-key job as failed"; return 1; }
+  check_names_pair "$check_out" keyjob job.key || return
   put_key job.key harbor-lantern-job-1 || return
-  remaining=$((target - $(in_vm date -u +%s)))
-  ((remaining >= 4)) || { echo "too little time left before timer (remaining=${remaining}s)"; return 1; }
-  in_vm 'sleep 3' || return
-  never_started keyjob.service || { echo "keyjob ran immediately when job.key arrived"; return 1; }
-  in_vm '! sudo test -e /var/lib/keyjob/runs' || { echo "keyjob wrote runs before its next time"; return 1; }
-  wait_for_seen keyjob harbor-lantern-job-1 $((remaining + 4)) || return
+  rem2=$((t2 - $(in_vm date -u +%s)))
+  ((rem2 >= 4)) || { echo "too little time left before second timer (remaining=${rem2}s)"; return 1; }
+  in_vm 'sleep 2' || return
+  never_started keyjob.service || return
+  in_vm 'sudo test ! -e /var/lib/keyjob/runs' || { echo "keyjob ran immediately when job.key arrived"; return 1; }
+  wait_for_seen keyjob harbor-lantern-job-1 $((rem2 + 4)) || return
   in_vm '[[ $(sudo wc -l < /var/lib/keyjob/runs) == 1 ]]' || { echo "keyjob did not run exactly once at its next time"; return 1; }
 }
 
+env_file_key_as_variable() {
+  local check_out
+  require_keys_dir || return
+  drop_key env.key || return
+  config_keys "$steady, $envkey" >/dev/null || { echo "apply with missing env.key failed"; return 1; }
+  never_started envkey || return
+  check_out=$(in_vm 'sudo agos-check') || { echo "agos-check failed with missing env.key"; return 1; }
+  check_names_pair "$check_out" envkey env.key || return
+  put_key env.key $'MY_KEY_VAR=harbor-lantern-env-1\n' || return
+  wait_for_seen envkey harbor-lantern-env-1 5 || return
+  put_key env.key $'MY_KEY_VAR=harbor-lantern-env-2\n' || return
+  wait_for_seen envkey harbor-lantern-env-2 5 || return
+}
+
 new_value_restarts_only_users_of_that_key() {
-  local pid_k1 pid_k2 pid_o1 pid_o2 pid_s1 pid_s2
-  in_vm 'sudo test -d /run/agos/keys' || { echo "/run/agos/keys does not exist"; return 1; }
+  local pid_k1 pid_k2 pid_k3 pid_o1 pid_o2 pid_o3 pid_s1 pid_s2 pid_s3
+  require_keys_dir || return
   put_key other.key harbor-lantern-other || return
   put_key demo.key harbor-lantern-one || return
   config_keys "$steady, $keysvc, $otherkey" >/dev/null || return
@@ -136,56 +296,177 @@ new_value_restarts_only_users_of_that_key() {
   pid_k2=$(in_vm systemctl show -P MainPID keysvc) || return
   pid_o2=$(in_vm systemctl show -P MainPID otherkey) || return
   pid_s2=$(in_vm systemctl show -P MainPID steady) || return
-  echo "--    PIDs: keysvc $pid_k1->$pid_k2 otherkey $pid_o1->$pid_o2 steady $pid_s1->$pid_s2"
-  [[ $pid_k2 -gt 0 && $pid_k2 != "$pid_k1" ]] || { echo "keysvc PID did not change: $pid_k1 -> $pid_k2"; return 1; }
+  echo "--    new value PIDs: keysvc $pid_k1->$pid_k2 otherkey $pid_o1->$pid_o2 steady $pid_s1->$pid_s2"
+  [[ $pid_k2 -gt 0 && $pid_k2 != "$pid_k1" ]] || { echo "keysvc PID did not change on new value: $pid_k1 -> $pid_k2"; return 1; }
   [[ $pid_o2 == "$pid_o1" ]] || { echo "otherkey PID changed: $pid_o1 -> $pid_o2"; return 1; }
   [[ $pid_s2 == "$pid_s1" ]] || { echo "steady PID changed: $pid_s1 -> $pid_s2"; return 1; }
+  put_key demo.key harbor-lantern-two || return
+  wait_for_pid_change keysvc "$pid_k2" 5 || return
+  in_vm sleep 0.5 || return
+  pid_k3=$(in_vm systemctl show -P MainPID keysvc) || return
+  pid_o3=$(in_vm systemctl show -P MainPID otherkey) || return
+  pid_s3=$(in_vm systemctl show -P MainPID steady) || return
+  echo "--    same value PIDs: keysvc $pid_k2->$pid_k3 otherkey $pid_o2->$pid_o3 steady $pid_s2->$pid_s3"
+  [[ $pid_k3 -gt 0 && $pid_k3 != "$pid_k2" ]] || { echo "keysvc PID did not change on same value: $pid_k2 -> $pid_k3"; return 1; }
+  [[ $pid_o3 == "$pid_o2" ]] || { echo "otherkey PID changed on same value: $pid_o2 -> $pid_o3"; return 1; }
+  [[ $pid_s3 == "$pid_s2" ]] || { echo "steady PID changed on same value: $pid_s2 -> $pid_s3"; return 1; }
 }
 
 two_rapid_values_keep_the_last() {
-  local gap_ms
-  in_vm 'sudo test -d /run/agos/keys' || { echo "/run/agos/keys does not exist"; return 1; }
-  gap_ms=$(in_vm 'sudo bash -c '\''set -euo pipefail
-    t1=$(mktemp -p /run agos-key-XXXXXX)
-    t2=$(mktemp -p /run agos-key-XXXXXX)
-    trap "rm -f \$t1 \$t2" EXIT
-    printf "%s" harbor-lantern-a >"$t1"
-    printf "%s" harbor-lantern-b >"$t2"
-    chmod 0600 "$t1" "$t2"
-    s=${EPOCHREALTIME/./}
-    mv -f "$t1" /run/agos/keys/demo.key
-    sleep 0.02
-    mv -f "$t2" /run/agos/keys/demo.key
-    echo $(((${EPOCHREALTIME/./} - s) / 1000))'\''') || return
-  echo "--    two writes gap: $gap_ms ms"
-  [[ -n $gap_ms && $gap_ms -lt 100 ]] || { echo "two writes took ${gap_ms}ms (>= 100ms)"; return 1; }
-  wait_for_seen keysvc harbor-lantern-b 5 || return
+  local gap sleep_s gap_ms settle
+  require_keys_dir || return
+  for gap in 20 100 200 400; do
+    printf -v sleep_s '0.%03d' "$gap"
+    gap_ms=$(in_vm "sudo bash -s -- '$gap' '$sleep_s'" <<'SH'
+set -euo pipefail
+gap=$1
+sleep_s=$2
+t1=$(mktemp -p /run agos-key-XXXXXX)
+t2=$(mktemp -p /run agos-key-XXXXXX)
+trap 'rm -f "$t1" "$t2"' EXIT
+# Write t2 first so its mtime is strictly older than t1 while its ctime after mv is newer.
+printf '%s' "harbor-lantern-r${gap}-b" >"$t2"
+sleep 0.01
+printf '%s' "harbor-lantern-r${gap}-a" >"$t1"
+chmod 0600 "$t1" "$t2"
+[[ $t1 -nt $t2 ]] || { echo "expected t1 mtime newer than t2" >&2; exit 1; }
+s=${EPOCHREALTIME/./}
+mv -f "$t1" /run/agos/keys/demo.key
+sleep "$sleep_s"
+mv -f "$t2" /run/agos/keys/demo.key
+echo $(((${EPOCHREALTIME/./} - s) / 1000))
+SH
+    ) || return
+    echo "--    two writes gap target=${gap}ms actual=${gap_ms}ms"
+    if ((gap == 20)); then
+      [[ -n $gap_ms && $gap_ms -lt 100 ]] || { echo "first two writes took ${gap_ms}ms (>= 100ms)"; return 1; }
+    fi
+    wait_for_seen keysvc "harbor-lantern-r${gap}-b" 5 || return
+    settle=0.5
+    ((gap != 400)) || settle=1
+    in_vm "sleep $settle" || return
+    [[ $(in_vm sudo cat /var/lib/keysvc/seen) == "harbor-lantern-r${gap}-b" ]] || {
+      echo "keysvc did not keep last value harbor-lantern-r${gap}-b"
+      return 1
+    }
+  done
+}
+
+key_update_with_trap_term_skips_on_fail() {
+  local pid1 pid2 jlog_hook
+  require_keys_dir || return
+  put_key demo.key harbor-lantern-trap-old || return
+  config_keys "$steady, $trapsig" >/dev/null || { echo "apply with trapsig failed"; return 1; }
+  wait_for_seen trapsig harbor-lantern-trap-old 5 || return
+  pid1=$(in_vm systemctl show -P MainPID trapsig) || return
+  [[ $pid1 -gt 0 ]] || { echo "bad trapsig PID: $pid1"; return 1; }
+  put_key demo.key harbor-lantern-trap-new || return
+  wait_for_seen trapsig harbor-lantern-trap-new 5 || return
+  wait_for_pid_change trapsig "$pid1" 5 || return
+  in_vm sleep 1.5 || return
+  jlog_hook=$(in_vm 'sudo journalctl -b -o cat --no-pager') || return
+  no_match_text "$jlog_hook" "AGOS_HOOK_TRAPSIG_RAN" "journal after key restart" || return
+  pid2=$(in_vm systemctl show -P MainPID trapsig) || return
+  in_vm "sudo kill -TERM '$pid2'" || return
+  in_vm 'for ((i = 0; i < 50; i++)); do
+      if sudo journalctl -b -o cat --no-pager | grep -qxF "AGOS_HOOK_TRAPSIG_RAN"; then exit 0; fi
+      sleep 0.1
+    done
+    echo "on_fail did not run when trapsig exited 1 on TERM outside agos-keys"
+    exit 1' || return
+  in_vm 'sudo systemctl reset-failed trapsig 2>/dev/null || true' || return
+}
+
+key_arrives_during_switch_waits_for_shared_lock() {
+  require_keys_dir || return
+  put_key demo.key harbor-lantern-lock-0 || return
+  config_keys "$steady, $keysvc" >/dev/null || return
+  wait_for_seen keysvc harbor-lantern-lock-0 5 || return
+  # Exclusive lock blocks agos-keys.service until the switch finishes.
+  in_vm 'sudo bash -s' <<'SH'
+set -euo pipefail
+flock -x /run/agos-activate.lock sleep 2.5 &
+holder=$!
+sleep 0.2
+tmp=$(mktemp -p /run agos-key-XXXXXX)
+trap 'rm -f "$tmp"' EXIT
+printf '%s' harbor-lantern-lock-x >"$tmp"
+chmod 0600 "$tmp"
+mv -f "$tmp" /run/agos/keys/demo.key
+sleep 1
+got=$(cat /var/lib/keysvc/seen)
+[[ $got == harbor-lantern-lock-0 ]] || { echo "key updated while exclusive lock was held (got: $got)"; kill "$holder" 2>/dev/null || true; wait "$holder" || true; exit 1; }
+wait "$holder"
+SH
+  wait_for_seen keysvc harbor-lantern-lock-x 5 || return
+  # Shared lock must NOT block agos-keys.service.
+  in_vm 'sudo bash -s' <<'SH'
+set -euo pipefail
+flock -s /run/agos-activate.lock sleep 4 &
+holder=$!
+sleep 0.2
+tmp=$(mktemp -p /run agos-key-XXXXXX)
+trap 'rm -f "$tmp"' EXIT
+printf '%s' harbor-lantern-lock-s >"$tmp"
+chmod 0600 "$tmp"
+mv -f "$tmp" /run/agos/keys/demo.key
+ok=0
+for ((i = 0; i < 25; i++)); do
+  if [[ $(cat /var/lib/keysvc/seen) == harbor-lantern-lock-s ]]; then ok=1; break; fi
+  sleep 0.1
+done
+kill -0 "$holder" 2>/dev/null || { echo "shared lock exited before check finished"; wait "$holder" || true; exit 1; }
+kill "$holder" 2>/dev/null || true
+wait "$holder" 2>/dev/null || true
+((ok == 1)) || { echo "agos-keys.service blocked on a shared lock"; exit 1; }
+SH
+}
+
+removed_key_keeps_running_next_start_waits() {
+  local pid1
+  require_keys_dir || return
+  put_key demo.key harbor-lantern-rm-1 || return
+  wait_for_seen keysvc harbor-lantern-rm-1 5 || return
+  pid1=$(in_vm systemctl show -P MainPID keysvc) || return
+  [[ $pid1 -gt 0 ]] || { echo "bad keysvc PID: $pid1"; return 1; }
+  drop_key demo.key || return
   in_vm sleep 1 || return
-  [[ $(in_vm sudo cat /var/lib/keysvc/seen) == harbor-lantern-b ]] || { echo "keysvc did not keep last value harbor-lantern-b"; return 1; }
+  [[ $(in_vm systemctl is-active keysvc) == active ]] || { echo "keysvc stopped when demo.key was removed"; return 1; }
+  [[ $(in_vm systemctl show -P MainPID keysvc) == "$pid1" ]] || { echo "keysvc PID changed when demo.key was removed"; return 1; }
+  in_vm 'sudo rm -f /var/lib/keysvc/seen && sudo systemctl restart keysvc && sleep 0.5' || return
+  in_vm '[[ $(systemctl is-active keysvc 2>/dev/null || true) == inactive ]] && [[ $(systemctl show -P ConditionResult keysvc) == no ]] && sudo test ! -e /var/lib/keysvc/seen' || {
+    echo "keysvc did not wait on restart after demo.key was removed"
+    return 1
+  }
+  put_key demo.key harbor-lantern-rm-2 || return
+  wait_for_seen keysvc harbor-lantern-rm-2 5 || return
 }
 
 restart_without_key_then_with_it() {
   local check_out
-  in_vm 'sudo test -d /run/agos/keys' || { echo "/run/agos/keys does not exist"; return 1; }
+  require_keys_dir || return
   config_keys "$steady, $keysvc, $otherkey" >/dev/null || { echo "could not set default config before restart"; return 1; }
   in_vm 'sudo rm -f /var/lib/keysvc/seen /var/lib/otherkey/seen' || return
   halt
   up "$(<"$state/vm")" || return
-  in_vm 'sudo test -d /run/agos/keys && [[ $(sudo stat -c %a /run/agos/keys) == 700 ]] && ! sudo test -e /run/agos/keys/demo.key' || { echo "/run/agos/keys missing, wrong mode, or not empty after restart"; return 1; }
+  require_keys_dir || return
+  in_vm 'sudo test ! -e /run/agos/keys/demo.key' || { echo "/run/agos/keys/demo.key survived restart"; return 1; }
   never_started keysvc || return
   never_started otherkey || return
-  in_vm '! sudo test -e /var/lib/keysvc/seen' || { echo "keysvc wrote seen without demo.key after restart"; return 1; }
+  in_vm 'sudo test ! -e /var/lib/keysvc/seen' || { echo "keysvc wrote seen without demo.key after restart"; return 1; }
   check_out=$(in_vm 'sudo agos-check') || { echo "agos-check failed after restart without key"; return 1; }
-  { echo "$check_out" | grep -q 'keysvc' && echo "$check_out" | grep -q 'demo.key'; } || { echo "agos-check did not name keysvc and demo.key after restart"; return 1; }
+  check_names_pair "$check_out" keysvc demo.key || return
+  check_names_pair "$check_out" otherkey other.key || return
   put_key demo.key harbor-lantern-after-boot || return
   wait_for_seen keysvc harbor-lantern-after-boot 5 || return
   check_out=$(in_vm 'sudo agos-check') || { echo "agos-check failed after demo.key arrived post-restart"; return 1; }
-  { ! grep -q 'demo.key' <<<"$check_out" && grep -q 'other.key' <<<"$check_out"; } || { echo "unexpected agos-check output after demo.key arrived: $check_out"; return 1; }
+  no_match_text "$check_out" "demo.key" "agos-check after demo.key arrived" || return
+  check_names_pair "$check_out" otherkey other.key || return
 }
 
 undo_leaves_newest_value() {
   local before after extra
-  in_vm 'sudo test -d /run/agos/keys' || { echo "/run/agos/keys does not exist"; return 1; }
+  require_keys_dir || return
   put_key demo.key harbor-lantern-undo-old || return
   wait_for_seen keysvc harbor-lantern-undo-old 5 || return
   before=$(system) || return
@@ -201,9 +482,9 @@ undo_leaves_newest_value() {
 }
 
 secret_value_not_in_units_store_journal_or_messages() {
-  local canary canary_svc cur
+  local canary canary_svc cur rc=0
   canary=harbor-lantern-canary-7419
-  in_vm 'sudo test -d /run/agos/keys' || { echo "/run/agos/keys does not exist"; return 1; }
+  require_keys_dir || return
   drop_key canary.key || return
   canary_svc='Service { name: "canary", run: "len=$$(wc -c <\"$$CREDENTIALS_DIRECTORY/canary.key\"); echo \"$$len\" >len; sleep 0.7; exit 7", keys: ["canary.key"], on_fail: "echo \"AGOS_HOOK_CANARY_RAN len=$$(wc -c <\"$$CREDENTIALS_DIRECTORY/canary.key\")\"", more: "[Service]\nRestart=no\n" }'
   config_keys "$steady, $canary_svc" >"$state/canary-apply" 2>&1 || { echo "apply with missing canary.key failed"; tail -n 15 "$state/canary-apply"; return 1; }
@@ -218,22 +499,36 @@ secret_value_not_in_units_store_journal_or_messages() {
   in_vm 'sudo agos-check' >"$state/canary-check" 2>&1 || true
   in_vm 'sudo systemctl reset-failed canary 2>/dev/null || true' || return
   cur=$(system) || return
-  ! grep -Fq "$canary" "$state/canary-apply" "$state/canary-check" || { echo "canary value appeared in captured messages"; return 1; }
-  printf '%s\n' "$canary" | in_vm "sudo bash -c 'set -euo pipefail
-    needle=\$(cat)
-    ! grep -rnIF -- \"\$needle\" \"$cur/units\" \"$cur/agos\" \"$cur/files\" 2>/dev/null || { echo \"found in store/units\"; exit 1; }
-    ! grep -F -- \"\$needle\" /run/agos-activate.log 2>/dev/null || { echo \"found in activate log\"; exit 1; }
-    ! journalctl -b --no-pager | grep -qF -- \"\$needle\" || { echo \"found in journal\"; exit 1; }'"
+  no_needle_in_files "$canary" "$state/canary-apply" "$state/canary-check" || return
+  # Prove the path search fails both on a planted value and on a missing path.
+  in_vm 'sudo rm -rf /run/agos-needle-probe && sudo install -d -m 0700 /run/agos-needle-probe' || return
+  printf '%s' "$canary" | in_vm 'sudo tee /run/agos-needle-probe/planted >/dev/null' || return
+  rc=0
+  no_needle_in_vm_paths "$canary" /run/agos-needle-probe >/dev/null 2>&1 || rc=$?
+  in_vm 'sudo rm -rf /run/agos-needle-probe' || return
+  [[ $rc == 1 ]] || { echo "path search missed a planted value (rc=$rc)"; return 1; }
+  rc=0
+  no_needle_in_vm_paths "$canary" /run/agos-needle-missing >/dev/null 2>&1 || rc=$?
+  [[ $rc == 1 ]] || { echo "path search passed on a missing path (rc=$rc)"; return 1; }
+  no_needle_in_vm_paths "$canary" "$cur/" /etc/systemd || return
+  if in_vm 'sudo test -e /run/agos-activate.log'; then
+    no_needle_in_vm_paths "$canary" /run/agos-activate.log || return
+  fi
+  no_needle_in_vm_journal "$canary" || return
 }
 
 tests() {
   config_keys "$steady" >/dev/null
   # U30 stays "-" until S7 delivers keys into /run/agos/keys.
   expect - "without the key the change is kept, service waits, on_fail is quiet, and agos check names both" missing_key_waits_and_check_names_both
-  expect - "when the key arrives the service runs within 5 s" key_arrives_and_service_starts_within_5s
-  expect - "a job does not run when its key arrives, only at its next time" job_waits_for_next_time
-  expect - "a new value changes the PID of who uses it and of nobody else" new_value_restarts_only_users_of_that_key
-  expect - "two new values within 0.1 s leave the last one running" two_rapid_values_keep_the_last
+  expect - "when the key arrives services, socket and path start within 5 s, and triggered services run" key_arrives_and_service_starts_within_5s
+  expect - "a job whose time comes while missing skips it, stays ok, and runs at its next time" job_waits_for_next_time
+  expect - "a key read via EnvironmentFile gives the service its variable and updates on change" env_file_key_as_variable
+  expect - "a new value or the same value changes the PID of who uses it and of nobody else" new_value_restarts_only_users_of_that_key
+  expect - "two new values within 0.1 s and across restart gaps leave the last one running" two_rapid_values_keep_the_last
+  expect - "a key restart of a service that exits 1 on TERM does not call on_fail" key_update_with_trap_term_skips_on_fail
+  expect - "a key arriving during a switch waits for the lock shared" key_arrives_during_switch_waits_for_shared_lock
+  expect - "removing a key keeps the service running, and its next start waits" removed_key_keeps_running_next_start_waits
   expect - "a restart without the key waits, then runs when the key arrives" restart_without_key_then_with_it
   expect - "an undo leaves the newest key value" undo_leaves_newest_value
   expect - "the key value is in no unit, store path, journal or message, also after on_fail" secret_value_not_in_units_store_journal_or_messages
