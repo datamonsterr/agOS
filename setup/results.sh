@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# The results of a CI run, each in DIR/NAME. CI and dev/why read them. Fails when a job has none.
+#   setup/results.sh RUN DIR
+# After "Re-run failed jobs" a run has two results with one name, and the newest counts. GitHub's own download
+# takes the one with the highest ID, but the IDs are not in the order of time.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+run=$1 dir=$2
+zips=$(mktemp -d)
+trap 'rm -rf "$zips"' EXIT
+ask() { # FILE ARGUMENTS...
+  local file=$1
+  shift
+  for _ in 1 2 3; do ! gh api "$@" >"$file" || return 0; sleep 1; done
+  echo "GitHub does not answer: $*"
+  return 1
+}
+get() { # ID NAME
+  ask "$zips/$2" "repos/{owner}/{repo}/actions/artifacts/$1/zip" && python3 -m zipfile -e "$zips/$2" "$dir/$2"
+}
+export zips dir
+export -f ask get
+
+ask "$zips/list" --paginate "repos/{owner}/{repo}/actions/runs/$run/artifacts?per_page=100"
+mkdir -p "$dir"
+failed=0
+jq -rs '[.[].artifacts[] | select(.name | startswith("results-"))] | group_by(.name)[] | max_by(.created_at) | "\(.id) \(.name)"' "$zips/list" |
+  xargs -r -P 8 -L 1 bash -c 'get "$@"' get || failed=1
+for name in config nix $(basename -as .sh dev/tests/*.sh | sed 's/^/vm-/'); do
+  [[ -d $dir/results-$name ]] || { echo "No attempt of run $run has a result of $name"; failed=1; }
+done
+exit "$failed"

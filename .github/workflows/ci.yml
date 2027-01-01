@@ -179,11 +179,13 @@ jobs:
         with:
           persist-credentials: false
       - if: ${{ needs.rules.outputs.code != 'false' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: results-*
-          path: .agos
-          merge-multiple: true
+        run: |
+          mkdir -p .agos
+          setup/results.sh "$GITHUB_RUN_ID" "$RUNNER_TEMP/results" || failed=1
+          cp -r "$RUNNER_TEMP"/results/*/. .agos
+          exit "${failed:-0}"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Every failure, and is SPEC.md true?
         if: ${{ !cancelled() }}
         run: |
