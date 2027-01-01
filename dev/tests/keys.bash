@@ -1,4 +1,4 @@
-# shellcheck shell=bash disable=SC2154
+# shellcheck shell=bash disable=SC2034,SC2154
 # Shared helpers for dev/tests/keys*.sh. Only the VM gets these test values.
 try=$state/try
 steady='Service { name: "steady", run: "exec sleep infinity" }'
