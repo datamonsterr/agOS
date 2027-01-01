@@ -1,0 +1,240 @@
+namespace compose
+
+const EW_BASE: str = "/nix/store/0000000000000000000000000000003b-ew-base"
+const EW_ETC: str = "/nix/store/0000000000000000000000000000003c-ew-etc/etc"
+const EW_CACERT: str = "/nix/store/0000000000000000000000000000003d-cacert"
+const EW_FONT_PKG: str = "/nix/store/0000000000000000000000000000003e-fontpkg"
+const EW_LOCALES: str = "/nix/store/0000000000000000000000000000003f-glibc-locales"
+const EW_RG: str = "/nix/store/00000000000000000000000000000040-rg"
+
+priv fn ew_pem_cert() -> str {
+    let head = "-----BEGIN CERTIFICATE-----"
+    let foot = "-----END CERTIFICATE-----"
+    "$head\nMIIBFAKEBASECERT==\n$foot\n"
+}
+
+priv fn ew_machine_with(parts: Vec<fleet.Part>, packages: Vec<str> = [], timezone: str = "UTC") -> fleet.Machine {
+    fleet.Machine {
+        name: "box"
+        role: .Test
+        boot: .Uefi
+        state_version: "26.11"
+        timezone: timezone.clone()
+        ssh_keys: []
+        open_ports: []
+        packages: packages.clone()
+        watchdog_secs: 0
+        auto_update: false
+        agent_memory_percent: 80
+        parts: parts.clone()
+    }
+}
+
+priv fn ew_index() -> Index {
+    Index {
+        text: "fontpkg\t$EW_FONT_PKG\t\nglibcLocales\t$EW_LOCALES\t\nripgrep\t$EW_RG\trg\n"
+    }
+}
+
+priv fn ew_live_map(t: Tree) -> Map<str, str> fails { NotFound, std.Malformed } {
+    let out: Map<str, str> = Map.new()
+    if !t.leaves.contains("agos/live") { return out }
+    let text = text_of(t, "agos/live")?
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        let sp = trimmed.find(" ") catch { NotFound => continue }
+        out.insert(trimmed[..sp].clone(), trimmed[sp + 1..].trim())
+    }
+    out
+}
+
+priv fn ew_store() needs { std.sys.Fs } fails { std.sys.IoError } {
+    for dir in [
+        "$EW_BASE/bin",
+        "$EW_BASE/agos",
+        "$EW_ETC/pam",
+        "$EW_ETC/systemd/system.conf.d",
+        "$EW_ETC/systemd/user.conf.d",
+        "$EW_ETC/systemd/resolved.conf.d",
+        "$EW_ETC/systemd/dns-delegate.d",
+        "$EW_ETC/ssl/certs",
+        "$EW_ETC/pki/tls/certs",
+        "$EW_ETC/fonts/conf.d",
+        "$EW_ETC/zoneinfo/Europe",
+        "$EW_ETC/zoneinfo/Asia",
+        "$EW_CACERT/etc/ssl/certs",
+        "$EW_FONT_PKG/share/fonts/truetype",
+        "$EW_LOCALES/lib/locale",
+        "$EW_RG/bin",
+    ] {
+        std.sys.Fs.make_dir_all(dir)?
+    }
+    std.sys.Fs.symlink(EW_ETC, "$EW_BASE/etc")?
+    std.sys.write_text("$EW_BASE/activate", "system=$EW_BASE\n")?
+    std.sys.write_text("$EW_BASE/init", "program")?
+    std.sys.write_text("$EW_BASE/agos/ports", port_rules([22]))?
+    std.sys.write_text("$EW_ETC/set-environment", "export BASE_ENV=1\n")?
+    std.sys.write_text("$EW_ETC/pam/environment", "BASE_PAM DEFAULT=1\n")?
+    std.sys.write_text("$EW_ETC/hosts", "127.0.0.1 localhost\n::1 localhost\n")?
+    std.sys.write_text("$EW_ETC/fonts/fonts.conf", "<fontconfig/>\n")?
+    std.sys.write_text("$EW_ETC/fonts/conf.d/10-base.conf", "<fontconfig/>\n")?
+    std.sys.write_text("$EW_ETC/zoneinfo/UTC", "TZif2fakeutc")?
+    std.sys.write_text("$EW_ETC/zoneinfo/Europe/Berlin", "TZif2fakeberlin")?
+    std.sys.write_text("$EW_ETC/zoneinfo/Asia/Tokyo", "TZif2faketokyo")?
+    std.sys.write_text("$EW_ETC/zoneinfo/NotAZone", "plain text\n")?
+    std.sys.write_text("$EW_CACERT/etc/ssl/certs/ca-bundle.crt", ew_pem_cert())?
+    std.sys.Fs.symlink("$EW_CACERT/etc/ssl/certs/ca-bundle.crt", "$EW_ETC/ssl/certs/ca-certificates.crt")?
+    std.sys.Fs.symlink("$EW_CACERT/etc/ssl/certs/ca-bundle.crt", "$EW_ETC/ssl/certs/ca-bundle.crt")?
+    std.sys.Fs.symlink("$EW_CACERT/etc/ssl/certs/ca-bundle.crt", "$EW_ETC/pki/tls/certs/ca-bundle.crt")?
+    std.sys.write_text("$EW_FONT_PKG/share/fonts/truetype/Test.ttf", "ttf")?
+    std.sys.write_text("$EW_LOCALES/lib/locale/locale-archive", "locales")?
+    std.sys.write_text("$EW_RG/bin/rg", "rg")?
+}
+
+test "U9 env writes set-environment, pam/environment and systemd drop-ins after base with escaped percent" {
+    provide { std.sys.MemFs } {
+        ew_store()?
+        let m = ew_machine_with([fleet.Part {
+            env: [fleet.EnvVar { name: "AGOS_VAL", value: "a $$HOME 100% b\\c" }]
+            services: [fleet.Service { name: "svc", run: "true" }]
+        }])
+        let t = tree(EW_BASE, m, ew_index(), [], Map.new())?
+        let set_env = text_of(t, "files/set-environment")?
+        let base_pos = set_env.find("BASE_ENV=1")?
+        let our_pos = set_env.find("AGOS_VAL")?
+        assert base_pos < our_pos
+        assert set_env.contains("$$HOME") && set_env.contains("100%")
+
+        let pam_env = text_of(t, "files/pam/environment")?
+        let pam_base = pam_env.find("BASE_PAM")?
+        let pam_our = pam_env.find("AGOS_VAL")?
+        assert pam_base < pam_our
+        assert pam_env.contains("$$HOME") && pam_env.contains("100%")
+
+        let sys_dropin = ""
+        let usr_dropin = ""
+        t.leaves.for_each { path, _ =>
+            if path.starts_with("files/systemd/system.conf.d/") { sys_dropin.push(text_of(t, path) ?? "") }
+            if path.starts_with("files/systemd/user.conf.d/") { usr_dropin.push(text_of(t, path) ?? "") }
+        }
+        assert sys_dropin.contains("DefaultEnvironment=") && sys_dropin.contains("100%%") && sys_dropin.contains("$$HOME")
+        assert usr_dropin.contains("DefaultEnvironment=") && usr_dropin.contains("100%%") && usr_dropin.contains("$$HOME")
+
+        let unit = text_of(t, "units/svc.service")?
+        assert !unit.contains("AGOS_VAL")
+
+        let l1 = ew_live_map(t)?
+        assert l1.len() >= 1
+        let t_with_rg = tree(EW_BASE, ew_machine_with([fleet.Part {
+            env: [fleet.EnvVar { name: "AGOS_VAL", value: "a $$HOME 100% b\\c" }]
+            services: [fleet.Service { name: "svc", run: "true" }]
+        }], ["ripgrep"]), ew_index(), [], Map.new())?
+        assert text_of(t_with_rg, "agos/live")? == text_of(t, "agos/live")?
+
+        let t2 = tree(EW_BASE, ew_machine_with([fleet.Part {
+            env: [fleet.EnvVar { name: "AGOS_VAL", value: "changed" }]
+            services: [fleet.Service { name: "svc", run: "true" }]
+        }]), ew_index(), [], Map.new())?
+        assert text_of(t2, "agos/live")? != text_of(t, "agos/live")?
+    }
+}
+
+test "U16 certificates writes one merged bundle at three paths, env vars and chromium policy only when set" {
+    provide { std.sys.MemFs } {
+        ew_store()?
+        let t_none = tree(EW_BASE, ew_machine_with([]), ew_index(), [], Map.new())?
+        assert !t_none.leaves.contains("files/chromium/policies/managed/agos-certificates.json")
+        if t_none.leaves.contains("files/set-environment") {
+            assert !text_of(t_none, "files/set-environment")?.contains("NODE_EXTRA_CA_CERTS")
+        }
+
+        let head = "-----BEGIN CERTIFICATE-----"
+        let foot = "-----END CERTIFICATE-----"
+        let extra = "$head\nMIIBFAKEEXTRACERT==\n$foot\n"
+        let t = tree(EW_BASE, ew_machine_with([fleet.Part { certificates: [extra] }]), ew_index(), [], Map.new())?
+        let b1 = text_of(t, "files/ssl/certs/ca-certificates.crt")?
+        let b2 = text_of(t, "files/ssl/certs/ca-bundle.crt")?
+        let b3 = text_of(t, "files/pki/tls/certs/ca-bundle.crt")?
+        assert b1.contains("MIIBFAKEBASECERT==") && b1.contains("MIIBFAKEEXTRACERT==")
+        assert b1 == b2 && b2 == b3
+
+        let set_env = text_of(t, "files/set-environment")?
+        assert set_env.contains("NODE_EXTRA_CA_CERTS=") && set_env.contains("SSL_CERT_FILE=") && set_env.contains("REQUESTS_CA_BUNDLE=")
+        let policy = text_of(t, "files/chromium/policies/managed/agos-certificates.json")?
+        assert policy.contains("CACertificates") && policy.contains("MIIBFAKEEXTRACERT==")
+    }
+}
+
+test "U17 hosts appends after base and dns/mdns share one agos/live step" {
+    provide { std.sys.MemFs } {
+        ew_store()?
+        let t_hosts = tree(EW_BASE, ew_machine_with([fleet.Part {
+            hosts: ["192.0.2.10 app.internal"]
+        }]), ew_index(), [], Map.new())?
+        let hosts = text_of(t_hosts, "files/hosts")?
+        assert hosts.find("127.0.0.1 localhost")? < hosts.find("192.0.2.10 app.internal")?
+
+        let t_dns = tree(EW_BASE, ew_machine_with([fleet.dns(["192.0.2.53"])]), ew_index(), [], Map.new())?
+        let l_dns = ew_live_map(t_dns)?
+        assert l_dns.len() == 1
+
+        let t_both = tree(EW_BASE, ew_machine_with([
+            fleet.dns(["192.0.2.53"]),
+            fleet.dns(["198.51.100.53"], "corp.test"),
+            fleet.mdns(),
+        ]), ew_index(), [], Map.new())?
+        let l_both = ew_live_map(t_both)?
+        assert l_both.len() == 1
+        assert text_of(t_both, "agos/live")? != text_of(t_dns, "agos/live")?
+    }
+}
+
+test "U21 UTC writes no localtime override, non-UTC links directly, bad zone is refused, and non-base locale adds glibcLocales" {
+    provide { std.sys.MemFs } {
+        ew_store()?
+        let t_utc = tree(EW_BASE, ew_machine_with([], [], "UTC"), ew_index(), [], Map.new())?
+        assert !t_utc.leaves.contains("etc/localtime.mode")
+
+        let t_berlin = tree(EW_BASE, ew_machine_with([], [], "Europe/Berlin"), ew_index(), [], Map.new())?
+        assert leaf_of(t_berlin, "etc/localtime")? == .Link { to: "/etc/zoneinfo/Europe/Berlin" }
+        assert text_of(t_berlin, "etc/localtime.mode")?.trim() == "direct-symlink"
+
+        let not_tz = ew_machine_with([], [], "NotAZone")
+        let bad_problems = problems(EW_BASE, not_tz, ew_machine_with([]), ew_index(), Map.new())?
+        assert !bad_problems.is_empty()
+
+        let t_en = tree(EW_BASE, ew_machine_with([fleet.Part {
+            env: [fleet.EnvVar { name: "LANG", value: "en_US.UTF-8" }]
+        }]), ew_index(), [], Map.new())?
+        assert !text_of(t_en, "files/set-environment")?.contains("LOCALE_ARCHIVE=")
+
+        let t_vi = tree(EW_BASE, ew_machine_with([fleet.Part {
+            env: [fleet.EnvVar { name: "LANG", value: "vi_VN.UTF-8" }]
+        }]), ew_index(), [], Map.new())?
+        assert text_of(t_vi, "files/set-environment")?.contains("LOCALE_ARCHIVE=$EW_LOCALES/lib/locale/locale-archive")
+    }
+}
+
+test "U34 font packages write store paths in etc/fonts/conf.d and never /run/current-system" {
+    provide { std.sys.MemFs } {
+        ew_store()?
+        let m = ew_machine_with([fleet.Part {
+            packages: ["fontpkg"]
+            files: [fleet.File { path: "/etc/fonts/conf.d/99-default.conf", text: "<fontconfig/>\n" }]
+        }])
+        assert problems(EW_BASE, m, ew_machine_with([]), ew_index(), Map.new())? == []
+        let t = tree(EW_BASE, m, ew_index(), [], Map.new())?
+        let font_conf = ""
+        let count: u64 = 0
+        t.leaves.for_each { path, _ =>
+            if path.starts_with("files/fonts/conf.d/") && path != "files/fonts/conf.d/99-default.conf" {
+                font_conf.push(text_of(t, path) ?? "")
+                count += 1
+            }
+        }
+        assert count == 1
+        assert font_conf.contains("<dir>$EW_FONT_PKG/share/fonts")
+        assert !font_conf.contains("/run/current-system")
+    }
+}

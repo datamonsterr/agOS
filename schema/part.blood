@@ -11,6 +11,9 @@ pub struct Part {
     pub nix: str = ""
     pub images: Vec<str> = []
     pub refused: Vec<str> = []
+    pub env: Vec<EnvVar> = []
+    pub certificates: Vec<str> = []
+    pub hosts: Vec<str> = []
 }
 
 /// Reasons that a machine's parts are refused, kept in this area's own enum and text.
