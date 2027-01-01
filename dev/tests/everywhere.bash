@@ -53,8 +53,14 @@ blood_str() { # VALUE -> escaped Blood string literal (Blood uses $$ for literal
   jq -Rn --arg s "$1" '$s | gsub("\\$"; "$$")'
 }
 
-id_ok() { # FAILED_COUNT_BEFORE_ID
-  if ((failed != $1)); then
+ew_id_failed=0
+
+ew_track() { # CMD...
+  "$@" || { ew_id_failed=1; return 1; }
+}
+
+id_ok() {
+  if ((ew_id_failed != 0)); then
     echo "one or more earlier lines for this ID failed"
     return 1
   fi

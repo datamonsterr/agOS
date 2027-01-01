@@ -145,12 +145,12 @@ u34_undo() {
 }
 
 tests() {
-  local u34_start=$failed
+  ew_id_failed=0
   trap 'ew_rm_box fontbox; trap - RETURN' RETURN
-  expect - "the family is missing before" u34_missing_before
-  expect - "the family in a PDF from a box" u34_family_in_box
-  expect - "the default for sans-serif" u34_default_sans
-  expect - "an emoji" u34_emoji
-  expect - "undo" u34_undo
-  expect U34 "a font package appears in pdffonts inside a box, default sans-serif changes to Liberation Sans, Noto Color Emoji stays, and undo removes it" id_ok "$u34_start"
+  expect - "the family is missing before" ew_track u34_missing_before
+  expect - "the family in a PDF from a box" ew_track u34_family_in_box
+  expect - "the default for sans-serif" ew_track u34_default_sans
+  expect - "an emoji" ew_track u34_emoji
+  expect - "undo" ew_track u34_undo
+  expect U34 "a font package appears in pdffonts inside a box, default sans-serif changes to Liberation Sans, Noto Color Emoji stays, and undo removes it" id_ok
 }

@@ -125,6 +125,8 @@ u9_service_env_wins() {
 
 u9_change_keeps_pids_and_names() {
   local pids_before pids_after keep_pid_after apply_out keep_env env_b path_b unit pid before_pid
+  # nix-daemon is socket-activated; wake it so its MainPID is verified across the reload.
+  in_vm 'nix-store --query --outputs /run/current-system >/dev/null' </dev/null || return
   pids_before=$(ew_snapshot_pids) || return
   for unit in ew-keep.service ew-override.service nix-daemon.service; do
     if ! grep -q "^${unit}=" <<<"$pids_before"; then
@@ -215,12 +217,12 @@ u9_removed_after_restart() {
 }
 
 tests() {
-  local u9_start=$failed
-  expect - "values in all six places" u9_values_six_places
-  expect - "Service.env wins" u9_service_env_wins
-  expect - "a change: same PIDs, old value, and its name" u9_change_keeps_pids_and_names
-  expect - "refused names" u9_refused_names
-  expect - "undo in all six" u9_undo_six_places
-  expect - "taken out, after a restart" u9_removed_after_restart
-  expect U9 "home.shell.env works across all six places, keeps PIDs, refuses reserved names, undoes, and clears on restart" id_ok "$u9_start"
+  ew_id_failed=0
+  expect - "values in all six places" ew_track u9_values_six_places
+  expect - "Service.env wins" ew_track u9_service_env_wins
+  expect - "a change: same PIDs, old value, and its name" ew_track u9_change_keeps_pids_and_names
+  expect - "refused names" ew_track u9_refused_names
+  expect - "undo in all six" ew_track u9_undo_six_places
+  expect - "taken out, after a restart" ew_track u9_removed_after_restart
+  expect U9 "home.shell.env works across all six places, keeps PIDs, refuses reserved names, undoes, and clears on restart" id_ok
 }

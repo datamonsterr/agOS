@@ -83,22 +83,23 @@ tls_server_stop() {
 
 cert_probe_service() { # TLS_PORT
   local p=$1 py_req=${built[1]}/bin/python3 cmd
+  local url="https://127.0.0.1:$p/ok"
   cmd=$(blood_str "sh -c '
 out=/var/lib/ew-cert-probe/out
 : >\"\$out\"
-for item in \
-  \"curl:curl -fsS --max-time 5 https://127.0.0.1:$p/ok\" \
-  \"python:python3 -c '\''import urllib.request; print(urllib.request.urlopen(\"https://127.0.0.1:$p/ok\", timeout=5).read().decode().strip())'\''\" \
-  \"requests:$py_req -c '\''import requests; print(requests.get(\"https://127.0.0.1:$p/ok\", timeout=5).text.strip())'\''\" \
-  \"node:node -e '\''fetch(\"https://127.0.0.1:$p/ok\").then(r=>r.text()).then(t=>console.log(t.trim())).catch(e=>{console.error(e);process.exit(1)})'\''\"; do
-  name=\${item%%:*}
-  c=\${item#*:}
-  if res=\$(eval \"\$c\" 2>&1); then
+run_probe() {
+  name=\$1
+  shift
+  if res=\$(\"\$@\" 2>&1); then
     printf \"%s=OK:%s\\n\" \"\$name\" \"\$(printf \"%s\" \"\$res\" | tr \"\\n\" \" \")\" >>\"\$out\"
   else
     printf \"%s=ERR:%s\\n\" \"\$name\" \"\$(printf \"%s\" \"\$res\" | tr \"\\n\" \" \")\" >>\"\$out\"
   fi
-done
+}
+run_probe curl curl -fsS --max-time 5 \"$url\"
+run_probe python python3 -c \"import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=5).read().decode().strip())\" \"$url\"
+run_probe requests \"$py_req\" -c \"import requests, sys; print(requests.get(sys.argv[1], timeout=5).text.strip())\" \"$url\"
+run_probe node node -e \"fetch(process.argv[1]).then(r=>r.text()).then(t=>console.log(t.trim())).catch(e=>{console.error(e);process.exit(1)})\" \"$url\"
 echo CERT_PROBE_DONE >>\"\$out\"
 '")
   cat <<EOF
@@ -384,7 +385,7 @@ SH
 }
 
 tests() {
-  local start_out u16_start=$failed
+  local start_out
   start_out=$(tls_server_start) || { echo "FAIL -     TLS server did not start"; printf '%s\n' "$start_out"; failed=1; return; }
   if ! grep -Fxq "TLS_READY" <<<"$start_out"; then
     echo "FAIL -     TLS server failed to report TLS_READY"
@@ -396,11 +397,12 @@ tests() {
   [[ $tls_port =~ ^[0-9]+$ ]] || { echo "FAIL -     invalid TLS port '$tls_port'"; failed=1; return; }
   trap 'tls_server_stop; ew_rm_box tlsbox; trap - RETURN' RETURN
 
-  expect - "refused before" u16_refused_before
-  expect - "trusted outside, with sudo and a service" u16_trusted_outside
-  expect - "trusted in a box" u16_trusted_in_box
-  expect - "damaged is refused" u16_damaged_refused
-  expect - "undo" u16_undo
-  expect - "expired certificate is accepted and refused by clients" u16_expired_accepted
-  expect U16 "curl, sudo curl, git, Python urllib/requests, Node and Chromium trust the cert in and out of a box, refuse before and after undo, and refuse damaged certs" id_ok "$u16_start"
+  ew_id_failed=0
+  expect - "refused before" ew_track u16_refused_before
+  expect - "trusted outside, with sudo and a service" ew_track u16_trusted_outside
+  expect - "trusted in a box" ew_track u16_trusted_in_box
+  expect - "damaged is refused" ew_track u16_damaged_refused
+  expect - "undo" ew_track u16_undo
+  expect - "expired certificate is accepted and refused by clients" ew_track u16_expired_accepted
+  expect U16 "curl, sudo curl, git, Python urllib/requests, Node and Chromium trust the cert in and out of a box, refuse before and after undo, and refuse damaged certs" id_ok
 }

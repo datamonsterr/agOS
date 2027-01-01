@@ -173,10 +173,10 @@ tests() {
   expect - "refused lines" u17_hosts_refused
   expect - "undo" u17_hosts_undo
 
-  local u21_start=$failed
-  expect - "Berlin, Tokyo, undo" u21_berlin_tokyo_undo
-  expect - "back to UTC" u21_back_to_utc
-  expect - "a bad zone" u21_bad_zone
-  expect - "a date in Vietnamese" u21_vietnamese_locale
-  expect U21 "timezone switches Berlin -> Tokyo -> undo -> UTC, checks box zone, refuses bad zones, and formats dates in Vietnamese" id_ok "$u21_start"
+  ew_id_failed=0
+  expect - "Berlin, Tokyo, undo" ew_track u21_berlin_tokyo_undo
+  expect - "back to UTC" ew_track u21_back_to_utc
+  expect - "a bad zone" ew_track u21_bad_zone
+  expect - "a date in Vietnamese" ew_track u21_vietnamese_locale
+  expect U21 "timezone switches Berlin -> Tokyo -> undo -> UTC, checks box zone, refuses bad zones, and formats dates in Vietnamese" id_ok
 }
