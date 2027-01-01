@@ -16,7 +16,7 @@ publish() { # KEY_FILE
 update() {
   in_vm '{ python3 -m http.server 8099 --bind 127.0.0.1 --directory ~/web >/dev/null 2>&1 & }
     for _ in $(seq 50); do curl -fsS -o /dev/null http://127.0.0.1:8099/ 2>/dev/null && break; sleep 0.1; done
-    sudo AGOS_RELEASES=http://127.0.0.1:8099 agos-update; r=$?; kill %1; exit $r' 2>&1
+    sudo AGOS_RELEASES=http://127.0.0.1:8099 NIX_CONFIG="'"${1:-}"'" agos-update; r=$?; kill %1; exit $r' 2>&1
 }
 stranger_is_refused() {
   local before
@@ -73,6 +73,34 @@ SH
     in_vm '[[ -L .config/agos-test/release && $(cat .config/agos-test/release) == updated && $(cat .config/agos-test/mine-saved) == mine ]]'
 }
 
+download_retries() {
+  local before path status=0 cache='substituters = http://127.0.0.1:8099/cache'
+  # Undo the broken service and put its failure record aside.
+  in_vm 'agos undo && sudo mv /var/lib/agos/failed-release failed-service' || return
+  before=$(in_vm readlink /run/current-system)
+  # Give git one more output in the release index. The cache lists it but cannot serve it yet.
+  path=$(in_vm 'bash -se' <<'SH'
+mkdir -p extra/share
+echo downloaded >extra/share/agos-test
+path=$(nix store add --store "file://$HOME/web/cache" extra)
+mv web/cache/nar .
+index=$(realpath /run/current-system/agos/packages)
+sed "s|^git\t|git\t$path |" "$index" >packages
+sudo mount --bind packages "$index"
+echo "$path"
+SH
+  ) || return
+  update "$cache" >"$state/refused" || status=$?
+  cat "$state/refused"
+  echo "agos-update exited with $status"
+  [[ $status == 3 && $(in_vm readlink /run/current-system) == "$before" ]] &&
+    [[ $(in_vm realpath /nix/var/nix/profiles/system) == "$before" ]] &&
+    grep -F "$path" "$state/refused" | grep -F 'nothing changed' &&
+    in_vm "test ! -e $path && test ! -e /var/lib/agos/failed-release && mv nar web/cache/" &&
+    update "$cache" && [[ $(in_vm cat /etc/agos/version) == "$next" ]] &&
+    in_vm 'grep -qx downloaded /run/current-system/tools/share/agos-test && sudo umount "$(realpath /run/current-system/agos/packages)"'
+}
+
 bad_release_waits() {
   # An unchanged service keeps running across the switch. Fail as soon as the new base is live.
   local before
@@ -98,4 +126,6 @@ tests() {
   expect - "the newest release stays (S9.2)" newest_release_is_kept
   expect H2 "a release blocked by a home file works on the next update" update_retries
   expect - "a release with a broken service waits for the next release" bad_release_waits
+  expect - "a release installs on the next update after a failed download" download_retries
+  timed "retry and rollback"
 }
