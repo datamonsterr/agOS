@@ -6,8 +6,10 @@
 
 - `memory`: total - free - buffers - cache - reclaimable slab + shared memory, from `/proc/meminfo`, in MiB.
 - `cpu`: the part of the next 120 s in which the processors were not idle, over all processors. Linux measures when each one starts and stops to
-  be idle, so this is everything else: programs, the kernel and interrupts, each once. `/proc/stat` shows it in steps of 10 ms, which is 0.01% here.
-  Not the busy times beside it: those count whole ticks, and a service that wakes up in step with them looks many times bigger.
+  be idle, so this is everything else: programs, the kernel and interrupts, each once. Not the busy times beside it in
+  `/proc/stat`: those count whole ticks, and a service that wakes up in step with them looks many times bigger.
+  The steps of 10 ms are 0.002 points here. The moments of the two looks, and time that the host took away from the VM, can add some
+  hundredths. So near the target, one run can show either side: ten starts of the same system gave 0.096 to 0.106%, with a median of 0.099%.
 
 ## Why these targets
 

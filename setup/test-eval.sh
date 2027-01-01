@@ -226,6 +226,9 @@ want no "more is left, and that has one look" looks "one:ok left:FAIL"
 want no "more is left at the second look" looks "one:FAIL left:ok" "one:ok left:FAIL"
 want no "no number" looks "broken"
 want no "no number at the second look" looks "one:FAIL" "broken"
+want no "what was worse is not compared in the second look" looks "one:FAIL ten:ok" "ten:ok"
+want yes "and that is said" grep -qx "FAIL G5 one: it was worse, and nobody measured it again" "$dir/looks/out"
+want yes "what was fine may be missing there" looks "one:FAIL ten:ok" "one:ok"
 want no "the looks were too many, or without new starts of both VMs" test -e "$dir/wrong"
 
 # G4 changes the system of its VM. So it comes last, and every other goal looks that it has the first one.
@@ -347,18 +350,27 @@ echo '#   dev/vm restart' >>"$dir/again/.agos/base/dev/vm"
 want yes "both can restart, so ours keeps its disk" again code restart ""
 want yes "and the other one too" again base "" restart
 
-# Two sides that did not start in the same way give no verdict. A new disk has seen one start.
-mkdir -p "$dir/starts/"{old,new}
-{ echo 'folder_old=old folder_new=new; go() { "$@"; }; vm() { HOME=$PWD/$1 bash -c "${3//"/proc/sys/kernel/random/boot_id"/"$PWD/$1/boot"}"; }'; sed -n '/^same_starts() {/,/^}/p' dev/eval; echo same_starts; } >"$dir/starts/same.sh"
-starts() { (cd "$dir/starts" && echo "$1" >old/boot && echo "$2" >new/boot && bash same.sh); } # BOOT-OF-OLD BOOT-OF-NEW
-want yes "two new disks" starts a b
-want yes "the same start again, for another goal" starts a b
-want yes "both had a new start" starts c d
-rm "$dir/starts/old/.agos-eval-starts"
-want no "one has a new disk, and the other one a used disk" starts e f
-{ echo 'folder_old=old folder_new=new; same_starts() { return 1; }; size() { :; }; go() { echo "$*" >>said; }; prepare() { :; }; quiet() { echo quiet >>said; }; plan() { :; }'; sed -n '/^take_turns() {/,/^}/p' dev/eval; echo 'take_turns G5 one'; } >"$dir/starts/turns.sh"
-unequal() { (cd "$dir/starts" && : >said && ! bash turns.sh && [[ ! -s said ]]); }
-want yes "then nothing is measured" unequal
+# Two sides that did not start in the same way give no verdict, also in G1, which starts its VMs for each turn.
+mkdir -p "$dir/starts/.agos"
+{ sed -n '/^turns_of_metric() {/,/^}/p; /^alternate() {/,/^}/p' dev/eval; cat <<'END'
+declare -A vm_mb=()
+folder_old=old folder_new=new built_old=x built_new=y
+go() { "$@"; }; others() { :; }; end_watch() { :; }; was_paused() { :; }; share_of_others() { echo 0; }; prepare() { :; }
+cut_power() { [[ $2 == off ]] || echo "$(($(<"$1") + 1))" >"$1"; }
+starts_of() { cat "$1"; }
+measure() { [[ $2 != G8 ]] || cut_power "$1" on; echo "$1" >>measured; }
+echo "$1" >old; echo "$2" >new; : >measured
+turns_of_metric "$3" key 3
+END
+} >"$dir/starts/code"
+starts() { (cd "$dir/starts" && bash code "$@"); } # STARTS-OF-OLD STARTS-OF-NEW GOAL
+want yes "two new disks" starts 1 1 G5
+want yes "both had the same starts" starts 3 3 G5
+want yes "both start for each turn" starts 1 1 G1
+want yes "and while it is measured" starts 2 2 G8
+want no "one has a new disk, and the other one a used disk" starts 1 2 G5
+want no "one had three starts more before G1" starts 5 2 G1
+want yes "that ends after one pair" test "$(wc -l <"$dir/starts/measured")" = 2
 
 # Somebody else works here all the time.
 { echo 'wait_limit=$1 timing_lock=$2; go() { "$@"; }; sleep() { SECONDS=$((SECONDS + $1)); }; is_quiet() { busy=22; return 1; }'; sed -n '/^quiet() {/,/^}/p; /^busiest() /p' dev/eval; echo quiet; } >"$dir/quiet"
@@ -509,7 +521,7 @@ echo '[{"id":"G6","metrics":[{"key":"rm","target":200},{"key":"worktree","target
 { sed -n '/^take_turns() {/,/^}/p; /^is_near() {/,/^}/p; /^turns_of_metric() {/,/^}/p; /^others_percent() /p; /^go() {/,/^}/p; /^end_tree() {/,/^}/p; /^end_watch() {/,/^}/p; /^was_paused() /p; /^share_of_others() {/,/^}/p' "$repo/dev/eval"
   cat <<'END'
 folder_old=old folder_new=new built_old=x built_new=y goals=goals tool=tool command=$5
-same_starts() { :; }; sleep() { :; }; size() { :; }; prepare() { :; }; quiet() { :; }; alternate() { :; }; plan() { tool plan; }
+starts_of() { echo 1; }; sleep() { :; }; size() { :; }; prepare() { :; }; quiet() { :; }; alternate() { :; }; plan() { tool plan; }
 measure() { echo "$1 $2 $3" >>measured; until [[ -s .agos/eval-others ]]; do command sleep 0.02; done; [[ $1 != "$silent" ]] && echo "$1 $3"; }
 others() { echo "1000 500 50 1400 $((600 + foreign * 4)) 150"; while command sleep 0.1; do :; done; }
 tool() {
@@ -592,6 +604,8 @@ mkdir "$dir/left/bin"
 echo "#!$BASH"$'\nexec "$@"' >"$dir/left/bin/sudo"
 # shellcheck disable=SC2016
 echo "#!$BASH"$'\n[[ ${broken:-} != "${0##*/}" ]] || { echo "$0: Permission denied" >&2; exit 1; }' | tee "$dir"/left/bin/{ps,lsns,ss,cat} >/dev/null
+# shellcheck disable=SC2016
+echo '[[ -z ${ended:-} ]] || { echo "cat: /proc/9/mounts: Invalid argument" >&2; exit 1; }' >>"$dir/left/bin/cat"
 echo "exec $(command -v cat) \"\$@\"" >>"$dir/left/bin/cat"
 # shellcheck disable=SC2016
 echo "#!$BASH"$'\necho /tmp/one; eval "$found"' >"$dir/left/bin/find"
@@ -599,6 +613,8 @@ chmod +x "$dir"/left/bin/*
 trace() { env PATH="$dir/left/bin:$PATH" "$@" bash -c 'set -o pipefail; kind=all; others="{}"; eval "$(</dev/stdin)"' <"$dir/left/TRACE" >"$dir/left/found" && grep -qx "file /tmp/one" "$dir/left/found"; }
 want yes "the search finds a file" trace found=
 want yes "a file goes away during the search" trace found='echo "find: /tmp/two: No such file or directory" >&2; exit 1'
+want no "only the list of mounts may be an invalid argument" trace found='echo "find: /tmp/two: Invalid argument" >&2; exit 1'
+want yes "a process ends before its mounts are read" trace found= ended=1
 want no "the search may not look everywhere" trace found='echo "find: /tmp/two: Permission denied" >&2; exit 1'
 want no "that, and a file goes away too" trace found='echo "find: /a: No such file or directory" >&2; echo "find: /b: Input/output error" >&2; exit 1'
 want no "the search fails and says nothing" trace found='exit 1'

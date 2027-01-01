@@ -91,6 +91,7 @@ try_goal "G5 faster, but G6 is worse" drop "$(one "$yes")" none "FAIL G6 rm chan
 try_goal "G5 faster, but the VM fails" drop "$(one "$yes")" none "$fine" "FAIL S8.1"
 try_goal "a small gain of G5 that is real" keep "$(one "$maybe")" "$(one "change: -4 %, faster in 23 of 24 $all")" "$fine" ok
 try_goal "a small gain of G5 that was luck" drop "$(one "$maybe")" "$(one "change: -1 %, faster in 13 of 24")" "$fine" ok
+try_goal "G5 faster, but what was worse in G6 is not measured again" drop "$(one "$yes")" none "--   G6 worktree change: 40 %, faster in 0 of 3"$'\n'"$fine"$'\n'"FAIL G6 worktree: it was worse, and nobody measured it again" ok
 try_goal "G5 faster, but G6 misses a target that it met" drop "$(one "$yes")" none "FAIL G6 rm change: 2 %, faster in 2 of 5" ok
 
 worse=${yes/better/not better}

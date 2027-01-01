@@ -395,19 +395,10 @@ run_metric() { # GOAL KEY TIMES STARTS
 
 # Two sides take turns: two versions of agOS with one eval, or one agOS with two evals.
 key_of() { [[ $1 != *.* ]] || echo "${1#*.}"; } # "ten" of G5.ten
-# Nobody judges two VMs of which one has a new disk or had more starts. Each one counts its starts on its own disk.
-same_starts() {
-  local side starts=()
-  # shellcheck disable=SC2016
-  for side in "$folder_old" "$folder_new"; do
-    starts+=("$(go vm "$side" ssh 'f=~/.agos-eval-starts b=$(cat /proc/sys/kernel/random/boot_id) && { grep -qsx "$b" $f || echo "$b" >>$f; } && wc -l <$f' </dev/null)") || return
-  done
-  [[ -n ${starts[0]} && ${starts[0]} == "${starts[1]}" ]] || { echo "the old one has seen ${starts[0]:-no} starts on its disk, and the new one ${starts[1]:-no}"; return 1; }
-}
+# How often the system on this disk has started. Its journal stays there, so it knows every start, whoever made it.
+starts_of() { go vm "$1" ssh 'journalctl --list-boots --quiet | grep -c .' </dev/null; } # FOLDER
 take_turns() { # GOAL [KEY]
   local key turns first=1 only='' measured=() mode=worse side
-  # The VMs of G1 start for each turn anyway, and only one of them runs.
-  [[ $1 == G1 || $folder_old == "$folder_new" ]] || same_starts || { echo "FAIL $1: the two versions did not start in the same way"; return 1; }
   # Preparing is not timed, so two VMs may do it at once.
   if [[ $1 == G1 && $folder_old != "$folder_new" ]]; then
     :  # Two such VMs do not fit on the reference box, so each one starts for its turn.
@@ -460,7 +451,8 @@ is_near() { # GOAL KEY
 }
 # All turns of one metric count, or none.
 turns_of_metric() { # GOAL KEY TURNS
-  local i side order try watch share
+  local i side order try watch share count
+  local -A starts
   for try in 1 2 3; do
     : >.agos/eval-old-turns
     : >.agos/eval-new-turns
@@ -475,7 +467,13 @@ turns_of_metric() { # GOAL KEY TURNS
         local folder=folder_$side with=built_$side
         { alternate "${!folder}" "$1" "${!with}" && built=${!with} go measure "${!folder}" "$1" "$2" 1 >>".agos/eval-$side-turns"; } ||
           { end_watch "$watch"; was_paused 2>&1 || true; echo "FAIL $1 $2: the $side one has no number"; return 1; }
+        # After its turn, so that it changes nothing in it.
+        count=$(starts_of "${!folder}") || { end_watch "$watch"; echo "FAIL $1 $2: the $side one does not say how often it has started"; return 1; }
+        starts[$side]=$count
       done
+      # A new disk and a used one, or more starts of one side: then the same code differs too.
+      [[ $folder_old == "$folder_new" || ${starts[old]} == "${starts[new]}" ]] ||
+        { end_watch "$watch"; echo "FAIL $1 $2: the old one has started ${starts[old]} times on its disk, and the new one ${starts[new]} times"; return 1; }
     done
     end_watch "$watch"
     share=$(share_of_others "$1 $2") || return 1
@@ -530,10 +528,14 @@ judge_goal() { # GOAL or GOAL.KEY
   new_starts "$1" || return 1
   take_turns "$1" "$key" >"$verdict" || status=1
   if ((status)) && ! grep -q "^FAIL $1 [a-z0-9]* change:" "$verdict"; then cat "$verdict"; return 1; fi
-  awk -v first="$first" 'BEGIN { split(first, keys, "\n"); for (i in keys) twice[keys[i]] = 1 }
+  awk -v first="$first" -v goal="$1" 'BEGIN { split(first, keys, "\n"); for (i in keys) twice[keys[i]] = 1 }
+    $2 == goal && $4 == "change:" { again[$3] = 1 }
     /^FAIL/ { if ($3 in twice || / count, now /) failed = 1; else sub(/^FAIL/, "--  ") }
     { print }
-    END { exit failed }' "$verdict"
+    END {
+      for (key in twice) if (!(key in again)) { print "FAIL " goal " " key ": it was worse, and nobody measured it again"; failed = 1 }
+      exit failed
+    }' "$verdict"
 }
 has_base() { [[ -d $base ]] || { echo "Run this first: dev/compare prepare origin/main"; return 2; }; }
 

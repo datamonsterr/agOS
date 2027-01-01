@@ -9,8 +9,9 @@ priv struct Clocks { idle: u64, processors: u64 }
 /// interrupt. The rest is work, of tasks that still run too, and nothing counts twice.
 const CLOCKS: str = "grep '^cpu' /proc/stat"
 
-/// How much of the time of all processors was work, between two times that CLOCKS ran. In 120 s it is exact to
-/// 0.01 %: both times come in hundredths of a second, and the two looks are a few milliseconds more or less apart.
+/// How much of the time of all processors was work, between two times that CLOCKS ran. The idle times have steps of
+/// 10 ms: 0.002 points for 4 processors in 120 s. The two looks are some milliseconds more or less apart, and time that the
+/// host took away counts as work. Together that can be some hundredths, so near its target one run can show either side.
 pub fn busy_percent(before: str, after: str, ms: f64) -> f64 fails { Broken } {
     let a = clocks_of(before)?
     let b = clocks_of(after)?
