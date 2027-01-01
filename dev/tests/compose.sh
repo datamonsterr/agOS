@@ -34,11 +34,12 @@ cd maker
 printf '#!/bin/sh\necho from its maker\n' >good
 cp good program && chmod 755 program
 cat >serve.py <<'PY'
-import glob, http.server
+import glob, http.server, subprocess
 
 class Maker(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         with open("asked", "a") as log:
+            print("GET", self.path, file=log)
             for file in glob.glob("/proc/[0-9]*/cmdline"):
                 try:
                     words = open(file, "rb").read().decode().split("\0")
@@ -46,6 +47,8 @@ class Maker(http.server.SimpleHTTPRequestHandler):
                     continue
                 if words[0].endswith("nix-store"):
                     print(*words, file=log)
+            copied = subprocess.run(["/run/current-system/sw/bin/nix-store", "--check-validity", *open("copies").read().split()])
+            print("copies", "missing" if copied.returncode else "there", file=log)
         super().do_GET()
 
 http.server.ThreadingHTTPServer(("127.0.0.1", 8097), lambda *a: Maker(*a, directory="files")).serve_forever()
@@ -53,6 +56,9 @@ PY
 base=$(readlink /run/current-system/base || readlink /run/current-system)
 # The config has no Python at this moment, but the store does.
 python=$(awk -F '\t' '$1 == "python3" { print $2 }' "$base/agos/packages")
+awk -F '\t' '$1 == "sl" || $1 == "strace" { print $2 }' "$base/agos/packages" >copies
+# It could be a cache too, and then it sees who asks.
+echo "StoreDir: /nix/store" >files/nix-cache-info
 systemd-run --quiet --user --unit=maker --working-directory="$PWD" "${python%% *}/bin/python3" serve.py
 recipe=$(nix-instantiate --add-root recipe --expr "import <nix/fetchurl.nix> {
   name = \"own-tool\"; url = \"http://127.0.0.1:8097/own-tool\"; hash = \"$(nix hash path program)\"; executable = true; }")
@@ -84,14 +90,21 @@ missing_copy_is_refused() {
 missing_download_is_refused() {
   refused_download '["hello", "git", "own-tool"]' 'could not download .*-own-tool, nothing changed' && in_vm '[[ -s maker/asked ]]'
 }
+# Who asks a cache has a thread for it, and then the fork of the download could hang again.
+download_asks_no_cache() {
+  in_vm 'rm -f maker/asked
+    ! sudo NIX_CONFIG="extra-substituters = http://127.0.0.1:8097" agos-apply agos/config && cat maker/asked &&
+    grep "^GET /own-tool" maker/asked && ! grep "^GET .*narinfo" maker/asked'
+}
 wrong_download_is_refused() {
   in_vm 'echo something else >maker/files/own-tool' && refused_download '["hello", "git", "own-tool"]' 'hash mismatch'
 }
 # "sl" is not on the machine yet, so Nix copies it and what it needs.
 own_process_for_downloads() {
   in_vm 'cp maker/good maker/files/own-tool && rm -f maker/asked && ! type -P sl' &&
-    packages '["hello", "git", "sl", "strace", "own-tool"]' && in_vm 'type -P sl && own-tool | grep "from its maker"
-      cat maker/asked && grep -q -- "-own-tool.drv" maker/asked && ! grep -q -- "-sl-" maker/asked'
+    packages '["hello", "git", "sl", "strace", "own-tool"]' &&
+    in_vm 'cat maker/asked && type -P sl && own-tool | grep "from its maker" && grep -- "-own-tool.drv" maker/asked &&
+      grep -x "copies there" maker/asked && ! grep -- "-sl-" maker/asked && ! grep -x "copies missing" maker/asked'
 }
 # One process more would make each edit slower.
 no_process_without_download() {
@@ -100,20 +113,33 @@ no_process_without_download() {
   cat "$state/realise"
   [[ $(wc -l <"$state/realise") == 1 ]] && grep -- '-own-tool.drv' "$state/realise"
 }
+no_process_for_a_service() {
+  packages '["hello", "git", "strace"], services: [Service { name: "own", run: "own-tool; exec sleep infinity", packages: ["own-tool"] }]' &&
+    in_vm '! type -P own-tool' && no_process_without_download
+}
 # Another order is another system, and everything for it is here.
 applies_without_network() {
   local before status=0
   before=$(system)
-  in_vm 'ip route show default >route && systemctl --user stop maker && sudo ip route del default &&
+  in_vm 'ip route show default >maker/route && systemctl --user stop maker && sudo ip route del default &&
     ! ip route get 1.1.1.1' || return
   packages '["own-tool", "strace", "sl", "git", "hello"]' || status=1
-  in_vm 'sudo ip route add $(<route)' || return
+  in_vm 'sudo ip route add $(<maker/route)' || return
   echo "$before $(system)"
   [[ $status == 0 && $(system) != "$before" ]] && in_vm own-tool
 }
+# Also after a test that failed, or only half of maker().
 maker_is_gone() {
-  in_vm 'base=$(readlink /run/current-system/base || readlink /run/current-system)
-    sudo umount "$(realpath "$base/agos/packages")" "$(realpath "$base/agos/downloads")"' && packages '["hello", "git"]'
+  in_vm 'systemctl --user stop maker
+    [[ ! -s maker/route || -n $(ip route show default) ]] || sudo ip route add $(<maker/route)
+    base=$(readlink /run/current-system/base || readlink /run/current-system)
+    for at in packages downloads; do
+      at=$(realpath "$base/agos/$at")
+      ! findmnt --mountpoint "$at" || sudo umount "$at"
+    done
+    rm -rf maker'
+  packages '["hello", "git"]' && in_vm 'ip route show default | grep . && [[ ! -e maker ]] &&
+    ! systemctl --user is-active maker && ! findmnt --raw --noheadings --output TARGET | grep -E "agos-(packages|downloads)$"'
 }
 same_config_does_nothing() { packages '["hello", "git"]' | grep "live already"; }
 undo_is_fast() {
@@ -183,11 +209,13 @@ tests() {
   expect - "a program from its maker, and a package that no cache has" maker
   expect - "a package that the cache does not have changes nothing" missing_copy_is_refused
   expect - "a download that its maker does not have changes nothing" missing_download_is_refused
+  expect - "a download from its maker asks no cache" download_asks_no_cache
   expect - "a download with another hash changes nothing" wrong_download_is_refused
   expect - "a download from its maker has its own process, after the copies" own_process_for_downloads
   expect - "an apply without a download starts no process for it" no_process_without_download
+  expect - "nor for a program that only a service uses" no_process_for_a_service
   expect - "a config goes live without the network when everything is there" applies_without_network
-  expect - "the normal packages are back" maker_is_gone
+  expect - "the maker is gone, and the normal packages are back" maker_is_gone
   expect S3.3 "undo takes 1 s or less" undo_is_fast
   expect S3.3 "undo goes back step by step" undo_goes_back_in_steps
   expect S3.2 "a package that does not exist is refused, with the closest names" unknown_tool_is_refused
