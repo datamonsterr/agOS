@@ -118,7 +118,8 @@ in
   environment.etc."zshenv.local".source = ./shell/zshenv;
   environment.etc.zshrc.source = ./shell/zshrc;
   environment.etc."fish/config.fish".source = ./shell/config.fish;
-  environment.etc."environment.d/60-agos.conf".source = "/run/current-system/home/shell/environment.conf";
+  environment.etc."environment.d/60-agos.conf".source =
+    "/run/current-system/home/shell/environment.conf";
   systemd.services.agos-home = {
     description = "Link the home files of the running system";
     wantedBy = [ "multi-user.target" ];
