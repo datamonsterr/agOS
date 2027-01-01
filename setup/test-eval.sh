@@ -748,7 +748,7 @@ meanwhile yes "the login worker knows whose it is" owner
 
 # dev/remote takes no Git along. There, the rules say what they cannot see, and dev/remote asks it before.
 mkdir "$dir/copy"
-tar -C "$repo" -c --exclude=./.git --exclude=./.agos --exclude=./docs/node_modules --exclude=./docs/dist . | tar -C "$dir/copy" -x
+tar -C "$repo" -c --exclude=./.git --exclude=./.agos --exclude=./docs/node_modules --exclude=./docs/dist . | tar -C "$dir/copy" -x --no-same-owner
 rules() { (cd "$dir/copy" && env -u GITHUB_ACTIONS "$@" GIT_CEILING_DIRECTORIES="$dir" dev/rules); }
 want yes "the rules without any Git" rules env
 want yes "and they say what was not checked" grep -q "^--   not checked here, because there is no Git" <(rules env)
