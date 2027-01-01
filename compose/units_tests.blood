@@ -300,3 +300,42 @@ test "a Service with a base unit name or user-UID.slice and empty run creates zz
         assert problems(BASE, bad, machine([]), index())? == [.ServiceOfBase { machine: "box", name: "nix-daemon" }]
     }
 }
+
+test "a proxy can start the configured program without handing it the listening socket" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.services = [fleet.Service {
+            name: "api"
+            run: "serve --listen localhost:8000"
+            when: .OnConnect { to: "localhost:8000" }
+            open_ports: [8080]
+        }]
+        let t = tree(BASE, m, index(), [])?
+        let .Some(name) = line_value(text_of(t, "units/api.socket")?, "Service=") else { assert false; return }
+        let proxy = text_of(t, "units/$name")?
+        assert proxy.contains("systemd-socket-proxyd") && proxy.contains("localhost:8000")
+        assert proxy.contains("Requires=api.service\n") && proxy.contains("After=api.service\n")
+        assert text_of(t, "units/api.service")?.contains("serve --listen localhost:8000")
+        assert text_of(t, "agos/services")? == "api.socket\n"
+    }
+}
+
+test "repeated sections keep their order and a watched percent is literal" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.services = [fleet.Service {
+            name: "watch"
+            run: "update"
+            when: .OnChange { path: "/etc/%n" }
+            more: "[Path]\nMakeDirectory=yes\n[Unit]\nAfter=local-fs.target\n[Path]\nMakeDirectory=no"
+        }]
+        let t = tree(BASE, m, index(), [])?
+        let watch = text_of(t, "units/watch.path")?
+        assert watch.contains("PathChanged=/etc/%%n\n")
+        assert watch.contains("[Path]\nMakeDirectory=yes\n[Path]\nMakeDirectory=no\n")
+        assert !watch.contains("After=local-fs.target")
+        assert text_of(t, "units/watch.service")?.contains("After=local-fs.target")
+    }
+}

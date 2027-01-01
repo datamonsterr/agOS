@@ -317,3 +317,38 @@ test "several service problems are reported together" {
     assert found.contains(ServiceInvalid.RestartModeWithOnFail { name: "box", service: "app" }.to_invalid())
     assert found.contains(ServiceInvalid.UnexpectedSection { name: "box", service: "app", section: "Timer" }.to_invalid())
 }
+
+test "an empty run is possible for a base drop-in or a socket forward" {
+    let daemon = Service { name: "nix-daemon", run: "", more: "[Service]\nMemoryMax=512M" }
+    let slice = Service { name: "user-1000.slice", run: "", more: "[Slice]\nMemoryMax=4G" }
+    let proxy = Service { name: "forward", run: "", when: .OnConnect { to: "[::1]:8080" }, open_ports: [8888] }
+    assert problems(svc_machine([daemon, slice, proxy])) == []
+    for bad in ["user-x.slice", "user-.slice", "user-1/2.slice", "user-4294967295.slice"] {
+        let other = slice.clone()
+        other.name = bad.clone()
+        assert !problems(svc_machine([other])).is_empty()
+    }
+    assert !problems(svc_machine([svc("user-1000.slice")])).is_empty()
+}
+
+test "a proxy destination has a host and a real port, or a socket path" {
+    for to in [":80", "host:0", "a:b:123", "a b:80", "[x]:10", "[::1]:65536", "host:+1", "-x:2000", "/run/x\\"] {
+        let s = Service { name: "proxy", run: "true", open_ports: [8000], when: .OnConnect { to: to.clone() } }
+        assert problems(svc_machine([s])) == [
+            ServiceInvalid.BadConnectTarget { name: "box", service: "proxy", to: to.clone() }.to_invalid()
+        ]
+    }
+}
+
+test "unit text cannot hide a directive or a section boundary" {
+    for more in ["MemoryMax=1G", "[Service]\nMemoryMax=1G\rUser=root", "[Service]\n# x\u{0}User=root", "[Service]\nUser =root"] {
+        let s = svc("app")
+        s.more = more.clone()
+        assert !problems(svc_machine([s])).is_empty()
+    }
+    let s = svc("app")
+    s.on_fail = "echo first\ncat"
+    assert problems(svc_machine([s])) == []
+    s.on_fail = "echo first\u{0}cat"
+    assert !problems(svc_machine([s])).is_empty()
+}
