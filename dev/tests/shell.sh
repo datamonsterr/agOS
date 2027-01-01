@@ -254,7 +254,7 @@ broken_start_line_refused() {
   local before
   before=$(system)
 
-  for spec in 'Bash:if then fi' 'Zsh:if then fi' 'Fish:if end extra'; do
+  for spec in 'Bash:if then fi' 'Zsh:if true; then' 'Fish:if end extra'; do
     local sh=${spec%%:*} bad=${spec#*:}
     if apply_shell "namespace fleet
 
@@ -862,7 +862,7 @@ pub fn test_home() -> Home {
     h
 }' '"zsh", "fish", "starship"' || return
 
-  in_vm 'python3 - <<"PY"
+  in_vm 'TERM=xterm-256color python3 - <<"PY"
 import errno, fcntl, os, pty, select, struct, termios, time
 
 for sh in ("bash", "zsh", "fish"):
@@ -896,14 +896,15 @@ PY' </dev/null
 }
 
 shell_after_restart() {
-  local before example
+  local before example lap=${EPOCHREALTIME/./}
   example=$(sed -n '/^### Shell$/,/^```$/p' docs/src/content/docs/reference/config-schema.md |
     sed '1,/^```blood$/d; $d') || return
   apply_shell "$example
 pub fn test_home() -> Home { shell_home() }" "$direnv_pkgs" || return
   before=$(system)
   in_vm '[[ -f ~/.bashrc && ! -s ~/.bashrc ]] && rm ~/.bashrc &&
-    mkdir -p ~/dev/restart && echo "export PROJECT=restored" >~/dev/restart/.envrc' || return
+    mkdir -p ~/dev/restart && echo "export PROJECT=restored" >~/dev/restart/.envrc && sync -f ~/dev/restart' || return
+  timed "prepare to restart"
   halt
   up "$(<"$state/vm")" && [[ $(system) == "$before" ]] &&
     check_vm __RESTORED__ '
