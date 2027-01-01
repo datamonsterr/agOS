@@ -351,7 +351,18 @@ on_fail_not_called_on_stop_switch_undo() {
       [[ $c == 1 ]] && exit 0
       sleep 0.25
     done
-    echo "on_fail did not fire when quiet crashed (hits=$c)"; exit 1'
+    echo "on_fail did not fire when quiet crashed (hits=$c)"; exit 1' || return
+  # A later manual stop that exits with an error must still call the hook for this very job.
+  in_vm 'id=$(tail -n1 /var/lib/quietjob/starts)
+    sudo systemctl stop quietjob
+    for i in {1..30}; do
+      if sudo journalctl -b -q -o cat --no-pager -u agos-failed@quietjob.service | grep -Fx "AGOS_HOOK_QUIET undo-job id=$id"; then
+        sudo systemctl reset-failed quietjob
+        exit
+      fi
+      sleep 0.1
+    done
+    echo "manual stop of quietjob missing its hook for $id"; exit 1'
 }
 
 user_slice_limit() {
