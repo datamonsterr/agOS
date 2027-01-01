@@ -76,21 +76,32 @@ ssh_start_limit() {
   limit='Service { name: "sshd", run: "", more: "[Unit]\nStartLimitIntervalSec=60s\nStartLimitBurst=1\n" }'
   first=$(blood_str "$config"$'\nPort 2226\n') || return
   second=$(blood_str "$config"$'\nPort 2227\n') || return
+  echo "--    clearing the SSH limit and adding port 2226"
   in_vm 'sudo systemctl reset-failed sshd' || return
   config_files "Part { services: [$limit], files: [File { path: \"/etc/ssh/sshd_config\", text: $first }] }" || return
+  echo "--    staging port 2227"
   next=$(stage_config "Part { services: [$limit], files: [File { path: \"/etc/ssh/sshd_config\", text: $second }] }" "") || return
   in_vm "sudo bash -se -- $next" <<'SH' | grep -Fx switched || return
-trap 'systemctl reset-failed sshd && systemctl start sshd' ERR
+show_ssh() {
+  echo "--    $1"
+  systemctl show -p ActiveState,Result,StartLimitBurst sshd
+  ss -Hlt 'sport = :2226 or sport = :2227'
+}
+trap 'show_ssh "SSH test failed at $BASH_COMMAND" >&2; systemctl reset-failed sshd && systemctl start sshd' ERR
+show_ssh "first switch, expecting port 2226 and a start limit of one" >&2
 ss -Hlt 'sport = :2226' | grep -q .
 [[ $(systemctl show -P StartLimitBurst sshd) == 1 ]]
-agos-activate "$1" </dev/null
+agos-activate "$1" </dev/null >&2
+show_ssh "second switch, expecting only port 2227 of the two" >&2
 ss -Hlt 'sport = :2227' | grep -q .
 if ss -Hlt 'sport = :2226' | grep -q .; then exit 1; fi
-agos undo </dev/null
+agos undo </dev/null >&2
+show_ssh "undo, expecting only port 2226 of the two" >&2
 ss -Hlt 'sport = :2226' | grep -q .
 if ss -Hlt 'sport = :2227' | grep -q .; then exit 1; fi
 echo switched
 SH
+  echo "--    restoring the base SSH config"
   config_files ""
 }
 
