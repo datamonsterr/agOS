@@ -212,7 +212,7 @@ Service {
 ### Other triggers
 
 - `.At { calendar: "Mon 03:00" }` uses a [systemd time](https://www.freedesktop.org/software/systemd/man/latest/systemd.time.html). A missed time runs once after boot unless you set `[Timer]\nPersistent=false` in `more`.
-- `.OnChange { path: "/run/agos-watch/flag" }` uses `PathChanged=` for a file or directory. Several quick changes can start a single run.
+- `.OnChange { path: "/run/agos-watch/flag" }` uses `PathChanged=` for a file or directory. Several quick changes can start a single run. If a switch changes both the watched file and the command, the old command can see the new file. Change the command first when order matters.
 - `.OnConnect {}` gives the program the listening sockets from `open_ports` or `[Socket]` in `more`. If the program keeps exiting before it accepts a connection, systemd can hit the socket's trigger limit and stop listening until you run `sudo systemctl restart NAME.socket` or reboot. A socket file goes away when the socket stops. Set `to` to `HOST:PORT`, `[IPV6]:PORT` or an absolute socket path to put a proxy in front. With `run`, the proxy waits for the local backend to listen before forwarding the first connection. Set `run: ""` to forward to an existing listener.
 - `.OnDemand` waits for a start request. Use `sudo systemctl start NAME.service`, a udev rule with `TAG+="systemd", ENV{SYSTEMD_WANTS}+="NAME.service"` or a D-Bus activation file with `SystemdService=NAME.service`.
 
