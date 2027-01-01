@@ -46,8 +46,12 @@ live_folders() { # check|apply|back NEW OLD...
   done
   if [[ $mode == check && -n ${changes[etc]-} && -e $new/agos/etc ]]; then steps+=(etc); fi
   # A new base can reserve a folder that the old one left to the config.
-  if [[ $mode == check && -d $new/files/tmpfiles.d ]]; then
-    for from in "$@"; do same_base "$new" "$from" || changes[tmpfiles]=1; done
+  if [[ $mode == check && -z ${changes[tmpfiles]-} && -d $new/files/tmpfiles.d ]]; then
+    for from in "$@"; do
+      same_base "$new" "$from" && continue
+      steps+=(base_folders)
+      break
+    done
   fi
   for folder in modules sysctl tmpfiles udev dbus sshd; do
     [[ -z ${changes[$folder]-} ]] || steps+=("$folder")

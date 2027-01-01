@@ -247,18 +247,25 @@ def tmpfile_entries(files):
                 yield file, words[0], Path(words[1])
 
 
+def base_folders(entries=None):
+    if entries is None:
+        entries = tmpfile_entries((new / "files/tmpfiles.d").glob("00-agos-*.conf"))
+    rules = (new / "base/etc/tmpfiles.d").glob("*.conf")
+    base = {path for _, kind, path in tmpfile_entries(rules) if kind.startswith(("d", "D", "v", "q", "Q"))}
+    for file, kind, path in entries:
+        if kind.startswith("d") and file.name.startswith("00-agos-") and path in base:
+            raise ValueError(f"{path} is made by the base system. Choose a folder below it")
+
+
 def tmpfiles():
     files = sorted((new / "files/tmpfiles.d").glob("*.conf"))
+    entries = list(tmpfile_entries(files))
+    if checking:
+        base_folders(entries)
     writes = set()
     directories = set()
-    base = set()
-    if checking:
-        rules = (new / "base/etc/tmpfiles.d").glob("*.conf")
-        base = {path for _, kind, path in tmpfile_entries(rules) if kind.startswith(("d", "D", "v", "q", "Q"))}
-    for file, kind, path in tmpfile_entries(files):
+    for _, kind, path in entries:
         if kind.startswith("d"):
-            if path in base and file.name.startswith("00-agos-"):
-                raise ValueError(f"{path} is made by the base system. Choose a folder below it")
             if path in directories:
                 raise ValueError(f"{path}: duplicate directory in tmpfiles.d")
             directories.add(path)
@@ -364,7 +371,7 @@ def sshd():
                          "without allow or deny lists for users or groups" + (f". Required: {missing}" if missing else ""))
 
 
-actions = {step.__name__: step for step in (etc, modules, sysctl, tmpfiles, udev, dbus, sshd)}
+actions = {step.__name__: step for step in (etc, modules, sysctl, base_folders, tmpfiles, udev, dbus, sshd)}
 failed = False
 if not checking and set(steps.split()).intersection(("sysctl", "tmpfiles")):
     on_disk.update(json.loads(line) for line in lines(before))
