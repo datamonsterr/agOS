@@ -76,11 +76,31 @@ as_user() { # SECONDS COMMAND...
 }
 
 user_ctl() {
-  as_user 10 systemctl --user "$@" || {
-    [[ $1 != --no-block ]] || shift
-    echo "agos-session: user manager failed or timed out on $1"
-    return 1
-  }
+  local flags=() action output unit load state remaining timers
+  if [[ $1 == --no-block ]]; then flags=("$1"); shift; fi
+  action=$1
+  shift
+  while :; do
+    as_user 10 systemctl --user "${flags[@]}" "$action" "$@" && return 0
+    # A timer job can finish after the snapshot. systemctl refuses the whole
+    # batch for a missing unit (5). Retry only if the list shrinks.
+    [[ $? == 5 && $action == stop ]] || break
+    output=$(as_user 5 systemctl --user list-units --full --plain --no-legend "$@") || break
+    [[ -n $output ]] || return 0
+    remaining=() timers=()
+    while read -r unit load state _; do
+      # The reload marks a removed timer failed when its job has vanished.
+      if [[ $unit == *.timer && $load == not-found && $state == failed ]]; then timers+=("$unit")
+      else remaining+=("$unit")
+      fi
+    done <<<"$output"
+    ((${#timers[@]} == 0)) || as_user 5 systemctl --user reset-failed "${timers[@]}" || break
+    ((${#remaining[@]})) || return 0
+    ((${#remaining[@]} < $#)) || break
+    set -- "${remaining[@]}"
+  done
+  echo "agos-session: user manager failed or timed out on $action"
+  return 1
 }
 
 declare -A user_state=() user_shadow=() user_restore=()
