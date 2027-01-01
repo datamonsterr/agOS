@@ -1,0 +1,48 @@
+namespace fleet
+
+/// Reasons that a home profile's user services or steps are refused.
+@derive(Eq, Show)
+pub enum SessionInvalid {
+    BadHomeServiceName { name: str, service: str }
+    ReservedHomeServiceName { name: str, service: str }
+    DuplicateHomeService { name: str, service: str }
+    MachineService { name: str, service: str, field: str }
+    LowPort { name: str, service: str }
+    BadStepName { name: str, step: str }
+    ReservedStepName { name: str, step: str }
+    DuplicateStep { name: str, step: str }
+    EmptyStepRun { name: str, step: str }
+    NulInStep { name: str, step: str }
+    BadStepRead { name: str, step: str, read: str }
+}
+
+pub fn SessionInvalid.explain(s: SessionInvalid) -> str {
+    match s {
+        .BadHomeServiceName { name, service } =>
+            "machine \"$name\": home service \"$service\": use 1 to 26 of a-z, 0-9 and -, with no - at the start or end"
+        .ReservedHomeServiceName { name, service } =>
+            "machine \"$name\": home service \"$service\": names starting with \"agos-\" are reserved for agOS"
+        .DuplicateHomeService { name, service } =>
+            "machine \"$name\": two home services have the name \"$service\""
+        .MachineService { name, service, field } =>
+            "machine \"$name\": home service \"$service\": $field is not allowed here; that is a service of the machine"
+        .LowPort { name, service } =>
+            "machine \"$name\": home service \"$service\": choose a socket port from 1024 or use a service of the machine"
+        .BadStepName { name, step } =>
+            "machine \"$name\": step \"$step\": use 1 to 26 of a-z, 0-9 and -, with no - at the start or end"
+        .ReservedStepName { name, step } =>
+            "machine \"$name\": step \"$step\": names starting with \"agos-\" are reserved for agOS"
+        .DuplicateStep { name, step } =>
+            "machine \"$name\": two steps have the name \"$step\""
+        .EmptyStepRun { name, step } =>
+            "machine \"$name\": step \"$step\": run is empty"
+        .NulInStep { name, step } =>
+            "machine \"$name\": step \"$step\": remove the NUL from run"
+        .BadStepRead { name, step, read } =>
+            "machine \"$name\": step \"$step\": reads \"$read\" must be a path of this profile or a package of the machine"
+    }
+}
+
+pub fn SessionInvalid.to_invalid(s: SessionInvalid) -> Invalid {
+    .Area { text: s.explain() }
+}

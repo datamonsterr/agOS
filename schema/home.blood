@@ -11,7 +11,12 @@ pub struct Home {
     pub folders: Vec<Folder> = []
     pub shell: Shell = empty_shell()
     pub agents: Agents = empty_agents()
+    pub services: Vec<Service> = []
+    pub steps: Vec<Step> = []
 }
+
+@derive(std.Json, Eq, Show)
+pub struct Step { pub name: str, pub run: str, pub reads: Vec<str> = [] }
 
 @derive(std.Json, Copy, Eq, Show)
 pub enum ShellKind { Bash, Zsh, Fish }

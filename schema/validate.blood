@@ -78,9 +78,6 @@ priv fn service_problems(m: Machine, services: Vec<str>, paths: Vec<str>, mut fo
         // Only compose knows whether an empty command names a unit of the base.
         else if !s.run.is_empty() && s.run.trim() == "" { found.push(.NothingToRun { name, service }) }
         check_service(m.name, s, mut found)
-        if s.when is .At { calendar } && (calendar.trim() == "" || !only_has(calendar, " *:-/.,~")) {
-            found.push(.BadCalendar { name: m.name.clone(), service: s.name.clone(), calendar: calendar.clone() })
-        }
     }
     let files = m.all_files()
     for i in 0..files.len() {
@@ -160,6 +157,7 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
     // These share their parents with a path above or with the file being replaced.
     let reserved: Set<str> = Set.new()
     let _ = reserved.insert(".local/state/agos/settings")
+    let _ = reserved.insert(".local/state/agos/steps")
     if !m.home.git.ignore.is_empty() { let _ = paths.insert(".config/git/ignore") }
     for file in m.home.files {
         let ok = home_path(mut found, mut paths, m.name, file.path)
@@ -225,6 +223,8 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
     if git.lfs && !m.packages.contains("git-lfs") { found.push(.NoGitLfs { name: m.name.clone() }) }
     check_shell(mut found, m.name, m.home.shell, m.packages)
     check_ssh(mut found, m.name, m.home.ssh)
+    check_home_services(mut found, m.name, m.home.services)
+    check_steps(mut found, m, paths)
     for problem in agents_problems(m) { found.push(problem.to_invalid()) }
 }
 

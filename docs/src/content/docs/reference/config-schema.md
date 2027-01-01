@@ -131,7 +131,7 @@ pub fn box_home() -> Home {
 
 `home.files` takes `HomeFile { path, text, run }` entries. Set `run` to make a file executable. Everybody can read the store, so keep secrets out of the profile, including Git settings.
 
-Give every file, settings file and folder its own path below the home folder. A path cannot contain empty, `.` or `..` parts or control characters. No entry can contain another. Leave `.gitconfig`, `.config/git/config`, `.local/state/agos/home` and `.local/state/agos/settings` free for Git and agOS, including their parents and descendants. A nonempty `git.ignore` list also reserves `.config/git/ignore`.
+Give every file, settings file and folder its own path below the home folder. A path cannot contain empty, `.` or `..` parts or control characters. No entry can contain another. Leave `.gitconfig`, `.config/git/config`, `.local/state/agos/home`, `.local/state/agos/settings` and `.local/state/agos/steps` free for Git and agOS, including their parents and descendants. A nonempty `git.ignore` list also reserves `.config/git/ignore`.
 
 Each `HomeFile` in the home of `agent` links to a read-only file. Its text changes with the system. If a program replaces the link with a file, the next `agos apply` refuses the whole change. [Move the file aside or change the profile](/agOS/guides/apply-and-undo/#check-and-switch) before trying again.
 
@@ -229,6 +229,33 @@ Alias and command names use ASCII letters, digits, `_`, `.`, `+` and `-`. Never 
 `projects` trusts every `.envrc` in the named folders and below. Choose folders whose code you trust. Start with `/` or `~/` and avoid `..`, the home folder and its parents. An empty list turns this off. Interactive shells load on entry and unload on exit. Elsewhere, review the file before running `direnv allow`. A project's `use flake` runs Nix through nix-direnv.
 
 Bash commands, scripts and Claude Code's Bash tool load the project of their starting directory. To run a command after changing directories, use `cd ~/dev/project && bash -c 'make'`.
+
+### User services and steps
+
+This profile starts an SSH agent before anyone logs in. Its step saves the current Git email whenever the profile's Git settings change.
+
+```blood
+namespace fleet
+
+pub fn session_home() -> Home {
+    let h = empty_home()
+    h.shell.env = [EnvVar { name: "SSH_AUTH_SOCK", value: "~/.local/state/agent.sock" }]
+    h.services = [Service { name: "key-agent", run: "mkdir -p ~/.local/state; if test -S \"$$SSH_AUTH_SOCK\"; then rm -f \"$$SSH_AUTH_SOCK\"; fi; exec ssh-agent -D -a \"$$SSH_AUTH_SOCK\"" }]
+    h.git.email = "agent@example.com"
+    h.steps = [Step { name: "git-email", run: "git config user.email >~/.local/state/git-email", reads: [".gitconfig"] }]
+    h
+}
+```
+
+`home.services` uses [Service](#service). The program starts in the home folder with the session bus, shell variables and Podman socket. Use `systemctl --user stop key-agent` and `journalctl --user-unit key-agent`. The next apply starts a stopped service. Each call to the user manager has a ten-second limit. Changing its `env` restarts it. Changing `shell.env` affects only new processes. A unit or mask in `~/.config/systemd/user` wins. Move it aside to use the profile's unit.
+
+Leave `user` at `.Agent`. Use a machine service for `files`, `keys`, `ports`, `open_ports` or ports below 1024. For a user socket, put `[Socket]\nListenStream=127.0.0.1:18080\n` in `more` with `.OnConnect {}`. A timer can add `[Timer]\nOnUnitActiveSec=5m\n` to run again five minutes after a start. The user manager has no network target. An `.Always` service retries after failure.
+
+Give each service and each step a unique name of 1–26 lowercase ASCII letters, digits or hyphens. Avoid a leading or trailing hyphen and the prefix `agos-`. Both need a nonempty `run`.
+
+`home.steps` runs in order at boot and after a change is kept or undone. Apply returns without waiting. A step runs when its command or a listed input differs from its last success. `reads` accepts profile paths and names from the machine's `packages`. `.gitconfig` includes folder identities. List `.config/git/ignore` separately.
+
+**Make steps safe to repeat.** A power cut can interrupt recording success in `~/.local/state/agos/steps/NAME`. Each step has an hour. A failure leaves later steps free to run and retries after a minute, then more slowly up to an hour. Use `agos check` to see unfinished steps and their last lines.
 
 ### Git
 

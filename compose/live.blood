@@ -1,6 +1,7 @@
 namespace compose
 
 priv fn live_folder(path: str, rules: Map<str, str>) -> str {
+    if path.starts_with("home/units/") { return "session" }
     if path.starts_with("files/modprobe.d/") || path.starts_with("files/modules-load.d/") { return "modules" }
     if path.starts_with("files/sysctl.d/") { return "sysctl" }
     if path.starts_with("files/tmpfiles.d/") { return "tmpfiles" }
