@@ -75,12 +75,15 @@ no_failed_service() {
 # A service of the config runs when it listens on its ports, or did not end for half a second. systemd
 # starts one that ends again and again, and never calls it failed.
 service_runs() { # UNIT PORTS...
-  local unit=$1 port uptime value mine start=$SECONDS
+  local unit=$1 port uptime value mine age delay start=$SECONDS
   local ActiveState='' ActiveEnterTimestampMonotonic='' NRestarts=''
   shift
   while ((SECONDS - start < 10)); do
+    ActiveState='' delay=0.05
     for value in $(systemctl show -p ActiveState -p ActiveEnterTimestampMonotonic -p NRestarts "$unit"); do declare "$value"; done
-    [[ $unit != *.timer ]] || { [[ $ActiveState == active ]]; return; }
+    case $unit in
+      *.timer | *.socket | *.path) [[ $ActiveState == active ]]; return ;;
+    esac
     if [[ $ActiveState == active ]]; then
       mine=$# port=
       for port in "$@"; do
@@ -91,11 +94,14 @@ service_runs() { # UNIT PORTS...
         port=
       done
       read -r uptime _ </proc/uptime
-      if [[ -z $port ]] && { (($# > 0 && mine == 0)) || ((${uptime/./} - ActiveEnterTimestampMonotonic / 10000 >= 50)); }; then return 0; fi
+      age=$((${uptime/./} - ActiveEnterTimestampMonotonic / 10000))
+      if [[ -z $port ]] && ((age >= 50 || ($# > 0 && mine == 0))); then return 0; fi
+      # Without a port, the next useful check is when this run is half a second old.
+      if (($# == 0)); then printf -v delay '0.%02d' "$((50 - age))"; fi
     elif ((NRestarts > 1)); then
       break
     fi
-    sleep 0.05
+    sleep "$delay"
   done
   echo "$unit does not run${port:+: nothing listens on port $port}. Its last lines:"
   journalctl --unit "$unit" --lines 10 --output cat --no-pager
@@ -110,8 +116,14 @@ says_how_it_is() { # UNIT
   [[ $state != failed* ]]
 }
 services_run() {
-  local list=/run/current-system/agos/services unit ports pid pids=() failed=0
-  [[ -e $list ]] || return 0
+  local list=/run/current-system/agos/services unit ports pid pids=() base=() failed=0
+  # A base unit may have exited just after its start succeeded.
+  read -ra base <<<"${AGOS_RESTARTED_BASE:-}"
+  for unit in "${base[@]}"; do
+    service_runs "$unit" &
+    pids+=($!)
+  done
+  [[ -e $list ]] || list=/dev/null
   while read -r unit ports; do
     # As for no_failed_service
     ! grep -qxF "$unit" <<<"${AGOS_KNOWN_FAILED:-none}" || continue

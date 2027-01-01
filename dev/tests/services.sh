@@ -1,49 +1,14 @@
 # shellcheck shell=bash disable=SC2154
-# Services, timers, files and ports of a config: they go live, a bad one goes back, and all of it is there
-# after a power cut. dev/vm runs this.
-try=$state/try
-page() { echo "web_page(8081, \"$1\")"; }
-steady='Service { name: "steady", run: "sleep infinity" }'
-clock='Service { name: "clock", run: "date >>times", when: .At { calendar: "*:*:0/1" }, user: .Own }'
-# It always runs when the config drops it. systemd calls a job that it stopped "failed".
-long='Service { name: "long", run: "sleep 1000", when: .At { calendar: "*:*:0/1" } }'
-file='File { path: "/etc/app/app.conf", text: "100% \"$HOME\"\n" }'
+# Live service changes, refusals and undo.
+# shellcheck source=dev/tests/services.bash
+. dev/tests/services.bash
 
-config() { # PORTS FILES SERVICES, as lists in Blood
-  rm -rf "$try"
-  mkdir "$try"
-  cp -r workspace.blood config schema compose "$try"
-  cat >"$try/config/mine.blood" <<EOF
-namespace fleet
-pub fn ports() -> Vec<u64> { [$1] }
-pub fn files() -> Vec<File> { [${2//\$/\$\$}] }
-pub fn services() -> Vec<Service> { [$3] }
-EOF
-  sed -i '0,/open_ports: .*/s//open_ports: ports(), files: files(), services: services()/' "$try/config/machines.blood"
-  apply "$try"
-}
-# Says nothing, unless it fails. Then also what the services that failed said, because nobody can ask them later.
-quiet_config() {
-  if config "$@" >"$state/applied"; then return; fi
-  cat "$state/applied"
-  in_vm 'systemctl list-units --failed --plain --no-legend | while read -r unit _; do sudo journalctl -b -u "$unit" -n 8 --no-pager </dev/null; done'
-  return 1
-}
 # The time of "agos apply" on the machine.
 config_in_2s() {
   quiet_config "$@" || return
   cat "$state/applied"
   (($(sed -nE 's/^--    agos apply: ([0-9]+) ms$/\1/p' "$state/applied") <= 20 * ${AGOS_TIME_PERCENT:-100}))
 }
-# From another network, because the firewall lets everything from the machine itself in.
-make_outside() {
-  in_vm 'sudo sh -c "ip netns add out && ip link add in0 type veth peer name out0 netns out &&
-    ip addr add 192.0.2.1/24 dev in0 && ip link set in0 up &&
-    ip -n out addr add 192.0.2.2/24 dev out0 && ip -n out link set out0 up"'
-}
-outside() { in_vm "sudo ip netns exec out curl -s --max-time 2 --retry 3 --retry-connrefused --retry-delay 1 http://192.0.2.1:$1"; }
-# The firewall gives no answer at all, so one try is enough. "Refused" would mean that it is open.
-closed() { in_vm "sudo ip netns exec out curl -s --max-time 1 http://192.0.2.1:$1; [[ \$? == 28 ]]"; }
 
 port_opens() {
   in_vm 'for port in 8090 8091; do systemd-run --quiet --user python3 -m http.server $port --directory /etc/agos; done'
@@ -76,13 +41,19 @@ goes_back() { # WHAT THE MESSAGE SAYS, CONFIG...
   cat "$state/refused"
   grep -q "$says" "$state/refused" && grep -q "so this machine is back on $before" "$state/refused" && [[ $(system) == "$before" && $(outside 8081) == one ]] && in_vm systemctl is-active steady
 }
-system() { in_vm readlink /run/current-system; }
 broken_service_goes_back() {
   goes_back "no such thing" 8090 "" "$(page broken), Service { name: \"broken\", run: \"echo no such thing; exit 3\" }" &&
     ! in_vm 'systemctl cat broken || systemctl is-active broken' && in_vm cat /etc/app/app.conf
 }
 silent_port_goes_back() { goes_back "nothing listens on port 8085" 8090 "" "Service { name: \"deaf\", run: \"sleep 100\", open_ports: [8085] }"; }
-bad_time_goes_back() { goes_back "never" 8090 "" "Service { name: \"never\", run: \"true\", when: .At { calendar: \"99:99\" } }"; }
+bad_time_is_refused() {
+  local before
+  before=$(system)
+  ! config 8090 "" "Service { name: \"never\", run: \"true\", when: .At { calendar: \"99:99\" } }" >"$state/refused" 2>&1 || return
+  cat "$state/refused"
+  grep -q "never" "$state/refused" && ! grep -q "so this machine is back on" "$state/refused" &&
+    [[ $(system) == "$before" && $(outside 8081) == one ]] && in_vm systemctl is-active steady
+}
 
 failed_job_is_repaired() {
   local job='Service { name: "repair", run: "exit 3", when: .At { calendar: "2099-01-01 00:00:00" } }'
@@ -91,17 +62,6 @@ failed_job_is_repaired() {
   config "" "" "${job/exit 3/touch done}" || return
   in_vm 'systemctl is-active repair.timer && [[ $(systemctl show -P ActiveState repair.service) == inactive ]] &&
     ! sudo test -e /var/lib/repair/done && sudo systemctl start repair.service && sudo test -e /var/lib/repair/done'
-}
-
-restarting_service_allows_change() {
-  local loop='Service { name: "loop", run: "test ! -e /run/unavailable && exec sleep infinity" }'
-  config "" "" "$loop" || return
-  in_vm 'sudo touch /run/unavailable && sudo systemctl restart loop && timeout 10 bash -se' <<'SH' || return
-until [[ $(systemctl show -P NRestarts loop) -ge 2 && $(systemctl show -P SubState loop) == auto-restart ]]; do sleep 0.1; done
-SH
-  config "" "$file" "$loop" && in_vm 'cat /etc/app/app.conf && sudo systemctl stop loop' || return
-  # Even if we cannot bring it back, the next change must still work.
-  config "" "" "$loop" && in_vm '[[ ! -e /etc/app/app.conf && $(systemctl show -P ActiveState loop) != inactive ]]'
 }
 
 stopped_service_starts_again() {
@@ -147,6 +107,13 @@ pid=$(systemctl show -P MainPID sshd)
 agos undo
 [[ $(systemctl show -P MainPID sshd) == "$pid" ]]
 if sudo grep -F sshd.service /run/agos-activate.log; then exit 1; fi
+# Off, and with a setting for it at the same time: nobody starts it for that.
+sed -i 's/Vec<Service> { \[\]/Vec<Service> { [Service { name: "sshd", run: "", env: [EnvVar { name: "A", value: "1" }] }]/' mine.blood
+sed -i 's/ssh: true/ssh: false/' machines.blood
+agos apply
+off
+agos undo
+systemctl is-active sshd
 SH
 }
 
@@ -162,60 +129,6 @@ server_retry_allows_change() {
   grep -F "download: failed: download" "$state/refused"
 }
 
-file_follows_switch() {
-  config "" "$file" "" || return
-  # An older base's switch left this link pointing at a single generation.
-  in_vm 'sudo ln -sfnT "$(realpath /run/current-system)/etc" /etc/static' || return
-  config "" "${file/100/200}" "" && in_vm 'cat /etc/app/app.conf' | grep -Fx '200% "$HOME"'
-}
-
-# Cut at the new link, or during the check after the services started.
-cut_switch() {
-  tar -C "$try" -c config | in_vm "tar -C agos -xm" || return
-  in_vm "bash -s -- ${1:-link}" <<'SH'
-before=$(readlink /run/current-system)
-sudo timeout 20 bash -c '
-  until [[ $(realpath /run/current-system) != "$1" ]]; do :; done
-  if [[ $2 == check ]]; then
-    new=$(realpath /run/current-system)
-    until [[ $(</run/agos-live) == "$new" ]] && pgrep -f "$new/sw/bin/agos-check" >/dev/null; do sleep 0.02; done
-  fi
-  pkill -KILL -f "[a]gos-activate"
-' bash "$before" "$1" &
-killer=$! status=0
-agos apply agos/config </dev/null || status=$?
-wait "$killer" && ((status != 0)) || { echo "it was not cut off"; exit 1; }
-cat /run/agos-live
-if [[ $1 == check ]]; then
-  [[ $(</run/agos-live) == "$(realpath /run/current-system)" && /nix/var/nix/profiles/system -ef $before ]]
-else
-  [[ $(wc -l </run/agos-live) == 2 ]]
-fi
-SH
-}
-cut_off_switch_is_finished() {
-  local before
-  quiet_config 8090 "$file" "$(page one), $steady" || return
-  before=$(in_vm systemctl show -P MainPID web-8081)
-  sed -i 's/"one"/"cut"/' "$try/config/mine.blood"
-  cut_switch || return
-  [[ $(in_vm systemctl show -P MainPID web-8081) == "$before" ]] || { echo "the service was started again before the cut"; return 1; }
-  in_vm agos apply agos/config && [[ $(outside 8081) == cut && $(in_vm systemctl show -P MainPID web-8081) != "$before" ]]
-}
-cut_off_switch_checks_new_service() {
-  local before
-  config "" "" "" || return
-  before=$(system)
-  sed -i 's/Vec<Service> { \[\] }/Vec<Service> { [Service { name: "cut-job", run: "echo failed >agos-state; exit 3" }] }/' "$try/config/mine.blood"
-  cut_switch "$@" || return
-  if [[ ${1:-} != check ]]; then
-    in_vm 'sudo systemctl daemon-reload && [[ $(systemctl show -P ActiveState cut-job) == inactive ]]' || return
-  fi
-  if in_vm agos apply agos/config >"$state/refused" 2>&1; then cat "$state/refused"; return 1; fi
-  cat "$state/refused"
-  grep -q 'cut-job.service does not run' "$state/refused" &&
-    [[ $(in_vm realpath /nix/var/nix/profiles/system) == "$before" && $(system) == "$before" ]]
-}
 own_function_on_two_machines() {
   config "" "" "" >/dev/null
   cat >"$try/config/mine.blood" <<'EOF'
@@ -236,15 +149,6 @@ EOF
   sed -i 's/hello(99999/hello("8081"/' "$try/config/mine.blood"
   ! apply "$try" 2>"$state/err" && grep type_mismatch "$state/err" && [[ $(outside 8081) == "I am vm" ]]
 }
-all_there_after_a_power_cut() {
-  quiet_config 8090 "$file" "$(page last), $steady, $clock, $long" || return
-  halt
-  up "$(<"$state/vm")" && make_outside && [[ $(outside 8081) == last ]] && in_vm 'agos-check && cat /etc/app/app.conf && systemctl is-active clock.timer && systemctl is-active steady' &&
-    in_vm 'systemd-run --quiet --user python3 -m http.server 8090 --directory /etc/agos' && outside 8090/version
-}
-nothing_is_left() {
-  config "" "" "" && closed 8081 && closed 8090 && in_vm 'find /etc/app /etc/web-8081 ! -type d; systemctl list-units --plain --no-legend --all "web-*" steady "clock.*" "long.*"' | tee -a /dev/stderr | wc -c | grep -x 0
-}
 
 tests() {
   make_outside
@@ -259,18 +163,11 @@ tests() {
   timed "go live"
   expect - "a service that ends goes back, with its last lines" broken_service_goes_back
   expect - "a service that does not listen on its port goes back" silent_port_goes_back
-  expect - "a time that systemd does not know goes back" bad_time_goes_back
-  expect - "a switch that was cut off is finished by the next one (S3.5)" cut_off_switch_is_finished
-  expect - "a new service that fails after a cut is still refused" cut_off_switch_checks_new_service
-  expect - "a broken service is still refused after a cut during agos-check" cut_off_switch_checks_new_service check
-  expect - "a change of text repairs an old link in /etc" file_follows_switch
+  expect - "a time that systemd does not know is refused before the switch" bad_time_is_refused
   expect - "a failed timer job can be repaired without running it" failed_job_is_repaired
-  expect - "a service that keeps restarting does not block a file change" restarting_service_allows_change
   expect - "apply and undo start a wanted service that somebody stopped" stopped_service_starts_again
   expect - "a download waiting for another try does not block a file change" server_retry_allows_change
   expect - "SSH can stop, stay off during a port change and start again, in both directions" ssh_switch_and_undo
   timed "go back"
   expect S3.9 "your own function, on two machines, and a wrong value changes nothing" own_function_on_two_machines
-  expect - "all of it is there after a power cut" all_there_after_a_power_cut
-  expect - "nothing is left when it is gone from the config" nothing_is_left
 }

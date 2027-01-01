@@ -8,6 +8,7 @@ pub enum Problem {
     UnknownZone { machine: str, zone: str }
     NeedsNewBase { machine: str, setting: str }
     ServiceOfBase { machine: str, name: str }
+    NothingToRun { machine: str, name: str }
     FileOfBase { machine: str, path: str, base: str }
     BadFolder { machine: str, from: str }
 }
@@ -22,6 +23,7 @@ pub fn explain(problem: Problem) -> str {
         .UnknownZone { machine, zone } => "machine \"$machine\": no such time zone \"$zone\" in /etc/zoneinfo"
         .NeedsNewBase { machine, setting } => "machine \"$machine\": $setting is part of the base system, and \"agos apply\" cannot change it yet"
         .ServiceOfBase { machine, name } => "machine \"$machine\": service \"$name\": the base system has a service with this name, take another one"
+        .NothingToRun { machine, name } => fleet.explain(.NothingToRun { name: machine.clone(), service: name.clone() })
         .FileOfBase { machine, path, base } => "machine \"$machine\": file \"$path\": $base is part of the base system"
         .BadFolder { machine, from } => "machine \"$machine\": folder from \"$from\": choose a readable file or folder under the config. Use only relative links that stay inside it. Fix any errors above and run agos apply again"
     }

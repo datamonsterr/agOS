@@ -1,0 +1,359 @@
+namespace compose
+
+priv fn line_value(text: str, prefix: str) -> Option<str> {
+    for line in text.lines() {
+        if line.starts_with(prefix) { return .Some(line[prefix.len()..].clone()) }
+    }
+    .None
+}
+
+priv fn has_env_assignment(unit: str, assignment: str) -> bool {
+    for line in unit.lines() {
+        if !line.starts_with("Environment=") { continue }
+        let rest = line["Environment=".len()..]
+        if rest == assignment || rest.starts_with("$assignment ") || rest.ends_with(" $assignment") || rest.contains(" $assignment ") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn index_of(text: str, needle: str) -> u64 {
+    text.find(needle) ?? std.u64.MAX
+}
+
+test "env values are encoded byte for byte as proved on systemd" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.services = [fleet.Service {
+            name: "oddenv"
+            run: "exec sleep 60"
+            env: [
+                fleet.EnvVar { name: "ODD", value: "  '\"$$HOME $${X} $$$$ 100% %n \\n café 雪\nnext  " },
+                fleet.EnvVar { name: "TRAIL", value: "ends\\" },
+                fleet.EnvVar { name: "EMPTY", value: "" },
+            ]
+        }]
+        let unit = text_of(tree(BASE, m, index(), [], Map.new())?, "units/oddenv.service")?
+        let expected = "\"ODD=  '\\\"$$HOME $${X} $$$$ 100%% %%n \\\\n café 雪\\nnext  \""
+        assert has_env_assignment(unit, expected)
+        assert has_env_assignment(unit, "\"TRAIL=ends\\\\\"")
+        assert has_env_assignment(unit, "\"EMPTY=\"")
+        assert !unit.contains("$$$$HOME")
+    }
+}
+
+test "on_fail creates a separate OnFailure unit with user, env, lock, hourly limit, 50 lines and 30 s timeout" {
+    provide { std.sys.MemFs } {
+        store()?
+        let users: Vec<(fleet.User, str)> = [
+            (.Agent, "User=agent\n"),
+            (.Own, "DynamicUser=yes\nUser=agos-boom\n"),
+            (.Root, ""),
+            (.Named { name: "nobody" }, "User=nobody\n"),
+        ]
+        for (user, marker) in users {
+            let m = machine([])
+            m.services = [fleet.Service {
+                name: "boom"
+                run: "exit 7"
+                user: user.clone()
+                env: [fleet.EnvVar { name: "TEST", value: "abc" }]
+                more: "[Service]\nRuntimeDirectory=app\n"
+                on_fail: "echo one\ncat >/tmp/boom-last"
+            }]
+            let t = tree(BASE, m, index(), [], Map.new())?
+            let main_unit = text_of(t, "units/boom.service")?
+            assert main_unit.contains("RuntimeDirectory=app\n")
+            assert main_unit.split("RuntimeDirectory=").len() == 2
+            assert !main_unit.contains("RuntimeDirectoryPreserve=")
+            let .Some(target) = line_value(main_unit, "OnFailure=") else { assert false; return }
+            let helper_name = target.replace("%N", "boom").replace("%n", "boom.service")
+            assert helper_name.ends_with(".service")
+            assert !t.leaves.contains("units/multi-user.target.wants/$helper_name")
+            let helper = text_of(t, "units/$helper_name")?
+            assert helper.contains("Type=oneshot\n")
+            assert !helper.contains("StateDirectory=")
+            if marker != "" { assert helper.contains(marker) } else { assert !helper.contains("\nUser=") }
+            assert !has_env_assignment(helper, "\"TEST=abc\"")
+            let .Some(command) = line_value(helper, "ExecStart=") else { assert false; return }
+            assert command.contains("/env \"TEST=abc\" /bin/sh ")
+            assert helper.contains("flock") && helper.contains("/run/agos-activate.lock")
+            assert helper.contains("/run/") && helper.contains("3600")
+            assert helper.contains("MONITOR_INVOCATION_ID") && helper.contains("-n 50")
+            assert helper.contains("30")
+            assert helper.contains("ExecStart=-")
+            assert helper.contains("cat >/tmp/boom-last")
+        }
+
+        let plain = machine([])
+        plain.services = [fleet.Service { name: "plain", run: "true" }]
+        let plain_unit = text_of(tree(BASE, plain, index(), [], Map.new())?, "units/plain.service")?
+        assert !plain_unit.contains("OnFailure=")
+    }
+}
+
+test "more comes last and sends Unit and Service to the service" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.services = [fleet.Service {
+            name: "once"
+            run: "echo once >> times"
+            more: "[Unit]\nAfter=local-fs.target\n[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\nMemoryMax=2G\n"
+        }]
+        let unit = text_of(tree(BASE, m, index(), [], Map.new())?, "units/once.service")?
+        let generated_service = index_of(unit, "ExecStart=")
+        let custom_unit = index_of(unit, "After=local-fs.target")
+        let custom_service = index_of(unit, "MemoryMax=2G")
+        assert generated_service < std.u64.MAX
+        assert custom_unit < std.u64.MAX && index_of(unit, "After=network.target") < custom_unit
+        assert custom_service < std.u64.MAX && generated_service < custom_service
+        assert index_of(unit, "Restart=always") < index_of(unit, "Restart=no")
+        assert unit.contains("Type=oneshot\n") && unit.contains("RemainAfterExit=yes\n")
+
+        let other = m.clone()
+        other.services[0].more = "[Service]\nMemoryMax=1G\n"
+        assert text_of(tree(BASE, other, index(), [], Map.new())?, "units/once.service")? != unit
+    }
+}
+
+test "more sends Timer, Socket and Path sections to their own unit" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m_timer = machine([])
+        m_timer.services = [fleet.Service {
+            name: "job"
+            run: "true"
+            when: .At { calendar: "daily" }
+            more: "[Unit]\nAfter=local-fs.target\n[Timer]\nPersistent=false\nRandomizedDelaySec=30s\n"
+        }]
+        let tt = tree(BASE, m_timer, index(), [], Map.new())?
+        let timer = text_of(tt, "units/job.timer")?
+        let timer_svc = text_of(tt, "units/job.service")?
+        assert timer.contains("Persistent=false\n") && timer.contains("RandomizedDelaySec=30s\n")
+        assert index_of(timer, "OnCalendar=daily") < index_of(timer, "Persistent=false")
+        assert !timer.contains("After=local-fs.target")
+        assert timer_svc.contains("After=local-fs.target\n")
+        assert !timer_svc.contains("Persistent=false")
+
+        let m_sock = machine([])
+        m_sock.services = [fleet.Service {
+            name: "api"
+            run: "app"
+            when: .OnConnect {}
+            more: "[Socket]\nListenStream=12987\n"
+        }]
+        let ts = tree(BASE, m_sock, index(), [], Map.new())?
+        assert text_of(ts, "units/api.socket")?.contains("ListenStream=12987\n")
+        assert !text_of(ts, "units/api.service")?.contains("ListenStream=12987")
+
+        let m_path = machine([])
+        m_path.services = [fleet.Service {
+            name: "watch"
+            run: "handle"
+            when: .OnChange { path: "/etc/watch-me" }
+            more: "[Path]\nMakeDirectory=yes\n"
+        }]
+        let tp = tree(BASE, m_path, index(), [], Map.new())?
+        assert text_of(tp, "units/watch.path")?.contains("MakeDirectory=yes\n")
+        assert !text_of(tp, "units/watch.service")?.contains("MakeDirectory=yes")
+    }
+}
+
+test "OnConnect builds a socket unit and uses systemd-socket-proxyd when to is set" {
+    provide { std.sys.MemFs } {
+        store()?
+        let direct = machine([])
+        direct.services = [fleet.Service {
+            name: "direct"
+            run: "app"
+            when: .OnConnect {}
+            open_ports: [8088]
+        }]
+        let td = tree(BASE, direct, index(), [], Map.new())?
+        let d_sock = text_of(td, "units/direct.socket")?
+        let d_svc = text_of(td, "units/direct.service")?
+        assert d_sock.contains("[Socket]\n") && d_sock.contains("ListenStream=8088\n")
+        assert leaf_of(td, "units/sockets.target.wants/direct.socket")? == .Link { to: "../direct.socket" }
+        assert !td.leaves.contains("units/multi-user.target.wants/direct.service")
+        assert !d_svc.contains("systemd-socket-proxyd")
+        assert text_of(td, "agos/services")?.contains("direct.socket")
+        assert text_of(td, "agos/ports")?.contains("--dport 8088 -j ACCEPT")
+
+        let proxied = machine([])
+        proxied.services = [fleet.Service {
+            name: "proxied"
+            run: ""
+            when: .OnConnect { to: "127.0.0.1:9001" }
+            open_ports: [8089]
+        }]
+        assert problems(BASE, proxied, machine([]), index(), Map.new())? == []
+        let tp = tree(BASE, proxied, index(), [], Map.new())?
+        let p_sock = text_of(tp, "units/proxied.socket")?
+        assert p_sock.contains("ListenStream=8089\n")
+        assert leaf_of(tp, "units/sockets.target.wants/proxied.socket")? == .Link { to: "../proxied.socket" }
+        assert !tp.leaves.contains("units/multi-user.target.wants/proxied.service")
+        let p_proxy = match line_value(p_sock, "Service=") {
+            .Some(name) => text_of(tp, "units/$name")?
+            .None => text_of(tp, "units/proxied.service")?
+        }
+        assert p_proxy.contains("systemd-socket-proxyd") && p_proxy.contains("127.0.0.1:9001")
+    }
+}
+
+test "OnChange builds a path unit and starts it from paths.target" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.services = [fleet.Service {
+            name: "watch"
+            run: "echo changed >> runs"
+            when: .OnChange { path: "/etc/watch-me" }
+        }]
+        let t = tree(BASE, m, index(), [], Map.new())?
+        let path_unit = text_of(t, "units/watch.path")?
+        assert path_unit.contains("[Path]\n")
+        assert path_unit.contains("PathChanged=/etc/watch-me\n")
+        assert leaf_of(t, "units/paths.target.wants/watch.path")? == .Link { to: "../watch.path" }
+        assert !t.leaves.contains("units/multi-user.target.wants/watch.service")
+        assert text_of(t, "units/watch.service")?.contains("Type=oneshot\n")
+        assert text_of(t, "agos/services")?.contains("watch.path")
+    }
+}
+
+test "OnDemand writes the unit without starting it or listing it in agos/services" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.services = [fleet.Service {
+            name: "ondemand"
+            run: "echo asked >> ran"
+            when: .OnDemand
+        }]
+        let t = tree(BASE, m, index(), [], Map.new())?
+        assert text_of(t, "units/ondemand.service")?.contains("ExecStart=")
+        for target in ["multi-user", "timers", "sockets", "paths"] {
+            assert !t.leaves.contains("units/$target.target.wants/ondemand.service")
+        }
+        assert !t.leaves.contains("agos/services")
+    }
+}
+
+test "Named user emits User=NAME without DynamicUser or agos-home ordering" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.services = [fleet.Service { name: "custom", run: "true", user: .Named { name: "nobody" } }]
+        let unit = text_of(tree(BASE, m, index(), [], Map.new())?, "units/custom.service")?
+        assert unit.contains("\nUser=nobody\n")
+        assert !unit.contains("DynamicUser=yes")
+        assert !unit.contains("User=agent")
+        assert !unit.contains("After=agos-home.service")
+    }
+}
+
+test "a Service with a base unit name or user-UID.slice and empty run creates zz-agos.conf" {
+    provide { std.sys.MemFs } {
+        store()?
+        std.sys.write_text("$ETC/systemd/system/nix-daemon.service", "[Service]\nMemoryMax=80%\n")?
+        let m = machine([])
+        m.services = [fleet.Service {
+            name: "nix-daemon"
+            run: ""
+            env: [fleet.EnvVar { name: "NIX_TEST", value: "yes" }]
+            more: "[Service]\nMemoryMax=512M\n"
+            files: [fleet.File { path: "/etc/nix-daemon/note", text: "one" }]
+        }]
+        assert problems(BASE, m, machine([]), index(), Map.new())? == []
+        let t = tree(BASE, m, index(), [], Map.new())?
+        assert !t.leaves.contains("units/nix-daemon.service")
+        assert !t.leaves.contains("units/multi-user.target.wants/nix-daemon.service")
+        let dropin_path = "units/nix-daemon.service.d/zz-agos.conf"
+        let dropin = text_of(t, dropin_path)?
+        assert has_env_assignment(dropin, "\"NIX_TEST=yes\"")
+        assert dropin.contains("MemoryMax=512M\n")
+        assert text_of(t, "files/nix-daemon/note")? == "one"
+        assert leaf_of(t, "etc/nix-daemon/note")? == .Link { to: "${self_path("agos-box")}/files/nix-daemon/note" }
+
+        let changed = m.clone()
+        changed.services[0].files[0].text = "two"
+        let t2 = tree(BASE, changed, index(), [], Map.new())?
+        assert text_of(t2, dropin_path)? != dropin
+
+        let slice = machine([])
+        slice.services = [fleet.Service {
+            name: "user-1000.slice"
+            run: ""
+            more: "[Slice]\nMemoryMax=4G\n"
+        }]
+        assert problems(BASE, slice, machine([]), index(), Map.new())? == []
+        let ts = tree(BASE, slice, index(), [], Map.new())?
+        assert !ts.leaves.contains("units/user-1000.slice")
+        assert text_of(ts, "units/user-1000.slice.d/zz-agos.conf")?.contains("MemoryMax=4G\n")
+
+        let empty_base = machine([])
+        empty_base.services = [fleet.Service { name: "nix-daemon", run: "" }]
+        assert fleet.problems(empty_base) == []
+        assert problems(BASE, empty_base, machine([]), index(), Map.new())? == [.NothingToRun { machine: "box", name: "nix-daemon" }]
+
+        let empty_plain = machine([])
+        empty_plain.services = [fleet.Service { name: "plain", run: "", more: "[Service]\nMemoryMax=1G\n" }]
+        assert fleet.problems(empty_plain) == []
+        assert problems(BASE, empty_plain, machine([]), index(), Map.new())? == [.NothingToRun { machine: "box", name: "plain" }]
+
+        let bad = machine([])
+        bad.services = [fleet.Service { name: "nix-daemon", run: "sleep 1" }]
+        assert problems(BASE, bad, machine([]), index(), Map.new())? == [.ServiceOfBase { machine: "box", name: "nix-daemon" }]
+    }
+}
+
+test "a proxy can start the configured program without handing it the listening socket" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.services = [fleet.Service {
+            name: "api"
+            run: "serve --listen localhost:8000"
+            when: .OnConnect { to: "localhost:8000" }
+            open_ports: [8080]
+        }]
+        let t = tree(BASE, m, index(), [], Map.new())?
+        let .Some(name) = line_value(text_of(t, "units/api.socket")?, "Service=") else { assert false; return }
+        let proxy = text_of(t, "units/$name")?
+        assert proxy.contains("systemd-socket-proxyd") && proxy.contains("localhost:8000")
+        assert proxy.contains("Requires=api.service\n") && proxy.contains("After=api.service\n")
+        assert text_of(t, "units/api.service")?.contains("serve --listen localhost:8000")
+        assert text_of(t, "agos/services")? == "api.socket\n"
+    }
+}
+
+test "repeated sections keep their order and a watched percent is literal" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.services = [fleet.Service {
+            name: "watch"
+            run: "update"
+            when: .OnChange { path: "/etc/%n" }
+            more: "[Path]\nMakeDirectory=yes\n[Unit]\nAfter=local-fs.target\n[Path]\nMakeDirectory=no"
+        }]
+        let t = tree(BASE, m, index(), [], Map.new())?
+        let watch = text_of(t, "units/watch.path")?
+        assert watch.contains("PathChanged=/etc/%%n\n")
+        assert watch.contains("[Path]\nMakeDirectory=yes\n[Path]\nMakeDirectory=no\n")
+        assert !watch.contains("After=local-fs.target")
+        assert text_of(t, "units/watch.service")?.contains("After=local-fs.target")
+    }
+}
+
+test "an unchanged service from the previous release keeps its unit text" {
+    // agos-activate compares bytes to decide which services to restart.
+    let s = fleet.Service { name: "steady", run: "sleep infinity" }
+    let old = "[Unit]\nDescription=steady, from the config\nAfter=network.target\nStartLimitIntervalSec=0\nAfter=agos-home.service\n"
+    old.push("X-Files=9nmi5vg5rcz9l6h2aq8imfq4n0k7fhn1\n[Service]\nSlice=agos.slice\nStateDirectory=steady\nWorkingDirectory=%S/steady\n")
+    old.push("Environment=\"PATH=/run/current-system/sw/bin\"\nExecStart=/bin/sh -c \"sleep infinity\"\nUser=agent\n")
+    old.push("Type=exec\nRestart=always\nRestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=60\n")
+    assert service_unit(s, "/run/current-system/sw/bin", "") == old
+}

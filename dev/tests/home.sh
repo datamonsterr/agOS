@@ -244,12 +244,17 @@ pub fn test_home() -> Home {
     let h = empty_home()
     h.files = [HomeFile { path: \"reader/$1\", text: \"$2\", run: false }]
     h
-}" "" "Service { name: \"home-reader\", run: \"cat ~/reader/$1 >seen || touch missed; $3\" }"
+}" "" "Service { name: \"home-reader\", run: \"cat ~/reader/$1 >seen || touch missed-$2; $3\" }"
 }
 
+# The rejected command can retry as its own file is removed during rollback.
 reader_saw() {
   in_vm "cd /var/lib/home-reader && for _ in {1..50}; do
-    if grep -qx '$1' seen; then test ! -e missed && systemctl is-active home-reader; exit; fi
+    if grep -qx '$1' seen; then
+      test ! -e missed-$1 || { echo 'home-reader missed $1'; exit 1; }
+      systemctl is-active home-reader
+      exit
+    fi
     sleep 0.05
   done; exit 1"
 }

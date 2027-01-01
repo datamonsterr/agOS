@@ -1,0 +1,36 @@
+namespace compose
+
+/// The service already owns this folder. Adding a RuntimeDirectory would change
+/// RUNTIME_DIRECTORY for the program and how systemd preserves its sockets.
+priv fn stop_mark(name: str) -> str { "/var/lib/$name/.agos-stopped" }
+
+/// On a restart, OnFailure can already see the next run's ID. Only the ending run
+/// knows for sure whether the switch asked it to stop. Each later exit clears the mark.
+priv fn note_stop(name: str) -> str {
+    let check = "mark=${stop_mark(name)}; PATH=/run/current-system/sw/bin; "
+    check.push("if test -n \"$$INVOCATION_ID\" && grep -qsxF -- \"$$INVOCATION_ID\" /run/agos-stopped; then mkdir -p $$mark; elif test -d $$mark; then rmdir $$mark; fi")
+    "ExecStopPost=-/bin/sh -c ${argument(check)}\n"
+}
+
+/// The helper starts for a failure, never at boot. Skip failures during a switch and keep
+/// one stamp per service until the next boot.
+priv fn failure_unit(s: fleet.Service, path: str) -> str {
+    let gate = "PATH=/run/current-system/sw/bin; exec 8>>/run/agos-activate.lock; flock -sn 8 || exit 1; stamp=/run/agos-hour-${s.name}; "
+    gate.push("if test -e $$stamp && test $$(( $$(date +%s) - $$(stat -c%Y $$stamp) )) -lt 3600; then exit 1; fi; touch $$stamp")
+
+    // Only root can read the journal. Finish the file in /run before giving it to the helper.
+    let dir = "agos-failed-${s.name}"
+    let read = "set -e; PATH=/run/current-system/sw/bin; umask 077; file=/run/$dir.log; rm -f $$file; "
+    read.push("if test -n \"$$MONITOR_INVOCATION_ID\"; then journalctl -q --no-pager -o cat -n 50 \"_SYSTEMD_INVOCATION_ID=$$MONITOR_INVOCATION_ID\"; fi >$$file; ")
+    read.push("chown --reference=/run/$dir $$file; mv -fT $$file /run/$dir/last")
+    let run = "exec /run/current-system/sw/bin/timeout -k 1 30 /bin/sh -c \"$$1\" </run/$dir/last"
+    // Environment= would pass these variables to the privileged setup commands as well.
+    let start = "-/run/current-system/sw/bin/env"
+    for v in s.env { start.push(" ${argument("${v.name}=${v.value}")}") }
+    start.push(" /bin/sh -c ${argument(run)} sh ${argument(s.on_fail)}")
+    let out = "[Unit]\nStartLimitIntervalSec=0\nConditionPathExists=!${stop_mark(s.name)}\n"
+    out.push(service_section(s, path, start, false))
+    out.push("Type=oneshot\nRuntimeDirectory=$dir\nRuntimeDirectoryMode=0700\n")
+    out.push("ExecCondition=+/bin/sh -c ${argument(gate)}\nExecStartPre=+/bin/sh -c ${argument(read)}\n")
+    out
+}

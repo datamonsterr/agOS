@@ -1,0 +1,111 @@
+namespace fleet
+
+priv fn has_control(text: str, allow_lf: bool) -> bool {
+    for c: u32 in text.chars() {
+        if (c < 32 && !(allow_lf && c == 10)) || (c >= 127 && c <= 159) { return true }
+    }
+    false
+}
+
+priv fn is_user_name(user: str) -> bool {
+    if user.is_empty() || user.len() > 31 || !(std.text.is_ascii_lower(user.byte(0)) || user.starts_with("_")) { return false }
+    only_has(user, "-_") && user == std.text.ascii_lower_str(user)
+}
+
+priv fn is_unit_path(path: str) -> bool {
+    path.starts_with("/") && !path.ends_with("\\") && !has_control(path, false)
+}
+
+priv fn is_destination(to: str) -> bool {
+    if to.is_empty() || is_unit_path(to) { return true }
+    if to.starts_with("[") {
+        let address = std.sys.SocketAddr.parse(to) catch { std.Malformed { .. } => return false }
+        return address.port() != 0
+    }
+    let pair = std.text.split_once(to, ":") catch { NotFound => return false }
+    let port = std.num.parse_u64(pair.after) ?? 0
+    if port == 0 || port > 65535 || pair.after.starts_with("+") || pair.before.len() > 253 { return false }
+    for label in pair.before.split(".") {
+        if !is_host_name(std.text.ascii_lower_str(label)) { return false }
+    }
+    true
+}
+
+priv fn check_env(name: str, s: Service, mut found: Vec<Invalid>) {
+    let seen: Set<str> = Set.new()
+    for v in s.env {
+        let var = v.name.clone()
+        if var.is_empty() || std.text.is_ascii_digit(var.byte(0)) || !only_has(var, "_") {
+            found.push(ServiceInvalid.BadEnvName { name: name.clone(), service: s.name.clone(), var }.to_invalid())
+        } else if !seen.insert(var.clone()) {
+            found.push(ServiceInvalid.DuplicateEnvName { name: name.clone(), service: s.name.clone(), var }.to_invalid())
+        }
+        if has_control(v.value, true) {
+            found.push(ServiceInvalid.BadEnvValue { name: name.clone(), service: s.name.clone(), var: v.name.clone() }.to_invalid())
+        }
+    }
+}
+
+priv fn has_section(s: Service, section: str) -> bool {
+    match section {
+        "Unit" => true
+        "Service" => !s.is_user_slice()
+        "Slice" => s.is_user_slice()
+        "Timer" => s.when is .At { .. }
+        "Socket" => s.when is .OnConnect { .. }
+        "Path" => s.when is .OnChange { .. }
+        _ => false
+    }
+}
+
+priv fn check_more(name: str, s: Service, mut found: Vec<Invalid>) {
+    let socket = false
+    let reserved: Vec<str> = ["User", "Group", "DynamicUser", "Slice", "ExecStart"]
+    for (section, raw) in s.unit_lines() {
+        let line = raw.trim()
+        let service = s.name.clone()
+        if line.ends_with("\\") {
+            found.push(ServiceInvalid.TrailingBackslash { name: name.clone(), service, field: "more" }.to_invalid())
+            continue
+        }
+        if line == "" || line.starts_with("#") || line.starts_with(";") { continue }
+        if line.starts_with("[") || section == "" {
+            if !has_section(s, section) {
+                found.push(ServiceInvalid.UnexpectedSection { name: name.clone(), service, section: section.clone() }.to_invalid())
+            }
+            if section == "Socket" { socket = true }
+            continue
+        }
+        let pair = std.text.split_once(line, "=") catch { NotFound => continue }
+        let key = pair.before.trim()
+        if reserved.contains(key) {
+            found.push(ServiceInvalid.ReservedDirective { name: name.clone(), service, key }.to_invalid())
+        } else if ((section == "Timer" || section == "Path") && key == "Unit") || (section == "Socket" && key == "Service") {
+            found.push(ServiceInvalid.RetargetedUnit { name: name.clone(), service, section: section.clone(), key }.to_invalid())
+        } else if key == "RestartMode" && !s.on_fail.is_empty() {
+            found.push(ServiceInvalid.RestartModeWithOnFail { name: name.clone(), service }.to_invalid())
+        }
+    }
+    if s.when is .OnConnect { .. } && s.open_ports.is_empty() && !socket {
+        found.push(ServiceInvalid.NoSocket { name: name.clone(), service: s.name.clone() }.to_invalid())
+    }
+}
+
+priv fn check_service(machine: str, s: Service, mut found: Vec<Invalid>) {
+    if s.user is .Named { name } && !is_user_name(name) {
+        found.push(ServiceInvalid.BadUserName { name: machine.clone(), service: s.name.clone(), user: name.clone() }.to_invalid())
+    }
+    if s.when is .OnChange { path } && !is_unit_path(path) {
+        found.push(ServiceInvalid.BadWatchPath { name: machine.clone(), service: s.name.clone(), path: path.clone() }.to_invalid())
+    }
+    if s.when is .OnConnect { to } && !is_destination(to) {
+        found.push(ServiceInvalid.BadConnectTarget { name: machine.clone(), service: s.name.clone(), to: to.clone() }.to_invalid())
+    }
+    for (field, text) in [("more", s.more.clone()), ("on_fail", s.on_fail.clone()), ("run", s.run.clone())] {
+        if text.contains("\u{0}") || text.contains("\r") {
+            found.push(ServiceInvalid.BadUnitText { name: machine.clone(), service: s.name.clone(), field: field.clone() }.to_invalid())
+        }
+    }
+    check_env(machine, s, mut found)
+    check_more(machine, s, mut found)
+}

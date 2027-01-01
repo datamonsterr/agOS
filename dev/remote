@@ -45,6 +45,8 @@ docker exec -i -u 0:0 -w "/agos/$copy" -e USER=root -e HOME=/root agos-dev /root
   # Each copy has its own tools: another one can have an older version of this repository.
   tools=/root/tools-${PWD##*/}
   export PATH=$tools/bin:/root/.nix-profile/bin
+  # As root, dev/vm gives a VM to this number, and the SSH server in setup/test-port.sh needs a name for it.
+  grep -q "^[^:]*:[^:]*:1000:" /etc/passwd || echo agent:x:1000:1000::/tmp:/bin/sh >>/etc/passwd
   key=$(cat flake.nix flake.lock nix/blood.nix blood-toolchain.json | sha256sum)
   if [[ $key != "$(cat "$tools.key" 2>/dev/null)" ]]; then
     nix build --out-link "$tools" "path:$PWD#tools"

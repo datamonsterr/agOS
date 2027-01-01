@@ -65,7 +65,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 |---|---|---|---|
 | U1 | add and remove a program | 1,273 | ✅ |
 | U2 | run a program as a service: again after a crash and at boot, or when something connects to it, calls it over D-Bus or changes a file. With its own user, folder, limits, environment and rights, a step before the first start, and only the files and devices that it names | 1,027 | ⬜ |
-| U3 | run a program at a time of day or every few minutes, also when the machine was off at that time | 596 | ⬜ |
+| U3 | run a program at a time of day or every few minutes, also when the machine was off at that time | 596 | ✅ |
 | U4 | put a file in `/etc` with an owner and rights | 888 | ⬜ |
 | U5 | open a port to every network, or only to one interface or address, forward one to a container, VM or other machine, and stop one user or service from reaching a network | 891 | ⬜ |
 | U6 | add a user or a group, put a user in a group, and give it the ID ranges that containers without root need | 1,205 | ⬜ |
@@ -94,7 +94,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U29 | have an encrypted disk on a machine that still starts again without a person, and reach it over the network when that fails | 390 | ⬜ |
 | U30 | give a service a key by its name, as a file or a variable, and the new value after a change | 700 | ⬜ |
 | U31 | keep copies of a folder or a database on another machine, and bring one file back | 361 | ⬜ |
-| U32 | run a program when a service fails, with its last log lines | 223 | ⬜ |
+| U32 | run a program when a service fails, with its last log lines | 223 | ✅ |
 | U33 | say what must work after each change, so that a change that breaks it is taken back | 37 | ⬜ |
 | U34 | choose the fonts that a browser, a PDF and a picture of a page use | 1,047 | ⬜ |
 | U35 | give a project a name with a certificate that renews itself, in front of its port | 522 | ⬜ |

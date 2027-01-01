@@ -25,6 +25,8 @@ worktree=${PWD%/.agos/base}
 vms=$AGOS_VMS/agos-vm-$EUID
 home=$vms-$(sum "$worktree") state=$home
 [[ $PWD == "$worktree" ]] || state=$home/other
+# The host key of its VM has this name, so the file of another folder has none for it.
+host_name=agos-vm-$(sum "$state")
 # Two worktrees can want the same one. Then "up" takes the next, and "running" finds it out.
 first_port=$((20000 + $(sum "$PWD") % 20000))
 mkdir -p .agos
@@ -77,26 +79,42 @@ running() {
   # A dev/vm before 0.3 left only the file that QEMU writes.
   [[ -s $state/pid ]] && pid=$(<"$state/pid") && since=$(began "$pid") && { mapfile -d '' args <"/proc/$pid/cmdline"; } 2>/dev/null &&
     [[ ${args[0]:-} == *qemu* ]] && printf '%s\n' "${args[@]}" | grep -xFA1 -e -pidfile | grep -qxF -e "$state/pid" &&
-    session=$(ps -o sid= -p "$pid" | tr -d ' ')
+    session=$(ps -o sid= -p "$pid" | tr -d ' ') || return
+  # Or the launcher of a newer one died, and QEMU runs on. Then QEMU says the port, and nobody guesses it.
+  [[ ${args[*]} != *agos.vm=* ]] || port=unknown
+  [[ $port != unknown || ! ${args[*]} =~ hostfwd=tcp:127\.0\.0\.1:([0-9]+)-:22(,|\ |$) ]] || port=${BASH_REMATCH[1]}
 }
 # path: and not the Git tree, so that new files count without "git add".
 # In CI, the log says what it downloads and builds, with the time.
 quiet=(--quiet)
 [[ -z ${GITHUB_ACTIONS:-} ]] || quiet=()
 build() { nix build "${quiet[@]}" --no-link --print-out-paths --log-format raw "${@/#/path:$PWD#}"; }
-login() {
-  ssh -i "$state/key" -p "${port:-$first_port}" -o BatchMode=yes -o ConnectTimeout=2 -o ServerAliveInterval=2 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=no \
-    -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR agent@127.0.0.1 "$@"
+# Without the settings of a person: with ControlMaster, it would use the connection of another command to this port,
+# and nobody would ask for the host key. Without their agent: a server refuses who offers many other keys first.
+login() { # FILE WITH THE HOST KEY, WHAT TO DO WITH ANOTHER KEY, COMMAND...
+  local file=$1 other=$2
+  shift 2
+  ssh -F none -i "$state/key" -o IdentitiesOnly=yes -o IdentityAgent=none -p "${port:-$first_port}" -o BatchMode=yes -o ConnectTimeout=2 -o ServerAliveInterval=2 -o ServerAliveCountMax=10 \
+    -o HostKeyAlias="$host_name" -o UserKnownHostsFile="$file" -o StrictHostKeyChecking="$other" -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no \
+    -o LogLevel=ERROR agent@127.0.0.1 "$@"
 }
 in_vm() {
-  local pid since session
+  local pid since session new status=0
+  local help='"dev/vm off" and a new start help, for example after a switch to another version of dev/vm'
   running || { echo "The VM of this folder does not run. Start it with dev/vm" >&2; return 255; }
-  # Every VM has the same key, and somebody else can have the port while ours starts. So the first command to a VM
-  # asks whose it is. One without a port in its file is of an older dev/vm, and does not know.
-  [[ -z $port || -s $state/ours && $(<"$state/ours") == "$pid $since" ]] ||
-    { login "grep -qF 'agos.vm=$state:' /proc/cmdline" </dev/null && echo "$pid $since" >"$state/ours"; } ||
-    { echo "The VM of this folder does not answer on port $port" >&2; return 255; }
-  login "$@"
+  # Only the VM of an older dev/vm has no port here. It does not know whose it is, and has the first port.
+  [[ -n $port ]] || { login /dev/null no "$@"; return; }
+  # Every VM lets everybody in, and somebody else can have the port at any moment. So each connection asks for the
+  # host key, which every disk makes for itself. The first one also asks whose VM has that key.
+  if [[ ! -s $state/host ]]; then
+    new=$(mktemp "$state/host.XXXXXX")
+    # No file to move: "up" deleted it, and this answer came from the VM before.
+    { login "$new" accept-new "grep -qF 'agos.vm=$state:' /proc/cmdline" </dev/null && mv "$new" "$state/host" 2>/dev/null; } ||
+      { rm -f "$new"; echo "The VM of this folder does not answer on port $port. $help" >&2; return 255; }
+  fi
+  login "$state/host" yes "$@" || status=$?
+  ((status != 255)) || echo "If SSH did not reach the VM or refused its key: $help" >&2
+  return "$status"
 }
 # QEMU has helpers that share its files and its memory. All have one session, so none stays behind.
 halt() {
@@ -141,8 +159,10 @@ awake() {
     { echo "Something paused the VM from outside, maybe to save memory. Free some, or run dev/vm down"; return 1; }
 }
 
-up() { # VM KEY, or only VM to start the same disk again, from the default system
+up() { # VM KEY for a new disk, VM alone for the default, VM "" SYSTEM for a boot menu entry
   local vm=$1 params='' free
+  # A test can reboot long after the previous timing line.
+  lap=${EPOCHREALTIME/./}
   down_orphans
   free=$(awk '/^MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
   ((free >= ${AGOS_FREE_MB:-3500})) ||
@@ -152,8 +172,10 @@ up() { # VM KEY, or only VM to start the same disk again, from the default syste
     install -m 600 "$2" "$state/key"
     echo "$vm" >"$state/vm"
   else
-    params=init=/nix/var/nix/profiles/system/init
+    params=init=${3:-/nix/var/nix/profiles/system}/init
   fi
+  # Also of a command that still asks the VM before. Nothing can answer for the new one yet.
+  rm -f "$state"/host "$state"/host.*
   port=$first_port
   while grep -qE ":$(printf %04X "$port") [0-9A-F]+:0000 0A" /proc/net/tcp*; do port=$((port + 1)); done
   # As root in a container, the file sharing of QEMU wants rights that a container should not have.
