@@ -86,6 +86,9 @@ ss -Hlt 'sport = :2226' | grep -q .
 agos-activate "$1" </dev/null
 ss -Hlt 'sport = :2227' | grep -q .
 if ss -Hlt 'sport = :2226' | grep -q .; then exit 1; fi
+agos undo </dev/null
+ss -Hlt 'sport = :2226' | grep -q .
+if ss -Hlt 'sport = :2227' | grep -q .; then exit 1; fi
 echo switched
 SH
   config_files ""
@@ -95,5 +98,5 @@ tests() {
   expect U7 "removing a setting restores an empty value and the selected word in a list, even after a manual edit" empty_and_selected_values
   expect - "a cut in the check and a failed retry return SSH and sysctl to the default system" cut_during_check
   expect - "a blocked folder on rollback leaves a repair pending and still puts SSH back" keep_going_on_the_way_back
-  expect U2 "a start limit on SSH does not lock out a second change" ssh_start_limit
+  expect U2 "a start limit on SSH does not lock out a second change or its undo" ssh_start_limit
 }
