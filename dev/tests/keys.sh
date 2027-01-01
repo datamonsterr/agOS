@@ -123,13 +123,14 @@ wait_for_seen() { # SERVICE WANT TIMEOUT_SECS
     exit 1"
 }
 
-wait_for_active() { # UNIT TIMEOUT_SECS
-  local unit=$1 secs=$2
-  in_vm "for ((i = 0; i < $((secs * 10)); i++)); do
-      if [[ \$(systemctl is-active '$unit' 2>/dev/null || true) == active ]]; then exit 0; fi
+wait_for_state() { # UNIT STATE [PROPERTY]
+  local unit=$1 want=$2 property=${3:-ActiveState}
+  in_vm "for ((i = 0; i < 50; i++)); do
+      got=\$(systemctl show -P '$property' '$unit') || exit 1
+      [[ \$got != '$want' ]] || exit 0
       sleep 0.1
     done
-    echo '$unit did not become active within ${secs}s (state: '\$(systemctl is-active '$unit' 2>/dev/null || true)')'
+    echo '$unit did not reach $property=$want (got: '\$got')'
     exit 1"
 }
 
@@ -207,8 +208,8 @@ key_arrives_and_service_starts_within_5s() {
     done
     echo "keyport did not serve on 18099 within 3s"
     exit 1' || return
-  wait_for_active keysock.socket 5 || return
-  wait_for_active keypath.path 5 || return
+  wait_for_state keysock.socket active || return
+  wait_for_state keypath.path active || return
   in_vm 'sleep 0.5' || return
   never_started keysock.service keypath.service || return
   in_vm 'sudo test ! -e /var/lib/keysock/runs && sudo test ! -e /var/lib/keypath/runs' || { echo "keysock or keypath service started on key arrival before a trigger"; return 1; }
@@ -216,7 +217,7 @@ key_arrives_and_service_starts_within_5s() {
   [[ $rc != 0 && $rc != 255 ]] || { echo "agent could read /run/agos/keys/demo.key directly (rc=$rc)"; return 1; }
   check_out=$(in_vm 'sudo agos-check') || { echo "agos-check failed after demo.key arrived"; return 1; }
   no_match_text "$check_out" "demo.key" "agos-check" || return
-  in_vm 'exec 3<>/dev/tcp/127.0.0.1/18098; exec 3<&- 3>&-' || { echo "could not connect to keysock on 18098"; return 1; }
+  in_vm 'exec 3<>/dev/tcp/127.0.0.1/18098 && exec 3<&- 3>&-' || { echo "could not connect to keysock on 18098"; return 1; }
   wait_for_file /var/lib/keysock/runs 5 || return
   wait_for_seen keysock harbor-lantern-one 5 || return
   in_vm 'echo after-arrival >/run/agos-key-watch/flag' || return
@@ -410,7 +411,62 @@ failed_start_does_not_block_rotation() {
   in_vm 'systemctl is-active --quiet keysvc && [[ $(systemctl show -P ConditionResult bad-start) == no ]]' || return
   put_key demo.key harbor-lantern-replacement || return
   wait_for_seen keysvc harbor-lantern-replacement 5 || return
-  in_vm 'systemctl is-failed --quiet bad-start && sudo systemctl reset-failed bad-start agos-keys.service'
+  wait_for_state bad-start failed || return
+  in_vm 'sudo systemctl reset-failed bad-start' || return
+  wait_for_state agos-keys.service inactive
+}
+
+key_during_start() {
+  local starting='Service {
+    name: "starting", when: .OnDemand, keys: ["demo.key"],
+    run: "cat \"$$CREDENTIALS_DIRECTORY/demo.key\" >seen; sleep 3; systemd-notify --ready; exec sleep infinity",
+    more: "[Service]\nType=notify\nNotifyAccess=all\n"
+  }'
+  local retry='Service {
+    name: "retrykey", keys: ["retry.key"],
+    run: "test -s \"$$CREDENTIALS_DIRECTORY/retry.key\" || exit 1; cat \"$$CREDENTIALS_DIRECTORY/retry.key\" >seen; exec sleep infinity",
+    more: "[Service]\nRestartSec=30s\n"
+  }'
+  local slow='Service {
+    name: "slowkey", keys: ["slow.key"], run: "exec sleep 30",
+    more: "[Service]\nType=oneshot\nRestart=no\n"
+  }'
+  config_keys "$steady, $starting, $retry, $slow, $keysock" || return
+  in_vm 'sudo systemctl --no-block start starting' || return
+  wait_for_seen starting harbor-lantern-replacement 5 || return
+  in_vm '[[ $(systemctl show -P ActiveState starting) == activating ]]' || return
+  put_key demo.key harbor-lantern-start || return
+  wait_for_seen starting harbor-lantern-start 5
+}
+
+key_during_retry() {
+  put_key retry.key '' || return
+  wait_for_state retrykey auto-restart SubState || return
+  put_key retry.key harbor-lantern-retry || return
+  wait_for_seen retrykey harbor-lantern-retry 5
+}
+
+slow_start_releases_lock() {
+  local pid rc=0
+  put_key slow.key harbor-lantern-slow || return
+  wait_for_state slowkey activating || return
+  pid=$(in_vm 'systemctl show -P MainPID slowkey') || return
+  put_key slow.key harbor-lantern-again || return
+  in_vm "sudo flock -w 2 /run/agos-activate.lock true && sleep 0.5 &&
+    [[ $pid -gt 0 && \$(systemctl show -P MainPID slowkey) == $pid ]]" || rc=1
+  in_vm 'sudo systemctl stop slowkey' || return
+  ((rc == 0)) || { echo "the key watcher blocked a switch or restarted a running oneshot"; return 1; }
+}
+
+failed_socket_resumes() {
+  drop_key demo.key || return
+  in_vm 'exec 3<>/dev/tcp/127.0.0.1/18098 && exec 3<&- 3>&-' || return
+  wait_for_state keysock.socket failed || return
+  put_key demo.key harbor-lantern-socket || return
+  wait_for_state keysock.socket active || return
+  in_vm '[[ $(systemctl show -P ActiveState keysock.service) == inactive ]] &&
+    exec 3<>/dev/tcp/127.0.0.1/18098 && exec 3<&- 3>&-' || return
+  wait_for_seen keysock harbor-lantern-socket 5
 }
 
 key_update_with_trap_term_skips_on_fail() {
@@ -595,6 +651,10 @@ tests() {
   expect - "two new values within 0.1 s and across restart gaps leave the last one running" two_rapid_values_keep_the_last
   expect - "the last key arrives after the final scan while the watcher is exiting" key_during_watcher_exit
   expect - "when one service fails to start the other still gets the new key" failed_start_does_not_block_rotation
+  expect - "a service that has read its key but has not signalled ready gets a replacement" key_during_start
+  expect - "a service waiting to retry gets the replacement key within 5 s" key_during_retry
+  expect - "a running oneshot leaves the switch lock free and is not restarted" slow_start_releases_lock
+  expect - "a socket that failed with its key gone listens again when the key returns" failed_socket_resumes
   expect - "a key restart of a service that exits 1 on TERM does not call on_fail" key_update_with_trap_term_skips_on_fail
   expect - "a key arriving during a switch waits for the lock shared" key_arrives_during_switch_waits_for_shared_lock
   expect - "removing a key keeps the service running, and its next start waits" removed_key_keeps_running_next_start_waits
