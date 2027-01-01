@@ -24,7 +24,7 @@ priv fn service_section(s: fleet.Service, path: str, start: str, state: bool) ->
     }
     let out = "[Service]\nSlice=agos.slice\n"
     if state { out.push("StateDirectory=${s.name}\nWorkingDirectory=%S/${s.name}\n") }
-    out.push("Environment=${quoted("PATH=$path")}\nExecStart=$start\n$user${environment(s)}")
+    out.push("Environment=${quoted("PATH=$path")}\nExecStart=$start\n$user")
     out
 }
 
@@ -59,6 +59,7 @@ pub fn service_unit(s: fleet.Service, path: str) -> str {
     out.push(files_mark(s))
     let start = if s.when is .OnConnect { to } && s.run.is_empty() { proxy(to) } else { "/bin/sh -c ${argument(s.run)}" }
     out.push(service_section(s, path, start, true))
+    out.push(environment(s))
     out.push(match s.when {
         .Always => "Type=exec\nRestart=always\nRestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=60\n"
         .At { .. } | .OnChange { .. } => "Type=oneshot\n"
@@ -74,7 +75,7 @@ priv fn add_socket(mut t: Tree, s: fleet.Service, to: str, path: str) {
     if !to.is_empty() && !s.run.is_empty() {
         let name = "agos-proxy@${s.name}.service"
         let unit = "[Unit]\nRequires=${s.name}.service\nAfter=${s.name}.service\n"
-        t.put_text("units/$name", "$unit${service_section(s, path, proxy(to), false)}Type=exec\n")
+        t.put_text("units/$name", "$unit${service_section(s, path, proxy(to), false)}${environment(s)}Type=exec\n")
         out.push("Service=$name\n")
     }
     out.push(more(s, true))
