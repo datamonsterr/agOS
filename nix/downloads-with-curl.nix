@@ -4,13 +4,16 @@
 { lib, pkgs }:
 lib.mapAttrs (
   name: d:
-  let
-    file = pkgs.fetchurl {
-      inherit (d) name url;
-      hash = d.outputHash;
-      executable = true;
-    };
-  in
-  assert lib.assertMsg (file.outPath == d.outPath) "${name}: not the path of a machine";
-  file
-) (import ./downloads.nix { inherit lib; })
+  if d ? outputHash then
+    let
+      file = pkgs.fetchurl {
+        inherit (d) name url;
+        hash = d.outputHash;
+        executable = true;
+      };
+    in
+    assert lib.assertMsg (file.outPath == d.outPath) "${name}: not the path of a machine";
+    file
+  else
+    d
+) (import ./downloads.nix { inherit lib pkgs; })

@@ -44,7 +44,7 @@ let
         mkdir -p $out/bin
         cp ${pkgs.pkgsStatic.qemu-user}/bin/qemu-aarch64 $out/bin/qemu-aarch64
       '';
-  downloads = import ./downloads.nix { inherit lib; };
+  downloads = import ./downloads.nix { inherit lib pkgs; };
   # What a config can name: every package that the official cache has, and our downloads. setup/index.sh
   # makes the big list, and compose/index.blood has the format.
   index = pkgs.runCommand "agos-packages" {
