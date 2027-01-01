@@ -326,8 +326,9 @@ assert opened, f\"could not open any DRI node: {nodes}\"
           cat /tmp/dev-err
           grep -q "$host_path" /tmp/dev-err
           rm -f /tmp/dev-err
-          if [[ -e "$locks/dev-$dev.lock" ]]; then
+          if compgen -G "$locks/*dev-${dev}.lock" >/dev/null; then
             echo "lock file leaked after failed --device $dev (attempt $attempt)"
+            ls -la "$locks"
             exit 1
           fi
         done
