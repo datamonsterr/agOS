@@ -158,7 +158,7 @@ priv fn codex_config(a: fleet.Agents, base: str, plugins: Vec<LoadedPlugin> = []
             toml_table(mut text, plugin_mcp_codex(server, lp.root), "mcp_servers.${server.name}.")
         }
         for hk in lp.hooks {
-            let cmd = "CLAUDE_PLUGIN_ROOT=${std.os.shell_quote(lp.root)} ${hk.command}"
+            let cmd = hk.command.clone()
             let list = hooks_by_event.remove(hk.event) ?? []
             list.push("{hooks = [{type = \"command\", command = ${quote(cmd)}}]}")
             hooks_by_event.insert(hk.event.clone(), list)

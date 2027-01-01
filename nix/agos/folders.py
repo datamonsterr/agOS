@@ -133,10 +133,10 @@ for label, url, want_hash in archives:
                 ).strip()
             except subprocess.TimeoutExpired:
                 print(f"agos apply: timed out downloading {label} ({url})", file=sys.stderr)
-                sys.exit(3)
+                sys.exit(1)
             except (OSError, RuntimeError, subprocess.CalledProcessError) as e:
                 print(f"agos apply: could not download {label} ({url}): {e}", file=sys.stderr)
-                sys.exit(3)
+                sys.exit(1)
             if os.path.isdir(store_path):
                 try:
                     check(Path(store_path), Path(store_path))
@@ -145,7 +145,8 @@ for label, url, want_hash in archives:
                     sys.exit(1)
         fetched[url] = (real_hash, store_path)
     if real_hash is not None and real_hash != want_hash:
-        hash_errors.append(f'agos apply: archive "{label}" ({url}): wrong or empty hash; right hash is {real_hash}')
+        print(f'agos apply: archive "{label}" ({url}): wrong or empty hash; right hash is {real_hash}', file=sys.stderr)
+        sys.exit(1)
     else:
         folders[url] = store_path
 
