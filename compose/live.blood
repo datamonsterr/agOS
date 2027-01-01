@@ -1,21 +1,33 @@
 namespace compose
 
-/// Only files of the config count. A link to the base, such as the empty port rules, needs no step.
-priv fn add_live(mut t: Tree, m: fleet.Machine) {
+priv fn live_folder(path: str, rules: Map<str, str>) -> str {
+    if path.starts_with("files/modprobe.d/") || path.starts_with("files/modules-load.d/") { return "modules" }
+    if path.starts_with("files/sysctl.d/") { return "sysctl" }
+    if path.starts_with("files/tmpfiles.d/") { return "tmpfiles" }
+    if path.starts_with("files/udev/rules.d/") || (path.starts_with("etc/udev/rules.d/") && rules.contains_str(path[4..])) { return "udev" }
+    if path.starts_with("files/dbus-1/system.d/") || path.starts_with("tools/share/dbus-1/") { return "dbus" }
+    if path == "files/ssh/sshd_config" { return "sshd" }
+    ""
+}
+
+/// Hash our texts and package links, never links of the base or the placeholder for this system.
+priv fn add_live(mut t: Tree, m: fleet.Machine, rules: Map<str, str>) {
     let ports = m.all_ports()
     if !ports.is_empty() { t.put_text("agos/ports", port_rules(ports)) }
 
-    let lines: Vec<str> = []
-    for (name, root) in [("ports", "agos/ports")] {
-        let files = Tree.new()
-        let prefix = "$root/"
-        t.leaves.for_each { path, item =>
-            if (path == root || path.starts_with(prefix)) && item is .File { .. } {
-                files.put(path, item.clone())
-            }
+    let folders: Map<str, Tree> = Map.new()
+    t.leaves.for_each { path, item =>
+        let name = if path == "agos/ports" && item is .File { .. } { "ports" } else { live_folder(path, rules) }
+        if !name.is_empty() {
+            let files = folders.remove(name) ?? Tree.new()
+            files.put(path, item.clone())
+            folders.insert(name, files)
         }
+    }
+    let lines: Vec<str> = []
+    folders.for_each { name, files =>
         // The archive sorts the paths and includes the name and contents of every file.
-        if !files.leaves.is_empty() { lines.push("$name ${nix_hash(nar(files).view_of())}\n") }
+        lines.push("$name ${nix_hash(nar(files).view_of())}\n")
     }
     if !lines.is_empty() {
         lines.sort()

@@ -1,0 +1,53 @@
+namespace compose
+
+priv fn package_rules(m: fleet.Machine, index: Index) -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rules: Map<str, str> = Map.new()
+    for name in all_packages(m) {
+        let .Some(pkg) = index.find(name) else { continue }
+        for path in pkg.paths {
+            if !is_dir(path)? { continue }
+            for root in ["lib", "etc"] {
+                let dir = "$path/$root/udev/rules.d"
+                if !is_dir(dir)? { continue }
+                for e in std.sys.Fs.list(dir)? {
+                    let at = "udev/rules.d/${e.name}"
+                    if e.name.ends_with(".rules") && !e.name.starts_with(".") && !rules.contains(at) {
+                        rules.insert(at, "$dir/${e.name}")
+                    }
+                }
+            }
+        }
+    }
+    rules
+}
+
+priv fn etc_link(mut t: Tree, at: str, to: str) {
+    t.put("etc/$at", .Link { to: to.clone() })
+    // A copy in the base leaves these next to the file.
+    for suffix in ["mode", "uid", "gid"] { let _ = t.leaves.remove("etc/$at.$suffix") }
+}
+
+priv fn add_etc(mut t: Tree, own: str, files: Vec<fleet.File>, rules: Map<str, str>) {
+    let list: Vec<str> = []
+    rules.for_each { at, to =>
+        etc_link(mut t, at, to)
+        list.push("$at -> $to\n")
+    }
+    for f in files {
+        let at = f.path[5..].clone()
+        t.put_text("files/$at", f.text)
+        etc_link(mut t, at, "$own/files/$at")
+        // A link follows /run/current-system. A copy needs setup-etc even for a text change.
+        if f.mode == "" && f.owner == "root" && f.group == "root" {
+            list.push("$at\n")
+        } else {
+            let mode = if f.mode == "" { "0644" } else { f.mode.clone() }
+            t.put_text("etc/$at.mode", mode)
+            t.put_text("etc/$at.uid", f.owner)
+            t.put_text("etc/$at.gid", f.group)
+            list.push("$at $mode ${f.owner} ${f.group} ${nix_hash(f.text)}\n")
+        }
+    }
+    list.sort()
+    t.put_text("agos/etc", std.text.join(list, ""))
+}
