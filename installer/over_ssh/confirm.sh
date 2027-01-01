@@ -8,6 +8,8 @@ way=/.agos-remote
 grub=/boot/grub/grub.cfg
 starts=/boot/grub/agos-starts
 entries=/boot/loader/entries
+# See FIRST_STARTS in live.py. From the next start on, only the config says what the kernel gets.
+first_starts=' panic=10 boot.panic_on_fail systemd.watchdog_sec=60'
 
 # Somebody who has logged in is the best sign. The internet and the tailnet can be away at that moment.
 somebody() { [[ -n $(journalctl --boot --quiet --lines=1 --output=cat --identifier=sshd --identifier=sshd-session --grep='^Accepted ') ]]; }
@@ -53,11 +55,15 @@ give_way() {
 finish() {
   # The menu first. Until the end of it, the installer is still there to start.
   if [[ -e $grub ]]; then
-    sed '/^# agOS installer: begin$/,/^# agOS installer: end$/d' "$grub" >"$grub.new"
+    sed "/^# agOS installer: begin$/,/^# agOS installer: end$/d; s/$first_starts$//" "$grub" >"$grub.new"
     sync "$grub.new"
     mv "$grub.new" "$grub"
   fi
   rm -f "$entries/nixos-agos-installer.conf"
+  local entry
+  for entry in "$entries"/nixos-*.conf; do
+    if [[ -e $entry ]]; then sed -i "s/$first_starts$//" "$entry"; fi
+  done
   sync -f /boot
   rm -rf /boot/agos-remote "$starts" "$way"
   sync -f /

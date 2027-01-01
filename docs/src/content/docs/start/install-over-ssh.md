@@ -19,7 +19,7 @@ One command looks at a machine that runs another Linux, shows a plan, and change
 - A user that logs in with an SSH key and has `sudo` without a password.
 - About 6 GB of free space on `/`.
 
-The plan checks all of this and names what is missing. Everything on the disk is copied to your computer first, so it needs the space.
+The plan checks all of this and names what is missing. It also refuses a disk with something that it cannot name, such as a partition without a file system that it knows, a second copy of the same file system, or a home folder that comes from another disk. Everything on the disk is copied to your computer first, so it needs the space.
 
 ## Look at the plan
 
@@ -77,11 +77,35 @@ Run the same command again, at any time. It asks the machine how far it is, and 
 | --- | --- |
 | Before the disk is erased | A failure, or 150 seconds without your computer, brings the old Linux back. Its files are as they were |
 | While it installs | It needs no connection. If the install fails twice, the installer stays and answers `ssh root@HOST` |
-| agOS cannot be reached | It restarts after 5 minutes. After two such starts the installer comes back and answers `ssh root@HOST` |
+| A power cut or a hang while it installs | The installer is the first thing on the new disk. It starts from there and answers `ssh root@HOST` |
+| Nobody can reach the new agOS | It restarts after 5 minutes. After two such starts the installer comes back and answers `ssh root@HOST` |
+| You can reach agOS, but `agos-check` fails | It stays, and so does the installer on its disk. When all is well, run `sudo systemctl restart agos-confirm` on it |
+
+The machine keeps its SSH host key and its login in all of these. So an agent can log in, look for the cause, and go on: `/.agos-remote/log` in the installer says what has failed. Change the cause there, or change the config or `installer/` in your checkout, and run the same command again. After a failed install, it sends the config and the program of your computer again.
+
+### agOS worked, and then the installer came back
+
+This happens when nobody could reach agOS for two starts in a row, for example without a network, and before it had shown that all is well. Its disk can have work that is in no copy, so the command erases nothing. It names the folders with new files. Start that agOS again:
+
+```sh
+installer/remote USER@HOST --start-agos
+```
+
+Or lose what is new there, and install once more from the copy on your computer:
+
+```sh
+installer/remote USER@HOST --erase SERIAL --discard-agos
+```
+
+### What stays on the old Linux
 
 If you do not want to go on after a failure, the old Linux still has the files of the installer. `sudo rm -r /.agos-remote /boot/agos-remote` deletes them. Its boot menu is as it was. Only when your computer was gone too, the menu can still have an entry of agOS. It never starts by itself, and `sudo rm /boot/grub/custom.cfg` deletes it.
 
-Two things need a person at the machine: a power cut between the erase and the first start of agOS, and a kernel that stops so early that its watchdog does not run yet.
+### When a person must go to the machine
+
+- After a power cut in the first moments of the erase, until the installer is on the new disk. This takes some seconds, and up to a minute on a slow disk.
+- When a kernel stops so early that its watchdog does not run yet, or when the computer has no watchdog.
+- When the new disk itself is broken.
 
 ## The copy on your computer
 

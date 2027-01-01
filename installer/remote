@@ -553,15 +553,30 @@ def not_ours(machine, phase, id_there):
     raise Stop(f"{machine.host} runs this installer already, and not for this name. {now}. Do not restart it. Go on {where}")
 
 
+def after_a_restart(now):
+    if now["on_disk"]:
+        return "The disk is erased, and has this installer: it also comes back after a restart"
+    return "The disk is erased, and nothing can start from it: do not restart the machine"
+
+
+def why_back(now):
+    if now["cut_off"]:
+        return "It has restarted during the install, before agOS was complete. The disk has only this installer"
+    return "agOS did not answer after two starts, and nobody has ever reached it, so the installer is back. The disk has agOS and not the old Linux"
+
+
 def install_failed(machine, now):
     log = machine.run("root", "tail -n 25 /.agos-remote/log").stdout.decode(errors="replace")
-    raise Stop(f"{log}\nthe install failed: {now['error']}. The disk is erased, and {machine.facts['name']} stays in the installer: do not restart it. "
-               "Run the same command again to try once more")  # fmt: skip
+    raise Stop(f"{log}\nthe install failed: {now['error']}. {machine.facts['name']} stays in the installer: ssh root@{machine.host}. {after_a_restart(now)}. "
+               "Run the same command again to try once more. It sends the program and the config of this computer again")  # fmt: skip
 
 
 def has_new_work(machine):
     """agOS was good for some time, so its disk has more than the copy here."""
-    found = json.loads(machine.ask("root", f"{LIVE} newer", seconds=900))
+    try:
+        found = json.loads(machine.ask("root", f"{LIVE} newer", seconds=900))
+    except Stop as why:
+        found = [["?", f"The disk cannot be read, so nobody knows: {why}"]]
     names = "\n".join(f"  {count:>8}  {name}" for name, count in found[:20]) + "\n  and more" * (len(found) > 20)
     us = f"installer/remote {machine.user}@{machine.host}"
     raise Stop(printable(
@@ -572,7 +587,22 @@ def has_new_work(machine):
         f"To lose them, and install again from the copy:\n  {us} --erase {machine.facts['serial']} --discard-agos"))  # fmt: skip
 
 
-def in_memory(machine, serial, discard=False, start=False):
+RENEW = "cd /.agos-remote && rm -rf new && mkdir -m 700 new && cat >new/state.tar && tar -xf new/state.tar -C new && python3 -B new/program/live.py renew"
+
+
+def renew(machine, own_config):
+    """The next try is with the program and the config of now, so somebody can change here what has failed there."""
+    if not own_config and machine.record.get("config"):
+        own_config = Path(machine.record["config"])
+        if not own_config.is_dir():
+            raise Stop(f"the config of this install is not in {own_config} any more. Say where it is: --config FOLDER")
+    state = make_state(machine, own_config)
+    say("Send the program and the config again")
+    machine.ask("root", RENEW, state.read_bytes(), 300)
+    machine.remember(config=own_config and str(own_config))
+
+
+def in_memory(machine, serial, discard=False, start=False, own_config=None):
     """Everything between the start of the installer and the restart into agOS."""
     watch = machine.watch = Watch(machine)
     try:
@@ -584,7 +614,7 @@ def in_memory(machine, serial, discard=False, start=False):
             not_ours(machine, now["phase"], now["id"])
         take_note(machine, now)
         if start:
-            if now["phase"] != "recovery":
+            if now["phase"] != "recovery" or now["cut_off"]:
                 raise Stop(f"{name} runs the installer, and there is no agOS on its disk that could start")
             machine.ask("root", f"{LIVE} start-agos")
             say(f"{name} starts agOS again")
@@ -595,12 +625,14 @@ def in_memory(machine, serial, discard=False, start=False):
             say(f"The install runs: {now['step']}")
         else:
             if not serial:
-                state = {"ready": "It goes back to its old Linux by itself in 3 minutes",
-                         "recovery": "agOS did not answer after two starts, and nobody has ever reached it, so the installer is back. The disk has agOS and not the old Linux",
-                         "failed": f"The install has failed: {now['error']}. The disk is erased, so do not restart it"}[now["phase"]]  # fmt: skip
+                state = {"ready": "It goes back to its old Linux by itself in 3 minutes", "recovery": why_back(now),
+                         "failed": f"The install has failed: {now['error']}. {after_a_restart(now)}"}[now["phase"]]  # fmt: skip
                 raise Stop(f"{name} runs the installer. {state}. To go on: installer/remote {machine.user}@{machine.host} --erase SERIAL")
             if serial != machine.facts["serial"]:
                 raise Stop(f"--erase {serial} is not the serial number of the plan. {name} waits in the installer")
+            if now["phase"] != "ready":
+                renew(machine, own_config)
+                now = json.loads(machine.ask("root", STATE))
             prepare(machine, watch, now)
             say(f"Erase the disk {serial}. From here on, {name} needs no connection")
             begin_install(machine, serial, now["phase"])
@@ -686,7 +718,7 @@ def wait_for_agos(machine):
             if now["phase"] == "recovery" and now["used"]:
                 has_new_work(machine)
             if now["phase"] == "recovery":
-                raise Stop(f"agOS did not answer on {name}, so the installer is back in its memory: ssh root@{machine.host}. Your files are in {machine.record['files']}. "
+                raise Stop(f"{why_back(now)}: ssh root@{machine.host}. Your files are in {machine.record['files']}. "
                            "Look at /dev/disk/by-label/agos-root there for the reason, or run the same command again to install once more")  # fmt: skip
         turn += 1
         time.sleep(4)
@@ -809,14 +841,14 @@ def work(machine, args):
             shutil.rmtree(machine.folder / f"files-{useless}")
         pin(machine, facts)
         machine.record = {}
-        machine.remember(facts=facts, id=secrets.token_hex(8))
+        machine.remember(facts=facts, id=secrets.token_hex(8), config=args.config and str(args.config))
         start_installer(machine, system, sums, args.config)
         what = "memory"
     if what == "memory":
         if "facts" not in machine.record:
             now, there = json.loads(machine.ask("root", STATE)), json.loads(machine.ask("root", "cat /.agos-remote/facts.json"))
             not_ours(machine, now["phase"], there["id"])
-        in_memory(machine, args.erase, args.discard_agos, args.start_agos)
+        in_memory(machine, args.erase, args.discard_agos, args.start_agos, args.config)
         machine.address = None
         time.sleep(10)
         wait_for_agos(machine)

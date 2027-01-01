@@ -37,7 +37,8 @@ sidebar: { order: 1 }
 | `dev/stick test [PART...]` | Install virtual machines from the image: `first`, `again`, `second`, `data`. Takes 30 minutes, so CI does not run it |
 | `installer/remote USER@HOST` | Look at a machine that runs another Linux and print what an install of agOS would do. Changes nothing |
 | `installer/remote USER@HOST --erase SERIAL` | [Install agOS over SSH](/agOS/start/install-over-ssh/) on that disk. Run it again to go on after a failure. `--config FOLDER` takes your own config |
-| `dev/vm test remote` | Do that to virtual machines with a stock Ubuntu. Takes more than an hour, so CI does not run it. `AGOS_PARTS="bios-install"` selects parts |
+| `installer/remote USER@HOST --start-agos` | When the installer has come back and agOS had worked: start that agOS again. `--erase SERIAL --discard-agos` installs again and loses what is new on its disk |
+| `dev/vm test remote` | Do that to virtual machines with a stock Ubuntu. Takes some hours, so CI does not run it. `AGOS_PARTS="bios-install"` selects parts |
 | `dev/compare` | Alternate edits against the baseline prepared with `dev/compare prepare REF` |
 | `dev/try [HOST]` | Test the latest commit and take it back unless it passes and improves speed |
 | `dev/goals [M1]` | Compare specification marks with recorded test results. With a milestone, also list what is not built and which branch works on it |

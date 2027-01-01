@@ -199,6 +199,9 @@ in
     };
   };
 
+  # As for agos-adopt.
+  systemd.services.sshd.unitConfig.StartLimitAction = "reboot";
+
   systemd.services.agos-return = {
     description = "Restart into the old Linux when nobody is here";
     wantedBy = [ "sysinit.target" ];
@@ -227,7 +230,11 @@ in
       "agos-tailnet.service"
     ];
     after = [ "systemd-udevd.service" ];
-    unitConfig.DefaultDependencies = false;
+    unitConfig = {
+      DefaultDependencies = false;
+      # Without it, nobody can log in. The next start is the old Linux, or this installer once more.
+      FailureAction = "reboot";
+    };
     path = [ "/run/current-system/sw" ];
     serviceConfig = {
       Type = "oneshot";

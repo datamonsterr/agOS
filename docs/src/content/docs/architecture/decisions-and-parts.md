@@ -36,3 +36,5 @@ The [parts table](/agOS/project/specification/#parts) records which tools to tak
 - **All downloads and the check of the config come while the old Linux still works.** The installer checks them again in memory. A slow line does not make the machine be away for longer, and most failures need no restart.
 - **One link decides between the way back and the erase.** Only one side can make it, so a machine that restarts by itself never has a disk that is half erased.
 - **The files go to the computer that runs the command, and small ones stay in memory too.** A power cut after the erase loses nothing, and GOAT is back without a connection.
+- **The installer is the first thing on the new disk, with its own boot loader.** agOS gets the boot loader when all of it is there. So a power cut or a hang in the middle brings back a machine that answers SSH.
+- **An agOS that somebody has reached is never replaced by itself.** It can have work that is in no copy. Only two starts in a row that nobody could reach bring the installer back, and then it names what is new and asks.

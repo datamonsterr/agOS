@@ -39,6 +39,8 @@ cp /old/.agos-remote/store.squashfs /old/.agos-remote/state.tar .
 if [ -e /old/.agos-remote/early.sha256 ]; then
   cp /old/.agos-remote/early.* .
 fi
+# A disk with a half install has them nowhere else.
+[ ! -d /old/.agos-remote/identity ] || cp -a /old/.agos-remote/identity adopted
 # The DHCP server knows the machine by this.
 mkdir -p /sysroot/etc
 [ ! -s /old/etc/machine-id ] || cp /old/etc/machine-id /sysroot/etc/machine-id

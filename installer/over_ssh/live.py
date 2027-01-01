@@ -8,6 +8,7 @@
     put NAME SHA256     an archive from standard input, for a machine whose disk is erased already
     accept SHA256...    the other side has the same archives
     install SERIAL      erase that disk and install. It goes on without any connection
+    renew               take the program and the config in WORK/new, for the next try
     newer               what somebody has made in agOS since the install, when this installer is back
     start-agos          start that agOS again
 """
@@ -38,6 +39,7 @@ AGENT = (1000, 100)
 ARCHIVES = ("first", "home", "kept")
 BLOCK = 1 << 20
 KERNEL = "/proc/sys/kernel"
+BOOTED = "/run/booted-system"
 
 
 class Failed(Exception):
@@ -66,7 +68,7 @@ def state(**changes):
             with open(f"{WORK}/state.json") as file:
                 now = json.load(file)
         except FileNotFoundError:
-            now = dict(phase="ready", step="", error="", archives={}, got=False, accepted=False)
+            now = dict(phase="ready", step="", error="", archives={}, got=False, accepted=False, on_disk=False, used=False, cut_off=False)
         if changes:
             now.update(changes)
             with open(f"{WORK}/state.new", "w") as file:
@@ -171,22 +173,31 @@ def adopt():
         machine.update(root_uuid=next(w[10:] for w in open("/proc/cmdline").read().split() if w.startswith("agos.root=")), root_fs="xfs", filesystems=[])
         with open(f"{WORK}/facts.json", "w") as file:
             json.dump(machine, file)
-    mount_old(clean=False)
+    # A disk that cannot be read can have work on it.
+    more = dict(phase="recovery", used=True, cut_off=False, on_disk=True) if RECOVERY else {}
+    try:
+        mount_old(clean=False)
+        if RECOVERY:
+            more.update(used=os.path.exists(f"{OLD}/.agos-remote/reached"), cut_off=not os.path.exists(f"{OLD}/.agos-remote/installed"))
+        # In recovery, load.sh has them already, also when agOS has lost them. But a login can be newer.
+        names = [] if RECOVERY else [f"etc/ssh/{n}" for n in os.listdir(f"{OLD}/etc/ssh") if n.startswith("ssh_host_")]
+        for name in [*names, "var/lib/tailscale/tailscaled.state"]:
+            if os.path.exists(f"{OLD}/{name}"):
+                shutil.copy2(f"{OLD}/{name}", f"{ADOPTED}/{os.path.basename(name)}")
+        leave_old()
+    except (Failed, OSError) as error:
+        if not RECOVERY:
+            raise
+        # Somebody must be able to log in and look.
+        print(f"The disk cannot be read: {error}", file=sys.stderr, flush=True)
     # From here on, the file is there for everybody who asks what this machine does.
-    state(**dict(phase="recovery", used=os.path.exists(f"{OLD}/.agos-remote/reached")) if RECOVERY else {}, step="")
-    names = [n for n in os.listdir(f"{OLD}/etc/ssh") if n.startswith("ssh_host_")]
-    for name in names:
-        shutil.copy2(f"{OLD}/etc/ssh/{name}", f"{ADOPTED}/{name}")
-        if name.startswith("ssh_host_ed25519_key"):
-            shutil.copy2(f"{OLD}/etc/ssh/{name}", f"/etc/ssh/{name}")
-    login = f"{OLD}/var/lib/tailscale/tailscaled.state"
-    if os.path.exists(login):
-        shutil.copyfile(login, f"{ADOPTED}/tailscaled.state")
-        # The installer works on a copy, so the new system gets it as it was.
-        if machine["tailnet"]:
-            os.makedirs(TAILNET, mode=0o700, exist_ok=True)
-            shutil.copyfile(login, f"{TAILNET}/tailscaled.state")
-    leave_old()
+    state(**more, step="")
+    for name in ("ssh_host_ed25519_key", "ssh_host_ed25519_key.pub"):
+        shutil.copy2(f"{ADOPTED}/{name}", f"/etc/ssh/{name}")
+    # The installer works on a copy, so the new system gets it as it was.
+    if machine["tailnet"] and os.path.exists(f"{ADOPTED}/tailscaled.state"):
+        os.makedirs(TAILNET, mode=0o700, exist_ok=True)
+        shutil.copyfile(f"{ADOPTED}/tailscaled.state", f"{TAILNET}/tailscaled.state")
     os.makedirs("/root/.ssh", mode=0o700, exist_ok=True)
     with open("/root/.ssh/authorized_keys", "w") as file:
         file.writelines(f"{key}\n" for key in machine["keys"])
@@ -270,8 +281,8 @@ def use_early():
 
 
 def get():
-    machine = facts()
-    if not RECOVERY:
+    machine, first = facts(), state()["phase"] == "ready"
+    if first:
         # Before the downloads and the copy, which take minutes.
         step("Check the old disk")
         mount_old()
@@ -286,7 +297,8 @@ def get():
             time.sleep(2)
         else:
             raise Failed("the tailnet does not take the login of this machine")
-    use_early()
+    if first:
+        use_early()
     download()
     enough_memory("the downloads")
     state(got=True, next_address=next_address())
@@ -528,18 +540,19 @@ def ended():
         state(phase=phase, error="the install has ended without a reason. Maybe memory was full")
 
 
-def never_restart():
-    """Before the erase, a kernel with a problem restarts into the old Linux. After it, that would be an empty disk."""
-    for name in ("panic_on_oops", "softlockup_panic", "hardlockup_panic", "panic"):
+def restart_after_a_hang(on):
+    """As the words for the kernel in system.nix, and its watchdog. Without a system on the disk, a restart would be the end."""
+    for name, seconds in (("panic_on_oops", 1), ("softlockup_panic", 1), ("hardlockup_panic", 1), ("panic", 10)):
         with contextlib.suppress(FileNotFoundError), open(f"{KERNEL}/{name}", "w") as file:
-            file.write("0")
+            file.write(str(seconds if on else 0))
     subprocess.run(["busctl", "set-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
-                    "RuntimeWatchdogUSec", "t", "0"], capture_output=True)  # fmt: skip
+                    "RuntimeWatchdogUSec", "t", "60000000" if on else "0"], capture_output=True)  # fmt: skip
 
 
 def take_the_disk():
     """The last thing before the first write. See prepare() in install.py."""
-    never_restart()
+    restart_after_a_hang(False)
+    state(on_disk=False)
     if not claim("erase"):
         raise Failed("the old Linux is coming back already")
     state(phase="erasing", error="", started=time.time())
@@ -558,10 +571,13 @@ def erase(serial):
     import install
 
     note = lambda line: print(line, flush=True)  # noqa: E731
+    # Our own boot loader stays until everything is there.
+    os.environ["AGOS_BOOT"] = "later"
     for left in (1, 0):
         try:
-            install.install(None, {}, chosen_disk(serial), step, lambda percent, text: note(f"{percent}% {text}"), note, config=f"{WORK}/config/config", more=more,
-                            before_erase=take_the_disk)  # fmt: skip
+            shown = chosen_disk(serial)
+            install.install(None, {}, shown, step, lambda percent, text: note(f"{percent}% {text}"), note, config=f"{WORK}/config/config", more=more,
+                            before_erase=take_the_disk, begun=lambda device: keep_installer(device, shown))  # fmt: skip
             break
         except Exception as error:  # noqa: BLE001 - whatever it was, a second try costs nothing now
             traceback.print_exc()
@@ -626,13 +642,30 @@ def more():
         os.chmod(f"{root}/var/lib/tailscale/tailscaled.state", 0o600)
     with open(f"{root}/var/lib/agos/remote.json", "w") as file:
         json.dump(dict(id=machine["id"], old_user=machine["user"], everything=everything), file)
-    step("Keep the installer as the way back")
-    way_back(root, machine)
+    if machine["tailnet"]:
+        touch(f"{root}/.agos-remote/tailnet")
+    # With it, agOS knows that it has to confirm itself.
+    touch(f"{root}/.agos-remote/confirm")
     # What is newer than this was made in agOS. See newer().
-    with open(f"{root}/var/lib/agos/restored", "w"):
+    touch(f"{root}/var/lib/agos/restored")
+    step("Start agOS from the disk")
+    run("sync", "-f", root)
+    run("agos-install-system", "--boot", root)
+    way_back(root, machine)
+    touch(f"{root}/.agos-remote/installed")
+    touch(f"{root}/var/lib/agos/restored")
+
+
+def touch(path):
+    with open(path, "w"):
         pass
 
 
+EARLY_GRUB = """search --no-floppy --set=root --fs-uuid {boot}
+linux /agos-remote/kernel {options}
+initrd /agos-remote/initrd
+boot
+"""
 GRUB = """
 # agOS installer: begin
 menuentry "agOS installer" --id agos-installer {{
@@ -662,40 +695,102 @@ sort-key zz-agos-installer
 """
 
 
+def uuid_at(place):
+    return run("findmnt", "--noheadings", "--output", "UUID", "--mountpoint", place).strip()
+
+
+def installer_options(root):
+    """The words for the kernel that start this installer from the new disk."""
+    with open("/proc/cmdline") as file:
+        words = [w for w in file.read().split() if not w.startswith(("agos.root=", "agos.fs=", "agos.state=", "agos.recovery", "BOOT_IMAGE=", "initrd="))]
+    with open(f"{WORK}/state.tar", "rb") as file:
+        digest = hashlib.file_digest(file, "sha256").hexdigest()
+    return " ".join([*words, f"agos.state={digest}", f"agos.root={uuid_at(root)}", "agos.fs=xfs", "agos.recovery"])
+
+
+def keep_installer(device, shown):
+    """The first thing on the new disk: this installer, with the keys of the machine, and a boot loader that starts it.
+    From here on, a power cut or a hang brings it back, and somebody can log in and go on."""
+    import install
+
+    root, firmware = install.ROOT, facts()["firmware"]
+    way, boot = f"{root}/.agos-remote", f"{root}/boot"
+    step("Keep the installer on the disk")
+    os.makedirs(way, mode=0o700, exist_ok=True)
+    os.makedirs(f"{boot}/agos-remote", mode=0o700, exist_ok=True)
+    shutil.copytree(ADOPTED, f"{way}/identity")
+    for name in ("state.tar", "store.squashfs"):
+        shutil.copyfile(f"{WORK}/{name}", f"{way}/{name}")
+    for name in ("kernel", "initrd"):
+        shutil.copyfile(f"{BOOTED}/{name}", f"{boot}/agos-remote/{name}")
+    run("sync", "-f", root)
+    options = installer_options(root)
+    if firmware == "bios":
+        # Not in the folder of the menu of agOS: that one takes over when all of it is there.
+        run("grub-install", "--target=i386-pc", "--recheck", f"--boot-directory={boot}/agos-remote", device)
+        with open(f"{boot}/agos-remote/grub/grub.cfg", "w") as file:
+            file.write(EARLY_GRUB.format(boot=uuid_at(boot), options=options))
+        run("grub-script-check", f"{boot}/agos-remote/grub/grub.cfg")
+    else:
+        run("bootctl", f"--esp-path={boot}", "--variables=no", "install")
+        # The loader takes the newest entry with this name that has not failed, see way_back().
+        with open(f"{boot}/loader/entries/nixos-agos-installer.conf", "w") as file:
+            file.write(ENTRY.format(options=options))
+        with open(f"{boot}/loader/loader.conf", "w") as file:
+            file.write("timeout 0\ndefault nixos-*\n")
+    run("sync", "-f", boot)
+    if firmware == "uefi":
+        old = shown.setdefault("partuuids", [])
+        install.with_note(lambda: install.boot_from_disk_next(device, old), print)
+        # The entry of now also goes when the last one is made.
+        old += run("lsblk", "--noheadings", "--output", "PARTUUID", device).split()
+    print(f"The disk could start nothing for {time.time() - state(on_disk=True)['started']:.0f} s", flush=True)
+    restart_after_a_hang(True)
+
+
+# Until agOS has confirmed itself: a start that hangs, or that waits for a person, becomes the next start.
+FIRST_STARTS = " panic=10 boot.panic_on_fail systemd.watchdog_sec=60"
+
+
 def way_back(root, machine):
     """After two starts of an agOS that nobody has reached, the boot loader takes this installer again. See confirm.sh."""
-    os.makedirs(f"{root}/.agos-remote", mode=0o700, exist_ok=True)
-    os.makedirs(f"{root}/boot/agos-remote", mode=0o700, exist_ok=True)
-    for name in ("store.squashfs", "state.tar"):
-        shutil.copyfile(f"{WORK}/{name}", f"{root}/.agos-remote/{name}")
-    for name in ("kernel", "initrd"):
-        shutil.copyfile(f"/run/booted-system/{name}", f"{root}/boot/agos-remote/{name}")
-    if machine["tailnet"]:
-        with open(f"{root}/.agos-remote/tailnet", "w"):
-            pass
-    with open("/proc/cmdline") as file:
-        words = [w for w in file.read().split() if not w.startswith(("agos.root=", "agos.fs=", "agos.recovery", "BOOT_IMAGE=", "initrd="))]
-    uuid = run("findmnt", "--noheadings", "--output", "UUID", "--mountpoint", root).strip()
-    options = " ".join([*words, f"agos.root={uuid}", "agos.fs=xfs", "agos.recovery"])
     if machine["firmware"] == "bios":
-        boot = run("findmnt", "--noheadings", "--output", "UUID", "--mountpoint", f"{root}/boot").strip()
         run("grub-editenv", f"{root}/boot/grub/agos-starts", "create")
         run("grub-editenv", f"{root}/boot/grub/agos-starts", "set", "agos_starts=2")
-        with open(f"{root}/boot/grub/grub.cfg", "a") as file:
-            file.write(GRUB.format(boot=boot, options=options))
-        run("grub-script-check", f"{root}/boot/grub/grub.cfg")
+        menu = f"{root}/boot/grub/grub.cfg"
+        with open(menu) as file:
+            lines = [line + FIRST_STARTS * (" init=/nix/store/" in line) for line in file.read().splitlines()]
+        with open(f"{menu}.new", "w") as file:
+            file.write("\n".join(lines) + "\n" + GRUB.format(boot=uuid_at(f"{root}/boot"), options=installer_options(root)))
+        run("grub-script-check", f"{menu}.new")
+        os.replace(f"{menu}.new", menu)
     else:
         entries = f"{root}/boot/loader/entries"
         ours = [n for n in os.listdir(entries) if n.startswith("nixos-") and n.endswith("+3.conf")]
         if len(ours) != 1:
             raise Failed(f"systemd-boot has these entries, and not one that counts its starts: {os.listdir(entries)}")
-        os.rename(f"{entries}/{ours[0]}", f"{entries}/{ours[0][:-7]}+2.conf")
-        # The loader takes the newest entry with this name that has not failed.
+        # The program that wrote the entry of agOS has removed this one.
         with open(f"{entries}/nixos-agos-installer.conf", "w") as file:
-            file.write(ENTRY.format(options=options))
-    # The last one: with it, agOS knows that it has to confirm itself.
-    with open(f"{root}/.agos-remote/confirm", "w"):
-        pass
+            file.write(ENTRY.format(options=installer_options(root)))
+        with open(f"{entries}/{ours[0]}") as file:
+            lines = [line + FIRST_STARTS * line.startswith("options ") for line in file.read().splitlines()]
+        with open(f"{entries}/{ours[0]}", "w") as file:
+            file.write("\n".join(lines) + "\n")
+        os.rename(f"{entries}/{ours[0]}", f"{entries}/{ours[0][:-7]}+2.conf")
+
+
+def renew():
+    """For the next try. Somebody can have changed the cause of a failure in the program, or in the config."""
+    if state()["phase"] not in ("failed", "recovery"):
+        raise Failed("this is only for the next try after a failure")
+    same = subprocess.run(["diff", "--recursive", "--brief", f"{WORK}/config", f"{WORK}/new/config"], capture_output=True).returncode == 0
+    for name in ("program", "config"):
+        shutil.rmtree(f"{WORK}/{name}")
+        os.rename(f"{WORK}/new/{name}", f"{WORK}/{name}")
+    # The one that goes on the disk, see keep_installer().
+    os.replace(f"{WORK}/new/state.tar", f"{WORK}/state.tar")
+    if not same:
+        state(got=False)
 
 
 def newer():
@@ -724,7 +819,7 @@ def newer():
 def start_agos():
     """The disk has a good agOS, and only this installer is in its way."""
     now = state()
-    if now["phase"] != "recovery":
+    if now["phase"] != "recovery" or now["cut_off"]:
         raise Failed("there is no agOS that could start")
     leave_old()
     found = json.loads(run("lsblk", "--json", "--list", "--output", "PATH,LABEL", chosen_disk(facts()["serial"])["path"]))["blockdevices"]
@@ -772,7 +867,7 @@ def watch():
 
 def main():
     commands = dict(early=early, adopt=adopt, watch=watch, get=get, pack=pack, put=put, accept=accept, leave=leave, install=begin, erase=erase, ended=ended,
-                    newer=newer, **{"start-agos": start_agos})  # fmt: skip
+                    renew=renew, newer=newer, **{"start-agos": start_agos})  # fmt: skip
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
     try:

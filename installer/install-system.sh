@@ -1,8 +1,24 @@
 # ROOT is a mounted, newly formatted target. The caller owns partitioning and mounts.
 #   agos-install-system --check CONFIG_FOLDER    says all that is wrong with the config, and touches no disk
 #   agos-install-system ROOT CONFIG_FOLDER       installs it. Can run again on the same ROOT
+#   agos-install-system --boot ROOT              its boot loader, after an install with AGOS_BOOT=later. Until
+#                                                then, the disk starts what the caller has put there
 die() { echo "agos-install-system: $*" >&2; exit 1; }
 [[ $# == 2 ]] || die "usage: agos-install-system ROOT|--check CONFIG_FOLDER"
+boot_loader() { # ROOT SYSTEM BIOS_DISK
+  nixos-install --root "$1" --system "$2" --no-root-password --no-channel-copy >&2
+  # The generic base writes the menu (nodev). Only the installer knows which disk holds it.
+  if [[ -n $3 ]]; then grub-install --target=i386-pc --recheck --boot-directory="$1/boot" "$3" >&2; fi
+}
+if [[ $1 == --boot ]]; then
+  root=$(realpath -e "$2") profiles=nix/var/nix/profiles
+  system=$(readlink -e "$root/$profiles/system" || readlink "$root/$profiles/$(readlink "$root/$profiles/system")")
+  disk=
+  if [[ $(findmnt -nro FSTYPE --mountpoint "$root/boot") != vfat ]]; then disk=$(lsblk -ndpo PKNAME "$(findmnt -nro SOURCE --mountpoint "$root")"); fi
+  boot_loader "$root" "$system" "$disk"
+  sync -f "$root/boot"
+  exit
+fi
 folder=$(realpath -e "$2")
 
 echo "step config"
@@ -55,10 +71,14 @@ system=$(chroot "$root" "$base/agos/compose" "$base" "$name" "/${work##*/}/syste
 nix-store --store "$root" --import <"$work/system" >/dev/null
 echo "step boot"
 echo "progress 90 Installing the boot loader"
-nixos-install --root "$root" --system "$system" --no-root-password --no-channel-copy >&2
-if [[ $base == "$BIOS" ]]; then
-  # The generic base writes the menu (nodev). Only the installer knows which disk holds it.
-  grub-install --target=i386-pc --recheck --boot-directory="$root/boot" "$disk" >&2
+if [[ ${AGOS_BOOT:-} == later ]]; then
+  nixos-install --root "$root" --system "$system" --no-root-password --no-channel-copy --no-bootloader >&2
+  # Makes the users and their home folders.
+  nixos-enter --root "$root" -- true >&2
+elif [[ $base == "$BIOS" ]]; then
+  boot_loader "$root" "$system" "$disk"
+else
+  boot_loader "$root" "$system" ""
 fi
 
 echo "step home"

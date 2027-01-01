@@ -1,5 +1,6 @@
 """Puts agOS over SSH on virtual machines that run a stock Ubuntu. "dev/vm test remote" runs all of it, and
-AGOS_PARTS="bios-install uefi-install" only these parts. It takes more than an hour, so no pull request waits for it.
+AGOS_PARTS="bios-install uefi-install" only these parts. It takes some hours, so no pull request waits for it. The one with BIOS has the layout of an
+old PC at home: /boot on a partition of its own, and LVM with / on ext4 and /home on XFS.
 
 There is one machine at a time, with 8 GB of memory, as the limit in the plan says. Nothing here can reach
 another computer: the ssh of this test has one way out, and that is the port of the machine on 127.0.0.1."""
@@ -160,7 +161,7 @@ def wait_for(user, seconds, command="true"):
 
 # The old Linux.
 
-# LVM and XFS, with /boot on a partition of its own, as many servers have it.
+LAYOUT = {"bios": ["/ ext4", "/boot ext4", "/home xfs"], "uefi": ["/ ext4", "/boot ext4"]}
 TO_LVM = r"""set -euo pipefail
 disk=/dev/disk/by-id/virtio-target
 sfdisk -q "$disk" <<'P'
@@ -173,18 +174,31 @@ udevadm settle
 mkfs.ext4 -q "$disk-part2"
 pvcreate -q "$disk-part3"
 vgcreate -q ubuntu-vg "$disk-part3"
-lvcreate -q -y -l 90%FREE -n ubuntu-lv ubuntu-vg
-mkfs.xfs -q /dev/ubuntu-vg/ubuntu-lv
+lvcreate -q -y -L 15G -n ubuntu-lv ubuntu-vg
+lvcreate -q -y -L 8G -n home ubuntu-vg
+mkfs.ext4 -q /dev/ubuntu-vg/ubuntu-lv
+mkfs.xfs -q /dev/ubuntu-vg/home
 mount /dev/ubuntu-vg/ubuntu-lv /mnt
-mkdir /mnt/boot
+mkdir /mnt/boot /mnt/home
 mount "$disk-part2" /mnt/boot
+mount /dev/ubuntu-vg/home /mnt/home
 rsync -aHAXx / /mnt
 rsync -aHAX /boot/ /mnt/boot --exclude /efi
 cat >/mnt/etc/fstab <<F
-UUID=$(blkid -s UUID -o value /dev/ubuntu-vg/ubuntu-lv) / xfs defaults 0 0
+UUID=$(blkid -s UUID -o value /dev/ubuntu-vg/ubuntu-lv) / ext4 defaults 0 1
+UUID=$(blkid -s UUID -o value /dev/ubuntu-vg/home) /home xfs defaults 0 0
 UUID=$(blkid -s UUID -o value "$disk-part2") /boot ext4 defaults 0 0
 F
 rm -f /mnt/etc/default/grub.d/40-force-partuuid.cfg
+cat >/mnt/etc/systemd/system/swap-in-memory.service <<'U'
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'modprobe zram && echo 2G >/sys/block/zram0/disksize && mkswap /dev/zram0 && swapon /dev/zram0'
+[Install]
+WantedBy=multi-user.target
+U
+ln -s ../swap-in-memory.service /mnt/etc/systemd/system/multi-user.target.wants/
 for d in dev proc sys run; do mount --rbind /$d /mnt/$d; done
 chroot /mnt grub-install --target=i386-pc "$disk"
 chroot /mnt update-initramfs -u
@@ -290,7 +304,7 @@ def same(before, after):
 
 def disk(firmware, name):
     """A new copy of the old Linux. Making the first one takes some minutes, so it stays."""
-    recipe = [str((TOOLS / "image").resolve()), CLOUD, TO_LVM, FIXTURE, (ROOT / "nix/server.sh").read_text()]
+    recipe = [str(image(firmware)), CLOUD, TO_LVM, FIXTURE, (ROOT / "nix/server.sh").read_text()]
     base = WORK / f"old-{firmware}-{hashlib.sha256(json.dumps(recipe).encode()).hexdigest()[:12]}.qcow2"
     if not base.exists():
         for old in WORK.glob(f"old-{firmware}*"):
@@ -310,6 +324,10 @@ def disk(firmware, name):
     return copy
 
 
+def image(firmware):
+    return (TOOLS / ("newer" if firmware == "bios" else "image")).resolve()
+
+
 def make_old(firmware, base):
     seed = WORK / "seed"
     seed.mkdir(exist_ok=True)
@@ -323,12 +341,12 @@ def make_old(firmware, base):
     Path(f"{new}.fd").unlink(missing_ok=True)
     (WORK / "known_hosts").unlink(missing_ok=True)
     if firmware == "uefi":
-        run(TOOLS / "bin/qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", (TOOLS / "image").resolve(), new, "26G")
+        run(TOOLS / "bin/qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", image(firmware), new, "26G")
         first = new
     else:
         first = WORK / "cloud.qcow2"
         first.unlink(missing_ok=True)
-        run(TOOLS / "bin/qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", (TOOLS / "image").resolve(), first, "12G")
+        run(TOOLS / "bin/qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", image(firmware), first, "12G")
         run(TOOLS / "bin/qemu-img", "create", "-q", "-f", "qcow2", new, "26G")
         cd += ["-drive", f"file={new},if=none,id=target,format=qcow2,cache=unsafe", "-device", "virtio-blk-pci,drive=target,serial=target"]
     with vm(f"make-{firmware}", firmware, first, cd) as machine:
@@ -341,6 +359,9 @@ def make_old(firmware, base):
         first.unlink()
     with vm(f"fill-{firmware}", firmware, new) as machine:
         wait_for("user", 300)
+        layout = ssh("user", "findmnt -rno TARGET,FSTYPE -t ext4,xfs").split("\n")
+        assert sorted(filter(None, layout)) == LAYOUT[firmware], layout
+        assert firmware == "uefi" or "zram" in ssh("user", "cat /proc/swaps")
         ssh("user", "bash -s", FIXTURE)
         # The real GOAT server, so that it is a host with an identity of its own.
         server = "mkdir -p /tmp/goat2 && STATE_DIRECTORY=/tmp/goat2 timeout {} bash -s goat2 {}"
@@ -581,8 +602,9 @@ def looks(firmware):
         nothing_of_ours()
 
 
-def comes_back(name, firmware, act=lambda machine, command: None, breaking=None, zone=None, after=lambda: None):
-    """`act` spoils an install before the erase, and the old Linux must be there again by itself."""
+def comes_back(name, firmware, because, act=lambda machine, command: None, breaking=None, zone=None, after=lambda: None):
+    """`act` or `breaking` spoils an install before the erase, and the old Linux must be there again by itself. `because` is
+    what somebody can read about the reason: on the screen, or from the command."""
     with vm(name, firmware, disk(firmware, name)) as machine:
         wait_for("user", 300)
         time.sleep(20)
@@ -618,7 +640,17 @@ def comes_back(name, firmware, act=lambda machine, command: None, breaking=None,
             text = command.end(900, 1)
             assert "old Linux" in text and "nothing was erased" in text, text
             assert "custom.cfg" not in ssh("user", "ls /boot/grub")
+        said = machine.console.read_text(errors="replace") + command.text()
+        for words, there in because.items():
+            assert (words in said) == there, f"{words!r} is {'not ' * there}there:\n{command.text()}"
         after()
+
+
+# On the screen: the installer has started, and it has waited for somebody.
+STARTED, TIMER = "agOS installer: in memory", "agOS installer: back to the old Linux"
+# Nothing else runs from here on, also not what counts the seconds. Only the watchdog can end it.
+HANG = """echo -1 >/proc/sys/kernel/sched_rt_runtime_us
+for c in 0 1 2 3; do chrt -f 99 taskset -c $c sh -c 'while :; do :; done' </dev/null >/dev/null 2>&1 & done"""
 
 
 def killed():
@@ -628,7 +660,7 @@ def killed():
         command.kill()
 
     # The clock goes back by 7 hours in the installer. It must not wait for these.
-    comes_back("killed", "bios", act, zone="Asia/Ho_Chi_Minh")
+    comes_back("killed", "bios", {TIMER: True}, act, zone="Asia/Ho_Chi_Minh")
 
 
 def check_fails():
@@ -642,7 +674,7 @@ def check_fails():
         assert f"--erase {SERIAL['uefi']}" in text and "Nothing was changed" in text, text
 
     # Here the clock goes forward by 7 hours, and nobody has been here for so long.
-    comes_back("check-fails", "uefi", act, zone="America/Phoenix", after=again)
+    comes_back("check-fails", "uefi", {"the last check says no": True}, act, zone="America/Phoenix", after=again)
 
 
 def no_network():
@@ -653,25 +685,23 @@ def no_network():
         time.sleep(330)
         machine.cable(True)
 
-    comes_back("no-network", "uefi", act)
+    comes_back("no-network", "uefi", {TIMER: True}, act)
 
 
 def hang():
     def act(machine, command):
         command.until("Check the network and the clock", 1800)
-        # Nothing else runs from here on, also not what counts the seconds. Only the watchdog can end it.
-        loop = "chrt -f 99 taskset -c $c sh -c 'while :; do :; done' </dev/null >/dev/null 2>&1 &"
-        ssh("root", f"echo -1 >/proc/sys/kernel/sched_rt_runtime_us; for c in 0 1 2 3; do {loop} done", seconds=20, check=False)
+        ssh("root", HANG, seconds=20, check=False)
 
-    comes_back("hang", "uefi", act)
+    comes_back("hang", "uefi", {STARTED: True, TIMER: False}, act)
 
 
-# Another byte after the last check on the old Linux, while it stops.
-SPOIL = """cat >/etc/systemd/system/break.service <<'U'
+# What the old Linux does while it stops, after its last check.
+AT_THE_END = """cat >/etc/systemd/system/break.service <<'U'
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStop=/bin/sh -c 'printf X | dd of=/.agos-remote/FILE bs=1 seek=90000000 conv=notrunc'
+ExecStop=/bin/sh -c 'WHAT'
 [Install]
 WantedBy=multi-user.target
 U
@@ -679,13 +709,32 @@ systemctl enable --now break.service
 """
 
 
+def at_the_end(what):
+    return AT_THE_END.replace("WHAT", what)
+
+
+def other_byte(name):
+    return at_the_end(f"printf X | dd of=/.agos-remote/{name} bs=1 seek=90000000 conv=notrunc")
+
+
 def broken_image():
-    comes_back("broken-image", "bios", breaking=SPOIL.replace("FILE", "store.squashfs"))
+    comes_back("broken-image", "bios", {"agOS installer: checking": True, "agOS installer: failed, restarting": True, STARTED: False}, breaking=other_byte("store.squashfs"))
+
+
+def broken_kernel():
+    """GRUB cannot load it, and nobody is there to choose something in its menu."""
+    comes_back("broken-kernel", "bios", {"agOS installer: copying": False, "the installer did not start": True}, breaking=at_the_end("head -c 5000000 /dev/zero >/boot/agos-remote/kernel; sync"))
+
+
+def unclean():
+    """A power cut while the old Linux stops. Its journal has changes that a copy would not have, so it writes them back itself."""
+    stop = "for f in / /home; do fsfreeze -f $f; fsfreeze -u $f; done; date >/var/tmp/late; date >/home/.late; rm /home/.late; sync; echo b >/proc/sysrq-trigger"
+    comes_back("unclean", "bios", {STARTED: True, "was not shut down cleanly": True}, breaking=at_the_end(stop))
 
 
 def little_memory():
     # The plan takes it for text that gets small.
-    comes_back("little-memory", "uefi", breaking="head -c 4200000000 /dev/urandom >/home/user/.codex/big; chown user: /home/user/.codex/big")
+    comes_back("little-memory", "uefi", {"the files that travel in memory do not fit": True}, breaking="head -c 4200000000 /dev/urandom >/home/user/.codex/big; chown user: /home/user/.codex/big")
 
 
 def bios_install():
@@ -755,7 +804,7 @@ def gives_way(firmware):
     with vm(f"{firmware}-way-back", firmware, disk(firmware, "way-back")) as machine:
         wait_for("user", 300)
         ssh("user", NO_GOAT)
-        ssh("user", "sudo bash -s", SPOIL.replace("FILE", "early.nar"))
+        ssh("user", "sudo bash -s", other_byte("early.nar"))
         old = identity()
         command = Command("--erase", SERIAL[firmware], log=f"{firmware}-way-back")
         command.erasing(1800)
@@ -776,10 +825,127 @@ def gives_way(firmware):
         installed(old)
 
 
+# The first tool that runs only after the erase.
+BREAK = """printf '#!/bin/sh\necho the tool says no >&2\nexit 1\n' >/tmp/no && chmod 755 /tmp/no
+tool=$(grep -om1 '/nix/store/[^:"]*-nixos-install/bin' $(readlink -f $(command -v agos-install-system)))/nixos-install
+"""
+
+
+def goes_on(firmware):
+    """The install fails after the erase. Somebody logs in and takes the cause away, and the same command goes on. In
+    the middle of it, the power goes away, or the machine hangs. Then the installer on the new disk answers."""
+    name = f"{firmware}-goes-on"
+    again = lambda: Command("--erase", SERIAL[firmware], log=name)  # noqa: E731
+    with vm(name, firmware, disk(firmware, name)) as machine:
+        wait_for("user", 300)
+        ssh("user", NO_GOAT)
+        old = identity()
+        command = again()
+        command.until("Copy the files that come first", 1800)
+        ssh("root", BREAK + "mount --bind /tmp/no $tool")
+        said = command.end(900, 1)
+        assert "the install failed: the tool says no" in said and "also comes back after a restart" in said, said
+        window = re.findall(r"could start nothing for (\d+) s", ssh("root", "cat /.agos-remote/log"))
+        print(f"--    {name}: the disk could start nothing for {' and '.join(window)} s")
+        assert len(window) == 2 and max(map(int, window)) <= 120, window
+        # Before the erase and after it, a laptop with a closed lid does not sleep.
+        login = "org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager"
+        asleep = ssh("root", f"busctl call {login} CanSuspend; busctl get-property {login} HandleLidSwitch").split()
+        assert asleep[1] in ('"na"', '"no"') and asleep[3] == '"ignore"', asleep
+        ssh("root", BREAK + "umount $tool")
+        command = again()
+        command.until("  packages", 900)
+        started = time.monotonic()
+        if firmware == "bios":
+            machine.ask("system_reset")
+        else:
+            ssh("root", HANG, seconds=20, check=False)
+        time.sleep(15)
+        wait_for("root", 400, "grep -q agos.recovery /proc/cmdline")
+        print(f"--    {name}: somebody can log in again {time.monotonic() - started:.0f} s after the {'power cut' if firmware == 'bios' else 'hang'}")
+        assert "It has restarted during the install" in command.end(900, 1), command.text()
+        assert "runs agOS: ssh agent@studio" in again().end(2700)
+        installed(old)
+
+
+def new_config(firmware):
+    """A config with a service that ends at once, so agos-check fails."""
+    out = WORK / "own"
+    shutil.rmtree(out, ignore_errors=True)
+    answers = dict(version=1, name="studio", disk=f"/dev/disk/by-id/ata-QEMU_HARDDISK_{SERIAL['bios']}", timezone="Asia/Ho_Chi_Minh",
+                   ssh_keys=[KEY.with_suffix(".pub").read_text().strip()], bundle=["ssh", "git"], old_user="user")  # fmt: skip
+    (WORK / "answers.json").write_text(json.dumps(answers))
+    run(sys.executable, "-B", ROOT / "installer/config.py", WORK / "answers.json", firmware, out)
+    machines = out / "config/machines.blood"
+    text = machines.read_text()
+    assert "services: []" in text
+    machines.write_text(text.replace("services: []", f"services: [{BROKEN}]"))
+    return out / "config"
+
+
+BROKEN = 'Service { name: "broken", run: "exit 1" }'
+
+
+def new_boot(user, seconds, before):
+    wait_for(user, seconds, f"test $(cat /proc/sys/kernel/random/boot_id) != {before.strip()}")
+
+
+def stays(firmware):
+    """Somebody can reach this agOS, but agos-check fails. Nothing takes it away: no short starts, and no other install. When
+    nobody can reach it for two long starts, the installer comes back, and says what is new on the disk."""
+    name, boot_id = f"{firmware}-stays", "cat /proc/sys/kernel/random/boot_id"
+    with vm(name, firmware, disk(firmware, name)) as machine:
+        wait_for("user", 300)
+        ssh("user", NO_GOAT)
+        said = Command("--erase", SERIAL[firmware], "--config", new_config(firmware), log=name).end(3000, 1)
+        assert "agOS answers, but it has not confirmed itself" in said and "broken" in said, said
+        ssh("agent", "echo made in agOS >~/new-work && sync")
+        starts = lambda: machine.console.read_text(errors="replace").count(STARTED)  # noqa: E731
+        before = starts()
+        machine.cable(False)
+        for _ in range(3):
+            machine.ask("system_reset")
+            time.sleep(40)
+        machine.cable(True)
+        wait_for("agent", 200)
+        # A kernel with a problem. Nobody has confirmed this system yet, so the watchdog runs too.
+        assert ssh("agent", "systemctl show --property=RuntimeWatchdogUSec --value").strip() == "1min"
+        boot = ssh("agent", boot_id)
+        ssh("agent", "sudo sh -c 'echo c >/proc/sysrq-trigger'", seconds=20, check=False)
+        new_boot("agent", 200, boot)
+        assert starts() == before, "the installer has started"
+        machine.cable(False)
+        started = time.monotonic()
+        machine.ask("system_reset")
+        while starts() == before:
+            time.sleep(5)
+            assert time.monotonic() - started < 1500, "the installer did not come back"
+        print(f"--    {name}: the installer is back {time.monotonic() - started:.0f} s after the last start that somebody could reach")
+        machine.cable(True)
+        wait_for("root", 200, "test -e /etc/agos-installer.json")
+        said = Command("--erase", SERIAL[firmware], log=name).end(300, 1)
+        assert "Nothing was erased" in said and re.search(r" 1  ~/new-work$", said, re.M) and "--start-agos" in said, said
+        Command("--start-agos", log=name).end(900, 1)
+        assert ssh("agent", "cat ~/new-work").strip() == "made in agOS"
+        # Somebody takes the cause away, and then it is an agOS as every other one.
+        ssh("agent", f"cd ~/agos/config && sed -i 's/{BROKEN}//' machines.blood && agos apply", seconds=900)
+        ssh("agent", "sudo systemctl restart agos-confirm", seconds=400)
+        text = Command(log=name).end(300)
+        assert "runs agOS: ssh agent@studio" in text, text
+        boot = ssh("agent", boot_id)
+        ssh("agent", "sudo systemctl reboot", check=False)
+        time.sleep(5)
+        new_boot("agent", 200, boot)
+        assert "systemd.watchdog_sec" not in ssh("agent", "cat /proc/cmdline")
+        assert ssh("agent", "cat ~/new-work").strip() == "made in agOS"
+
+
 PARTS = {
     "bios-plan": lambda: looks("bios"), "uefi-plan": lambda: looks("uefi"),
     "bios-install": bios_install, "uefi-install": uefi_install,
     "killed": killed, "check-fails": check_fails, "no-network": no_network, "hang": hang, "broken-image": broken_image, "little-memory": little_memory,
+    "broken-kernel": broken_kernel, "unclean": unclean,
+    "bios-goes-on": lambda: goes_on("bios"), "uefi-goes-on": lambda: goes_on("uefi"), "bios-stays": lambda: stays("bios"), "uefi-stays": lambda: stays("uefi"),
     "bios-way-back": lambda: gives_way("bios"), "uefi-way-back": lambda: gives_way("uefi"),
 }  # fmt: skip
 

@@ -20,6 +20,8 @@
   # Also works on machines that cannot write EFI variables.
   boot.loader.efi.canTouchEfiVariables = lib.mkForce false;
   boot.loader.timeout = 3;
+  # It would wait for a person on the console. Without it, the start goes on, and SSH answers.
+  systemd.enableEmergencyMode = false;
   networking.useDHCP = true;
   networking.wireless.iwd.enable = true;
   services.timesyncd.enable = true;

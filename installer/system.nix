@@ -6,6 +6,7 @@
   grub2,
   jq,
   nix,
+  nixos-enter,
   nixos-install,
   util-linux,
   uefi,
@@ -20,6 +21,7 @@ writeShellApplication {
     grub2
     jq
     nix
+    nixos-enter
     nixos-install
     util-linux
   ];

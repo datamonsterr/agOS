@@ -133,9 +133,10 @@ def boot_from_disk_next(device, old_parts):
     return True
 
 
-def install(answers, secrets, shown, step, progress, log, seen=None, check_downloads=lambda ids: None, config=None, more=None, before_erase=lambda: None):
+def install(answers, secrets, shown, step, progress, log, seen=None, check_downloads=lambda ids: None, config=None, more=None, before_erase=lambda: None,
+            begun=lambda device: None):  # fmt: skip
     """All of it, on the disk that the page has shown, see prepare(). `step` gets the name of each step, `progress` a percentage and a text, `log` each line.
-    An install over SSH has a `config` that is checked already, and no answers. `more` adds its files at the end."""
+    An install over SSH has a `config` that is checked already, and no answers. `begun` gets the empty disk, and `more` adds its files at the end."""
     kind = firmware()
     with tempfile.TemporaryDirectory(prefix="agos-config-") as work:
         if not config:
@@ -151,6 +152,7 @@ def install(answers, secrets, shown, step, progress, log, seen=None, check_downl
             step("Look for the downloads")
             check_downloads(answers["bundle"])
         device = prepare(shown, kind, step, seen, before_erase)
+        begun(device)
         write_secrets(secrets, answers["bundle"] if answers else [])
         with subprocess.Popen(
             ["agos-install-system", ROOT, config],
