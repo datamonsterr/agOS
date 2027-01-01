@@ -331,7 +331,7 @@ cd "$repo"
 mkdir -p "$dir/again/dev" "$dir/again/.agos/base/dev"
 cp "$dir/two/dev/vm" "$dir/again/dev/"
 cp "$dir/two/dev/vm" "$dir/again/.agos/base/dev/"
-{ echo 'code=$PWD base=$PWD/.agos/base other=$PWD/vm/other'; sed -n '/^vm() {/,/^}/p; /^go() {/,/^}/p; /^only_late() {/,/^}/p; /^first_start() {/,/^}/p; /^new_start() {/,/^}/p' dev/eval; echo 'new_start "${!1}" x'; } >"$dir/again/code.sh"
+{ echo 'code=$PWD base=$PWD/.agos/base other=$PWD/vm/other; folder_old=$base folder_new=$code'; sed -n '/^vm() {/,/^}/p; /^go() {/,/^}/p; /^only_late() {/,/^}/p; /^first_start() {/,/^}/p; /^new_start() {/,/^}/p' dev/eval; echo 'cut_power() { vm "$@"; }; new_start "${!1}" x'; } >"$dir/again/code.sh"
 again() ( # code|base WANTED-OF-OURS WANTED-OF-THE-BASE
   cd "$dir/again" && : >said && : >.agos/base/said && touch broken .agos/base/broken
   # It does not start here, and this looks only at what was stopped.
@@ -340,6 +340,25 @@ again() ( # code|base WANTED-OF-OURS WANTED-OF-THE-BASE
 )
 want yes "a new VM for the other version leaves ours" again base "down other" start
 want yes "a new VM for ours leaves the other one" again code "off,start" ""
+# A used disk has files that the first box makes on a new one. One of each, and the same code differs.
+echo '#   dev/vm restart' >>"$dir/again/dev/vm"
+want yes "only ours can restart, so both get a new disk" again code "off,start" ""
+echo '#   dev/vm restart' >>"$dir/again/.agos/base/dev/vm"
+want yes "both can restart, so ours keeps its disk" again code restart ""
+want yes "and the other one too" again base "" restart
+
+# Two sides that did not start in the same way give no verdict. A new disk has seen one start.
+mkdir -p "$dir/starts/"{old,new}
+{ echo 'folder_old=old folder_new=new; go() { "$@"; }; vm() { HOME=$PWD/$1 bash -c "${3//"/proc/sys/kernel/random/boot_id"/"$PWD/$1/boot"}"; }'; sed -n '/^same_starts() {/,/^}/p' dev/eval; echo same_starts; } >"$dir/starts/same.sh"
+starts() { (cd "$dir/starts" && echo "$1" >old/boot && echo "$2" >new/boot && bash same.sh); } # BOOT-OF-OLD BOOT-OF-NEW
+want yes "two new disks" starts a b
+want yes "the same start again, for another goal" starts a b
+want yes "both had a new start" starts c d
+rm "$dir/starts/old/.agos-eval-starts"
+want no "one has a new disk, and the other one a used disk" starts e f
+{ echo 'folder_old=old folder_new=new; same_starts() { return 1; }; size() { :; }; go() { echo "$*" >>said; }; prepare() { :; }; quiet() { echo quiet >>said; }; plan() { :; }'; sed -n '/^take_turns() {/,/^}/p' dev/eval; echo 'take_turns G5 one'; } >"$dir/starts/turns.sh"
+unequal() { (cd "$dir/starts" && : >said && ! bash turns.sh && [[ ! -s said ]]); }
+want yes "then nothing is measured" unequal
 
 # Somebody else works here all the time.
 { echo 'wait_limit=$1 timing_lock=$2; go() { "$@"; }; sleep() { SECONDS=$((SECONDS + $1)); }; is_quiet() { busy=22; return 1; }'; sed -n '/^quiet() {/,/^}/p; /^busiest() /p' dev/eval; echo quiet; } >"$dir/quiet"
@@ -490,7 +509,7 @@ echo '[{"id":"G6","metrics":[{"key":"rm","target":200},{"key":"worktree","target
 { sed -n '/^take_turns() {/,/^}/p; /^is_near() {/,/^}/p; /^turns_of_metric() {/,/^}/p; /^others_percent() /p; /^go() {/,/^}/p; /^end_tree() {/,/^}/p; /^end_watch() {/,/^}/p; /^was_paused() /p; /^share_of_others() {/,/^}/p' "$repo/dev/eval"
   cat <<'END'
 folder_old=old folder_new=new built_old=x built_new=y goals=goals tool=tool command=$5
-sleep() { :; }; size() { :; }; prepare() { :; }; quiet() { :; }; alternate() { :; }; plan() { tool plan; }
+same_starts() { :; }; sleep() { :; }; size() { :; }; prepare() { :; }; quiet() { :; }; alternate() { :; }; plan() { tool plan; }
 measure() { echo "$1 $2 $3" >>measured; until [[ -s .agos/eval-others ]]; do command sleep 0.02; done; [[ $1 != "$silent" ]] && echo "$1 $3"; }
 others() { echo "1000 500 50 1400 $((600 + foreign * 4)) 150"; while command sleep 0.1; do :; done; }
 tool() {
@@ -570,12 +589,12 @@ want no "who looks is not there" bash -o pipefail -c 'eval "$(<"$1/OTHERS")"; aw
 # The whole search, with other tools. "find" does what $found says, and "broken" is the tool that fails.
 of_blood TRACE >"$dir/left/TRACE"
 mkdir "$dir/left/bin"
-printf '#!/bin/sh\nexec "$@"\n' >"$dir/left/bin/sudo"
+echo "#!$BASH"$'\nexec "$@"' >"$dir/left/bin/sudo"
 # shellcheck disable=SC2016
-printf '#!/bin/bash\n[[ ${broken:-} != "${0##*/}" ]] || { echo "$0: Permission denied" >&2; exit 1; }\n' | tee "$dir"/left/bin/{ps,lsns,ss,cat} >/dev/null
-echo 'exec /bin/cat "$@"' >>"$dir/left/bin/cat"
+echo "#!$BASH"$'\n[[ ${broken:-} != "${0##*/}" ]] || { echo "$0: Permission denied" >&2; exit 1; }' | tee "$dir"/left/bin/{ps,lsns,ss,cat} >/dev/null
+echo "exec $(command -v cat) \"\$@\"" >>"$dir/left/bin/cat"
 # shellcheck disable=SC2016
-printf '#!/bin/bash\necho /tmp/one; eval "$found"\n' >"$dir/left/bin/find"
+echo "#!$BASH"$'\necho /tmp/one; eval "$found"' >"$dir/left/bin/find"
 chmod +x "$dir"/left/bin/*
 trace() { env PATH="$dir/left/bin:$PATH" "$@" bash -c 'set -o pipefail; kind=all; others="{}"; eval "$(</dev/stdin)"' <"$dir/left/TRACE" >"$dir/left/found" && grep -qx "file /tmp/one" "$dir/left/found"; }
 want yes "the search finds a file" trace found=

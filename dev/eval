@@ -395,8 +395,19 @@ run_metric() { # GOAL KEY TIMES STARTS
 
 # Two sides take turns: two versions of agOS with one eval, or one agOS with two evals.
 key_of() { [[ $1 != *.* ]] || echo "${1#*.}"; } # "ten" of G5.ten
+# Nobody judges two VMs of which one has a new disk or had more starts. Each one counts its starts on its own disk.
+same_starts() {
+  local side starts=()
+  # shellcheck disable=SC2016
+  for side in "$folder_old" "$folder_new"; do
+    starts+=("$(go vm "$side" ssh 'f=~/.agos-eval-starts b=$(cat /proc/sys/kernel/random/boot_id) && { grep -qsx "$b" $f || echo "$b" >>$f; } && wc -l <$f' </dev/null)") || return
+  done
+  [[ -n ${starts[0]} && ${starts[0]} == "${starts[1]}" ]] || { echo "the old one has seen ${starts[0]:-no} starts on its disk, and the new one ${starts[1]:-no}"; return 1; }
+}
 take_turns() { # GOAL [KEY]
   local key turns first=1 only='' measured=() mode=worse side
+  # The VMs of G1 start for each turn anyway, and only one of them runs.
+  [[ $1 == G1 || $folder_old == "$folder_new" ]] || same_starts || { echo "FAIL $1: the two versions did not start in the same way"; return 1; }
   # Preparing is not timed, so two VMs may do it at once.
   if [[ $1 == G1 && $folder_old != "$folder_new" ]]; then
     :  # Two such VMs do not fit on the reference box, so each one starts for its turn.
@@ -487,8 +498,10 @@ alternate() { # FOLDER GOAL TOOL
   AGOS_VM_MB=4096 go cut_power "$1" restart && vm_mb[$1]=4096 && built=$3 go prepare "$1" "$2"
 }
 new_start() { # FOLDER old|new
-  if grep -q '^#   dev/vm restart' "$1/dev/vm"; then go cut_power "$1" restart; return; fi
-  # A version from before "dev/vm restart" gets a whole new VM. Not with "down" of ours, which ends both.
+  # A version from before "dev/vm restart" gets a whole new VM, and then the other one too: a used disk
+  # has files that the first box makes on a new one, so the same code would differ.
+  if (($(cat "$folder_old/dev/vm" "$folder_new/dev/vm" | grep -c '^#   dev/vm restart') == 2)); then go cut_power "$1" restart; return; fi
+  # Not with "down" of ours, which ends both.
   if [[ $1 == "$base" ]]; then go vm "$1" down; else go vm "$1" off; fi || return
   first_start "$1" ".agos/eval-again-$2"
 }
