@@ -5,6 +5,8 @@
 base=
 if [[ ${1:-} == --base ]]; then
   base=$(realpath "$2")
+  # Only the new release knows all its settings and switch steps.
+  [[ $0 -ef $base/sw/bin/agos-apply ]] || exec "$base/sw/bin/agos-apply" --base "$base" "${@:3}"
   shift 2
 fi
 intact=
