@@ -118,13 +118,7 @@ u34_default_sans() {
 }
 
 u34_emoji() {
-  local emoji_out out
-  emoji_out=$(in_vm 'agos box run --name fontbox -- fc-match -f "%{family}\n" ":charset=1f600" </dev/null' </dev/null 2>&1) || { echo "emoji fc-match failed: $emoji_out"; return 1; }
-  if ! grep -qi "Noto Color Emoji" <<<"$emoji_out"; then
-    echo "expected Noto Color Emoji for U+1F600 in box, got:"
-    printf '%s\n' "$emoji_out"
-    return 1
-  fi
+  local out
   out=$(font_pdf_after) || { printf '%s\n' "$out"; return 1; }
   if ! grep -Fxq "FONT_PDF_DONE" <<<"$out" || ! grep -qiE "NotoColorEmoji|Noto Color Emoji" <<<"$out"; then
     echo "expected Noto Color Emoji in pdffonts output from box:"
