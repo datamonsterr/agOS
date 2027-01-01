@@ -30,12 +30,30 @@ sudo_without_password() { [[ $(as_agent 'sudo -n id -u') == 0 ]]; }
 tools_start() {
   # A system with a config has the list of its tools. Without the list, this would test nothing.
   [[ -e /run/current-system/agos/tools || ! -e /run/current-system/base ]] || { echo "there is no list of the tools"; return 1; }
-  # A broken config stops every Codex session, but codex --version still works.
+  # Unlike mcp list, features list reads the config without connecting to servers.
   # shellcheck disable=SC2016
-  as_agent 'cd /tmp; for tool in $(cat /run/current-system/agos/tools) blood; do
+  as_agent 'cd /tmp
+  codex_settings() {
+    local rules=/etc/codex/rules/profile.rules
+    timeout 6 codex features list </dev/null >/dev/null || { echo "codex features list failed"; return 1; }
+    if [[ -f $rules ]]; then
+      timeout 6 codex execpolicy check --rules "$rules" true </dev/null >/dev/null ||
+        { echo "codex execpolicy check failed"; return 1; }
+    fi
+  }
+  for tool in $(cat /run/current-system/agos/tools) blood; do
     (
       if [[ $tool == codex ]]; then
-        timeout 15 codex mcp list </dev/null >/dev/null 2>&1 || echo "codex mcp list failed. Check the Codex settings."
+        # Codex quotes the failing line. Only a failure without user settings is safe to print.
+        if ! codex_settings >/dev/null 2>&1; then
+          clean=$(mktemp -d) || { echo "could not check Codex without user settings"; exit 1; }
+          if error=$(CODEX_HOME="$clean" codex_settings 2>&1); then
+            echo "Warning: Codex works without the user settings. Check ~/.codex/config.toml." >&3
+          else
+            echo "$error"
+          fi
+          rm -rf -- "$clean"
+        fi
         exit
       fi
       for ask in --version -V -v --help; do timeout 15 "$tool" $ask </dev/null >/dev/null 2>&1 && exit; done
@@ -49,7 +67,7 @@ tools_start() {
       [[ -n ${!variable-} && ${!variable@a} == *x* ]] || echo "MCP server $server needs $variable in the environment of the agent." >&3
     done <"$keys"
   fi
-  wait' >"$out/broken" 3>"$out/mcp-missing"
+  wait' >"$out/broken" 3>"$out/agent-warnings"
   cat "$out/broken"
   [[ ! -s $out/broken ]]
 }
@@ -211,7 +229,7 @@ wait
 [[ ${1:-} != --all ]] || run S4.4 runaway_program_dies
 
 failed=0
-[[ ! -s $out/mcp-missing ]] || cat "$out/mcp-missing"
+[[ ! -s $out/agent-warnings ]] || cat "$out/agent-warnings"
 for result in "$out"/*.result; do
   read -r line <"$result"
   echo "$line"
