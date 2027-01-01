@@ -182,7 +182,7 @@ echo TS_JOIN_OK
 
 tailscale_restart_without_key() {
   ((ts_joined == 1)) || { echo "initial join did not pass"; return 1; }
-  in_vm "sudo rm -f '/run/agos/keys/$ts_key_name' /var/lib/tailscale/authkey" || return 1
+  in_vm "sudo bash -c 'systemctl stop agos-test-headscale 2>/dev/null || true; rm -f /run/agos/keys/$ts_key_name /var/lib/tailscale/authkey; sync'" || return 1
   halt
   up "$(<"$state/vm")" || return 1
   start_headscale || return 1
@@ -223,7 +223,17 @@ tailscale_wrong_flag() {
   local sentinel="ts-badflag-secret-$((6 * 7 * 13))" status=0
   put_ts_key "$sentinel" || return 1
   config_ts "tailscale(\"$ts_key_name\", \"--login-server=$hs_url --no-such-flag-xyz\")" >"$state/ts-bad" 2>&1 || status=$?
-  ((status != 0)) || { echo "apply with a wrong tailscale flag unexpectedly succeeded"; return 1; }
+  if ((status == 0)); then
+    # If agos-check returned before tailscale up exited, wait for the service itself to fail.
+    in_vm 'for _ in $(seq 1 50); do
+      st=$(systemctl show -P ActiveState tailscale.service)
+      [[ $st == failed ]] && exit 0
+      sleep 0.2
+    done
+    echo "tailscale.service did not fail with a wrong flag (state=$(systemctl show -P ActiveState tailscale.service))"
+    journalctl -b -u tailscale.service --no-pager -n 20 -o cat || true
+    exit 1' || return 1
+  fi
   printf '%s' "$sentinel" | in_vm "sudo bash -c '
 set -euo pipefail
 secret=\$(cat)
