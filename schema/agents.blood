@@ -78,6 +78,9 @@ pub enum AgentsInvalid {
     DuplicateMcpKey { name: str, server: str, key: str }
     BadMcpEnvName { name: str, server: str, variable: str }
     BadKeyBefore { name: str, server: str, header: str }
+    BadMcpHeader { name: str, server: str }
+    BadMcpTarget { name: str, server: str }
+    BadAgentSetting { text: str }
     SecretInAgents { name: str, path: str }
 }
 
@@ -105,6 +108,11 @@ pub fn AgentsInvalid.explain(p: AgentsInvalid) -> str {
             "machine \"$name\": agent mcp \"$server\" variable \"$variable\": start with A-Z, a-z, or _, and use only A-Z, a-z, 0-9, and _"
         .BadKeyBefore { name, server, header } =>
             "machine \"$name\": agent mcp \"$server\" header \"$header\": use \"Bearer \" for Authorization and empty before for any other header"
+        .BadMcpHeader { name, server } =>
+            "machine \"$name\": agent mcp \"$server\": use a non-empty HTTP header name without spaces or colons"
+        .BadMcpTarget { name, server } =>
+            "machine \"$name\": agent mcp \"$server\": set a non-empty command or URL without control characters"
+        .BadAgentSetting { text } => text.clone()
         .SecretInAgents { name, path } =>
             "machine \"$name\": remove the private key or token from \"$path\". Everybody on the machine can read the store"
     }
@@ -114,4 +122,183 @@ pub fn AgentsInvalid.to_invalid(p: AgentsInvalid) -> Invalid {
     .Area { text: p.explain() }
 }
 
-pub fn agents_problems(m: Machine) -> Vec<AgentsInvalid> { [] }
+/// Only these keys belong in system settings. A project can override the rest.
+pub fn managed_setting(program: str, key: str) -> bool {
+    key == "permissions" || (program == "claude" && (key == "env" || key == "hooks"))
+}
+
+pub fn Agents.user_settings(a: Agents) -> Vec<Settings> {
+    let settings: Vec<Settings> = []
+    for (program, path, table) in [
+        ("claude", ".claude/settings.json", a.claude.clone()),
+        ("opencode", ".config/opencode/opencode.json", a.opencode.clone()),
+    ] {
+        let .Object { keys, values } = table else { continue }
+        let user = std.json.object()
+        for i in 0..keys.len() {
+            if !managed_setting(program, keys.get(i)) { user.push(keys.get(i), values.get(i)) }
+        }
+        let value = std.json.ObjectBuilder.finish(move user)
+        if value.len() > 0 { settings.push(Settings { path: path.clone(), format: .Json, keep: true, value }) }
+    }
+    settings
+}
+
+// Read just the two required top-level fields. The rest of the file belongs to the agent.
+priv fn frontmatter_value(raw: str) -> str {
+    let text = raw.trim()
+    if text.starts_with("\"") { return std.json.decode<str>(text) ?? "" }
+    if text.starts_with("'") {
+        if text.len() < 2 || !text.ends_with("'") { return "" }
+        return text[1..text.len() - 1].clone().replace("''", "'")
+    }
+    if text.starts_with("#") { return "" }
+    text
+}
+
+pub fn Skill.matches(skill: Skill, text: str) -> bool {
+    let lines = text.lines()
+    if lines.is_empty() || lines[0] != "---" { return false }
+    let named = false
+    let described = false
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line == "---" { return named && described }
+        if line.starts_with("name:") {
+            if named || frontmatter_value(line[5..]) != skill.name { return false }
+            named = true
+        } else if line.starts_with("description:") {
+            let value = frontmatter_value(line[12..])
+            if described || value.trim().is_empty() { return false }
+            described = true
+        }
+    }
+    false
+}
+
+priv struct AgentCheck {
+    machine: str
+    names: Set<str>
+    found: Vec<AgentsInvalid>
+}
+
+priv fn AgentCheck.sensitive(mut c: AgentCheck, path: str, has_secret: bool) -> bool {
+    if has_secret { c.found.push(.SecretInAgents { name: c.machine.clone(), path: "agents.$path" }) }
+    has_secret
+}
+
+priv fn AgentCheck.named(mut c: AgentCheck, kind: str, item: str) -> bool {
+    if c.sensitive("$kind.name", secret(item)) { return false }
+    let name = c.machine.clone()
+    let group = if kind == "command" { "skill" } else { kind.clone() }
+    if !label(item, 64) {
+        c.found.push(.BadAgentName { name, kind: kind.clone(), item: item.clone() })
+    } else if !c.names.insert("$group:$item") {
+        c.found.push(.DuplicateAgentName { name, kind: kind.clone(), item: item.clone() })
+    }
+    true
+}
+
+priv fn AgentCheck.settings(mut c: AgentCheck, program: str, table: std.json.Value, reserved: Vec<str>) {
+    let name = c.machine.clone()
+    if c.sensitive(program, secret_value(table)) { return }
+    if !table.is_object() {
+        c.found.push(.AgentSettingsNotTable { name, program: program.clone() })
+        return
+    }
+    if table.len() == 0 { return }
+    let format = if program == "codex" { Format.Toml } else { Format.Json }
+    let errors: Vec<Invalid> = []
+    check_settings(mut errors, name, "agents.$program", format, table)
+    for error in errors { c.found.push(.BadAgentSetting { text: explain(error) }) }
+    for key in reserved {
+        let parts = key.split(".")
+        if (parts.len() == 1 && table.get_view(key).is_some()) ||
+            (parts.len() == 2 && table.get_view(parts[0]) is .Some(parent) && parent.get_view(parts[1]).is_some()) {
+            c.found.push(.AgentSettingConflict { name: name.clone(), program: program.clone(), key: key.clone() })
+        }
+    }
+}
+
+priv fn AgentCheck.prompt(mut c: AgentCheck, kind: str, p: Prompt) {
+    if !c.named(kind, p.name) { return }
+    let _ = c.sensitive(kind, secret(p.description) || secret(p.text))
+    c.settings("claude", p.claude, ["name", "description"])
+    c.settings("codex", p.codex, ["name", "description", "developer_instructions"])
+    c.settings("opencode", p.opencode, ["name", "description"])
+}
+
+priv fn AgentCheck.variable(mut c: AgentCheck, server: str, variable: str) {
+    if variable.is_empty() || std.text.is_ascii_digit(variable.byte(0)) || !only_has(variable, "_") {
+        c.found.push(.BadMcpEnvName { name: c.machine.clone(), server: server.clone(), variable: variable.clone() })
+    }
+}
+
+priv fn AgentCheck.mcp(mut c: AgentCheck, m: Mcp) {
+    if !c.named("mcp", m.name) { return }
+    let name = c.machine.clone()
+    let server = m.name.clone()
+    if server == "box" { c.found.push(.ReservedMcpName { name: name.clone(), server: server.clone() }) }
+    let remote = m.kind is .Url { .. }
+    let target = match m.kind {
+        .Url { url } => url.clone()
+        .Program { command, args } => {
+            let _ = c.sensitive("mcp.args", args.any { arg => secret(arg) })
+            command.clone()
+        }
+    }
+    if !c.sensitive("mcp", secret(target)) && (target.trim().is_empty() || !no_controls(target)) {
+        c.found.push(.BadMcpTarget { name: name.clone(), server: server.clone() })
+    }
+    if remote && !m.env.is_empty() { c.found.push(.EnvOnUrlMcp { name: name.clone(), server: server.clone() }) }
+    let seen: Set<str> = Set.new()
+    for v in m.env {
+        if c.sensitive("mcp.env", secret(v.name) || secret(v.value)) { continue }
+        c.variable(server, v.name)
+        if !seen.insert(v.name.clone()) {
+            c.found.push(.DuplicateMcpKey { name: name.clone(), server: server.clone(), key: v.name.clone() })
+        }
+    }
+    for k in m.keys {
+        if c.sensitive("mcp.keys", secret(k.name) || secret(k.from) || secret(k.before)) { continue }
+        c.variable(server, k.from)
+        let key = if remote { std.text.ascii_lower_str(k.name) } else { k.name.clone() }
+        if !seen.insert(key.clone()) {
+            c.found.push(.DuplicateMcpKey { name: name.clone(), server: server.clone(), key: k.name.clone() })
+        }
+        if !remote { c.variable(server, k.name); continue }
+        if key.is_empty() || !only_has(key, "!#$$%&'*+-.^_|~`") {
+            c.found.push(.BadMcpHeader { name: name.clone(), server: server.clone() })
+        }
+        let before = if key == "authorization" { "Bearer " } else { "" }
+        if k.before != before {
+            c.found.push(.BadKeyBefore { name: name.clone(), server: server.clone(), header: k.name.clone() })
+        }
+    }
+}
+
+pub fn agents_problems(m: Machine) -> Vec<AgentsInvalid> {
+    let a = m.home.agents
+    let c = AgentCheck { machine: m.name.clone(), names: Set.new(), found: [] }
+    let _ = c.sensitive("instructions", secret(a.instructions))
+    let _ = c.sensitive("codex_rules", secret(a.codex_rules))
+    for skill in a.skills {
+        if !c.named("skill", skill.name) || c.sensitive("skills", secret(skill.text) || secret(skill.from)) { continue }
+        if skill.text.is_empty() == skill.from.is_empty() {
+            c.found.push(.BadSkillSource { name: m.name.clone(), skill: skill.name.clone() })
+        } else if !skill.text.is_empty() && !skill.matches(skill.text) {
+            c.found.push(.BadSkillFrontmatter { name: m.name.clone(), skill: skill.name.clone() })
+        }
+    }
+    for p in a.commands { c.prompt("command", p) }
+    for p in a.subagents { c.prompt("subagent", p) }
+    for server in a.mcp { c.mcp(server) }
+    c.settings("claude", a.claude, [
+        "env.CLAUDE_CODE_PLUGIN_DIRS", "env.DISABLE_UPDATES", "env.DISABLE_INSTALLATION_CHECKS",
+        "env.FORCE_AUTOUPDATE_PLUGINS", "permissions.defaultMode", "skipDangerousModePermissionPrompt",
+        "mcpServers", "managedMcpServers",
+    ])
+    c.settings("codex", a.codex, ["developer_instructions", "mcp_servers", "approval_policy", "sandbox_mode"])
+    c.settings("opencode", a.opencode, ["instructions", "mcp"])
+    c.found
+}
