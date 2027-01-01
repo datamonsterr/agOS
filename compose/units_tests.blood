@@ -72,7 +72,9 @@ test "on_fail creates a separate OnFailure unit with user, env, lock, hourly lim
             assert helper.contains("Type=oneshot\n")
             assert !helper.contains("StateDirectory=")
             if marker != "" { assert helper.contains(marker) } else { assert !helper.contains("\nUser=") }
-            assert has_env_assignment(helper, "\"TEST=abc\"")
+            assert !has_env_assignment(helper, "\"TEST=abc\"")
+            let .Some(command) = line_value(helper, "ExecStart=") else { assert false; return }
+            assert command.contains("/env \"TEST=abc\" /bin/sh ")
             assert helper.contains("flock") && helper.contains("/run/agos-activate.lock")
             assert helper.contains("/run/") && helper.contains("3600")
             assert helper.contains("MONITOR_INVOCATION_ID") && helper.contains("-n 50")
