@@ -15,6 +15,7 @@ own web 80
 own web-tools 80
 # shellcheck source=/dev/null
 . nix/agos/live.sh
+limited() { "$@"; } # Only a limit on the time, in activate.sh
 agos-load-ports() { echo "load ${1#"$work/"}"; }
 switch() { # WANTED NEW OLD...
   local wanted=$1 out

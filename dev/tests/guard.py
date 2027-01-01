@@ -821,6 +821,9 @@ def who_has_the_lock():
             m.events.append((m.now + 1, lambda: g.save({**trial, "since": m.now})))
         file = g.take_switch_lock(trial, m.now + 15)
         took, g.holders = m.now - start, real
+        # One that was ended lets the lock go a moment before it is gone.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            holder.wait(0.5)
         alive = holder.poll() is None
         holder.kill()
         holder.wait()
