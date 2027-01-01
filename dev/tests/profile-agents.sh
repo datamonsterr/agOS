@@ -237,7 +237,7 @@ pub fn extra() -> Vec<File> {
         File { path: "/etc/codex/rules/owner.rules", text: "# owner" },
         File { path: "/etc/claude-code/managed-settings.d/owner.json", text: "{}" },
         File { path: "/etc/opencode/agents/owner.md", text: "Own agent" },
-        File { path: "/etc/codex/skills/guide/extra.txt", text: "Extra" },
+        File { path: "/etc/codex/skills/guide/extra.txt", text: "Extra", mode: "0640", owner: "agent" },
     ]
 }' guide $'---\nname: guide\ndescription: Guide\n---\nNotes\n' || return
   sed -i 's/home: test_home()/home: test_home(), files: extra()/' "$try/config/machines.blood"
@@ -247,7 +247,8 @@ pub fn extra() -> Vec<File> {
     grep -q owner /etc/codex/rules/owner.rules
     grep -q "{}" /etc/claude-code/managed-settings.d/owner.json
     grep -q "Own agent" /etc/opencode/agents/owner.md
-    grep -q Extra /etc/codex/skills/guide/extra.txt'
+    grep -q Extra /etc/codex/skills/guide/extra.txt
+    stat -c %U:%a /etc/codex/skills/guide/extra.txt | grep -qx agent:640'
   local profile='grep -q profile /etc/codex/rules/profile.rules
     grep -q SHARED /etc/claude-code/managed-settings.d/profile.json
     grep -q Reads /etc/opencode/agents/reader.md
@@ -260,7 +261,8 @@ pub fn extra() -> Vec<File> {
     test ! -e /etc/claude-code/managed-settings.d/profile.json
     test ! -e /etc/opencode/agents/reader.md
     test ! -e /etc/codex/skills/guide/SKILL.md
-    agos undo
+    TIMEFORMAT='--    undo: %3R s'
+    time agos undo
     $check; $profile"
 }
 

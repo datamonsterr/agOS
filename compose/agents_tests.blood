@@ -472,3 +472,26 @@ test "an external skill shares a folder with extra files but its own assets stay
         assert problems(BASE, m, m, index(), folders)? == []
     }
 }
+
+test "sharing a skill opens only the folders on the way to a machine file" {
+    provide { std.sys.MemFs } {
+        store()?
+        std.sys.Fs.make_dir_all("$BASE/home/agents/codex")?
+        std.sys.write_text("$BASE/home/agents/codex/config.toml", BASE_CODEX)?
+        std.sys.write_text("$RG/SKILL.md", "---\nname: guide\ndescription: Guide\n---\n")?
+        let m = machine([])
+        m.home.agents.skills = [fleet.Skill { name: "guide", from: "guide" }]
+        let folders: Map<str, str> = Map.new()
+        folders.insert("guide", RG.clone())
+        let dir = "codex/skills/guide"
+        m.files = [fleet.File { path: "/etc/$dir/bin/mine", text: "mine", mode: "0755" }]
+        let t = tree(BASE, m, index(), [], folders)?
+        assert !t.leaves.contains("etc/$dir") && !t.leaves.contains("etc/$dir/bin")
+        for name in ["SKILL.md", "bin/rg", "bin/.rg-wrapped", "share"] {
+            assert leaf_of(t, "etc/$dir/$name")? == .Link { to: "/run/current-system/home/agents/$dir/$name" }
+        }
+        assert text_of(t, "files/$dir/bin/mine")? == "mine"
+        assert text_of(t, "etc/$dir/bin/mine.mode")? == "0755"
+        assert leaf_of(t, "etc/opencode/skills/guide")? == .Link { to: "/run/current-system/home/agents/opencode/skills/guide" }
+    }
+}
