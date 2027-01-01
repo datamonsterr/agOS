@@ -164,6 +164,38 @@ want no "a name with two lines" dev/rules protected goal/line
 branch fix-eval/both $'docs/goals/x\ny' && echo >>é.py && git add -A && git commit -q -m more
 want no "a fix-eval branch changes a file with a quoted name" dev/rules protected fix-eval/both
 want no "there is nothing to compare with" env BASE=origin/none dev/rules protected goal/plain
+
+# Results come into main while a branch is open, and the branch does not have them yet.
+results=docs/goals/results.jsonl
+says() { # TEXT COMMAND...
+  local said
+  ! said=$("${@:2}" 2>&1) && echo "$said" && grep -qF -- "$1" <<<"$said"
+}
+git switch -q main
+seq 9 >$results && git add -A && git commit -q -m "nine results"
+for name in quiet adds removes changes; do git branch "old/$name"; done
+echo 10 >>$results && git commit -q -a -m "one more" && git push -q origin main
+git switch -q old/quiet && git commit -q --allow-empty -m quiet
+want yes "an old branch does not touch the results" dev/rules kept
+git switch -q old/adds && sed -i '1i 0' $results && git commit -q -a -m adds
+want yes "an old branch adds a result" dev/rules kept
+git switch -q old/changes && sed -i 's/^2$/20/' $results && git commit -q -a -m changes
+want yes "an old branch changes a result" says "gone or changed: 2" dev/rules kept
+git switch -q old/removes && sed -i 1d $results && git commit -q -a -m removes
+want yes "an old branch removes a result" says "gone or changed: 1" dev/rules kept
+# GitHub tests such a merge. A re-run tests the same one, and main has more by then.
+git switch -q --detach main && git merge -q --no-edit old/removes
+want yes "the merge of it" says "gone or changed: 1" dev/rules kept
+git switch -q --detach main && git merge -q --no-edit old/quiet && git branch merged-before
+git switch -q main && echo 11 >>$results && git commit -q -a -m "and one more" && git push -q origin main
+git switch -q merged-before
+want yes "a re-run after main has more results" dev/rules kept
+git switch -q old/removes && git rebase -q origin/main
+want yes "after the rebase of dev/merge" says "gone or changed: 1" dev/rules kept
+git push -q origin old/quiet
+git clone -q --depth 1 --no-single-branch -b old/quiet "file://$dir/review-origin" "$dir/shallow"
+want yes "a clone without the history cannot say it" says "git fetch --unshallow" "$dir/shallow/dev/rules" kept
+want yes "main is not there" says "There is no origin/none" env BASE=origin/none dev/rules kept
 cd "$repo"
 
 # What looks worse is measured again. Each file is what one look says.

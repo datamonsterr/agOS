@@ -2,6 +2,7 @@
 # The rules of this repository, as code. Prints every broken one. Needs only Git, jq and grep.
 #   BASE=REF dev/rules    compares with another version than origin/main
 #   dev/rules results FILE        only the rule for results.jsonl: FILE has every line that it reads
+#   dev/rules kept                only that rule, for what HEAD has
 #   dev/rules evals BRANCH        only the rule for the evals, for the changed files that it reads, with a NUL after each
 #   dev/rules protected BRANCH    the same for what HEAD changes. dev/merge asks this once more
 set -uo pipefail
@@ -45,7 +46,12 @@ results_grow() { # FILE, and the old one as input
   lost=$(comm -23 <(sort) <(sort "$1"))
   [[ -z $lost ]] || rule "docs/goals/results.jsonl only grows, and these lines are gone or changed: $lost"
 }
+kept() {
+  local old
+  if old=$(git show "$base:docs/goals/results.jsonl"); then results_grow docs/goals/results.jsonl <<<"$old"; else rule "$base has no docs/goals/results.jsonl to compare with"; fi
+}
 if [[ ${1:-} == results ]]; then results_grow "$2"; exit "$broken"; fi
+if [[ ${1:-} == kept ]]; then kept; exit "$broken"; fi
 if [[ ${1:-} == evals ]]; then evals_alone "${2:-}"; exit "$broken"; fi
 if [[ ${1:-} == protected ]]; then protected "${2:-}"; exit "$broken"; fi
 # dev/remote takes no Git along, and asks the history here before it goes. Only where there is no .git at all: one
@@ -167,7 +173,7 @@ if [[ -n $history ]]; then
   addresses=$(git log --no-merges --format='%ae%n%ce' "$base..HEAD") || rule "Git does not say who made the commits"
   [[ -z $addresses ]] || ! grep -qvE '@users\.noreply\.github\.com$|^noreply@github\.com$' <<<"$addresses" ||
     rule "A commit has a private e-mail address. Use the GitHub noreply address, before you push: git commit --amend --reset-author"
-  if old=$(git show "$base:docs/goals/results.jsonl"); then results_grow docs/goals/results.jsonl <<<"$old"; else rule "$base has no docs/goals/results.jsonl to compare with"; fi
+  kept
   protected "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-$(git branch --show-current)}}"
 fi
 # The program of dev/eval comes from there, and flake.nix is not protected.
