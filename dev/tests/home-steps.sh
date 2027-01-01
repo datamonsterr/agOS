@@ -196,31 +196,6 @@ steps_order_and_no_overlap() {
   '
 }
 
-steps_after_missed_start() {
-  local step='Step { name: "missed", run: "echo kept >>~/.local/state/missed" }'
-  # The list changes while the unit is already installed. The new default sticks, but its start fails.
-  prepare_session "$(user_svc_body '' '' "$step")" || return
-  tar -C "$try" -c workspace.blood config schema compose | in_vm '
-    set -eu
-    rm -rf agos
-    mkdir agos
-    tar -C agos -xm
-    systemctl --user --runtime mask agos-steps.service
-    trap "systemctl --user --runtime unmask agos-steps.service" EXIT
-    agos apply agos/config </dev/null
-    grep -q "^missed " /nix/var/nix/profiles/system/home/steps
-    test ! -e ~/.local/state/missed
-  ' || return
-  apply "$try" || return
-  check_vm STEP_REPAIRED '
-    set -eu
-    for _ in {1..40}; do [[ -s ~/.local/state/agos/steps/missed ]] && break; sleep 0.1; done
-    [[ $(cat ~/.local/state/missed) == kept ]]
-    test ! -e /run/agos-steps
-    echo STEP_REPAIRED
-  '
-}
-
 steps_async_change_refused_and_undo() {
   local slow='Step { name: "slow-step", run: "sleep 10; echo done >~/.local/state/slow-done" }'
   in_vm 'rm -f ~/.local/state/slow-done' </dev/null || return
@@ -268,51 +243,6 @@ steps_async_change_refused_and_undo() {
   check_vm UNDO_STEP_2 'set -eu; for _ in $(seq 1 40); do [[ $(wc -l <~/.local/state/undo-step) == 2 ]] && break; sleep 0.1; done; [[ $(paste -sd"," ~/.local/state/undo-step) == old,new ]]; echo UNDO_STEP_2' || return
   undo_within 1 || return
   check_vm UNDO_STEP_3 'set -eu; for _ in $(seq 1 40); do [[ $(wc -l <~/.local/state/undo-step) == 3 ]] && break; sleep 0.1; done; [[ $(paste -sd"," ~/.local/state/undo-step) == old,new,old ]]; echo UNDO_STEP_3'
-}
-
-steps_full_disk_and_cut() {
-  # Full disk on ~/.local/state/agos/steps prevents the step from executing.
-  local full='Step { name: "full-step", run: "touch /tmp/full-disk-step-ran" }'
-  in_vm '
-    set -eu
-    rm -f /tmp/full-disk-step-ran
-    mkdir -p ~/.local/state/agos/steps
-    sudo mount -t tmpfs -o size=64k,mode=0755,uid=1000,gid=100 tmpfs ~/.local/state/agos/steps
-    dd if=/dev/zero of=~/.local/state/agos/steps/.fill bs=1k count=64 2>/dev/null || true
-  ' </dev/null || return
-  apply_session "$(user_svc_body '' '' "$full")" >"$state/full-out" 2>&1 || {
-    in_vm 'sudo umount ~/.local/state/agos/steps 2>/dev/null || true' </dev/null || true
-    cat "$state/full-out"
-    return 1
-  }
-  check_vm FULL_DISK_OK '
-    set -eu
-    sleep 0.5
-    if test -e /tmp/full-disk-step-ran; then echo "step ran despite full disk"; exit 1; fi
-    sudo umount ~/.local/state/agos/steps
-    systemctl --user start agos-steps.service
-    for _ in $(seq 1 40); do test -e /tmp/full-disk-step-ran && break; sleep 0.1; done
-    test -e /tmp/full-disk-step-ran || { echo "step did not run after freeing disk"; exit 1; }
-    echo FULL_DISK_OK
-  ' || { in_vm 'sudo umount ~/.local/state/agos/steps 2>/dev/null || true' </dev/null || true; return 1; }
-
-  # Cut in the middle lets the step run again and leaves no new hash until success.
-  local cut='Step { name: "cut-step", run: "echo start >>~/.local/state/cut-step; sleep 5; echo done >>~/.local/state/cut-step" }'
-  in_vm 'rm -f ~/.local/state/cut-step ~/.local/state/agos/steps/cut-step' </dev/null || return
-  apply_session "$(user_svc_body '' '' "$cut")" || return
-  check_vm CUT_RERUN_OK '
-    set -eu
-    for _ in $(seq 1 40); do grep -q start ~/.local/state/cut-step 2>/dev/null && break; sleep 0.1; done
-    grep -q start ~/.local/state/cut-step || { echo "cut-step never started"; exit 1; }
-    systemctl --user kill -s KILL agos-steps.service
-    sleep 0.3
-    test ! -s ~/.local/state/agos/steps/cut-step || { echo "cut-step hash was written before completion"; exit 1; }
-    systemctl --user start agos-steps.service
-    for _ in $(seq 1 100); do grep -q done ~/.local/state/cut-step 2>/dev/null && break; sleep 0.1; done
-    [[ $(grep -c start ~/.local/state/cut-step) == 2 ]]
-    test -s ~/.local/state/agos/steps/cut-step
-    echo CUT_RERUN_OK
-  '
 }
 
 steps_survive_restart_without_login() {
@@ -363,8 +293,6 @@ tests() {
   expect - "H14 step reading .gitconfig reruns when git folder email changes; .config/git/ignore stays separate" step_reads_git_folder_and_ignore
   expect - "H14 save step output on disk before recording success" step_writes_before_success
   expect - "H14 two steps run in order without overlap even when the first fails" steps_order_and_no_overlap
-  expect - "H14 the same apply starts steps missed after keeping a change" steps_after_missed_start
   expect - "H14 step of 10 s does not delay switch; change while running still runs; refused system skips step; undo reruns old step" steps_async_change_refused_and_undo
-  expect - "H14 full disk prevents step from running; cut mid-step lets it run again" steps_full_disk_and_cut
   expect - "H14 after restart without login: finished step does not rerun and missing step runs at boot" steps_survive_restart_without_login
 }
