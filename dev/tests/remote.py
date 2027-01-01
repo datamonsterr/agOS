@@ -465,7 +465,7 @@ class Command:
     """installer/remote, and what it says while it runs."""
 
     def __init__(self, *more, log):
-        self.lines, self.times = [], []
+        self.name, self.lines, self.times = log, [], []
         self.log = open(LOGS / f"{log}.log", "a")
         self.process = subprocess.Popen([sys.executable, "-B", ROOT / "installer/remote", "user@studio", *more], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, text=True, env=dict(os.environ, AGOS_REMOTE_STATE=str(WORK / "state")))  # fmt: skip
@@ -605,13 +605,45 @@ CONTAINER = """sudo sh -c 'mkdir -p /var/lib/docker/containers/0123 && echo "{\\
 
 def local_clock(zone):
     """A computer that also has Windows keeps its clock in local time, so the installer finds it wrong by hours."""
+    # The kernel learns only at its start that the clock is in local time. Until then it writes UTC when the time service
+    # has an answer, also minutes after this. So there is no service until the next start, and a new time ends its state.
+    ssh("user", "sudo systemctl stop systemd-timesyncd && sudo date -s @$(date +%s.%N)")
+    assert ssh("user", "timedatectl show --property=NTPSynchronized --value").strip() == "no", "the kernel can still write the clock"
     ssh("user", f"sudo timedatectl set-timezone {zone} && sudo timedatectl set-local-rtc 1")
     assert abs(clock_error()) > 6 * 3600, "the clock of the computer is not in local time"
+
+
+def no_timers():
+    """What the old Linux does each day writes files, such as its backup of dpkg at midnight. With these timers, a test at
+    that time, or the first start after it, would find them as a change of ours."""
+    timers = "systemctl list-unit-files --type=timer --plain --no-legend | cut -d' ' -f1"
+    ssh("user", f"{timers} | xargs sudo systemctl mask --now; sudo systemctl reset-failed")
+    left = ssh("user", "systemctl list-timers --plain --no-legend; systemctl --failed --plain --no-legend")
+    assert not left.strip(), f"the old Linux still has timers: {left}"
 
 
 def clock_error():
     """How far the clock of the computer is from UTC, in seconds."""
     return int(ssh("user", "sudo cat /sys/class/rtc/rtc0/since_epoch")) - time.time()
+
+
+def keeps_clock(command, clock):
+    """Until the restart into the installer, a change of the clock comes from the old Linux. After it, only from ours."""
+    def look():
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            found = ssh("user", "sudo cat /sys/class/rtc/rtc0/since_epoch", seconds=3, check=False).strip()
+            if found.isdigit():
+                now = int(found) - time.time()
+                assert abs(now - clock) < 60, f"the old Linux changed its clock before the restart: from {clock:.0f} s to {now:.0f} s"
+                return now
+
+    last = None
+    while "restarts into the installer" not in command.text() and command.process.poll() is None:
+        last = look() or last
+        time.sleep(0.5)
+    last = look() or last
+    assert last is not None, f"nobody has seen the clock before the restart:\n{command.text()}"
+    print(f"--    {command.name}: the clock was {last:.0f} s from UTC right before the restart")
 
 
 def identity(user="user"):
@@ -627,6 +659,7 @@ def looks(firmware):
     with vm(f"{firmware}-plan", firmware, disk(firmware, "plan")):
         wait_for("user", 300)
         time.sleep(20)
+        no_timers()
         before = manifest()
         text = Command(log=f"{firmware}-plan").end(300)
         assert f"--erase {SERIAL[firmware]}" in text and "Nothing was changed" in text, text
@@ -646,6 +679,7 @@ def comes_back(name, firmware, because, act=lambda machine, command: None, break
         wait_for("user", 300)
         time.sleep(20)
         ssh("user", NO_GOAT)
+        no_timers()
         if breaking:
             ssh("user", "sudo bash -s", breaking)
         if zone:
@@ -655,6 +689,8 @@ def comes_back(name, firmware, because, act=lambda machine, command: None, break
         boot = ssh("user", "cat /proc/sys/kernel/random/boot_id")
         command = Command("--erase", SERIAL[firmware], log=name)
         started = time.monotonic()
+        if zone:
+            keeps_clock(command, clock)
         act(machine, command)
         end = time.monotonic() + 900
         while ssh("user", "cat /proc/sys/kernel/random/boot_id", check=False) in ("", boot):
@@ -663,7 +699,8 @@ def comes_back(name, firmware, because, act=lambda machine, command: None, break
         print(f"--    {name}: the old Linux is back after {time.monotonic() - started:.0f} s")
         same(before, manifest())
         if zone:
-            assert abs(clock_error() - clock) < 60, "the installer has changed the clock of the computer"
+            now = clock_error()
+            assert abs(now - clock) < 60, f"the installer has changed the clock of the computer: from {clock:.0f} s to {now:.0f} s"
         # GRUB has forgotten the installer.
         assert "next_entry=agos-remote" not in ssh("user", "sudo grub-editenv /boot/grub/grubenv list"), "GRUB would start the installer again"
         if name == "killed":
