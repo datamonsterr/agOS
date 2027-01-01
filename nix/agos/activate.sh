@@ -124,6 +124,12 @@ switch() {
   ((${#changed[@]} == 0)) || timeout 60 systemctl --no-block try-restart "${!changed[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
   ((${#restart[@]} == 0)) || timeout 60 systemctl restart "${!restart[@]}" || failed=1
+  # Someone stopped an unchanged service. Try it again, but its failure is not new.
+  local start=()
+  for unit in "${stopped[@]}"; do
+    [[ -z ${wanted[$unit]-} || -n ${restart[$unit]-} ]] || start+=("$unit")
+  done
+  ((${#start[@]} == 0)) || timeout 60 systemctl start "${start[@]}" || true
   ((failed == 0)) || return
   # An undo can succeed with a link in the way. The next switch still has work to do.
   [[ -n $home_errors ]] || echo "$new" >"$live"
@@ -145,6 +151,19 @@ keep() { # SYSTEM NIX-ENV-ARGUMENTS...
   sync "${profile%/*}"
 }
 
+# Between automatic restarts a service is activating. After a cut, the link alone does not
+# tell us whether a service was already broken: its unit must match every system that ran.
+known='' stopped=()
+mapfile -t ran <"$live"
+while read -r unit _ state _; do
+  if [[ -e $new/units/$unit ]]; then
+    for from in "${ran[@]}"; do same_unit "$from" "$new" "$unit" || continue 2; done
+    [[ $state != inactive ]] || stopped+=("$unit")
+  elif [[ $state != failed ]]; then continue
+  fi
+  known+=$'\n'$unit
+done < <(systemctl list-units --all --state=inactive,failed,activating --full --plain --no-legend)
+
 if [[ $what == --undo ]]; then
   if { [[ $new == "$default" ]] || keep "$new" --switch-generation "$before"; } >>"$log" 2>&1 && switch "$new" back >>"$log" 2>&1; then
     report_home
@@ -156,17 +175,6 @@ if [[ $what == --undo ]]; then
   exit 1
 fi
 
-# Between automatic restarts a service is activating. After a cut, the link alone does not
-# tell us whether a service was already broken: its unit must match every system that ran.
-known=
-mapfile -t ran <"$live"
-while read -r unit _ state _; do
-  if [[ -e $new/units/$unit ]]; then
-    for from in "${ran[@]}"; do same_unit "$from" "$new" "$unit" || continue 2; done
-  elif [[ $state != failed ]]; then continue
-  fi
-  known+=$'\n'$unit
-done < <(systemctl list-units --all --state=inactive,failed,activating --full --plain --no-legend)
 if ! firewall=$(agos-check --firewall); then
   say "firewall before the switch: $firewall"
   known+=$'\n'$firewall

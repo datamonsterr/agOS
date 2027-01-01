@@ -92,7 +92,16 @@ restarting_service_allows_change() {
   in_vm 'sudo touch /run/unavailable && sudo systemctl restart loop && timeout 10 bash -se' <<'SH' || return
 until [[ $(systemctl show -P NRestarts loop) -ge 2 && $(systemctl show -P SubState loop) == auto-restart ]]; do sleep 0.1; done
 SH
-  config "" "$file" "$loop" && in_vm cat /etc/app/app.conf
+  config "" "$file" "$loop" && in_vm 'cat /etc/app/app.conf && sudo systemctl stop loop' || return
+  # Even if we cannot bring it back, the next change must still work.
+  config "" "" "$loop" && in_vm '[[ ! -e /etc/app/app.conf && $(systemctl show -P ActiveState loop) != inactive ]]'
+}
+
+stopped_service_starts_again() {
+  config "" "" "$steady" || return
+  in_vm 'sudo systemctl stop steady && [[ $(systemctl show -P ActiveState steady) == inactive ]]' || return
+  config "" "$file" "$steady" && in_vm 'systemctl is-active steady && sudo systemctl stop steady' &&
+    undo_within 1 && in_vm systemctl is-active steady
 }
 
 file_follows_switch() {
@@ -179,6 +188,7 @@ tests() {
   expect - "a change of text repairs an old link in /etc" file_follows_switch
   expect - "a failed timer job can be repaired without running it" failed_job_is_repaired
   expect - "a service that keeps restarting does not block a file change" restarting_service_allows_change
+  expect - "apply and undo start a wanted service that somebody stopped" stopped_service_starts_again
   timed "go back"
   expect S3.9 "your own function, on two machines, and a wrong value changes nothing" own_function_on_two_machines
   expect - "all of it is there after a power cut" all_there_after_a_power_cut
