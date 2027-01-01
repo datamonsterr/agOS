@@ -89,21 +89,6 @@ User=agent
 Exec=/run/current-system/sw/bin/false
 SystemdService=onbus.service
 SERVICE
-# Use sd-bus to own the name and answer the standard Peer.Ping.
-lib=$(ldd "$(command -v busctl)" | awk '/libsystemd.so.0/ {print $3; exit}')
-test -f "$lib"
-cat >"$pkg/share/reply.py" <<PY
-import ctypes as c
-sd = c.CDLL("$lib")
-bus = c.c_void_p()
-assert sd.sd_bus_default_system(c.byref(bus)) >= 0
-assert sd.sd_bus_request_name(bus, b"org.agos.Live", c.c_uint64(0)) >= 0
-while True:
-    result = sd.sd_bus_process(bus, None)
-    assert result >= 0
-    if result == 0:
-        assert sd.sd_bus_wait(bus, c.c_uint64(-1)) >= 0
-PY
 path=$(nix store add "$pkg")
 index=$(realpath /run/current-system/agos/packages)
 { cat "$index"; printf 'agos-test-device\t%s\t\n' "$path"; } | LC_ALL=C sort >test-index
@@ -111,7 +96,7 @@ sudo mount --bind test-index "$index"
 echo installed
 SH
   trap 'in_vm '\''sudo umount "$(realpath /run/current-system/agos/packages)"'\''' EXIT
-  service='Service { name: "onbus", when: .OnDemand, packages: ["python3"], run: "exec python3 /run/current-system/tools/share/reply.py" }'
+  service='Service { name: "onbus", when: .OnDemand, run: "exec /run/current-system/sw/bin/dbus-test-tool echo --system --name=org.agos.Live" }'
   config_files "Part { packages: [\"agos-test-device\"], services: [$service], files: [File { path: \"/etc/udev/rules.d/93-agos-local.rules\", text: \"KERNEL==\\\"loop0\\\", GROUP=\\\"disk\\\"\n\" }] }" || return
   in_vm 'test -r /dev/loop1 && ! test -r /dev/loop0 &&
     test -e /etc/udev/rules.d/93-agos-local.rules &&
