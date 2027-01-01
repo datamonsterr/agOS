@@ -81,6 +81,11 @@ def save():
     on_disk.update(saved)
 
 
+def save_additions():
+    if saved.keys() - on_disk.keys():
+        save()
+
+
 def remember(path):
     if str(path) in saved:
         return
@@ -101,8 +106,6 @@ def restore(prefix, wanted):
         except OSError as error:
             say(f"cannot restore {key}: {error}")
         del saved[key]
-    # A cut before this write just repeats the restores.
-    save()
 
 
 def records(files):
@@ -178,6 +181,17 @@ def check_modules(load, options, blocked):
                     raise ValueError(f"{name}: unknown option {item}")
 
 
+rules_loaded = False
+
+
+def reload_rules():
+    global rules_loaded
+    # Both kinds of rules are already in /etc. One reload sees them together.
+    if not rules_loaded:
+        run("udevadm", "control", "--reload")
+        rules_loaded = True
+
+
 def modules():
     load = requested(new)
     options, blocked = settings(new)
@@ -192,7 +206,7 @@ def modules():
     for name in sorted(load):
         if not loaded(name) and run("modinfo", "-n", name).strip() != "(builtin)":
             saved[f"module:{name}"] = None
-            save()
+            save_additions()
             run("modprobe", name)
     removed = set().union(*(requested(system) for system in old)) - load - blocked - options.keys()
     for name in removed:
@@ -213,8 +227,7 @@ def modules():
             except ValueError as error:
                 say(f"{error}. {name} will go away after a restart")
         del saved[key]
-    save()
-    run("udevadm", "control", "--reload")
+    reload_rules()
 
 
 def sysctls(system):
@@ -244,7 +257,7 @@ def sysctl():
             raise
     if checking:
         return
-    save()
+    save_additions()
     if changed:
         run(os.environ["SYSTEMD_SYSCTL"], "--strict",
             *(f"--prefix=/{key.relative_to('/proc/sys')}" for key in sorted(changed)))
@@ -274,7 +287,7 @@ def tmpfiles():
         if files:
             run("systemd-tmpfiles", "--dry-run", "--create", *files, files=files)
         return
-    save()
+    save_additions()
     if files:
         run("systemd-tmpfiles", "--create", *files, files=files)
     restore("/sys/", writes)
@@ -310,7 +323,7 @@ def udev():
         verify_rules([new / "etc" / line.partition(" -> ")[0] for line in lines(new / "agos/etc")
                       if line.startswith("udev/rules.d/") and " -> " in line], True)
         return
-    run("udevadm", "control", "--reload")
+    reload_rules()
     wait = [] if back else ["--settle"]
     run("udevadm", "trigger", *wait, "--action=add", "--subsystem-nomatch=block", "--subsystem-nomatch=net")
     run("udevadm", "trigger", *wait, "--action=change", "--subsystem-match=block", "--subsystem-match=net")
@@ -353,4 +366,10 @@ for name in steps.split():
         failed = True
         if not back:
             break
+# Removing saved values is idempotent. A cut before this sync just repeats the restores.
+try:
+    save()
+except OSError as error:
+    say(f"cannot save {before}: {error}")
+    failed = True
 sys.exit(int(failed))
