@@ -375,6 +375,7 @@ folder_contents_roundtrip() {
   printf '#!/bin/sh\necho folder-ok\n' >"$asset/run.sh"
   chmod 755 "$asset/run.sh"
   echo hello >"$asset/plain.txt"
+  printf 'task-%020d Cafésk-%020d\n' 1 2 >"$asset/words.txt"
   chmod 644 "$asset/plain.txt"
   ln -s plain.txt "$asset/link"
   cat >"$try/config/home_test.blood" <<'BLOOD'
@@ -505,7 +506,7 @@ pub fn test_home() -> Home {
   ln -s nowhere "$try/config/dangling"
   ln -s cycle "$try/config/cycle"
   printf '%9000sPRIVATE KEY-----' '' >"$try/config/private"
-  printf 'task-list%9000sghp_%020d' '' 1 >"$try/config/token"
+  printf 'task-list%9000s»ghp_%020d' '' 1 >"$try/config/token"
   cat >"$try/config/home_test.blood" <<'BLOOD'
 namespace fleet
 

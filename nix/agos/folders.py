@@ -21,8 +21,11 @@ def secret(data):
         start = 0
         while (at := data.find(prefix, start)) >= 0:
             start = at + len(prefix)
-            if suffix.match(data, start) and (not at or not data[at - 1:at].isalnum()):
-                return True
+            if suffix.match(data, start):
+                # A UTF-8 letter can end in a byte that is not an ASCII letter.
+                before = data[max(0, at - 4):at].decode("utf-8", "replace")
+                if not before[-1:].isalnum():
+                    return True
     return False
 
 
