@@ -66,6 +66,64 @@ u2_device_part() {
   in_vm 'sudo ip link del agosu2; sudo modprobe -r dummy 2>/dev/null || true'
 }
 
+# As in update.sh, give the disposable VM one extra package in its index.
+package_device_and_bus() (
+  local service
+  in_vm 'bash -se' <<'SH' | grep -Fx installed || return
+sudo modprobe loop
+test -e /dev/loop1 && ! test -r /dev/loop1 || exit 1
+pkg=$(mktemp -d)
+mkdir -p "$pkg"/{etc,lib}/udev/rules.d "$pkg"/share/dbus-1/{system.d,system-services}
+echo 'KERNEL=="loop1", ENV{AGOS_LOOP}="yes"' >"$pkg/lib/udev/rules.d/91-agos-package.rules"
+echo 'KERNEL=="loop1", ENV{AGOS_LOOP}=="yes", GROUP="users", MODE="0660"' >"$pkg/etc/udev/rules.d/92-agos-package.rules"
+cat >"$pkg/share/dbus-1/system.d/org.agos.Live.conf" <<'XML'
+<busconfig>
+  <policy user="agent"><allow own="org.agos.Live"/></policy>
+  <policy context="default"><allow send_destination="org.agos.Live"/></policy>
+</busconfig>
+XML
+cat >"$pkg/share/dbus-1/system-services/org.agos.Live.service" <<'SERVICE'
+[D-BUS Service]
+Name=org.agos.Live
+User=agent
+Exec=/run/current-system/sw/bin/false
+SystemdService=onbus.service
+SERVICE
+# Use sd-bus to own the name and answer the standard Peer.Ping.
+lib=$(ldd "$(command -v busctl)" | awk '/libsystemd.so.0/ {print $3; exit}')
+test -f "$lib"
+cat >"$pkg/share/reply.py" <<PY
+import ctypes as c
+sd = c.CDLL("$lib")
+bus = c.c_void_p()
+assert sd.sd_bus_default_system(c.byref(bus)) >= 0
+assert sd.sd_bus_request_name(bus, b"org.agos.Live", c.c_uint64(0)) >= 0
+while True:
+    result = sd.sd_bus_process(bus, None)
+    assert result >= 0
+    if result == 0:
+        assert sd.sd_bus_wait(bus, c.c_uint64(-1)) >= 0
+PY
+path=$(nix store add "$pkg")
+index=$(realpath /run/current-system/agos/packages)
+{ cat "$index"; printf 'agos-test-device\t%s\t\n' "$path"; } | LC_ALL=C sort >test-index
+sudo mount --bind test-index "$index"
+echo installed
+SH
+  trap 'in_vm '\''sudo umount "$(realpath /run/current-system/agos/packages)"'\''' EXIT
+  service='Service { name: "onbus", when: .OnDemand, packages: ["python3"], run: "exec python3 /run/current-system/tools/share/reply.py" }'
+  config_files "Part { packages: [\"agos-test-device\"], services: [$service], files: [File { path: \"/etc/udev/rules.d/93-agos-local.rules\", text: \"KERNEL==\\\"loop0\\\", GROUP=\\\"disk\\\"\n\" }] }" || return
+  in_vm 'test -r /dev/loop1 && ! test -r /dev/loop0 &&
+    test -e /etc/udev/rules.d/93-agos-local.rules &&
+    [[ $(systemctl show -P ActiveState onbus) == inactive ]] &&
+    busctl --system --timeout=5 call org.agos.Live / org.freedesktop.DBus.Peer Ping &&
+    systemctl is-active onbus.service' || return
+  config_files "" || return
+  in_vm '! test -e /etc/udev/rules.d/91-agos-package.rules &&
+    ! test -e /etc/udev/rules.d/92-agos-package.rules &&
+    ! busctl --system --activatable list | grep -q org.agos.Live'
+)
+
 u2_dbus_broken_xml_goes_back() {
   local good bad before
   good='<busconfig><policy context="default"><allow send_destination="org.agos.Test"/></policy></busconfig>'
@@ -95,6 +153,7 @@ tests() {
   expect U4 "a rule with a mode and one by hand keep all base rules after undo, and reserved paths stay refused" u4_udev_hand_rule_and_refusals
   expect U18 "a udev rule gives the agent a device with uaccess and starts an OnDemand service via SYSTEMD_WANTS" u18_uaccess_and_on_demand_wants
   expect - "a device starts an OnDemand service only when it appears (U2, partial)" u2_device_part
+  expect U18 "package rules beside a local rule give the agent a device and a bus call starts the service" package_device_and_bus
   expect - "a D-Bus policy with broken XML goes back (U2, partial)" u2_dbus_broken_xml_goes_back
   expect - "a hanging udev rule does not hold the lock forever" hanging_rule_does_not_hold_lock
 }
