@@ -216,12 +216,7 @@
               name = "${name}-${o}";
               path = pkgs.${name}.${o};
             }) pkgs.${name}.meta.outputsToInstall
-          )
-          [
-            "postgresql_18"
-            "redis"
-            "strace"
-          ]
+          ) [ "postgresql_18" "redis" "strace" ]
         );
         # dev/eval runs it in the VM.
         eval = pkgs.callPackage ./nix/eval.nix { };

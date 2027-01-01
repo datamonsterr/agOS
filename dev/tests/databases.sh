@@ -142,9 +142,9 @@ for db in alpha my-app order; do
 done
 
 # Verify builtin C.UTF-8 locale provider on template0 and alpha.
-loc=$(pg_tcp alpha alpha /var/lib/postgres-18/passwords/alpha "SELECT datlocprovider || ':' || COALESCE(datlocale, '') FROM pg_database WHERE datname = 'template0';")
+loc=$(pg_tcp alpha alpha /var/lib/postgres-18/passwords/alpha "SELECT datlocprovider::text || ':' || COALESCE(datlocale, '') FROM pg_database WHERE datname = 'template0';")
 [[ $loc == "b:C.UTF-8" ]] || { echo "template0 locale is '$loc', expected 'b:C.UTF-8'" >&2; exit 1; }
-loc_a=$(pg_tcp alpha alpha /var/lib/postgres-18/passwords/alpha "SELECT datlocprovider || ':' || COALESCE(datlocale, '') FROM pg_database WHERE datname = 'alpha';")
+loc_a=$(pg_tcp alpha alpha /var/lib/postgres-18/passwords/alpha "SELECT datlocprovider::text || ':' || COALESCE(datlocale, '') FROM pg_database WHERE datname = 'alpha';")
 [[ $loc_a == "b:C.UTF-8" ]] || { echo "alpha locale is '$loc_a', expected 'b:C.UTF-8'" >&2; exit 1; }
 
 # Verify Unix socket exists and accepts local login as agent (superuser for SHOW parameters).
@@ -813,20 +813,40 @@ sudo rm -rf -- "$datadir" "$datadir.tmp"
 sudo -u agent mkdir -p "$datadir.tmp"
 sudo -u agent sh -c 'printf bogus >"$1/partial"' _ "$datadir.tmp"
 
-# Race SIGKILL against initdb so the first initdb is cut before atomic rename.
+# Race SIGKILL against initdb using a fast /proc scanner (avoids slow pgrep fork loops).
 killed=0
 for attempt in 1 2 3; do
   sudo systemctl start --no-block postgres-18.service
-  for ((i = 0; i < 4000; i++)); do
-    pids=$(pgrep -x initdb || true)
-    if [[ -n $pids ]]; then
-      # shellcheck disable=SC2086
-      sudo kill -9 $pids 2>/dev/null || true
-      killed=1
-      break
-    fi
-  done
-  if ((killed == 1)); then break; fi
+  if sudo python3 -c '
+import os, signal, sys, time
+deadline = time.monotonic() + 5.0
+while time.monotonic() < deadline:
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            comm = open(f"/proc/{pid}/comm").read().strip()
+            raw = open(f"/proc/{pid}/cmdline", "rb").read()
+            argv0 = raw.split(b"\0", 1)[0].decode(errors="ignore")
+        except OSError:
+            continue
+        base = os.path.basename(argv0)
+        if comm in ("initdb", ".initdb-wrapped") or base in ("initdb", ".initdb-wrapped"):
+            # Brief delay so initdb is mid-flight, then SIGKILL before atomic rename.
+            time.sleep(0.05)
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            print(f"killed initdb pid={pid} comm={comm}")
+            sys.exit(0)
+    time.sleep(0.002)
+sys.exit(1)
+'; then
+    killed=1
+    break
+  fi
   sudo systemctl stop postgres-18.service 2>/dev/null || true
   sudo rm -rf -- "$datadir"
 done
