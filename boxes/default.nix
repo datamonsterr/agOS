@@ -48,12 +48,22 @@
 }:
 let
   # The config of the machine has the browser, because it is bigger than all of the rest. Its own sandbox
-  # stays on: it works in a box. No questions at the first start, and the whole screen.
+  # stays on: it works in a box. No questions at the first start, the whole screen, and local CDP on 9222.
   browser = writeShellScriptBin "chromium" ''
     [[ -e ${config}/bin/chromium ]] ||
       { echo 'There is no browser. Add "chromium" to the packages of this machine, and run agos apply' >&2; exit 127; }
+    extra=()
+    has_dir=0 has_cdp=0
+    for arg in "$@"; do
+      case $arg in
+        --user-data-dir=* | --user-data-dir) has_dir=1 ;;
+        --remote-debugging-port=* | --remote-debugging-pipe) has_cdp=1 ;;
+      esac
+    done
+    ((has_dir)) || extra+=(--user-data-dir="$HOME/.config/chromium-box")
+    ((has_cdp)) || [[ ''${AGOS_CDP_PORT:-9222} == 0 ]] || extra+=(--remote-debugging-port="''${AGOS_CDP_PORT:-9222}")
     exec ${config}/bin/chromium --no-first-run --no-default-browser-check --password-store=basic \
-      --ozone-platform=x11 --start-maximized "$@"
+      --ozone-platform=x11 --start-maximized "''${extra[@]}" "$@"
   '';
   # Only the name of a package. The base system does not get it, because the config asks for it.
   later = builtins.unsafeDiscardStringContext;
@@ -207,6 +217,7 @@ runCommand "agos-box"
     cp ${./__main__.py} $code/__main__.py
     cp ${./apps.py} $code/apps.py
     cp ${./box.py} $code/box.py
+    cp ${./forward.py} $code/forward.py
     cp ${./screen.py} $code/screen.py
     cp ${./mcp.py} $code/mcp.py
     cp ${./record.py} $code/record.py
@@ -215,6 +226,7 @@ runCommand "agos-box"
     substituteInPlace $code/box.py --replace-fail @coreutils@ ${coreutils}/bin \
       --replace-fail @environment@ ${environment} --replace-fail @podman@ ${lib.getExe podman} \
       --replace-fail @skeleton@ ${skeleton} --replace-fail @systemd@ ${systemd}/bin --replace-fail @tools@ ${tools}/bin
+    substituteInPlace $code/forward.py --replace-fail @systemd@ ${systemd}/bin --replace-fail @tools@ ${tools}/bin
     substituteInPlace $code/screen.py --replace-fail @libx11@ ${lib.getLib libx11}/lib --replace-fail @tools@ ${tools}/bin
     substituteInPlace $code/record.py --replace-fail @coreutils@ ${coreutils}/bin --replace-fail @fonts@ ${fonts}
     substituteInPlace $code/video.py --replace-fail @cairo@ ${lib.getLib cairo}/lib --replace-fail @pango@ ${lib.getLib pango}/lib \

@@ -21,6 +21,7 @@ RUNTIME = os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{UID}")
 os.environ["PATH"] = f"/run/wrappers/bin:@coreutils@:{os.environ.get('PATH', '')}:/run/current-system/tools/bin"
 LOCKS = f"{RUNTIME}/agos-box"
 BASE = os.path.expanduser("~/.local/share/agos-box")
+PROFILES = os.path.expanduser("~/.local/share/agos-box-profiles")
 LIVE = f"{BASE}/live"
 SKELETON = "@skeleton@"
 HOME = "/home/box"
@@ -110,6 +111,18 @@ def root_folder():
     return copy
 
 
+def check_profile(profile):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", profile):
+        raise Failed("a profile name has 1 to 32 letters, digits, _ or -")
+    return profile
+
+
+def active_profile(box):
+    with contextlib.suppress(OSError), open(f"{box.dir}/profile") as file:
+        return file.read().strip()
+    return ""
+
+
 class Box:
     def __init__(self, name, folder=None):
         self.name = name
@@ -146,15 +159,25 @@ class Box:
                 return False
         return True
 
-    def ensure(self, memory=None):
+    def ensure(self, memory=None, profile=None):
         """Starts it when it is not there. Says whether it did."""
+        if profile is not None:
+            check_profile(profile)
         prepare()
         with self.lock():
             new = not self.alive()
             if new:
-                self.start(memory or "2G")
-            elif memory:
-                systemctl("set-property", "--runtime", self.unit, f"MemoryMax={memory}")
+                self.start(memory or "2G", profile=profile)
+            else:
+                if profile is not None:
+                    current = active_profile(self)
+                    if current != profile:
+                        raise Failed(
+                            f"box {self.name} is running with profile {current or 'ephemeral'!r}, "
+                            f"not {profile!r}. Run 'agos box rm' first or use --name"
+                        )
+                if memory:
+                    systemctl("set-property", "--runtime", self.unit, f"MemoryMax={memory}")
             self.touch()
         return new
 
@@ -162,7 +185,7 @@ class Box:
         with contextlib.suppress(FileNotFoundError):  # somebody removed the box
             os.utime(f"{self.dir}/used")
 
-    def start(self, memory):
+    def start(self, memory, profile=None):
         if os.path.exists(self.dir):  # it ended without us
             self.stop()
         os.makedirs(f"{self.dir}/x")
@@ -175,6 +198,19 @@ class Box:
         same = ["/nix/var/nix/daemon-socket", f"{self.dir}/nix", *self.git_folders()]
         mounts = ["/nix/store:/nix/store:ro", f"{self.dir}:/run/box", f"{self.dir}/x:/tmp/.X11-unix",
                   *(f"{path}:{path}" for path in same)]
+        if profile is not None:
+            check_profile(profile)
+            for other in boxes():
+                if other.name != self.name and active_profile(other) == profile and other.alive():
+                    raise Failed(f"profile {profile!r} is already in use by box {other.name}")
+            profile_dir = f"{PROFILES}/{profile}"
+            os.makedirs(profile_dir, mode=0o700, exist_ok=True)
+            for lock_file in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(f"{profile_dir}/{lock_file}")
+            with open(f"{self.dir}/profile", "w") as file:
+                file.write(profile)
+            mounts.append(f"{profile_dir}:{HOME}/.config/chromium-box")
         for cache in CACHES:
             outside = os.path.expanduser(f"~/{cache}")
             os.makedirs(outside, exist_ok=True)
@@ -223,9 +259,22 @@ class Box:
         outside = shared and not f"{shared}/".startswith(f"{self.folder}/")
         return [self.folder, *([shared] if outside else [])]
 
+    def _stop_forwards(self):
+        if not os.path.isdir(self.dir):
+            return
+        units = []
+        for entry in os.listdir(self.dir):
+            if entry.startswith("fwd-") and entry.endswith(".port"):
+                port = entry[4:-5]
+                if port.isdigit():
+                    units.append(f"agos-box-fwd-{self.name}-{port}.service")
+        if units:
+            systemctl("stop", *units)
+
     def stop(self):
         """Ends the box and deletes all of it. The caller has the lock."""
         systemctl("stop", self.unit)
+        self._stop_forwards()
         if os.path.exists(f"{BASE}/storage"):
             quiet(*PODMAN, "rm", "--force", "--ignore", "--time", "0", self.name)
         shutil.rmtree(self.dir, ignore_errors=True)
