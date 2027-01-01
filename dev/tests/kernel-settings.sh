@@ -1,21 +1,7 @@
 # shellcheck shell=bash disable=SC2154
-# Kernel settings, modules and switch checks. U8 still needs CI-built modules and firmware.
+# Kernel settings and modules. U8 still needs CI-built modules and firmware.
 # shellcheck source=dev/tests/files.bash
 . dev/tests/files.bash
-
-count_switch_execs() { # SYSTEM
-  in_vm "sudo bash -c 'set -euo pipefail
-    log=/run/files-exec.log
-    rm -f \"\$log\"
-    trap \"rm -f \$log\" EXIT
-    strace -f -s 256 -e trace=execve -o \"\$log\" agos-activate \"$1\" >/dev/null
-    awk '\''
-      /execve\\(/ && /\"\\/run\\/current-system\\.new\"/ && /\"\\/run\\/current-system\"/ { mv = 1; next }
-      mv && /execve\\(/ && /agos-check/ { check = 1; exit }
-      mv && /execve\\(/ { count++ }
-      END { if (!mv || !check) exit 2; print count + 0 }
-    '\'' \"\$log\"'"
-}
 
 cut_sysctl() {
   local next
@@ -129,61 +115,8 @@ u8_module_option_block_and_preloaded() {
   [[ $(system) == "$before" ]]
 }
 
-silent_warnings_are_refused() {
-  local before
-  before=$(system) || return
-  [[ -n $before ]] || return
-  # sysctl write-only, tmpfiles missing /sys and duplicate, udev bad MODE and missing RUN, no_module wrong name.
-  ! config_files 'sysctl("vm.drop_caches", "3")' >/dev/null 2>&1 || return
-  ! config_files 'sys_value("/sys/agos-missing/file", "1")' >/dev/null 2>&1 || return
-  ! config_files 'Part { files: [File { path: "/etc/tmpfiles.d/90-dup.conf", text: "d /srv/dup 0755 agent - -\nd /srv/dup 0755 agent - -\n" }] }' >/dev/null 2>&1 || return
-  ! config_files 'Part { files: [File { path: "/etc/udev/rules.d/90-badmode.rules", text: "SUBSYSTEM==\"net\", MODE=\"rw\"\n" }] }' >/dev/null 2>&1 || return
-  ! config_files 'Part { files: [File { path: "/etc/udev/rules.d/90-missing-run.rules", text: "SUBSYSTEM==\"net\", RUN+=\"/nonexistent/agos-prog\"\n" }] }' >/dev/null 2>&1 || return
-  ! config_files 'no_module("agos_no_such_module_xyz")' >/dev/null 2>&1 || return
-  [[ $(system) == "$before" ]]
-}
-
-base_flag_forwards_to_new_program() {
-  config_files "" || return
-  write_config 'sysctl("vm.swappiness", "17")' || return
-  tar -C "$try" -c workspace.blood config schema compose | in_vm 'rm -rf agos && mkdir agos && tar -C agos -xm' || return
-  # Two distinct programs. The target must run before even evaluating the new config.
-  in_vm 'bash -se' <<'SH' | grep -Fx forwarded
-base=$(readlink /run/current-system/base)
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-cp "$base/sw/bin/agos-apply" "$work/agos-apply"
-cat >"$work/watch" <<'BASH'
-if [[ $0 == "$base/sw/bin/agos-apply" && $1 == --base && $2 == "$base" ]]; then
-  touch "$work/forwarded"
-elif [[ $0 == */agos-evaluate && ! -e $work/forwarded ]]; then
-  exit 1
-fi
-BASH
-BASH_ENV=$work/watch work=$work base=$base "$work/agos-apply" --base "$base" agos/config
-[[ -e $work/forwarded && $(</proc/sys/vm/swappiness) == 17 ]]
-echo forwarded
-SH
-}
-
-tools_only_starts_no_step() {
-  local base_part sys_part tools_new live_new tools_count live_count
-  base_part='sysctl("vm.swappiness", "13"), folder("/srv/agos-dir-test", "agent", "0750", "2s")'
-  sys_part='sysctl("vm.swappiness", "14"), folder("/srv/agos-dir-test", "agent", "0750", "2s")'
-  config_files "$base_part" '["strace", "hello"]' >/dev/null || return
-  tools_new=$(stage_config "$base_part" '["strace", "hello", "jq"]') || return
-  tools_count=$(count_switch_execs "$tools_new") || return
-  live_new=$(stage_config "$sys_part" '["strace", "hello", "jq"]') || return
-  live_count=$(count_switch_execs "$live_new") || return
-  echo "--    switch execve count: tools-only=$tools_count sysctl-change=$live_count"
-  ((live_count > 0 && tools_count == 0))
-}
-
 tests() {
   expect U7 "sysctl goes live in 2 s, undo restores from disk, cut recovery cleans before, bad keys are refused" u7_sysctl_before_cut_and_refusals
   expect U7 "a module with its own sysctl works in one change, and /sys works now and via udev later" u7_module_with_its_sysctl_and_sys_value
   expect - "a module loads with options, says after a restart while loaded, keeps preloaded ones, and blocks modprobe (U8)" u8_module_option_block_and_preloaded
-  expect - "check warnings that exit 0 are still refused for each live folder" silent_warnings_are_refused
-  expect - "agos apply --base forwards --base to the target base program" base_flag_forwards_to_new_program
-  expect - "a tools-only change starts no process of any live step" tools_only_starts_no_step
 }

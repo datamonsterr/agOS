@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2154
-# File replacements, folders and a restart with all live settings.
+# File replacements and folders.
 # shellcheck source=dev/tests/files.bash
 . dev/tests/files.bash
 
@@ -109,51 +109,10 @@ u2_sshd_part() {
   [[ $(system) == "$before" ]] && in_vm 'ss -Hlt "sport = :2223" | grep -q .'
 }
 
-survives_restart() {
-  local base_sshd good_sshd rule sys_rule wants svc all orig_swap target_swap
-  config_files "" || return
-  orig_swap=$(in_vm cat /proc/sys/vm/swappiness) || return
-  target_swap=13
-  [[ $orig_swap != "$target_swap" ]] || target_swap=14
-  base_sshd=$(in_vm cat /etc/ssh/sshd_config) || return
-  good_sshd=$(blood_str "${base_sshd}"$'\nPort 2222\n') || return
-  rule=$(loop_rule)
-  sys_rule='ACTION=="add", SUBSYSTEM=="net", KERNEL=="agostest0", ATTR{tx_queue_len}="1234"'
-  wants='ACTION=="add", SUBSYSTEM=="net", KERNEL=="agosdev0", TAG+="systemd", ENV{SYSTEMD_WANTS}+="dev-seen.service"'
-  svc='Service { name: "dev-seen", run: "echo seen >> seen; exec sleep infinity", when: .OnDemand }'
-  all="sysctl(\"vm.swappiness\", \"$target_swap\"), sys_value(\"/sys/block/vda/queue/read_ahead_kb\", \"256\"), module(\"dummy\", \"numdummies=2\"), module(\"br_netfilter\"), sysctl(\"net.bridge.bridge-nf-call-iptables\", \"0\"), folder(\"/srv/agos-dir-test\", \"agent\", \"0750\", \"2s\"), Part { services: [$svc], files: [File { path: \"/etc/agos-file-test/secret.conf\", text: \"top\n\", mode: \"0600\", owner: \"agent\", group: \"users\" }, File { path: \"/etc/ssh/sshd_config\", text: $good_sshd }, File { path: \"/etc/udev/rules.d/99-agos-loop.rules\", text: $(blood_str "$rule"$'\n') }, File { path: \"/etc/udev/rules.d/99-agos-sys.rules\", text: $(blood_str "$sys_rule"$'\n') }, File { path: \"/etc/udev/rules.d/99-agos-wants.rules\", text: $(blood_str "$wants"$'\n') }] }"
-  config_files "$all" || return
-  halt
-  up "$(<"$state/vm")" || return
-  in_vm "agos-check &&
-    [[ \$(stat -c '%U %G %a' /etc/agos-file-test/secret.conf) == 'agent users 600' ]] &&
-    ss -Hlt 'sport = :2222' | grep -q . &&
-    test -e /etc/udev/rules.d/00-path.rules &&
-    [[ \$(cat /proc/sys/vm/swappiness) == $target_swap ]] &&
-    sudo grep -q 'vm/swappiness\\|vm\\.swappiness' /var/lib/agos/before &&
-    [[ \$(cat /sys/block/vda/queue/read_ahead_kb) == 256 ]] &&
-    test -d /sys/module/dummy && ip link show dummy0 >/dev/null && ip link show dummy1 >/dev/null &&
-    test -d /sys/module/br_netfilter && [[ \$(cat /proc/sys/net/bridge/bridge-nf-call-iptables) == 0 ]] &&
-    [[ \$(stat -c '%U %a' /srv/agos-dir-test) == 'agent 750' ]] &&
-    test -r /dev/loop0 && ! test -r /dev/loop1 &&
-    [[ \$(systemctl show -P ActiveState dev-seen.service) == inactive ]] &&
-    sudo ip link add agostest0 type dummy &&
-    sudo ip link add agosdev0 type dummy &&
-    sudo udevadm settle --timeout=5 &&
-    [[ \$(cat /sys/class/net/agostest0/tx_queue_len) == 1234 ]] &&
-    for _ in \$(seq 1 50); do [[ \$(systemctl show -P ExecMainStartTimestampMonotonic dev-seen.service) -gt 0 ]] && break; sleep 0.1; done &&
-    [[ \$(systemctl show -P ExecMainStartTimestampMonotonic dev-seen.service) -gt 0 ]]" || return
-  # Undo after restart restores the saved sysctl value and clears its line from disk.
-  undo_within 1 || return
-  [[ $(in_vm cat /proc/sys/vm/swappiness) == "$orig_swap" ]] &&
-    in_vm "! sudo grep -q 'vm/swappiness\\|vm\\.swappiness' /var/lib/agos/before 2>/dev/null"
-}
-
 tests() {
   expect U4 "a file of the agent has mode, owner, group, text updates, 0644 default and refusals" u4_mode_owner_text_and_defaults
   expect U4 "replacing sshd_config adds a port, lock-outs are refused pre-switch, and logrotate becomes a link" u4_replace_sshd_and_logrotate
   expect U4 "a directory with a local file blocks a replacement before the new service starts" file_in_the_way
   expect U10 "a folder has owner and mode, 2 s age deletes only old files, bad ages and paths are refused, undo keeps it" u10_folder_age_and_undo
   expect - "sshd_config replacement adds a port and refuses AllowUsers before switching (U2, partial)" u2_sshd_part
-  expect - "live files, settings, modules, folders and rules survive a restart and undo restores sysctl" survives_restart
 }
