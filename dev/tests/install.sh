@@ -291,10 +291,11 @@ servers_answer() {
       # Check the three values that a child of the server gets. Do not log the environment. As root: a program can
       # hide it from its own user.
       (
+        mapfile -d "" -t values < <(sudo cat "/proc/$pid/environ")
         unset PATH XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
-        while IFS= read -r -d "" value; do
+        for value in "${values[@]}"; do
           case $value in PATH=*|XDG_RUNTIME_DIR=*|DBUS_SESSION_BUS_ADDRESS=*) export "$value" ;; esac
-        done < <(sudo cat "/proc/$pid/environ")
+        done
         test "$XDG_RUNTIME_DIR" = /run/user/1000
         for program in claude codex git; do type -P "$program" >/dev/null; done
         systemctl --user is-active default.target
