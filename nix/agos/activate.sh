@@ -160,7 +160,9 @@ switch() {
   ((failed == 0)) || [[ -n $back ]] || return 1
   # The units and port rules do not need the new /etc links. Wait for all three before starting services.
   [[ -n $etc ]] || { "$new/agos/setup-etc" "$new/etc" & jobs+=($!); }
-  [[ -n $units ]] || { systemctl daemon-reload & jobs+=($!); }
+  # A pending automatic restart can use the reloaded command immediately.
+  # When its home links change, wait for the linker before reloading.
+  [[ -n $units || -n $home ]] || { systemctl daemon-reload & jobs+=($!); }
   live_folders "$new" "${systems[@]}" || failed=1
   for job in "${jobs[@]}"; do wait "$job" || failed=1; done
   # Both activations above and an older base can leave /etc/static on a single generation.
@@ -175,6 +177,8 @@ switch() {
       [[ $what == --undo ]] || failed=1
     }
     report_home
+    ((failed == 0)) || [[ -n $back ]] || return 1
+    [[ -n $units ]] || systemctl daemon-reload || failed=1
   fi
   # On the way back each step still has to run, even if a previous one failed.
   ((failed == 0)) || [[ -n $back ]] || return 1
