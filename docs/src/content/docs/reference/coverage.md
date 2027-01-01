@@ -76,8 +76,8 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U11 | run a container image as a service | 317 | ⬜ |
 | U12 | start a virtual machine with KVM, UEFI and a network, and throw it away or have it back after a restart | 477 | ⬜ |
 | U13 | run and build programs for another processor, such as arm64, and start a file of another format, such as an AppImage | 401 | ⬜ |
-| U14 | add a package cache with its key, and set the limits of the Nix daemon | 1,176 | ⬜ |
-| U15 | build on another machine | 212 | ⬜ |
+| U14 | add a package cache with its key, and set the limits of the Nix daemon | 1,176 | ✅ |
+| U15 | build on another machine | 212 | ✅ |
 | U16 | trust the certificate of a company or a test server, in every program | 191 | ⬜ |
 | U17 | give a name an address, choose the DNS servers, and add another source of names, such as mDNS | 889 | ⬜ |
 | U18 | use a device without root, or start a service when it appears: a phone, a USB or serial port, a camera | 793 | ✅ |
