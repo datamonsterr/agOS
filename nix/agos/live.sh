@@ -71,7 +71,7 @@ as_user() { # SECONDS COMMAND...
     limit=$((session_deadline - SECONDS))
   fi
   # Inheriting the root profile's XDG directories makes the user verifier search /root.
-  timeout -k 1 "$limit" runuser -u agent -- env -i HOME=~agent USER=agent PATH="$PATH" \
+  runuser -u agent -- timeout -k 1 "$limit" env -i HOME=~agent USER=agent PATH="$PATH" \
     XDG_RUNTIME_DIR="/run/user/$session_uid" "$@"
 }
 

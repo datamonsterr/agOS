@@ -142,8 +142,8 @@ service_runs() { # UNIT PORTS...
   if [[ $1 == --user ]]; then
     shift
     user=1
-    ctl=(timeout -k 1 5 runuser -u agent -- env XDG_RUNTIME_DIR="/run/user/$(id -u agent)" systemctl --user)
-    journal=(timeout -k 1 5 runuser -u agent -- journalctl --user)
+    ctl=(runuser -u agent -- timeout -k 1 5 env XDG_RUNTIME_DIR="/run/user/$(id -u agent)" systemctl --user)
+    journal=(runuser -u agent -- timeout -k 1 5 journalctl --user)
   fi
   local unit=$1 port protocol uptime value mine age delay start=$SECONDS
   local ActiveState='' ActiveEnterTimestampMonotonic='' NRestarts='' ConditionResult=''
@@ -305,7 +305,7 @@ for result in "$out"/*.result; do
 done
 ((started == 0)) || { echo "FAIL -     some checks gave no result"; failed=1; }
 if [[ ! -v AGOS_KNOWN_FAILED && -f /run/current-system/home/steps ]]; then
-  timeout 10 runuser -u agent -- /run/current-system/agos/run-steps ~agent/.local/state/agos/steps --check ||
+  runuser -u agent -- timeout -k 1 10 /run/current-system/agos/run-steps ~agent/.local/state/agos/steps --check ||
     echo "Could not read the results of the home steps"
 fi
 exit "$failed"
