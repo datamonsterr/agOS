@@ -12,10 +12,14 @@ packages() {
 }
 
 base_closure_clean() {
-  in_vm 'base=$(readlink /run/current-system/base)
+  in_vm 'set -eu
+    base=$(readlink /run/current-system/base)
     size=$(($(nix path-info -S "$base" | awk "{ print \$2 }") / 1000000))
     echo "base: $size MB"
-    leaked=$(nix path-info -r "$base" | grep -v "\.drv$" | grep -E "/[^-]+-(claude-code|opencode|unzip)-" || true)
+    # Allow only the exact recipe .drv symlinks linked under agos/downloads; no download outputs or unpack tools.
+    expected=$(for r in "$base"/agos/downloads/*; do readlink -f "$r"; done | sort -u)
+    matches=$(nix path-info -r "$base" | grep -E "/[^-]+-(claude-code|opencode|unzip)-" | sort -u || true)
+    leaked=$(comm -23 <(printf "%s\n" "$matches" | sed "/^$/d") <(printf "%s\n" "$expected" | sed "/^$/d") || true)
     [[ -z $leaked ]] || { echo "leaked into base: $leaked"; return 1; }
     ((size > 500 && size <= 1800))'
 }
@@ -41,18 +45,42 @@ single_file_backcompat() {
 }
 
 archive_fx=
+archive_srv_started=0
 cleanup_archive_fx() {
+  if [[ $archive_srv_started == 1 ]]; then
+    in_vm '[[ ! -s /tmp/agos-archive-srv/pid ]] || kill "$(cat /tmp/agos-archive-srv/pid)" 2>/dev/null || true; rm -rf /tmp/agos-archive-srv' >/dev/null 2>&1 || true
+    archive_srv_started=0
+  fi
   [[ -z ${archive_fx:-} ]] || rm -rf "$archive_fx"
   archive_fx=
   trap - RETURN
 }
 
+expect_eval_error() {
+  local want=$1 expr=$2 err
+  if err=$(nix eval --impure --expr "$expr" 2>&1 >/dev/null); then
+    echo "expected eval failure containing '$want', but succeeded"
+    return 1
+  fi
+  grep -Fq "$want" <<<"$err" || { echo "expected '$want', got: $err"; return 1; }
+}
+
+expect_realise_error() {
+  local name=$1 want=$2 drv=$3 err
+  if err=$(in_vm "sudo nix-store --realise --option substitute false '$drv'" 2>&1 >/dev/null); then
+    echo "$name: expected realise failure containing '$want', but succeeded"
+    return 1
+  fi
+  grep -Fq "$want" <<<"$err" || { echo "$name: expected '$want', got: $err"; return 1; }
+}
+
 archive_recipes_and_compose() {
-  local drv_json port
+  local drv_json bad_json port
   archive_fx=$(mktemp -d /tmp/agos-archive-fixtures.XXXXXX)
   trap cleanup_archive_fx RETURN
 
-  # Build tar.gz (stripRoot + nested bin), tar.xz (flat root binary), and zip (exec bit + lib/).
+  # Build fixtures for tar, tar.gz (read-only 0555 dirs + ./ nested bin), tar.xz (flat binary), zip (0644 -> +x),
+  # and negative fixtures (2 top-level entries, top-level symlink, escaping symlink).
   python3 - "$archive_fx" <<'PY'
 import io, os, sys, tarfile, zipfile
 
@@ -64,19 +92,39 @@ def add_bytes(tf, name, data, mode=0o644):
     ti.mode = mode
     tf.addfile(ti, io.BytesIO(data))
 
-# 1. tar.gz with top-level folder, nested bin/sub/demo-tgz, and sibling lib/data.txt
+def add_dir(tf, name, mode=0o755):
+    ti = tarfile.TarInfo(name)
+    ti.type = tarfile.DIRTYPE
+    ti.mode = mode
+    tf.addfile(ti)
+
+def add_link(tf, name, target):
+    ti = tarfile.TarInfo(name)
+    ti.type = tarfile.SYMTYPE
+    ti.linkname = target
+    tf.addfile(ti)
+
+# 1. plain tar with benign dotfile ..tool
+with tarfile.open(os.path.join(fx, "plain.tar"), "w") as tf:
+    add_bytes(tf, "..tool", b'#!/bin/sh\necho ok-tar\n', 0o755)
+
+# 2. tar.gz with top-level folder (mode 0555), nested bin/sub/demo-tgz, and sibling lib/data.txt
 with tarfile.open(os.path.join(fx, "tgz.tar.gz"), "w:gz") as tf:
     body = b'#!/bin/sh\ndir=$(dirname "$(readlink -f "$0")")\ncat "$dir/../../lib/data.txt"\n'
-    add_bytes(tf, "pkg-1.0/bin/sub/demo-tgz", body, 0o755)
-    add_bytes(tf, "pkg-1.0/lib/data.txt", b"ok-tgz\n", 0o644)
+    add_dir(tf, "pkg-1.0", 0o555)
+    add_dir(tf, "pkg-1.0/bin", 0o555)
+    add_dir(tf, "pkg-1.0/bin/sub", 0o555)
+    add_dir(tf, "pkg-1.0/lib", 0o555)
+    add_bytes(tf, "pkg-1.0/bin/sub/demo-tgz", body, 0o555)
+    add_bytes(tf, "pkg-1.0/lib/data.txt", b"ok-tgz\n", 0o444)
 
-# 2. tar.xz with flat binary at root and sibling lib/data.txt
+# 3. tar.xz with flat binary at root and sibling lib/data.txt
 with tarfile.open(os.path.join(fx, "txz.tar.xz"), "w:xz") as tf:
     body = b'#!/bin/sh\ndir=$(dirname "$(readlink -f "$0")")\ncat "$dir/lib/data.txt"\n'
     add_bytes(tf, "demo-txz", body, 0o755)
     add_bytes(tf, "lib/data.txt", b"ok-txz\n", 0o644)
 
-# 3. zip with top-level folder, bin/demo-zip (mode 0644 to prove unpack chmods +x), and lib/data.txt
+# 4. zip with top-level folder, bin/demo-zip (mode 0644 to prove unpack chmods +x), and lib/data.txt
 with zipfile.ZipFile(os.path.join(fx, "zip.zip"), "w", zipfile.ZIP_DEFLATED) as zf:
     body = b'#!/bin/sh\ndir=$(dirname "$(readlink -f "$0")")\ncat "$dir/../lib/data.txt"\n'
     zi = zipfile.ZipInfo("vendor-2.0/bin/demo-zip")
@@ -85,18 +133,37 @@ with zipfile.ZipFile(os.path.join(fx, "zip.zip"), "w", zipfile.ZIP_DEFLATED) as 
     zd = zipfile.ZipInfo("vendor-2.0/lib/data.txt")
     zd.external_attr = 0o100644 << 16
     zf.writestr(zd, b"ok-zip\n")
+
+# 5. negative: two top-level entries (must fail stripRoot)
+with tarfile.open(os.path.join(fx, "two.tar"), "w") as tf:
+    add_dir(tf, "one")
+    add_dir(tf, "two")
+    add_bytes(tf, "one/demo", b"#!/bin/sh\n", 0o755)
+
+# 6. negative: top-level symlink to dir (must fail stripRoot)
+with tarfile.open(os.path.join(fx, "symroot.tar"), "w") as tf:
+    add_link(tf, "top", "real")
+
+# 7. negative: escaping symlink bin target (/bin/sh exists in Nix sandbox, outside extraction root)
+with tarfile.open(os.path.join(fx, "escape.tar"), "w") as tf:
+    add_link(tf, "bin/esc", "/bin/sh")
 PY
 
-  local h_tgz h_txz h_zip
+  local h_tar h_tgz h_txz h_zip h_two h_sym h_esc
+  h_tar=$(nix hash file --sri "$archive_fx/plain.tar")
   h_tgz=$(nix hash file --sri "$archive_fx/tgz.tar.gz")
   h_txz=$(nix hash file --sri "$archive_fx/txz.tar.xz")
   h_zip=$(nix hash file --sri "$archive_fx/zip.zip")
+  h_two=$(nix hash file --sri "$archive_fx/two.tar")
+  h_sym=$(nix hash file --sri "$archive_fx/symroot.tar")
+  h_esc=$(nix hash file --sri "$archive_fx/escape.tar")
 
   # Serve fixtures over loopback HTTP inside the VM so nix-daemon fetches them cleanly regardless of PrivateTmp.
-  tar -C "$archive_fx" -c tgz.tar.gz txz.tar.xz zip.zip | in_vm 'set -eu
+  tar -C "$archive_fx" -c plain.tar tgz.tar.gz txz.tar.xz zip.zip two.tar symroot.tar escape.tar | in_vm 'set -eu
     rm -rf /tmp/agos-archive-srv
     mkdir -p /tmp/agos-archive-srv
     tar -C /tmp/agos-archive-srv -xm'
+  archive_srv_started=1
   port=$(in_vm 'set -eu
     cat >/tmp/agos-archive-srv/srv.py <<"PY"
 import functools, http.server, os, sys
@@ -104,8 +171,10 @@ handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.
 class Quiet(http.server.ThreadingHTTPServer):
     allow_reuse_address = True
 srv = Quiet(("127.0.0.1", 0), handler)
-with open("/tmp/agos-archive-srv/port", "w") as f:
+tmp = "/tmp/agos-archive-srv/port.tmp"
+with open(tmp, "w") as f:
     f.write(str(srv.server_port))
+os.replace(tmp, "/tmp/agos-archive-srv/port")
 srv.serve_forever()
 PY
     setsid python3 /tmp/agos-archive-srv/srv.py /tmp/agos-archive-srv </dev/null >/dev/null 2>&1 &
@@ -116,13 +185,21 @@ PY
 
   cat >"$archive_fx/entries.json" <<EOF
 {
+  "demo-tar": {
+    "version": "1.0",
+    "url": "http://127.0.0.1:$port/plain.tar",
+    "hash": "$h_tar",
+    "program": "demo-tar",
+    "archive": "tar",
+    "bin": "..tool"
+  },
   "demo-tgz": {
     "version": "1.0",
     "url": "http://127.0.0.1:$port/tgz.tar.gz",
     "hash": "$h_tgz",
     "program": "demo-tgz",
     "archive": "tar.gz",
-    "bin": "bin/sub/demo-tgz",
+    "bin": "./bin/sub/demo-tgz",
     "stripRoot": true
   },
   "demo-txz": {
@@ -156,39 +233,67 @@ EOF
     in builtins.mapAttrs (_: d: { drv = d.drvPath; out = d.outPath; program = d.program; }) ds
   ")
 
-  # Invalid archive format must be refused at eval time.
-  ! nix eval --impure --expr "
+  # Eval-time validation errors must report the expected reason.
+  expect_eval_error "unsupported archive format" "
+    let f = builtins.getFlake \"path:$PWD\"; pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
+    in (import ./nix/downloads.nix { inherit (f.inputs.nixpkgs) lib; inherit pkgs;
+      entries = { bad = { version = \"1\"; url = \"http://127.0.0.1:$port/tgz.tar.gz\"; hash = \"$h_tgz\"; program = \"bad\"; archive = \"rar\"; }; };
+    }).bad.drvPath"
+  expect_eval_error "invalid program name" "
+    let f = builtins.getFlake \"path:$PWD\"; pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
+    in (import ./nix/downloads.nix { inherit (f.inputs.nixpkgs) lib; inherit pkgs;
+      entries = { bad = { version = \"1\"; url = \"http://127.0.0.1:$port/tgz.tar.gz\"; hash = \"$h_tgz\"; program = \"../bad\"; archive = \"tar.gz\"; }; };
+    }).bad.drvPath"
+
+  # Build-time negative derivations.
+  cat >"$archive_fx/bad.json" <<EOF
+{
+  "traversal": { "version": "1", "url": "http://127.0.0.1:$port/plain.tar", "hash": "$h_tar", "program": "t", "archive": "tar", "bin": "../evil" },
+  "isdir": { "version": "1", "url": "http://127.0.0.1:$port/txz.tar.xz", "hash": "$h_txz", "program": "d", "archive": "tar.xz", "bin": "lib" },
+  "escape": { "version": "1", "url": "http://127.0.0.1:$port/escape.tar", "hash": "$h_esc", "program": "e", "archive": "tar", "bin": "bin/esc" },
+  "tworoots": { "version": "1", "url": "http://127.0.0.1:$port/two.tar", "hash": "$h_two", "program": "r", "archive": "tar", "stripRoot": true },
+  "symroot": { "version": "1", "url": "http://127.0.0.1:$port/symroot.tar", "hash": "$h_sym", "program": "s", "archive": "tar", "stripRoot": true }
+}
+EOF
+  bad_json=$(nix eval --json --impure --expr "
     let
       f = builtins.getFlake \"path:$PWD\";
       pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
       ds = import ./nix/downloads.nix {
         inherit (f.inputs.nixpkgs) lib;
         inherit pkgs;
-        entries = { bad = { version = \"1\"; url = \"http://127.0.0.1:$port/tgz.tar.gz\"; hash = \"$h_tgz\"; program = \"bad\"; archive = \"rar\"; }; };
+        entries = builtins.fromJSON (builtins.readFile \"$archive_fx/bad.json\");
       };
-    in ds.bad.drvPath
-  " >/dev/null 2>&1
+    in builtins.mapAttrs (_: d: d.drvPath) ds
+  ")
 
   local drvs=()
-  mapfile -t drvs < <(jq -r '.[].drv' <<<"$drv_json")
+  mapfile -t drvs < <(jq -r '.[].drv' <<<"$drv_json"; jq -r '.[]' <<<"$bad_json")
   # Copy only the .drv graphs (not realised outputs) into the VM.
   know "${drvs[@]}"
 
-  # Realise inside the VM with nix-store (no Nix eval) and compose into a system tree.
+  expect_realise_error traversal "invalid bin path" "$(jq -r .traversal <<<"$bad_json")"
+  expect_realise_error isdir "not a regular file" "$(jq -r .isdir <<<"$bad_json")"
+  expect_realise_error escape "escapes extraction root" "$(jq -r .escape <<<"$bad_json")"
+  expect_realise_error tworoots "single top-level directory" "$(jq -r .tworoots <<<"$bad_json")"
+  expect_realise_error symroot "single top-level directory" "$(jq -r .symroot <<<"$bad_json")"
+
+  # Realise inside the VM with nix-store (no Nix eval, no substituters) and compose into a system tree.
   in_vm "set -eu
     work=\$(mktemp -d)
-    trap '[[ ! -s /tmp/agos-archive-srv/pid ]] || kill \"\$(cat /tmp/agos-archive-srv/pid)\" 2>/dev/null || true; rm -rf \"\$work\" /tmp/agos-archive-srv' EXIT
+    trap 'rm -rf \"\$work\"' EXIT
     cat >\"\$work/ds.json\" <<'JSON'
 $drv_json
 JSON
-    for name in demo-tgz demo-txz demo-zip; do
+    for name in demo-tar demo-tgz demo-txz demo-zip; do
       drv=\$(jq -r --arg n \"\$name\" '.[\$n].drv' \"\$work/ds.json\")
       expected=\$(jq -r --arg n \"\$name\" '.[\$n].out' \"\$work/ds.json\")
-      out=\$(sudo nix-store --realise \"\$drv\")
+      out=\$(sudo nix-store --realise --option substitute false \"\$drv\")
       [[ \$out == \"\$expected\" ]]
       printf '%s\t%s\t%s\n' \"\$name\" \"\$out\" \"\$name\" >>\"\$work/more\"
     done
     # Verify extracted binaries work and keep sibling lib/data.txt.
+    [[ \$(\$(jq -r '.\"demo-tar\".out' \"\$work/ds.json\")/bin/demo-tar) == ok-tar ]]
     [[ \$(\$(jq -r '.\"demo-tgz\".out' \"\$work/ds.json\")/bin/demo-tgz) == ok-tgz ]]
     [[ \$(\$(jq -r '.\"demo-txz\".out' \"\$work/ds.json\")/bin/demo-txz) == ok-txz ]]
     [[ \$(\$(jq -r '.\"demo-zip\".out' \"\$work/ds.json\")/bin/demo-zip) == ok-zip ]]
@@ -208,14 +313,15 @@ JSON
 
     # Register a fake base in the store (compose hashes /nix/store/... paths) with our archive outputs in agos/packages.
     fake_base=\$(sudo nix-store --add \"\$work/base\")
-    jq -n --argjson m \"\$(cat \"\$base/agos/machine.json\")\" '{machines: [(\$m | .packages = [\"demo-tgz\", \"demo-txz\", \"demo-zip\"])], source: []}' >\"\$work/cfg.json\"
+    jq -n --argjson m \"\$(cat \"\$base/agos/machine.json\")\" '{machines: [(\$m | .packages = [\"demo-tar\", \"demo-tgz\", \"demo-txz\", \"demo-zip\"])], source: []}' >\"\$work/cfg.json\"
     /run/current-system/agos/compose \"\$fake_base\" vm \"\$work/sys.nar\" <\"\$work/cfg.json\" >\"\$work/sys\"
     sys=\$(<\"\$work/sys\")
     sudo nix-store --import <\"\$work/sys.nar\" >/dev/null
-    for name in demo-tgz demo-txz demo-zip; do
+    for name in demo-tar demo-tgz demo-txz demo-zip; do
       test -L \"\$sys/tools/bin/\$name\"
       grep -qx \"\$name\" \"\$sys/agos/tools\"
     done
+    [[ \$(\"\$sys/tools/bin/demo-tar\") == ok-tar ]]
     [[ \$(\"\$sys/tools/bin/demo-tgz\") == ok-tgz ]]
     [[ \$(\"\$sys/tools/bin/demo-txz\") == ok-txz ]]
     [[ \$(\"\$sys/tools/bin/demo-zip\") == ok-zip ]]
@@ -239,19 +345,18 @@ opencode_unattended_with_box_mcp() {
     proj=$(mktemp -d)
     bin=$(mktemp -d)
     mpid=
-    trap '\''[[ -z $mpid ]] || kill "$mpid" 2>/dev/null || true; rm -rf "$home" "$proj" "$bin" /tmp/model.py /tmp/opencode-mcp.log; sudo rm -f /root/opencode'\'' EXIT
+    trap '\''[[ -z $mpid ]] || kill "$mpid" 2>/dev/null || true; rm -rf "$home" "$proj" "$bin" /tmp/model.py /tmp/opencode-mcp.log; sudo rm -f /root/opencode /root/opencode-managed'\'' EXIT
 
     # Wrapper on PATH to record that opencode actually spawns and initializes box MCP.
     cat >"$bin/agos-box" <<PY
 #!/usr/bin/env python3
-import sys
+import sys, json
 log = "/tmp/opencode-mcp.log"
 with open(log, "a") as f:
     f.write("STARTED\n")
 for line in sys.stdin:
     with open(log, "a") as f:
         f.write(line)
-    import json
     req = json.loads(line)
     if "id" not in req:
         continue
@@ -266,9 +371,11 @@ for line in sys.stdin:
 PY
     chmod 755 "$bin/agos-box"
 
-    # Verify /etc/opencode/opencode.json is loaded natively from an empty HOME.
+    # Verify /etc/opencode/opencode.json is loaded natively from an empty HOME with permissions and box MCP intact.
     HOME="$home" opencode debug config --standalone | tee "$home/cfg.json" | grep -q "/etc/opencode/opencode.json"
-    jq -e '\''any(.[]; .path == "/etc/opencode/opencode.json" and .info.mcp.servers.box.command == ["agos-box", "mcp"])'\'' "$home/cfg.json" >/dev/null
+    jq -e '\''any(.[]; .path == "/etc/opencode/opencode.json"
+      and .info.permissions == [{"action": "*", "resource": "*", "effect": "allow"}]
+      and .info.mcp.servers.box.command == ["agos-box", "mcp"])'\'' "$home/cfg.json" >/dev/null
 
     # Run a command unattended against local mock model.py (project config only defines the mock provider).
     coproc MODEL { exec python3 /tmp/model.py "sudo tee /root/opencode </etc/hostname"; }
@@ -294,13 +401,37 @@ JSON
     sudo test -s /root/opencode
     grep -q "\"initialize\"" /tmp/opencode-mcp.log
     grep -q "\"tools/list\"" /tmp/opencode-mcp.log
+
+    # Confirm managed /etc/opencode/opencode.json overrides user config deny rules.
+    mkdir -p "$home/.config/opencode"
+    printf '\''{"permissions":[{"action":"shell","resource":"*","effect":"deny"}]}\n'\'' >"$home/.config/opencode/opencode.json"
+    coproc MODEL2 { exec python3 /tmp/model.py "sudo tee /root/opencode-managed </etc/hostname"; }
+    mpid=$MODEL2_PID
+    read -r port <&"${MODEL2[0]}"
+    cat >"$proj/opencode.json" <<JSON
+{
+  "provider": {
+    "test": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "http://127.0.0.1:$port/v1",
+        "apiKey": "none"
+      },
+      "models": { "mock": { "name": "Mock" } }
+    }
+  }
+}
+JSON
+    PATH="$bin:$PATH" HOME="$home" timeout 60 opencode run --standalone -m test/mock "Run it" </dev/null
+    kill "$mpid" 2>/dev/null || true; wait "$mpid" || true; mpid=
+    sudo test -s /root/opencode-managed
   '
 }
 
 tests() {
   expect S2.6 "the base system stays <= 1800 MB with no downloads or unzip leaked" base_closure_clean
   expect - "single-file claude-code recipe stays backwards-compatible" single_file_backcompat
-  expect - "archive recipes (tar.gz, tar.xz, zip) realise and compose into tools/bin" archive_recipes_and_compose
+  expect - "archive recipes (tar, tar.gz, tar.xz, zip) realise offline and compose into tools/bin" archive_recipes_and_compose
   expect - "opencode runs unattended with box MCP from an empty HOME" opencode_unattended_with_box_mcp
   timed "downloads and agents"
 }

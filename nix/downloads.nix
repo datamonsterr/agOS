@@ -12,9 +12,9 @@ let
     tmp="$PWD/unpacked"
     mkdir -p "$tmp"
     case "$archive" in
-      tar) tar -xf "$src" -C "$tmp" ;;
-      tar.gz | tgz) gzip -dc "$src" | tar -xf - -C "$tmp" ;;
-      tar.xz | txz) xz -dc "$src" | tar -xf - -C "$tmp" ;;
+      tar) tar --no-same-owner --delay-directory-restore -xf "$src" -C "$tmp" ;;
+      tar.gz | tgz) gzip -dc "$src" | tar --no-same-owner --delay-directory-restore -xf - -C "$tmp" ;;
+      tar.xz | txz) xz -dc "$src" | tar --no-same-owner --delay-directory-restore -xf - -C "$tmp" ;;
       zip) unzip -q "$src" -d "$tmp" ;;
       *)
         echo "unsupported archive format '$archive' in $name" >&2
@@ -24,24 +24,49 @@ let
     root="$tmp"
     if [ "$stripRoot" = "1" ]; then
       set -- "$tmp"/*
-      if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
+      if [ "$#" -ne 1 ] || [ -L "$1" ] || [ ! -d "$1" ]; then
         echo "expected a single top-level directory in $name" >&2
         exit 1
       fi
       root="$1"
     fi
+    while [ "''${binPath#./}" != "$binPath" ]; do
+      binPath="''${binPath#./}"
+    done
     case "$binPath" in
-      "" | /* | .. | ../* | */.. | */..*)
+      "" | /* | */)
         echo "invalid bin path '$binPath' in $name" >&2
         exit 1
         ;;
     esac
-    if [ ! -e "$root/$binPath" ]; then
-      echo "missing executable '$binPath' in $name" >&2
+    case "/$binPath/" in
+      */../*)
+        echo "invalid bin path '$binPath' in $name" >&2
+        exit 1
+        ;;
+    esac
+    if ! root_real=$(readlink -f "$root"); then
+      echo "missing extraction root in $name" >&2
+      exit 1
+    fi
+    if ! target=$(readlink -f "$root/$binPath"); then
+      echo "missing or dangling executable '$binPath' in $name" >&2
+      exit 1
+    fi
+    case "$target" in
+      "$root_real"/*) ;;
+      *)
+        echo "executable '$binPath' escapes extraction root in $name" >&2
+        exit 1
+        ;;
+    esac
+    if [ ! -f "$target" ]; then
+      echo "executable '$binPath' is not a regular file in $name" >&2
       exit 1
     fi
     mkdir -p "$out"
     cp -a "$root"/. "$out/"
+    chmod -R u+w "$out"
     chmod +x "$out/$binPath"
     if [ "$binPath" != "bin/$program" ]; then
       mkdir -p "$out/bin"
@@ -49,6 +74,28 @@ let
       ln -s "../$binPath" "$out/bin/$program"
     fi
   '';
+  validProgram =
+    program:
+    builtins.isString program
+    && program != "."
+    && program != ".."
+    && builtins.match "[A-Za-z0-9._+-]+" program != null;
+  archiveTools =
+    archive:
+    if archive == "tar" then
+      [ pkgs.gnutar ]
+    else if archive == "tar.gz" || archive == "tgz" then
+      [
+        pkgs.gnutar
+        pkgs.gzip
+      ]
+    else if archive == "tar.xz" || archive == "txz" then
+      [
+        pkgs.gnutar
+        pkgs.xz.bin
+      ]
+    else
+      [ pkgs.unzip ];
   build =
     name: d:
     let
@@ -65,6 +112,8 @@ let
       packed =
         if pkgs == null then
           throw "downloads.${name}: archive '${archive}' requires pkgs"
+        else if !validProgram d.program then
+          throw "downloads.${name}: invalid program name '${d.program}'"
         else if
           !lib.elem archive [
             "tar"
@@ -88,7 +137,9 @@ let
             system = pkgs.stdenv.hostPlatform.system;
             builder = "${pkgs.bash}/bin/sh";
             args = [
-              "-euc"
+              "-euo"
+              "pipefail"
+              "-c"
               unpack
             ];
             preferLocalBuild = true;
@@ -97,19 +148,7 @@ let
             inherit (d) program;
             binPath = d.bin or d.program;
             stripRoot = if d.stripRoot or false then "1" else "0";
-            toolPath = lib.makeBinPath (
-              [ pkgs.coreutils ]
-              ++ (
-                if archive == "zip" then
-                  [ pkgs.unzip ]
-                else
-                  [
-                    pkgs.gnutar
-                    pkgs.gzip
-                    pkgs.xz.bin
-                  ]
-              )
-            );
+            toolPath = lib.makeBinPath ([ pkgs.coreutils ] ++ archiveTools archive);
           }
           // {
             inherit (d) program;

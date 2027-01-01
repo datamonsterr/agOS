@@ -103,6 +103,8 @@ test "an archive download directory links bin and share while keeping sibling fi
         let t = tree(BASE, machine(["vendor", "fd"]), more, [], Map.new())?
         assert leaf_of(t, "tools/bin/vendor")? == .Link { to: "$pkg/bin/vendor" }
         assert leaf_of(t, "tools/share/doc")? == .Link { to: "$pkg/share/doc" }
+        assert !t.leaves.contains("tools/lib/data.txt")
+        assert std.sys.Fs.read_text("$pkg/lib/data.txt")? == "helper"
         assert leaf_of(t, "agos/tools")? == .File { bytes: b"vendor\nfd\n", run: false }
     }
 }
