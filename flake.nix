@@ -115,6 +115,7 @@
             nixfmt
             openssh
             procps
+            python3
             python3Packages.pyflakes
             shellcheck
             util-linux
