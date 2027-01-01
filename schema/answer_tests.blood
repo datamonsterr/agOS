@@ -1,5 +1,11 @@
 namespace fleet
 
+@derive(std.Json)
+priv struct Answer {
+    machines: Vec<Map<str, std.json.Value>>
+    homes: Vec<str>
+}
+
 test "a part never ends in the middle of a letter" {
     // "ạ" has three bytes.
     let text = "aạạ"

@@ -14,30 +14,28 @@ priv fn cut(text: str, at: u64) -> u64 {
     end
 }
 
-// Keep each home as JSON text. Reading it as numbers in jq changes their spelling.
-@derive(std.Json)
-priv struct Answer {
-    machines: Vec<Map<str, std.json.Value>>
-    homes: Vec<str>
-}
-
 priv fn answer_text(all: Vec<Machine>) -> str {
     let lines = [explain(p) for p in fleet_problems(all)]
-    let result = Answer { machines: [], homes: [] }
+    let machines: Vec<str> = []
+    let homes: Vec<str> = []
     for m in all {
-        let home = std.json.encode(m.home)
-        let index = result.homes.index_of(home) catch { NotFound => {
-            result.homes.push(home)
-            result.homes.len() - 1
-        } }
-        let fields = std.json.encode(Machine { home: empty_home(), ..m.clone() })
-        let machine = std.json.decode<Map<str, std.json.Value>>(fields) catch {
+        // Replace just the home, without decoding every field of the machine into a map.
+        let fields = std.json.encode(m)
+        let value = std.json.Cursor.new(fields).field("home") catch {
             std.json.Bad { .. } => return "cannot read machine \"${m.name}\""
         }
-        machine.insert("home", std.json.Value.from_u64(index))
-        result.machines.push(machine)
+        let at = value.offset()
+        value.skip_value() catch { std.json.Bad { .. } => return "cannot read home of \"${m.name}\"" }
+        let end = value.offset()
+        let home = fields[at..end].clone()
+        let index = homes.index_of(home) catch { NotFound => {
+            homes.push(home)
+            homes.len() - 1
+        } }
+        machines.push("${fields[0..at]}$index${fields[end..]}")
     }
-    let text = std.json.encode(result)
+    // Keep each home as JSON text. Reading it as numbers in jq changes their spelling.
+    let text = "{\"machines\":[${std.text.join(machines, ",")}],\"homes\":${std.json.encode(homes)}}"
     let size = text.len()
     lines.push(text)
     let answer = std.text.join(lines, "\n")
