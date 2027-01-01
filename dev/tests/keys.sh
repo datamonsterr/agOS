@@ -375,7 +375,7 @@ key_arrives_during_switch_waits_for_shared_lock() {
   config_keys "$steady, $keysvc" >/dev/null || return
   wait_for_seen keysvc harbor-lantern-lock-0 5 || return
   # Exclusive lock blocks agos-keys.service until the switch finishes.
-  in_vm 'sudo bash -s' <<'SH'
+  in_vm 'sudo bash -s' <<'SH' || return
 set -euo pipefail
 flock -x /run/agos-activate.lock sleep 2.5 &
 holder=$!
