@@ -134,6 +134,18 @@ says_how_it_is() { # UNIT
 }
 services_run() {
   local list=/run/current-system/agos/services unit ports pid pids=() base=() failed=0
+  local row key
+  local -A waiting=() keys=()
+  if [[ -e /run/current-system/agos/keys ]]; then
+    while read -ra row; do
+      keys[${row[0]}]=${row[*]:1}
+      for key in "${row[@]:1}"; do
+        [[ -e /run/agos/keys/$key ]] && continue
+        echo "-- ${row[0]} is waiting for key $key"
+        waiting[${row[0]}]=1
+      done
+    done </run/current-system/agos/keys
+  fi
   # A base unit may have exited just after its start succeeded.
   read -ra base <<<"${AGOS_RESTARTED_BASE:-}"
   for unit in "${base[@]}"; do
@@ -188,19 +200,6 @@ runaway_dies_in() { # SLICE
 
 if [[ ${1:-} == --answers ]]; then still_answers; exit; fi
 if [[ ${1:-} == --firewall ]]; then firewall_ports; exit; fi
-
-# Successful checks print only their result, so report waiting services here.
-declare -A waiting=() keys=()
-if [[ -e /run/current-system/agos/keys ]]; then
-  while read -ra row; do
-    keys[${row[0]}]=${row[*]:1}
-    for key in "${row[@]:1}"; do
-      [[ -e /run/agos/keys/$key ]] && continue
-      echo "--    ${row[0]} is waiting for key $key"
-      waiting[${row[0]}]=1
-    done
-  done </run/current-system/agos/keys
-fi
 
 run() {
   local id=$1 name=$2 start=${EPOCHREALTIME/./} status=ok
