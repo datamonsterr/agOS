@@ -14,14 +14,18 @@ priv fn environment(s: fleet.Service) -> str {
     out
 }
 
-priv fn service_identity(s: fleet.Service, path: str) -> str {
+/// Keep the old order of lines. A switch restarts a service when its text changes.
+priv fn service_section(s: fleet.Service, path: str, start: str, state: bool) -> str {
     let user = match s.user {
         .Agent => "User=agent\n"
         .Root => ""
         .Own => "DynamicUser=yes\nUser=agos-${s.name}\nEnvironment=\"HOME=%S/${s.name}\"\n"
         .Named { name } => "User=$name\n"
     }
-    "Slice=agos.slice\n${user}Environment=${quoted("PATH=$path")}\n${environment(s)}"
+    let out = "[Service]\nSlice=agos.slice\n"
+    if state { out.push("StateDirectory=${s.name}\nWorkingDirectory=%S/${s.name}\n") }
+    out.push("Environment=${quoted("PATH=$path")}\nExecStart=$start\n$user${environment(s)}")
+    out
 }
 
 /// Send trigger settings to the trigger. [Unit] always belongs to the service.
@@ -34,7 +38,7 @@ priv fn more(s: fleet.Service, trigger: bool) -> str {
 }
 
 priv fn proxy(to: str) -> str {
-    "ExecStart=/run/current-system/systemd/lib/systemd/systemd-socket-proxyd ${argument(to)}\n"
+    "/run/current-system/systemd/lib/systemd/systemd-socket-proxyd ${argument(to)}"
 }
 
 /// X-Files changes the unit when one of its files changes, even for a drop-in.
@@ -52,10 +56,9 @@ pub fn service_unit(s: fleet.Service, path: str) -> str {
     let out = "[Unit]\nDescription=${s.name}, from the config\nAfter=network.target\nStartLimitIntervalSec=0\n"
     if s.user is .Agent { out.push("After=agos-home.service\n") }
     if !s.on_fail.is_empty() { out.push("OnFailure=agos-failed@${s.name}.service\n") }
-    out.push("${files_mark(s)}[Service]\nStateDirectory=${s.name}\nWorkingDirectory=%S/${s.name}\n")
-    out.push(service_identity(s, path))
-    if s.when is .OnConnect { to } && s.run.is_empty() { out.push(proxy(to)) }
-    else { out.push("ExecStart=/bin/sh -c ${argument(s.run)}\n") }
+    out.push(files_mark(s))
+    let start = if s.when is .OnConnect { to } && s.run.is_empty() { proxy(to) } else { "/bin/sh -c ${argument(s.run)}" }
+    out.push(service_section(s, path, start, true))
     out.push(match s.when {
         .Always => "Type=exec\nRestart=always\nRestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=60\n"
         .At { .. } | .OnChange { .. } => "Type=oneshot\n"
@@ -70,8 +73,8 @@ priv fn add_socket(mut t: Tree, s: fleet.Service, to: str, path: str) {
     for port in s.open_ports { out.push("ListenStream=$port\n") }
     if !to.is_empty() && !s.run.is_empty() {
         let name = "agos-proxy@${s.name}.service"
-        let unit = "[Unit]\nRequires=${s.name}.service\nAfter=${s.name}.service\n[Service]\nType=exec\n"
-        t.put_text("units/$name", "$unit${service_identity(s, path)}${proxy(to)}")
+        let unit = "[Unit]\nRequires=${s.name}.service\nAfter=${s.name}.service\n"
+        t.put_text("units/$name", "$unit${service_section(s, path, proxy(to), false)}Type=exec\n")
         out.push("Service=$name\n")
     }
     out.push(more(s, true))
