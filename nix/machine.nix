@@ -115,6 +115,20 @@ in
   boot.extraSystemdUnitPaths = [ "/run/current-system/units" ];
   systemd.slices.agos.sliceConfig = memory;
   systemd.tmpfiles.rules = [ "d /run/agos/keys 0700 root root -" ];
+  systemd.paths.agos-keys = {
+    wantedBy = [ "paths.target" ];
+    pathConfig.PathChanged = "/run/agos/keys";
+    startLimitIntervalSec = 0;
+  };
+  systemd.services.agos-keys = {
+    description = "Start services with their new keys";
+    startLimitIntervalSec = 0;
+    path = [ pkgs.systemd ];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${lib.getExe pkgs.python3} -IS ${./agos/keys.py}";
+    };
+  };
   # firewall-start runs with -e and has yet to block anything. Only link a closed chain here.
   # Some bad rules load in a chain but then prevent the jump from INPUT. Load the config after
   # that jump is in place, both on start and on reload.
