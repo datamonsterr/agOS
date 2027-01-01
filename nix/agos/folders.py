@@ -70,8 +70,10 @@ for name in sorted(names):
         if path == config or not path.is_relative_to(config):
             continue
         check(path, path)
+        # A power cut must not leave an empty file behind a link from the new system.
+        add = ["nix", "--extra-experimental-features", "nix-command", "--option", "fsync-store-paths", "true"]
         # Store names allow fewer characters than names in the config.
-        add = ["nix", "--extra-experimental-features", "nix-command", "store", "add", "--name", "folder", path]
+        add.extend(["store", "add", "--name", "folder", path])
         folders[name] = subprocess.check_output(add, text=True).strip()
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as e:
         # Compose reports each missing name together with other problems in the config.
