@@ -719,3 +719,229 @@ test "tokens are refused in all home text without printing them (H6)" {
         assert error is .SecretInHome { .. } && !explain(error).contains(token)
     }
 }
+
+test "old home JSON without shell still decodes (H4)" {
+    let old = "{\"git\":{\"name\":\"\",\"email\":\"\",\"signing\":\"Off\",\"ignore\":[],\"lfs\":false,\"settings\":[],\"folders\":[]},\"files\":[]}"
+    let h = std.json.decode<Home>(old)?
+    assert h.shell == empty_shell()
+}
+
+test "H4 start for Zsh or Fish without its package is refused" {
+    let m = sample()
+    m.home.shell.start = [StartLines { shell: .Zsh, text: "setopt share_history" }]
+    assert problems(m) == [.NoShellPackage { name: "box", shell: .Zsh }]
+
+    m.home.shell.start = [StartLines { shell: .Fish, text: "set -g fish_greeting" }]
+    assert problems(m) == [.NoShellPackage { name: "box", shell: .Fish }]
+
+    m.home.shell.start = [StartLines { shell: .Bash, text: "shopt -s histappend" }]
+    assert problems(m) == []
+
+    m.packages = ["zsh", "fish"]
+    m.home.shell.start = [
+        StartLines { shell: .Bash, text: "shopt -s histappend" },
+        StartLines { shell: .Zsh, text: "setopt share_history" },
+        StartLines { shell: .Fish, text: "set -g fish_greeting" },
+    ]
+    assert problems(m) == []
+}
+
+test "H9 projects without direnv and nix-direnv are refused" {
+    let m = sample()
+    m.home.shell.projects = ["~/dev"]
+    assert problems(m) == [
+        .NoDirenv { name: "box", package: "direnv" },
+        .NoDirenv { name: "box", package: "nix-direnv" },
+    ]
+
+    m.packages = ["direnv"]
+    assert problems(m) == [.NoDirenv { name: "box", package: "nix-direnv" }]
+
+    m.packages = ["nix-direnv"]
+    assert problems(m) == [.NoDirenv { name: "box", package: "direnv" }]
+
+    m.packages = ["direnv", "nix-direnv"]
+    assert problems(m) == []
+}
+
+test "H9 project folders refuse the home folder and its parents, relative paths, and control chars" {
+    let m = sample()
+    m.packages = ["direnv", "nix-direnv"]
+    let refused: Vec<str> = [
+        "", "~", "~/", "/", "/home", "/home/./", "/home/agent", "/home/agent/", "/home//agent/.", "~/./", "//",
+        "dev", "./dev", "../dev", "~/dev/../other", "/srv/../tmp", "~other/dev",
+        "~/dev\n", "/srv/\rwork", "~/dev${with_byte(0)}",
+    ]
+    for folder in refused {
+        m.home.shell.projects = [folder.clone()]
+        assert problems(m) == [.BadProjectFolder { name: "box", folder: folder.clone() }]
+    }
+    let allowed: Vec<str> = ["~/dev", "~/dev/", "/srv/work", "~/dev-other", "/home/agent/dev", "/home-other"]
+    for folder in allowed {
+        m.home.shell.projects = [folder.clone()]
+        assert problems(m) == []
+    }
+}
+
+test "H4 alias names refuse bad characters and leading dash or dot" {
+    let m = sample()
+    let refused: Vec<str> = ["", "-a", ".a", "a b", "a/b", "a=b", "a$$b", "a;b", "a\nb", "café"]
+    for alias in refused {
+        m.home.shell.aliases = [Alias { name: alias.clone(), command: "echo hi" }]
+        assert problems(m) == [.BadAliasName { name: "box", alias: alias.clone() }]
+    }
+    for alias in ["ll", "A_z.0+1-2", "agos", "agos-foo"] {
+        m.home.shell.aliases = [Alias { name: alias.clone(), command: "echo hi" }]
+        assert problems(m) == []
+    }
+}
+
+test "H4 command names refuse bad characters, leading dash or dot, and reserved agos names" {
+    let m = sample()
+    let refused: Vec<str> = ["", "-c", ".c", "a b", "a/b", "a=b", "a$$b", "a\nb", "café"]
+    for cmd in refused {
+        m.home.shell.commands = [Script { name: cmd.clone(), text: "#!/bin/sh\n" }]
+        assert problems(m) == [.BadCommandName { name: "box", command: cmd.clone() }]
+    }
+    for reserved in ["agos", "agos-", "agos-apply", "agos-foo"] {
+        m.home.shell.commands = [Script { name: reserved.clone(), text: "#!/bin/sh\n" }]
+        assert problems(m) == [.ReservedCommandName { name: "box", command: reserved.clone() }]
+    }
+    for cmd in ["my-cmd", "A_z.0+1-2", "agos2", "my-agos"] {
+        m.home.shell.commands = [Script { name: cmd.clone(), text: "#!/bin/sh\n" }]
+        assert problems(m) == []
+    }
+}
+
+test "H5 env variable names must match POSIX identifier rules" {
+    let m = sample()
+    let refused: Vec<str> = ["", "1ABC", "A-B", "A.B", "A B", "A=B", "A\nB", "CAFÉ"]
+    for variable in refused {
+        m.home.shell.env = [EnvVar { name: variable.clone(), value: "1" }]
+        assert problems(m) == [.BadEnvName { name: "box", variable: variable.clone() }]
+    }
+    for variable in ["FOO", "_FOO", "foo_123", "_", "a"] {
+        m.home.shell.env = [EnvVar { name: variable.clone(), value: "1" }]
+        assert problems(m) == []
+    }
+}
+
+test "H5 reserved env variable names are refused" {
+    let m = sample()
+    for variable in ["PATH", "BASH_ENV", "ENV", "LD_PRELOAD", "LD_LIBRARY_PATH"] {
+        m.home.shell.env = [EnvVar { name: variable.clone(), value: "1" }]
+        assert problems(m) == [.ReservedEnvName { name: "box", variable: variable.clone() }]
+    }
+    for variable in ["GOPATH", "MY_PATH", "path"] {
+        m.home.shell.env = [EnvVar { name: variable.clone(), value: "1" }]
+        assert problems(m) == []
+    }
+}
+
+test "H4 H5 duplicate shell names are refused per list" {
+    let m = sample()
+    m.home.shell.aliases = [Alias { name: "ll", command: "ls -l" }, Alias { name: "ll", command: "ls -la" }]
+    assert problems(m) == [.DuplicateShellName { name: "box", kind: "alias", item: "ll" }]
+
+    m.home.shell.aliases = []
+    m.home.shell.commands = [Script { name: "hi", text: "echo 1" }, Script { name: "hi", text: "echo 2" }]
+    assert problems(m) == [.DuplicateShellName { name: "box", kind: "command", item: "hi" }]
+
+    m.home.shell.commands = []
+    m.home.shell.env = [EnvVar { name: "FOO", value: "1" }, EnvVar { name: "FOO", value: "2" }]
+    assert problems(m) == [.DuplicateShellName { name: "box", kind: "env", item: "FOO" }]
+
+    m.home.shell.aliases = [Alias { name: "same", command: "echo a" }]
+    m.home.shell.commands = [Script { name: "same", text: "echo b" }]
+    m.home.shell.env = [EnvVar { name: "same", value: "c" }]
+    assert problems(m) == []
+}
+
+test "H5 shell path entries must start with slash or ~/ and refuse colons, line breaks, and NUL" {
+    let m = sample()
+    for bad in ["", ".local/bin", "bin", "/a:/b", "/a\nb", "/a\rb", with_byte(0)] {
+        m.home.shell.path = [bad.clone()]
+        assert problems(m) == [.BadShellPath { name: "box", path: bad.clone() }]
+    }
+    m.home.shell.path = ["~/bin", "/opt/my tool/bin", "~/.local/bin"]
+    assert problems(m) == []
+}
+
+test "H4 H5 a NUL cannot truncate an alias, script, start line or variable" {
+    let m = sample()
+    let bad = with_byte(0)
+    m.home.shell = Shell {
+        aliases: [Alias { name: "hi", command: bad.clone() }]
+        commands: [Script { name: "hi", text: bad.clone() }]
+        start: [StartLines { shell: .Bash, text: bad.clone() }]
+        env: [EnvVar { name: "HI", value: bad.clone() }]
+    }
+    let found = problems(m)
+    assert found.len() == 4
+    for problem in found { assert explain(problem).contains("NUL") }
+    m.home.shell = Shell { env: [EnvVar { name: "HI", value: bad.clone() }] }
+    assert problems(m) == [.NulInShell { name: "box", kind: "env" }]
+}
+
+test "H4 H5 H9 secrets in shell config are refused without printing them" {
+    let token = "sk-1234567890abcdefghij"
+    let cases: Vec<Shell> = Vec.filled(9, empty_shell())
+    cases[0].aliases = [Alias { name: "ok", command: "echo $token" }]
+    cases[1].aliases = [Alias { name: token.clone(), command: "echo ok" }]
+    cases[2].commands = [Script { name: "ok", text: "echo $token" }]
+    cases[3].commands = [Script { name: token.clone(), text: "echo ok" }]
+    cases[4].start = [StartLines { shell: .Bash, text: "export KEY=$token" }]
+    cases[5].env = [EnvVar { name: "OK", value: token.clone() }]
+    cases[6].path = ["/opt/$token/bin"]
+    cases[7].projects = ["~/$token"]
+    cases[8].env = [EnvVar { name: token.clone(), value: "1" }]
+
+    let m = sample()
+    m.packages = ["direnv", "nix-direnv"]
+    for sh in cases {
+        m.home.shell = sh.clone()
+        let found = problems(m)
+        assert found.len() == 1 && found[0] is .SecretInHome { .. }
+        assert !explain(found[0]).contains(token)
+    }
+    m.home.shell = empty_shell()
+    m.home.shell.env = [EnvVar { name: "KIND", value: "task-list" }]
+    assert problems(m) == []
+}
+
+test "H4 H5 H9 several shell problems are reported together" {
+    let m = sample()
+    m.home.shell = Shell {
+        aliases: [Alias { name: "-bad", command: "true" }, Alias { name: "ll", command: "a" }, Alias { name: "ll", command: "b" }]
+        commands: [Script { name: "agos-x", text: "true" }]
+        start: [StartLines { shell: .Zsh, text: "true" }]
+        env: [EnvVar { name: "1BAD", value: "x" }, EnvVar { name: "PATH", value: "/x" }]
+        path: [""]
+        projects: ["~"]
+    }
+    let found = problems(m)
+    assert found.len() == 10
+    assert found.contains(.BadAliasName { name: "box", alias: "-bad" })
+    assert found.contains(.DuplicateShellName { name: "box", kind: "alias", item: "ll" })
+    assert found.contains(.ReservedCommandName { name: "box", command: "agos-x" })
+    assert found.contains(.NoShellPackage { name: "box", shell: .Zsh })
+    assert found.contains(.BadEnvName { name: "box", variable: "1BAD" })
+    assert found.contains(.ReservedEnvName { name: "box", variable: "PATH" })
+    assert found.contains(.BadShellPath { name: "box", path: "" })
+    assert found.contains(.BadProjectFolder { name: "box", folder: "~" })
+    assert found.contains(.NoDirenv { name: "box", package: "direnv" })
+    assert found.contains(.NoDirenv { name: "box", package: "nix-direnv" })
+}
+
+test "H4 H5 H9 shell explanations name the machine and what to fix" {
+    assert explain(.NoShellPackage { name: "box", shell: .Zsh }).contains("zsh")
+    assert explain(.NoDirenv { name: "box", package: "nix-direnv" }).contains("nix-direnv")
+    assert explain(.BadProjectFolder { name: "box", folder: "~" }).contains("\"~\"")
+    assert explain(.BadAliasName { name: "box", alias: "-a" }).contains("-a")
+    assert explain(.BadCommandName { name: "box", command: ".c" }).contains(".c")
+    assert explain(.ReservedCommandName { name: "box", command: "agos-x" }).contains("agos-x")
+    assert explain(.BadEnvName { name: "box", variable: "1A" }).contains("1A")
+    assert explain(.ReservedEnvName { name: "box", variable: "PATH" }).contains("PATH")
+    assert explain(.DuplicateShellName { name: "box", kind: "alias", item: "ll" }).contains("ll")
+    assert explain(.BadShellPath { name: "box", path: "/a:/b" }).contains("/a:/b")
+}

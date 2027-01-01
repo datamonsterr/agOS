@@ -31,6 +31,10 @@ priv fn is_home_path(path: str) -> bool {
     for part in path.split("/") {
         if part.is_empty() || part == "." || part == ".." { return false }
     }
+    no_controls(path)
+}
+
+priv fn no_controls(path: str) -> bool {
     for c: u32 in path.chars() {
         if c < 32 || (c >= 127 && c <= 159) { return false }
     }
@@ -193,6 +197,7 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
         }
     }
     if git.lfs && !m.packages.contains("git-lfs") { found.push(.NoGitLfs { name: m.name.clone() }) }
+    check_shell(mut found, m.name, m.home.shell, m.packages)
 }
 
 /// Everything about one machine that would lock you out or never start.
@@ -278,5 +283,19 @@ pub fn explain(problem: Invalid) -> str {
         .SettingsNotTable { name, path } => "machine \"$name\": settings in \"$path\" must be a table (JSON object) at the top level"
         .DuplicateSettingKey { name, path, key } => "machine \"$name\": settings in \"$path\" has the key \"$key\" twice in the same table"
         .BadSettingValue { name, path, key } => "machine \"$name\": change the key or value at \"$key\" in \"$path\". This format cannot write it"
+        .NoShellPackage { name, shell } => {
+            let pkg = match shell { .Bash => "bash", .Zsh => "zsh", .Fish => "fish" }
+            "machine \"$name\": shell.start has $shell, so add \"$pkg\" to packages"
+        }
+        .NoDirenv { name, package } => "machine \"$name\": shell.projects uses direnv, so add \"$package\" to packages"
+        .NulInShell { name, kind } => "machine \"$name\": remove the NUL byte from shell.$kind"
+        .BadProjectFolder { name, folder } => "machine \"$name\": start shell project \"$folder\" with \"~/\" or \"/\". Avoid the home folder and its parents. Remove any \"..\" parts and control characters"
+        .BadAliasName { name, alias } => "machine \"$name\": shell alias \"$alias\": use A-Z, a-z, 0-9, _, ., +, -, and do not start with \"-\" or \".\""
+        .BadCommandName { name, command } => "machine \"$name\": shell command \"$command\": use A-Z, a-z, 0-9, _, ., +, -, and do not start with \"-\" or \".\""
+        .ReservedCommandName { name, command } => "machine \"$name\": shell command \"$command\": names \"agos\" and \"agos-*\" are reserved for agOS"
+        .BadEnvName { name, variable } => "machine \"$name\": shell env \"$variable\": start with A-Z, a-z, or _, and use only A-Z, a-z, 0-9, and _"
+        .ReservedEnvName { name, variable } => "machine \"$name\": shell env \"$variable\" is reserved; use shell.path for PATH and remove BASH_ENV, ENV, LD_PRELOAD, and LD_LIBRARY_PATH"
+        .DuplicateShellName { name, kind, item } => "machine \"$name\": shell $kind \"$item\" is listed twice"
+        .BadShellPath { name, path } => "machine \"$name\": start shell path \"$path\" with \"~/\" or \"/\". Remove any \":\" and control characters"
     }
 }

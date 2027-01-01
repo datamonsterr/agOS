@@ -108,7 +108,7 @@ priv fn service_path(mut t: Tree, s: fleet.Service, index: Index) -> str needs {
             path.push("/run/current-system/$folder:")
         }
     }
-    path.push("/run/current-system/sw/bin")
+    path.push("/run/current-system/sw/bin:/run/current-system/commands")
     path
 }
 

@@ -1,0 +1,8 @@
+if [[ $EUID != 0 && $HOME == /home/agent && -o interactive ]]; then
+  if [[ -d /run/current-system/home/shell/direnv ]]; then
+    eval "$(/run/current-system/tools/bin/direnv hook zsh)"
+  fi
+  if [[ -f /run/current-system/home/shell/rc/zsh ]]; then
+    . /run/current-system/home/shell/rc/zsh
+  fi
+fi
