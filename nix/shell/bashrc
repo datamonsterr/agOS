@@ -1,5 +1,14 @@
 # shellcheck shell=bash disable=SC1091
 if [[ $EUID != 0 && $HOME == /home/agent ]]; then
+  command_not_found_handle() {
+    local line
+    if line=$(/run/current-system/sw/bin/agos-search --file "bin/$1" 2>/dev/null | head -n 1) && [[ -n $line ]]; then
+      printf '%s: command not found; add %s\n' "$1" "$line" >&2
+    else
+      printf 'bash: %s: command not found\n' "$1" >&2
+    fi
+    return 127
+  }
   if [[ -f /run/current-system/home/shell/env ]]; then
     . /run/current-system/home/shell/env
   fi

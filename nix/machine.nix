@@ -61,6 +61,10 @@ let
     );
     nativeBuildInputs = [ pkgs.zstd ];
   } "{ printf %s \"$ours\"; zstd -dc \"$src\"; } | LC_ALL=C sort -s -u -t $'\\t' -k 1,1 >\"$out\"";
+  # Small model placeholder for U39 tests (CI bind-mounts its own fixture over this).
+  files = pkgs.writeText "agos-files" ''
+    bin/mtr	mtr
+  '';
   # How to get each download, by the name that it has in the store. Not the download itself.
   recipes = pkgs.linkFarm "agos-downloads" (
     lib.mapAttrsToList (_: d: {
@@ -154,6 +158,7 @@ in
     mkdir -p $out/home/agents/codex
     ln -s ${codex} $out/home/agents/codex/config.toml
     ln -s ${index} $out/agos/packages
+    ln -s ${files} $out/agos/files
     ln -s ${recipes} $out/agos/downloads
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose

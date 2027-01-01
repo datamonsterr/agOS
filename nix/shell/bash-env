@@ -1,4 +1,15 @@
 # shellcheck shell=bash
+if [[ $EUID != 0 && $HOME == /home/agent ]]; then
+  command_not_found_handle() {
+    local line
+    if line=$(/run/current-system/sw/bin/agos-search --file "bin/$1" 2>/dev/null | head -n 1) && [[ -n $line ]]; then
+      printf '%s: command not found; add %s\n' "$1" "$line" >&2
+    else
+      printf 'bash: %s: command not found\n' "$1" >&2
+    fi
+    return 127
+  }
+fi
 # direnv sets its watches before starting the Bash that reads .envrc, and its diff afterwards.
 if [[ $EUID == 0 || $HOME != /home/agent || ( -v DIRENV_WATCHES && ! -v DIRENV_DIFF ) ||
       ! -d /run/current-system/home/shell/direnv ]]; then
