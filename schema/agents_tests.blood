@@ -458,3 +458,31 @@ test "agent merge paths and their temporary files cannot also be home files" {
         assert problems(m).any { p => p is .HomeFileTwice { .. } }
     }
 }
+
+test "a profile cannot replace the tables the base also writes" {
+    for (key, json) in [("env", "{\"env\":123}"), ("permissions", "{\"permissions\":[]}")] {
+        let m = sample_agent_machine()
+        m.home.agents.mcp = [prog_mcp("docs", [])]
+        m.home.agents.claude = ajval(json)?
+        assert agents_problems(m) == [.AgentSettingsNotTable { name: "box", program: "claude.$key" }]
+    }
+}
+
+test "OpenCode cannot define commands, agents or skills twice" {
+    for key in ["commands", "agents", "skills"] {
+        let m = sample_agent_machine()
+        m.home.agents.opencode = ajval("{\"$key\":{}}")?
+        assert agents_problems(m) == [.AgentSettingConflict { name: "box", program: "opencode", key: key.clone() }]
+    }
+}
+
+test "only a top-level skill name and a non-empty description count" {
+    let skill = Skill { name: "reader" }
+    for line in ["name:reader\ndescription: text", "name: reader\ndescription: |",
+                 "name: reader\ndescription: >-\n  ", "name: reader\ndescription: null",
+                 "name: reader\ndescription: # fill in", "name: reader\ndescription: []"] {
+        assert !skill.matches("---\n$line\n---\nActual body\n")
+    }
+    assert skill.matches("---\nname: reader # public\ndescription: >-\n  Check a file.\n---\n")
+    assert skill.matches("---\nname: 'reader'\ndescription: 'Read #1'\n---\n")
+}
