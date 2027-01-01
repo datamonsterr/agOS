@@ -1,0 +1,134 @@
+namespace fleet
+
+priv fn plugin_machine() -> Machine {
+    Machine {
+        name: "box"
+        role: .Agent
+        boot: .Uefi
+        state_version: "26.11"
+        ssh_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOnlyForThisTestOnlyForThisTestOnlyForThisTes test"]
+        open_ports: []
+        packages: []
+        watchdog_secs: 30
+        auto_update: true
+        agent_memory_percent: 80
+    }
+}
+
+priv fn plugin_archive() -> Archive {
+    github("owner/plug", "0123456789abcdef0123456789abcdef01234567", "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=")
+}
+
+test "Plugin defaults to empty from, no archive and all three agents" {
+    let p = Plugin { name: "demo" }
+    assert p.from == ""
+    assert p.archive.is_none()
+    assert p.agents == [.Claude, .Codex, .OpenCode]
+    assert empty_agents().plugins == []
+}
+
+test "valid plugins, archive folders and archive skills pass schema checks" {
+    let m = plugin_machine()
+    m.home.agents.plugins = [
+        Plugin { name: "a", from: "plugins/a" },
+        Plugin { name: "demo-1", archive: .Some(plugin_archive()) },
+        Plugin { name: "sub", from: "plugins/sub", archive: .Some(plugin_archive()), agents: [.Claude, .Codex] },
+    ]
+    m.home.folders = [
+        Folder { path: ".config/theme", from: "sub/theme", archive: .Some(plugin_archive()) },
+        Folder { path: ".config/root", from: "", archive: .Some(plugin_archive()) },
+    ]
+    m.home.agents.skills = [
+        Skill { name: "arch-skill", from: "skills/s", archive: .Some(plugin_archive()) },
+        Skill { name: "root-skill", from: "", archive: .Some(plugin_archive()) },
+    ]
+    assert problems(m) == []
+}
+
+test "bad and duplicate plugin names are refused" {
+    let too_long = "a".repeat(65)
+    for bad in ["", "-lead", "trail-", too_long, "MyPlugin", "my_plugin", "a/b"] {
+        let m = plugin_machine()
+        m.home.agents.plugins = [Plugin { name: bad.clone(), from: "plugins/x" }]
+        let found = problems(m)
+        assert found.len() == 1
+        assert explain(found[0]).contains("plugin")
+    }
+
+    let dup = plugin_machine()
+    dup.home.agents.plugins = [
+        Plugin { name: "same", from: "plugins/a" },
+        Plugin { name: "same", from: "plugins/b" },
+    ]
+    let found = problems(dup)
+    assert found.len() == 1
+    assert explain(found[0]).contains("same") && explain(found[0]).contains("twice")
+}
+
+test "bad plugin and folder from paths are refused" {
+    for bad in ["/abs", "../out", "a/../b", "a//b", "a\nb", "a\\"] {
+        let m = plugin_machine()
+        m.home.agents.plugins = [Plugin { name: "demo", from: bad.clone(), archive: .Some(plugin_archive()) }]
+        let found = problems(m)
+        assert !found.is_empty()
+        assert explain(found[0]).contains("demo")
+
+        let m2 = plugin_machine()
+        m2.home.folders = [Folder { path: ".config/t", from: bad.clone(), archive: .Some(plugin_archive()) }]
+        let f2 = problems(m2)
+        assert !f2.is_empty()
+        assert explain(f2[0]).contains(".config/t")
+    }
+}
+
+test "skill cannot set both text and archive" {
+    let m = plugin_machine()
+    m.home.agents.skills = [
+        Skill {
+            name: "both"
+            text: "---\nname: both\ndescription: Desc\n---\nBody\n"
+            archive: .Some(plugin_archive())
+        },
+    ]
+    let found = problems(m)
+    assert !found.is_empty()
+    assert explain(found[0]).contains("both")
+}
+
+test "secret in plugin name or from is refused without printing it" {
+    let suffix = "1234567890abcdefghijklmnopqrstuvwxyz"
+    let tok = "ghp_$suffix"
+    let m = plugin_machine()
+    m.home.agents.plugins = [Plugin { name: "demo", from: "plugins/$tok" }]
+    let found = problems(m)
+    assert !found.is_empty()
+    assert !explain(found[0]).contains(tok)
+}
+
+test "all plugin and archive problems are reported together" {
+    let m = plugin_machine()
+    m.home.agents.plugins = [
+        Plugin { name: "bad-rev", archive: .Some(github("owner/repo", "main", "")) },
+        Plugin { name: "bad-from", from: "../escape", archive: .Some(plugin_archive()) },
+    ]
+    let found = problems(m)
+    assert found.len() >= 2
+    let all = std.text.join([explain(p) for p in found], "\n")
+    assert all.contains("main") && all.contains("bad-from")
+}
+
+test "PluginInvalid explain messages include machine, item and fix" {
+    assert PluginInvalid.BadPluginSource { name: "m1", plugin: "demo", from: "../x" }.explain().contains("demo")
+    assert PluginInvalid.BadFolderSource { name: "m1", path: ".t", from: "../x" }.explain().contains(".t")
+    assert PluginInvalid.BadSkillArchiveSource { name: "m1", skill: "s1" }.explain().contains("s1")
+    assert PluginInvalid.SecretInPlugin { name: "m1", plugin: "demo", path: "from" }.explain().contains("private key or token")
+}
+
+test "Agents JSON without plugins decodes cleanly and Plugin round-trips" {
+    let a = std.json.decode<Agents>("{}") catch { _ => { assert false; return } }
+    assert a.plugins == []
+
+    let p = Plugin { name: "demo", from: "sub", archive: .Some(plugin_archive()), agents: [.Claude, .OpenCode] }
+    let back = std.json.decode<Plugin>(std.json.encode(p)) catch { _ => { assert false; return } }
+    assert back == p
+}
