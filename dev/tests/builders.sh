@@ -147,7 +147,7 @@ build_runs_on_second_machine() {
   if remote_bash <<'SH'
 bash_pkg=$(readlink -f "$(command -v bash)")
 bash_pkg=${bash_pkg%/bin/*}
-coreutils_pkg=$(readlink -f "$(command -v printf)")
+coreutils_pkg=$(readlink -f "$(command -v mkdir)")
 coreutils_pkg=${coreutils_pkg%/bin/*}
 timeout 15 nix-build --no-out-link --option substitute false -E "let
   bash = builtins.storePath $bash_pkg;
@@ -187,7 +187,7 @@ fi
 name="agos-remote-build-$(date +%s%N)"
 bash_pkg=$(readlink -f "$(command -v bash)")
 bash_pkg=${bash_pkg%/bin/*}
-coreutils_pkg=$(readlink -f "$(command -v printf)")
+coreutils_pkg=$(readlink -f "$(command -v mkdir)")
 coreutils_pkg=${coreutils_pkg%/bin/*}
 result=$(timeout 30 nix-build --no-out-link --option substitute false -E "let
   bash = builtins.storePath $bash_pkg;
@@ -229,7 +229,7 @@ silent_builder_fails_in_30s() {
   remote_bash >"$state/bld-silent" 2>&1 <<'SH' || rc=$?
 bash_pkg=$(readlink -f "$(command -v bash)")
 bash_pkg=${bash_pkg%/bin/*}
-coreutils_pkg=$(readlink -f "$(command -v printf)")
+coreutils_pkg=$(readlink -f "$(command -v mkdir)")
 coreutils_pkg=${coreutils_pkg%/bin/*}
 timeout 35 nix-build --no-out-link --option substitute false -E "let
   bash = builtins.storePath $bash_pkg;
