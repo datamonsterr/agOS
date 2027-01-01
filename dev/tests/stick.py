@@ -374,9 +374,10 @@ def choose_software(machine):
 
 def mouse_shows_when_it_moves(machine):
     still = machine.pixels()
-    # As a hand does it: the page cannot tell from the first event alone that something moved.
+    # As a hand does it: the page cannot tell from the first event alone that something moved. It goes to the
+    # panel on the left: a box to tick gets darker under a mouse, also when the arrow is hidden.
     for _ in range(5):
-        machine.mouse(12, 12)
+        machine.mouse(-120, 0)
         time.sleep(0.1)
     machine.wait_until(lambda: machine.pixels() != still, 10)
     machine.picture("mouse", "Software")
