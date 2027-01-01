@@ -430,10 +430,12 @@ EOF
   grep -qx agos-ctr-reg-ok <<<"$out"
 }
 
+CTR_PY='py=$(if [[ -s /run/agos-ctr-python3 ]]; then cat /run/agos-ctr-python3; else readlink -f "$(command -v python3)"; fi)'
+
 ctr_http_get() { # NS(host|ctrns) HOST PORT PATH
   local ns=$1 host=$2 port=$3 path=$4
   remote_bash <<EOF
-py=\$(</run/agos-ctr-python3)
+$CTR_PY
 if [[ $ns == host ]]; then
   "\$py" -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode(), end='')" "http://$host:$port$path"
 else
@@ -445,7 +447,7 @@ EOF
 ctr_http_expect_closed() { # NS HOST PORT PATH
   local ns=$1 host=$2 port=$3 path=$4
   remote_bash <<EOF
-py=\$(</run/agos-ctr-python3)
+$CTR_PY
 set +e
 if [[ $ns == host ]]; then
   out=\$("\$py" -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=1).read().decode())" "http://$host:$port$path" 2>&1)
@@ -512,7 +514,7 @@ EOF
 ctr_check_info() { # NS HOST PORT WANT_VERSION WANT_SALT [WANT_SEED]
   local ns=$1 host=$2 port=$3 want_ver=$4 want_salt=$5 want_seed=${6:-} out
   out=$(remote_bash 2>&1 <<EOF
-py=\$(</run/agos-ctr-python3)
+$CTR_PY
 if [[ $ns == host ]]; then
   body=\$("\$py" -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode(), end='')" "http://$host:$port/info")
 else
@@ -539,7 +541,7 @@ EOF
 ctr_check_folders() { # HOST PORT
   local host=$1 port=$2 out
   out=$(remote_bash 2>&1 <<EOF
-py=\$(</run/agos-ctr-python3)
+$CTR_PY
 marker="host-\$(date +%s%N)"
 printf '%s\n' "\$marker" >"$CTR_DATA_DIR/from-host"
 got=\$( "\$py" -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode().strip())" "http://$host:$port/read/from-host" )
@@ -565,9 +567,9 @@ EOF
 ctr_check_memory_slice() { # SERVICE HOST PORT
   local svc=$1 host=$2 port=$3 out
   out=$(remote_bash 2>&1 <<EOF
-py=\$(</run/agos-ctr-python3)
+$CTR_PY
 cid=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.State.Pid}}' "$svc" </dev/null)
-[[ -n \$cid && \$cid -gt 0 ]] || { echo "FAIL: container $svc PID='$cid'"; exit 1; }
+[[ -n \$cid && \$cid -gt 0 ]] || { echo "FAIL: container $svc PID='\$cid'"; exit 1; }
 cg=\$(<"/proc/\$cid/cgroup")
 [[ \$cg == *"/agos.slice/"* ]] || { echo "FAIL: container $svc pid \$cid cgroup is '\$cg' (want /agos.slice/)"; exit 1; }
 if [[ \$cg == *"/machine.slice/"* ]]; then
@@ -598,7 +600,7 @@ EOF
 ctr_check_sigkill_recovery() { # SERVICE HOST PORT WANT_VERSION
   local svc=$1 host=$2 port=$3 want_ver=$4 out
   out=$(remote_bash 2>&1 <<EOF
-py=\$(</run/agos-ctr-python3)
+$CTR_PY
 get_pid() {
   "\$py" -c "import json, sys, urllib.request; print(json.loads(urllib.request.urlopen(sys.argv[1], timeout=1).read())['pid'])" "http://$host:$port/info"
 }
