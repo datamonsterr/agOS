@@ -44,7 +44,7 @@ nix-store --add-root "$dir/root" --realise "$base" --option extra-substituters "
   --option extra-trusted-public-keys "$(</etc/agos/release.pub)" >/dev/null
 # With the programs of the new release, because they know its settings.
 XDG_CACHE_HOME=$dir/cache "$base/sw/bin/agos-apply" --base "$base" "$config" || {
-  # A home file in the way says nothing about the release. Try it again on the next run.
+  # A home file in the way or a failed package download can clear up before the next run.
   [[ $? != 3 ]] || exit 3
   mkdir -p "${failed%/*}"
   echo "$latest" >"$failed"
