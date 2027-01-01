@@ -238,14 +238,15 @@ def switch_of(trial):
     return trial["since"], os.path.realpath(CURRENT), read(LIVE), at
 
 
-def decide(trial, wrong, ours, sure, there, free, at, began, seen, due, whole, tried, repaired):
+def decide(trial, wrong, ours, sure, there, free, at, began, seen, due, whole, tried, repaired, went):
     """What to do now. Times are seconds since the start of the machine.
     wrong    why nobody can log in, or nothing. "ours": this machine refuses. "sure": more than one look says so
     there    arrived(want). free: nobody switches now
     began    when the look began that says this. seen: the last moment that somebody could log in
     due      when the machine must be on its way back
     whole    the last time that it was there, or that somebody switched
-    tried    the last time that we went to "want". repaired: the last time that we repaired"""
+    tried    the last time that we went to "want". repaired: the last time that we repaired
+    went     when the last switch of ours ended"""
     home = trial["want"] == trial["good"]
     if not wrong:
         if there:
@@ -268,8 +269,8 @@ def decide(trial, wrong, ours, sure, there, free, at, began, seen, due, whole, t
         return "restart" if wants_restart and tried else "go" if not tried or at - tried >= STEP else "wait"
     if repaired > seen and wants_restart:
         return "restart"
-    # A card that going back has turned on needs some seconds for its connection.
-    if tried and at - tried < STEP:
+    # A card that going back has turned on needs some seconds for its address, and a repair takes that away again.
+    if went and at - went < STEP:
         return "wait"
     return "repair" if repaired <= seen or at - repaired >= OURS else "wait"
 
@@ -958,7 +959,7 @@ def watch():
         # "came": the last login with each key. "looks": how many since "seen" say that nobody can log in.
         cursor, came, looks, due = None, {}, 0, None
         seen = float(read(SEEN) or uptime())
-        whole, tried, told, repaired, since, lost = uptime(), 0, 0, 0, None, False
+        whole, tried, told, repaired, went, since, lost = uptime(), 0, 0, 0, 0, None, False
         while True:
             at, trial = uptime(), load()
             if trial and (trial["waits"] or installing()):
@@ -1018,7 +1019,7 @@ def watch():
                 at, due = uptime(), seen + trial["network"]
                 if fault == "key":
                     due = max(due, min(ago(now[-1]) if free else at, since + BEGINS) + trial["key"])
-                step = decide(trial, wrong, fault == "machine", looks > 1, there, bool(free), at, began, seen, due, whole, tried, repaired)
+                step = decide(trial, wrong, fault == "machine", looks > 1, there, bool(free), at, began, seen, due, whole, tried, repaired, went)
                 if step == "end" and lost and trial["by"] == "guard" and at - since < TRIAL and not sshd_is_new(trial):
                     run("systemctl", "restart", "sshd.service", seconds=10)
                     step = "wait"
@@ -1055,6 +1056,7 @@ def watch():
                 else:
                     tried = uptime()
                     go(step, trial, file, wrong or "the switch to it was cut off", seen + OURS_END if fault == "machine" else 0, lost)
+                    went = uptime()
             if step == "restart":
                 nap(5)
 

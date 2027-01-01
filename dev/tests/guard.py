@@ -259,7 +259,7 @@ def every_decision():
             at = 1000.0
             t = {"want": GOOD if home else BAD, "good": GOOD, "by": by, "since": at - age, "ours": 30, "network": 58, "boot": "b", "restarted": "a" if restarted else "b" if home else ""}
             seen = at if not wrong else at - lost
-            args = (t, wrong, ours, sure, there, free, at, at, seen, seen + 58, at - whole, 0 if tried is None else at - tried, 0 if repaired is None else at - repaired)
+            args = (t, wrong, ours, sure, there, free, at, at, seen, seen + 58, at - whole, 0 if tried is None else at - tried, 0 if repaired is None else at - repaired, 0 if tried is None else at - tried)
             step = g.decide(*args)
             answers.add(step)
             case = (step, home, by, wrong, ours, sure, there, free, restarted, lost, age, whole, tried, repaired)
@@ -623,6 +623,32 @@ def ssh_is_off_on_purpose():
             g.ssh_is_off = real
         check(f"{off or 'nobody'} turned it off", end == "over" and m.system() == want, (end, m.system()))
         check("it says so", any("turns SSH off" in s for s in SAID) == bool(off), SAID[-5:])
+
+
+def card_gets_its_seconds():
+    """Going back turns the card on, and it needs some seconds for its address. A repair in that time takes the address away again."""
+    real = g.go
+    for needs, repairs in ((4, False), (60, True)):
+        SAID.clear()
+        m = Machine(refuses=[BAD], fault="network")
+        m.begin(BAD)
+        m.switch(BAD)
+        back, ran = [], []
+
+        def go(*a):
+            real(*a)
+            back.append(m.now)
+            m.dead = True
+            m.events.append((m.now + needs, lambda: setattr(m, "dead", False)))
+
+        real_repair = g.repair
+        g.go, g.repair = go, lambda *a: (ran.append(m.now), real_repair(*a))
+        try:
+            end = m.watch(400)
+        finally:
+            g.go, g.repair = real, real_repair
+        check(f"a card that needs {needs} s", m.system() == GOOD and end == "over" and bool(ran) == repairs, (end, back, ran))
+        check("a repair waits some seconds, and not long", not ran or 1 <= ran[0] - back[0] <= 12, (back, ran))
 
 
 def who_came_long_ago():
@@ -1242,7 +1268,7 @@ def firewall():
 
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
-         no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
+         no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
          always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall)
 if not WANTED:
     # They do not need each other.
