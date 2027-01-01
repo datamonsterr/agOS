@@ -77,6 +77,7 @@ as_user() { # SECONDS COMMAND...
 
 user_ctl() {
   as_user 10 systemctl --user "$@" || {
+    [[ $1 != --no-block ]] || shift
     echo "agos-session: user manager failed or timed out on $1"
     return 1
   }

@@ -247,7 +247,7 @@ pub fn session_home() -> Home {
 }
 ```
 
-`home.services` uses [Service](#service). The program starts in the home folder with the session bus, shell variables and Podman socket. Use `systemctl --user stop key-agent` and `journalctl --user-unit key-agent`. The next apply starts a stopped service. Changing its `env` restarts it. Changing `shell.env` affects only new processes. A unit or mask in `~/.config/systemd/user` wins. Move it aside to use the profile's unit.
+`home.services` uses [Service](#service). The program starts in the home folder with the session bus, shell variables and Podman socket. Use `systemctl --user stop key-agent` and `journalctl --user-unit key-agent`. The next apply starts a stopped service. Each call to the user manager has a ten-second limit. Changing its `env` restarts it. Changing `shell.env` affects only new processes. A unit or mask in `~/.config/systemd/user` wins. Move it aside to use the profile's unit.
 
 Leave `user` at `.Agent`. Use a machine service for `files`, `keys`, `ports`, `open_ports` or ports below 1024. For a user socket, put `[Socket]\nListenStream=127.0.0.1:18080\n` in `more` with `.OnConnect {}`. A timer can add `[Timer]\nOnUnitActiveSec=5m\n` to run again five minutes after a start. The user manager has no network target. An `.Always` service retries after failure.
 
