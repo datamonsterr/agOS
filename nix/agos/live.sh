@@ -196,7 +196,9 @@ session_environment() { # NEW FROM...
 }
 
 switch_session() { # NEW FROM...
-  local new=$1 unit path loaded=() retry=() sockets=() others=()
+  local new=$1 unit path loaded=() retry=() sockets=() others=() wait=() failed=0
+  # On the way back, queue every job within the same five seconds, even if one is slow.
+  [[ -z $session_deadline ]] || wait=(--no-block)
   local -A gone=() wanted=() restart=() changed=()
   shift
   [[ -n $session_ready ]] || return 0
@@ -217,11 +219,11 @@ switch_session() { # NEW FROM...
   for unit in "${!gone[@]}"; do
     case ${user_state[$unit]-} in active | activating | reloading | deactivating) loaded+=("$unit") ;; esac
   done
-  ((${#loaded[@]} == 0)) || user_ctl stop "${loaded[@]}" || return 1
+  ((${#loaded[@]} == 0)) || user_ctl "${wait[@]}" stop "${loaded[@]}" || { failed=1; [[ -n $session_deadline ]] || return 1; }
   for unit in "${!changed[@]}"; do
     [[ -z ${gone[$unit]-} && ${user_state[$unit]-} == active ]] || unset 'changed[$unit]'
   done
-  ((${#changed[@]} == 0)) || user_ctl --no-block try-restart "${!changed[@]}" || return 1
+  ((${#changed[@]} == 0)) || user_ctl --no-block try-restart "${!changed[@]}" || { failed=1; [[ -n $session_deadline ]] || return 1; }
   for unit in "${!wanted[@]}"; do
     [[ -z ${restart[$unit]-} ]] || continue
     case ${user_state[$unit]-} in
@@ -234,9 +236,10 @@ switch_session() { # NEW FROM...
     if [[ $unit == *.socket ]]; then sockets+=("$unit"); else others+=("$unit"); fi
     session_started+=("$unit")
   done
-  ((${#sockets[@]} == 0)) || user_ctl restart "${sockets[@]}" || return 1
-  ((${#others[@]} == 0)) || user_ctl restart "${others[@]}" || return 1
-  ((${#retry[@]} == 0)) || user_ctl start "${retry[@]}" || echo "agos-session: could not start ${retry[*]}"
+  ((${#sockets[@]} == 0)) || user_ctl "${wait[@]}" restart "${sockets[@]}" || { failed=1; [[ -n $session_deadline ]] || return 1; }
+  ((${#others[@]} == 0)) || user_ctl "${wait[@]}" restart "${others[@]}" || { failed=1; [[ -n $session_deadline ]] || return 1; }
+  ((${#retry[@]} == 0)) || user_ctl "${wait[@]}" start "${retry[@]}" || echo "agos-session: could not start ${retry[*]}"
+  ((failed == 0))
 }
 
 start_steps() {
