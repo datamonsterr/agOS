@@ -62,7 +62,8 @@ saved = {}
 def save():
     before.parent.mkdir(mode=0o700, exist_ok=True)
     temp = before.with_suffix(".new")
-    with temp.open("w") as out:
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as out:
         for key, value in saved.items():
             print(json.dumps([key, value]), file=out)
         out.flush()
@@ -134,10 +135,20 @@ def loaded(name):
     return Path("/sys/module", name).is_dir()
 
 
+def has_devices(name):
+    # A network driver can have a zero use count even while its device is in use.
+    drivers = Path("/sys/module", name, "drivers")
+    return any(link.is_symlink() and link.resolve().is_relative_to("/sys/devices")
+               for link in drivers.glob("*/*"))
+
+
 def check_modules(load, options, blocked):
     early = set(lines(new / "agos/initrd-modules"))
     directory = new / "etc/modprobe.d"
     configs = list(directory.glob("*.conf"))
+    if not load and not options and not blocked and (new / "files/modprobe.d").is_dir():
+        # A raw file with only aliases or an unrecognized directive still needs a parser.
+        run("modprobe", "-C", directory, "-c", files=configs)
     forbidden = set()
     for line in records(configs):
         words = line.split()
@@ -177,13 +188,19 @@ def modules():
             saved[f"module:{name}"] = None
             save()
             run("modprobe", name)
+    removed = set().union(*(requested(system) for system in old)) - load - blocked - options.keys()
+    for name in removed:
+        if loaded(name) and f"module:{name}" not in saved:
+            say(f"{name} was already loaded and will go away after a restart")
     for key in list(saved):
         if not key.startswith("module:"):
             continue
         name = key.removeprefix("module:")
-        if name in load or name in blocked:
+        if name in load or name in blocked or name in options:
             continue
-        if loaded(name):
+        if has_devices(name):
+            say(f"{name} has devices in use and will go away after a restart")
+        elif loaded(name):
             try:
                 # rmmod leaves dependencies alone and refuses a module still in use.
                 run("rmmod", name)
