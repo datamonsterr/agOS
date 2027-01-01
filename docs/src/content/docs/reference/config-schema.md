@@ -195,14 +195,14 @@ codex.push("model", .Str { value: "gpt-prof" })
 h.agents.codex = std.json.ObjectBuilder.finish(move codex)
 ```
 
-Put `SKILL.md` and its files in `config/skills/review`, or give the whole file as `text` instead of `from`. Its frontmatter must have `name: review` and a description. Use `Prompt { name, description, text }` for `commands` and `subagents`. Each prompt also takes `claude`, `codex` and `opencode` objects for options such as tools. Invoke a Codex command explicitly with `$name`.
+Put `SKILL.md` and its files in `skills/review` under the config folder, or give the whole file as `text` instead of `from`. Its frontmatter must have `name: review` and a description. Use `Prompt { name, description, text }` for `commands` and `subagents`. Each prompt also takes `claude`, `codex` and `opencode` objects for options such as tools. Invoke a Codex command explicitly with `$name`.
 
 Use unique names of 1–64 lowercase ASCII letters, digits and internal hyphens. Skills and commands share names. Subagents and servers each have their own list. The server `box` belongs to agOS.
 
 | Settings object | Where it applies |
 | --- | --- |
 | `claude` | Claude Code manages `permissions`, `hooks` and `env` system-wide. Other settings merge into `~/.claude/settings.json`. |
-| `codex` | User and trusted project settings override `/etc/codex/config.toml`. A subagent's text replaces the shared instructions for that subagent. Use `codex_rules` for command rules. |
+| `codex` | User and trusted project settings override `/etc/codex/config.toml`. Codex reads `~/.codex/AGENTS.md` alongside the shared instructions. A user's `developer_instructions` or a subagent's own instructions replace the shared ones. Use `codex_rules` for command rules. |
 | `opencode` | Permissions add to the system policy. Other settings merge into `~/.config/opencode/opencode.json`. |
 
 Projects can override merged defaults such as the model. The [settings](#settings) rules for edits and undo apply. Keep each merged file out of other home entries.
