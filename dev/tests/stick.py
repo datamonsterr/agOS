@@ -65,8 +65,8 @@ def read(picture):
 
 
 def plain(text):
-    """Without the differences that are hard to see on a picture."""
-    return re.sub(r"[^a-z0-9]", "", text.lower().translate(str.maketrans("01|i", "olll")))
+    """Without the differences that are hard to see on a picture: "ext4" is often read as "extd"."""
+    return re.sub(r"[^a-z0-9]", "", text.lower().translate(str.maketrans("01|i4", "ollld")))
 
 
 class Vm:
