@@ -490,14 +490,16 @@ class Command:
     def text(self):
         return "\n".join(self.lines)
 
-    def end(self, seconds, code=0):
+    def end(self, seconds, fails=None):
+        """`fails` is the reason that it must give. Without it, the command must do its work."""
         try:
             self.process.wait(seconds)
         except subprocess.TimeoutExpired:
             self.kill()
             raise AssertionError(f"it does not end:\n{self.text()}") from None
         self.reader.join(5)
-        assert (self.process.returncode == 0) == (code == 0), f"it ended with {self.process.returncode}:\n{self.text()}"
+        assert (self.process.returncode == 0) == (fails is None), f"it ended with {self.process.returncode}:\n{self.text()}"
+        assert fails is None or fails in self.text(), f"it fails, and not because of {fails!r}:\n{self.text()}"
         return self.text()
 
     def kill(self):
@@ -617,7 +619,7 @@ def looks(firmware):
         names_files(text)
         same(before, manifest())
         nothing_of_ours()
-        wrong = Command("--erase", "WRONG", log=f"{firmware}-plan").end(300, 1)
+        wrong = Command("--erase", "WRONG", log=f"{firmware}-plan").end(300, "is not the serial number of its disk")
         assert "Nothing was changed" in wrong, wrong
         same(before, manifest())
         nothing_of_ours()
@@ -658,8 +660,8 @@ def comes_back(name, firmware, because, act=lambda machine, command: None, break
             wait_for("user", 200, f"test $(cat /proc/sys/kernel/random/boot_id) != {boot}")
             same(before, manifest())
         else:
-            text = command.end(900, 1)
-            assert "old Linux" in text and "nothing was erased" in text, text
+            text = command.end(900, "nothing was erased")
+            assert "old Linux" in text, text
             assert "custom.cfg" not in ssh("user", "ls /boot/grub"), "the menu of GRUB still has the installer"
         said = machine.console.read_text(errors="replace") + command.text()
         for words, there in because.items():
@@ -872,8 +874,7 @@ def gives_way(firmware):
         command.kill()
         machine.cable(True)
         wait_for("root", 200, "test -e /etc/agos-installer.json")
-        said = Command(log=f"{firmware}-way-back").end(300, 1)
-        assert "so the installer is back" in said, said
+        Command(log=f"{firmware}-way-back").end(300, "so the installer is back")
         text = Command("--erase", SERIAL[firmware], log=f"{firmware}-way-back").end(2700)
         assert "runs agOS: ssh agent@studio" in text, text
         installed(old)
@@ -897,8 +898,8 @@ def goes_on(firmware):
         command = again()
         command.until("Copy the files that come first", 1800)
         ssh("root", BREAK + "mount --bind /tmp/no $tool")
-        said = command.end(900, 1)
-        assert "the install failed: the tool says no" in said and "also comes back after a restart" in said, said
+        said = command.end(900, "the install failed: the tool says no")
+        assert "also comes back after a restart" in said, said
         window = re.findall(r"could start nothing for (\d+) s", ssh("root", "cat /.agos-remote/log"))
         print(f"--    {name}: the disk could start nothing for {' and '.join(window)} s")
         assert len(window) == 2 and max(map(int, window)) <= 120, f"two installs, with at most 120 s each: {window}"
@@ -917,7 +918,7 @@ def goes_on(firmware):
         time.sleep(15)
         wait_for("root", 400, "grep -q agos.recovery /proc/cmdline")
         print(f"--    {name}: somebody can log in again {time.monotonic() - started:.0f} s after the {'power cut' if firmware == 'bios' else 'hang'}")
-        assert "It has restarted during the install" in command.end(900, 1), command.text()
+        command.end(900, "It has restarted during the install")
         text = again().end(2700)
         assert "runs agOS: ssh agent@studio" in text, text
         installed(old)
@@ -952,8 +953,8 @@ def stays(firmware):
     with vm(name, firmware, disk(firmware, name)) as machine:
         wait_for("user", 300)
         ssh("user", NO_GOAT)
-        said = Command("--erase", SERIAL[firmware], "--config", new_config(firmware), log=name).end(3000, 1)
-        assert "agOS answers, but it has not confirmed itself" in said and "broken" in said, said
+        said = Command("--erase", SERIAL[firmware], "--config", new_config(firmware), log=name).end(3000, "agOS answers, but it has not confirmed itself")
+        assert "broken" in said, said
         ssh("agent", "echo made in agOS >~/new-work && sync")
         starts = lambda: machine.console.read_text(errors="replace").count(STARTED)  # noqa: E731
         before = starts()
@@ -983,9 +984,10 @@ def stays(firmware):
         print(f"--    {name}: the installer is back {time.monotonic() - started:.0f} s after the network went away, by itself")
         machine.cable(True)
         wait_for("root", 200, "test -e /etc/agos-installer.json")
-        said = Command("--erase", SERIAL[firmware], log=name).end(300, 1)
-        assert "Nothing was erased" in said and re.search(r" 1  ~/new-work$", said, re.M) and "--start-agos" in said, said
-        Command("--start-agos", log=name).end(900, 1)
+        said = Command("--erase", SERIAL[firmware], log=name).end(300, "Nothing was erased")
+        assert re.search(r" 1  ~/new-work$", said, re.M) and "--start-agos" in said, said
+        # That agOS still has its problem.
+        Command("--start-agos", log=name).end(900, "agOS answers, but it has not confirmed itself")
         assert ssh("agent", "cat ~/new-work").strip() == "made in agOS", "the new work is gone"
         said = ssh("agent", "sudo journalctl -u agos-way-in -u agos-confirm -o cat")
         for words in ("Restarting, because nobody can get in: there is no network", "Nobody could reach this machine for the second time"):

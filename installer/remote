@@ -52,6 +52,10 @@ class Stop(Exception):
     """What went wrong, what state the machine is in, and what to do."""
 
 
+class Lost(Stop):
+    """No answer, so nobody knows what happened there. A machine that restarts ends its connections like this."""
+
+
 def say(text):
     print(f"{time.strftime('%H:%M:%S')}  {text}", flush=True)
 
@@ -128,7 +132,7 @@ class Machine:
 
     def ask(self, who, remote, data=None, seconds=120):
         """Its output. The machine is there, so a failure has a reason."""
-        done = self.run(who, remote, data, seconds)
+        done = answered(self.run(who, remote, data, seconds))
         if done.returncode:
             raise Stop(last_lines(done.stderr or done.stdout) or f"ssh ended with {done.returncode}")
         return done.stdout.decode(errors="replace")
@@ -161,6 +165,13 @@ class Machine:
             if what or time.monotonic() > end:
                 return what, who
             time.sleep(every)
+
+
+def answered(done):
+    """Code 255 is from ssh itself. Every other one is from the command on the machine."""
+    if done.returncode == 255:
+        raise Lost(last_lines(done.stderr) or LOST)
+    return done
 
 
 def copies(machine):
@@ -346,7 +357,9 @@ def start_installer(machine, system, sums, own_config):
     get_early(machine, system)
     words = [sums["store.squashfs"], sha256_of(state), sums["kernel"], sums["initrd"], facts["root_uuid"], facts["root_fs"], (system / "cmdline").read_text().strip()]
     before = machine.ask(machine.user, BOOT)
-    machine.ask(machine.user, "sudo -n bash -s -- " + shlex.join(words), (HERE / "over_ssh/start.sh").read_bytes(), 900)
+    # It restarts the machine, and that can be faster than the end of this connection.
+    with contextlib.suppress(Lost):
+        machine.ask(machine.user, "sudo -n bash -s -- " + shlex.join(words), (HERE / "over_ssh/start.sh").read_bytes(), 900)
     machine.remember(left=time.time())
     say(f"{facts['name']} restarts into the installer, in its memory. If that fails, its old Linux starts again")
     end = time.monotonic() + 600
@@ -616,6 +629,9 @@ def in_memory(machine, serial, discard=False, start=False, own_config=None):
     watch = machine.watch = Watch(machine)
     try:
         now = watch.state()
+        if not now and (machine.record.get("erased") or machine.record.get("asked")):
+            # It restarts at this moment, and only the next look can say into what.
+            return
         if not now:
             raise Stop(f"the installer in the memory of {machine.host} says nothing. If its disk is not erased, its old Linux comes back in 3 minutes. Run it again")
         name = machine.facts["name"]
@@ -625,7 +641,9 @@ def in_memory(machine, serial, discard=False, start=False, own_config=None):
         if start:
             if now["phase"] != "recovery" or now["cut_off"]:
                 raise Stop(f"{name} runs the installer, and there is no agOS on its disk that could start")
-            machine.ask("root", f"{LIVE} start-agos")
+            # Without an answer, wait_for_agos finds out whether it does.
+            with contextlib.suppress(Lost):
+                machine.ask("root", f"{LIVE} start-agos")
             say(f"{name} starts agOS again")
             return
         if now["phase"] == "recovery" and now["used"] and not (serial and discard):
@@ -722,8 +740,12 @@ def wait_for_agos(machine):
                 raise Stop(f"{name} runs another Linux, and not agOS. This command had erased its disk before, so somebody installed that Linux since then. "
                            f"The files of the old one are in {files}. Nothing here deletes them. Run the same command again to see a new plan")  # fmt: skip
             raise Stop(f"the old Linux of {name} is back, and its disk was not erased. Run the same command again to try once more")
+        # It can restart into agOS between two questions. Then there is no answer, and the next look finds what runs.
+        now = None
         if what == "memory":
-            now = json.loads(machine.ask("root", STATE))
+            with contextlib.suppress(Lost):
+                now = json.loads(machine.ask("root", STATE))
+        if now:
             take_note(machine, now)
             if now["phase"] == "failed" and now["error"]:
                 install_failed(machine, now)
@@ -735,8 +757,22 @@ def wait_for_agos(machine):
                f"Your files are in {machine.record['files']}. Run the same command again in some minutes")  # fmt: skip
 
 
+def finish(machine):
+    """Until agOS has confirmed itself, it can restart at any moment. on_agos goes on where it was."""
+    for left in reversed(range(10)):
+        try:
+            return on_agos(machine)
+        except Lost as why:
+            if not left or "facts" not in machine.record:
+                raise
+            say(f"{machine.facts['name']} gives no answer any more: {why}")
+        machine.address = None
+        time.sleep(10)
+        wait_for_agos(machine)
+
+
 def on_agos(machine):
-    raw = machine.run("agent", "sudo -n cat /var/lib/agos/remote.json").stdout
+    raw = answered(machine.run("agent", "sudo -n cat /var/lib/agos/remote.json")).stdout
     ours = json.loads(raw) if raw else {}
     if not machine.record.get("back"):
         # Its own clock: this command may not have been there.
@@ -749,21 +785,21 @@ def on_agos(machine):
                 raise Stop(f"{path} is broken here. agOS runs, without the rest of the home folder")
             script = (HERE / "over_ssh/put-back.sh").read_text()
             with open(path, "rb") as file:
-                done = subprocess.run(machine.command("agent", f"sudo -n bash -c {shlex.quote(script)}", talk=True), stdin=file, capture_output=True)
+                done = answered(subprocess.run(machine.command("agent", f"sudo -n bash -c {shlex.quote(script)}", talk=True), stdin=file, capture_output=True))
             if done.returncode:
                 raise Stop(f"the rest of the home folder is not back: {last_lines(done.stderr)}. agOS runs. Run the same command again: it goes on from there")
         say("Wait until agOS has confirmed itself")
         # It looks for 5 minutes after a start, and then only when somebody asks.
         machine.run("agent", "test ! -e /.agos-remote || sudo -n systemctl start --no-block agos-confirm")
         for _ in range(120):
-            if machine.run("agent", "test ! -e /.agos-remote").returncode == 0:
+            if answered(machine.run("agent", "test ! -e /.agos-remote")).returncode == 0:
                 break
             time.sleep(3)
         else:
             log = machine.run("agent", "sudo -n journalctl -b -u agos-confirm -o cat -n 40").stdout
             raise Stop(f"{log.decode(errors='replace')}\nagOS answers, but it has not confirmed itself, so the installer stays on its disk")
     say("Check agOS")
-    done = machine.run("agent", "agos-check", seconds=300)
+    done = answered(machine.run("agent", "agos-check", seconds=300))
     print(done.stdout.decode(errors="replace"), end="", flush=True)
     if done.returncode:
         raise Stop("agos-check fails. agOS runs and answers: ssh agent@" + machine.host)
@@ -861,7 +897,7 @@ def work(machine, args):
         machine.address = None
         time.sleep(10)
         wait_for_agos(machine)
-    on_agos(machine)
+    finish(machine)
 
 
 if __name__ == "__main__":

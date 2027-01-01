@@ -838,8 +838,10 @@ def start_agos():
             for name in os.listdir(f"{boot}/loader/entries"):
                 if name.startswith("nixos-") and "+" in name:
                     os.rename(f"{boot}/loader/entries/{name}", f"{boot}/loader/entries/{name.rpartition('+')[0]}{'' if now['used'] else '+2'}.conf")
-    step("Start agOS again")
     run("systemd-run", "--on-active=2", "systemctl", "reboot")
+    # It still answers for some seconds, and must not say that it waits here for somebody.
+    state(phase="done")
+    step("Start agOS again")
 
 
 @contextlib.contextmanager

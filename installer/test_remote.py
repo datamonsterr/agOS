@@ -304,6 +304,92 @@ class Steps(unittest.TestCase):
         with self.assertRaisesRegex(remote.Stop, "--start-agos"):
             remote.wait_for_agos(machine)
 
+    def machine(self, answers, looks=(), **record):
+        """It gives `answers` to what it is asked, in turn: the words in the question, and the answer."""
+        machine, left = Fake(self.folder, dict(dict(id="1", facts=ready(), files=str(self.folder), left=0, copy_seconds=0), **record)), list(answers)
+
+        def run(who, command, *_, **__):
+            self.assertTrue(left, f"one question too much: {command}")
+            words, given = left.pop(0)
+            self.assertIn(words, command)
+            return given
+
+        machine.run, machine.look, machine.left = run, mock.Mock(side_effect=looks), left
+        return machine
+
+    def test_a_machine_that_restarts_is_asked_again(self):
+        """It answers for some seconds after it was told to restart, and then the connection ends in the middle of a question."""
+        lost, memory = answer(255, err=b"Connection closed"), ("memory", "root")
+        machine = self.machine([("state.json", lost), ("state.json", answer(out=remote_state(dict(STATE, phase="done"))))],
+                               [memory, memory, (None, "no answer"), ("agos", "agent")])  # fmt: skip
+        remote.wait_for_agos(machine)
+        self.assertEqual((machine.look.call_count, machine.left), (4, []))
+        with self.assertRaisesRegex(remote.Stop, "No such file"):
+            remote.wait_for_agos(self.machine([("state.json", answer(1, err=b"cat: No such file"))], [memory]))
+
+    def test_start_agos_ends_in_agos_also_without_an_answer(self):
+        watch = mock.Mock(now=dict(STATE, id="1", phase="recovery", used=True))
+        watch.state.return_value = watch.now
+        with mock.patch.object(remote, "Watch", return_value=watch):
+            remote.in_memory(self.machine([("start-agos", answer(255, err=b"Connection closed"))]), None, start=True)
+            with self.assertRaisesRegex(remote.Stop, "no agOS that could start"):
+                remote.in_memory(self.machine([("start-agos", answer(1, err=b"there is no agOS that could start"))]), None, start=True)
+
+    def test_a_machine_that_leaves_the_installer_says_nothing(self):
+        """After the erase, only agOS or this installer can come. Before it, the old Linux comes back."""
+        watch = mock.Mock(now=None)
+        watch.state.return_value = None
+        with mock.patch.object(remote, "Watch", return_value=watch):
+            remote.in_memory(self.machine([], erased=1), None)
+            with self.assertRaisesRegex(remote.Stop, "says nothing"):
+                remote.in_memory(self.machine([]), None)
+
+    def test_the_installer_starts_also_when_the_connection_ends_first(self):
+        system = self.folder / "system"
+        system.mkdir()
+        for name in ("store.squashfs", "cmdline", "state"):
+            (system / name).write_text("x")
+        before = [("install -d", answer()), ("rm -f", answer()), ("boot_id", answer(out=b"a"))]
+        for given, says in ((answer(255, err=b"Connection closed"), None), (answer(1, err=b"this is not the machine of the plan"), "not the machine of the plan")):
+            with self.subTest(says=says), mock.patch.multiple(remote, make_state=mock.Mock(return_value=system / "state"), send=mock.DEFAULT, get_early=mock.DEFAULT), \
+                    self.assertRaisesRegex(remote.Stop, says) if says else contextlib.nullcontext():  # fmt: skip
+                remote.start_installer(self.machine([*before, ("bash -s", given)], [("memory", "root")]), system, dict.fromkeys(("store.squashfs", "kernel", "initrd"), "0"), None)
+
+    def test_agos_can_restart_before_all_of_the_home_folder_is_there(self):
+        """A lost connection never means that all is done. Each question of on_agos can be the one without an answer."""
+        (self.folder / "home.tar.zst").write_text("x")
+        archives = dict(home=dict(sha256=remote.sha256_of(self.folder / "home.tar.zst")))
+        # confirm.sh can take the installer away at any time, so a later try finds less to ask.
+        questions = [("remote.json", answer(out=b'{"id": "1", "everything": false}')), ("sshd.service", answer(out=b"@60")), ("put-back", answer()), ("start --no-block", answer()),
+                     ("test ! -e", answer()), ("agos-check", answer()), ("not-put-back", answer())]  # fmt: skip
+        for broken, (words, _) in enumerate(questions):
+            for code, again in ((255, True), (1, words in ("start --no-block", "test ! -e"))):
+                if code == 1 and words == "remote.json":
+                    continue  # An agOS that nobody here has installed.
+                with self.subTest(words=words, code=code):
+                    asked, lost = [], [broken]
+
+                    def reply(command):
+                        at = next(i for i, (w, _) in enumerate(questions) if w in command and not (w == "put-back" and "not-put-back" in command and "tar" not in command))
+                        asked.append(questions[at][0])
+                        if lost == [at]:
+                            lost.clear()
+                            return answer(code, err=b"it says no")
+                        return questions[at][1]
+
+                    machine = self.machine([], [("agos", "agent")] * 3, archives=archives)
+                    machine.run = lambda who, command, *_, **__: reply(command)
+                    real = subprocess.run
+                    with mock.patch.object(machine, "command", lambda who, command, **_: ["ssh", command]), \
+                            mock.patch.object(remote.subprocess, "run", side_effect=lambda words, **how: reply(words[1]) if words[0] == "ssh" else real(words, **how)):  # fmt: skip
+                        if again:
+                            remote.work(machine, asks())
+                            self.assertTrue(machine.record["finished"])
+                            self.assertEqual(asked[-1], "not-put-back")
+                        else:
+                            with self.assertRaises(remote.Stop):
+                                remote.work(machine, asks())
+
     def test_agos_can_have_another_address(self):
         now = dict(STATE, phase="done", step="", error="", next_address="192.0.2.77")
         machine = self.in_memory(dict(STATE, phase="ready", step="", error=""), now, 0)
@@ -679,6 +765,21 @@ class Live(unittest.TestCase):
                 done = REAL_RUN(["bash", "-ec", f"sync() {{ :; }}\n{script}\nfinish"], capture_output=True, text=True)
                 self.assertEqual((done.returncode, done.stderr), (0, ""))
                 self.assertEqual(starts.read_text().strip(), before.strip())
+
+    def test_it_says_that_it_leaves_for_agos(self):
+        """Until the restart it still answers. Who asks then must not read that the installer is back."""
+        starts = self.new_disk("bios") / "boot/grub/agos-starts"
+        starts.write_text("agos_starts=0")
+        live.state(phase="recovery", used=True)
+        found = dict(blockdevices=[dict(path="/dev/sdx2", label="agos-boot"), dict(path="/dev/sdx3", label="agos-root")])
+        places = {"/dev/sdx2": starts.parent.parent, "/dev/sdx3": starts.parent.parent.parent}
+        with mock.patch.object(live, "leave_old"), mock.patch.object(live, "chosen_disk", return_value=dict(path="/dev/sdx")), \
+                mock.patch.object(live, "mounted", lambda device: contextlib.nullcontext(str(places[device]))), \
+                mock.patch.object(live, "run", side_effect=lambda *words, **_: self.commands.append(words) or json.dumps(found)):  # fmt: skip
+            live.start_agos()
+        self.assertIn(("grub-editenv", str(starts), "set", "agos_starts=ok"), self.commands)
+        self.assertIn("reboot", self.commands[-1])
+        self.assertEqual(live.state()["phase"], "done")
 
     def test_somebody_can_log_in_when_the_new_disk_cannot_be_read(self):
         (self.folder / "ssh").mkdir()
