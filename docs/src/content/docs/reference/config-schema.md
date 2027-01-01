@@ -179,7 +179,7 @@ To change a base service, use its name and `run: ""` with `env`, `files` or `mor
 
 If a running service fails to start with its new settings, `agos apply` rolls back. The base protects some services, including D-Bus and logind, from a restart during a switch. `agos apply` names any changes that take effect after the machine restarts.
 
-`agos apply` checks changed units before the switch. In `more`, leave `User`, `Group`, `DynamicUser`, `Slice`, `ExecStart` and the trigger's target to agOS. Use only sections that have a unit, keep each setting on one line, and omit `RestartMode` when using `on_fail`.
+`agos apply` checks changed units against the new system before the switch. In `more`, leave `User`, `Group`, `DynamicUser`, `Slice`, `ExecStart` and the trigger's target to agOS. Use only sections that have a unit, keep each setting on one line, and omit `RestartMode` when using `on_fail`. For `.Always`, if you set `RestartSec` above 60 seconds, raise `RestartMaxDelaySec` to at least that value too.
 
 ## File
 
