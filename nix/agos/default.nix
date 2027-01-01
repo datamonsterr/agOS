@@ -86,7 +86,13 @@ rec {
       jq
       util-linux
     ];
-    runtimeEnv.SCHEMA = lib.sourceFilesBySuffices ../../schema [ ".blood" ];
+    # Blood reads the schema on each apply. Its own tests run in dev/check.
+    runtimeEnv.SCHEMA = lib.fileset.toSource {
+      root = ../../schema;
+      fileset = lib.fileset.fileFilter (
+        f: f.hasExt "blood" && !lib.hasSuffix "_tests.blood" f.name
+      ) ../../schema;
+    };
     text = builtins.readFile ./evaluate.sh;
   };
   home = writeScriptBin "agos-home" ''

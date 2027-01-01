@@ -50,30 +50,36 @@ fi
 # The last line has the machines, and each line before it is a problem.
 machines=${answer##*$'\n'}
 problems=${answer%"$machines"}
-if [[ $machines == "{"* ]]; then
-  # Expand only after the size limit. Keep the original spelling of numbers in a home.
-  machines=$(jq -r '
-    .homes as $homes | .machines |
-    map(.home as $i | (del(.home) | tojson | rtrimstr("}")) + ",\"home\":" + $homes[$i] + "}") |
-    "[" + join(",") + "]"
-  ' <<<"$machines")
-else
-  problems=$answer machines=
-fi
+if [[ $machines != "{"* ]]; then problems=$answer machines=; fi
+
+# Read the compact answer first, then any source files. Expand in the same jq that
+# collects the files, keeping the original spelling of numbers in each home.
+# Put problems first so apply can tell them from a program's own settings.
+output() {
+  exec jq --slurp --raw-output --arg problems "$problems" --arg with_source "$with_source" '
+    def expand:
+      .homes as $homes | .machines |
+      map(.home as $i | (del(.home) | tojson | rtrimstr("}")) + ",\"home\":" + $homes[$i] + "}") |
+      "[" + join(",") + "]";
+    (.[0] | expand) as $machines |
+    if $with_source == "" then $machines
+    else
+      (if $problems == "" then {} else {problems: ($problems | rtrimstr("\n") | split("\n"))} end) +
+      {source: .[1:]} | (tojson | rtrimstr("}")) + ",\"machines\":" + $machines + "}"
+    end'
+}
 if [[ -n $machines && -n $with_source ]]; then
   # From our copy: somebody can edit the config at this moment.
   cd config
-  source=$(find . -name '*.blood' ! -name answer_tests.blood -printf '%P\0' | sort -z |
-    while read -r -d '' file; do jq --raw-input --slurp --arg path "$file" '{$path, text: .}' "$file"; done |
-    jq --slurp --compact-output --arg problems "$problems" \
-      '(if $problems == "" then {} else {problems: ($problems | rtrimstr("\n") | split("\n"))} end) + {source: .}')
-  # Keep problems first so apply can distinguish them from a program's own settings.
-  printf '%s,"machines":%s}\n' "${source%\}}" "$machines"
+  find . -name '*.blood' ! -name answer_tests.blood -printf '%P\0' | sort -z | {
+    printf '%s\n' "$machines"
+    while read -r -d '' file; do jq --raw-input --slurp --arg path "$file" '{$path, text: .}' "$file"; done
+  } | output
 elif [[ -n $problems ]]; then
   echo "${problems%$'\n'}" >&2
   exit 1
 elif [[ -n $machines ]]; then
-  echo "$machines"
+  output <<<"$machines"
 else
   # The config does not compile. This says why.
   blood check >&2 || exit 1
