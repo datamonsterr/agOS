@@ -83,11 +83,10 @@ if [[ $new != "$now" ]]; then
 fi
 live=$now
 [[ ! -e /run/agos-live ]] || live=$(</run/agos-live)
-repair='' limit=()
+repair=''
 # The program can change a key even when the whole system is the same. A release from before
 # merges leaves the list alone on undo, so the next release must also look for that list.
 if [[ -d $new/home/merge || -d $now/home/merge || -e ~agent/.local/state/agos/settings ]]; then
-  limit=(timeout 60)
   repair=1
 elif [[ $live != "$now" ]]; then
   repair=1
@@ -95,7 +94,7 @@ elif [[ -e $now/agos/home || -e $new/agos/home ]]; then
   [[ $intact == "$now" && -e $new/agos/home && $(<"$now/agos/home") == "$(<"$new/agos/home")" ]] || repair=1
 fi
 if [[ -n $repair ]]; then
-  "${limit[@]}" "$new/sw/bin/agos-home" check "$new" || {
+  timeout 60 "$new/sw/bin/agos-home" check "$new" || {
     status=$?
     echo "agos apply: nothing changed on $(</proc/sys/kernel/hostname)" >&2
     exit "$status"
@@ -103,7 +102,7 @@ if [[ -n $repair ]]; then
 fi
 # A switch that was cut off is not finished, see agos-activate.
 if [[ $new == "$now" && $live == "$new" && $new == "$(realpath /nix/var/nix/profiles/system)" ]]; then
-  [[ -z $repair ]] || AGOS_REPAIR_HOME=$repair "${limit[@]}" "$now/sw/bin/agos-home" link /run/current-system
+  [[ -z $repair ]] || AGOS_REPAIR_HOME=$repair timeout 60 "$now/sw/bin/agos-home" link /run/current-system
   echo "agos apply: this config is live already"
   exit 0
 fi
