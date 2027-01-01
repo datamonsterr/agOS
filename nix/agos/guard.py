@@ -682,6 +682,9 @@ def go(step, trial, file, why):
         say((done.stdout + done.stderr).strip())
     if trial["want"] == trial["good"]:
         restore(trial["before"])
+        # It blocks an address after some logins that failed, and still would for some seconds. Sessions go on.
+        if "sshd.service" in trial["before"]["units"]:
+            run("systemctl", "restart", "sshd.service", seconds=10)
 
 
 def explain(trial):

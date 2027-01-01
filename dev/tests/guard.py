@@ -352,6 +352,16 @@ def evidence_is_of_this_switch():
         check("only who came after the switch counts", g.STATE.exists() == stays, (age, SAID[-4:]))
 
 
+def nobody_stays_blocked():
+    """sshd blocks who tried in vain."""
+    m = Machine(refuses=[BAD])
+    real, ran = m.run, []
+    g.run = lambda *c, **k: ran.append((m.system(), c)) or (subprocess.CompletedProcess(c, 0, "sshd.service loaded active running\n", "") if c[:2] == ("systemctl", "list-units") else real(*c, **k))
+    trial_of(m, BAD)
+    m.watch(1000)
+    check("sshd starts again in the old system", (GOOD, ("systemctl", "restart", "sshd.service")) in ran, [c for _, c in ran if c[0] == "systemctl"])
+
+
 def who_came_long_ago():
     """The service was killed while nobody can log in, and its journal has somebody from before that."""
     m = Machine(refuses=[BAD])
@@ -671,7 +681,7 @@ def firewall():
 
 
 TESTS = (every_decision, old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
-         no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
+         no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
          keys_belong_to_a_system, always_with_the_lock, no_restart_while_somebody_can_log_in, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall)
 if not WANTED:
     # They do not need each other.
