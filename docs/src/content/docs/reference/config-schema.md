@@ -214,7 +214,7 @@ Service {
 
 ### Service keys
 
-List only names in the config. As root, rename each finished file into `/run/agos/keys` (mode `0700`). Supply the files again after boot. Names can contain ASCII letters, digits, `_`, `.` and `-`, and cannot start with `.` or `-`. List each name once per service. Keys cannot go on a base unit's drop-in.
+List only names in the config. As root, rename each finished file into `/run/agos/keys` (mode `0700`). Supply the files again after boot. Names can contain ASCII letters, digits, `_`, `.` and `-`, and cannot start with `.` or `-`. List each name once per service. In `more`, reserve `LoadCredential` and `LoadCredentialEncrypted` for other names. Keys cannot go on a base unit's drop-in.
 
 The program and its `on_fail` hook read `$CREDENTIALS_DIRECTORY/NAME`. To set variables, use a file of `NAME=value` lines with `EnvironmentFile`. This example compares a file called `token` (no final newline) with `TOKEN` from `client.env` without printing either value. Run it with `sudo systemctl start key-check`.
 
@@ -228,7 +228,7 @@ Service {
 }
 ```
 
-`agos check` names each missing key and service. When the last key arrives, an always-running service starts. A socket or path starts watching and a scheduled job waits for its next time. Replacing a file restarts running services that use it, even for the same value. Removing a file leaves them running until their next start. `agos undo` leaves key files alone.
+`agos check` names each missing key and service. When the last key arrives, an always-running service starts. A socket or path starts watching and a scheduled job waits for its next time. Replacing a file restarts running services that use it, even for the same value. This restart skips `on_fail`. Removing a file leaves services running until their next start. `agos undo` leaves key files alone.
 
 ### Other triggers
 
