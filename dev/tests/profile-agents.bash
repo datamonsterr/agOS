@@ -7,7 +7,7 @@ try=$state/try
 agent_pkgs='"opencode"'
 test_key="FAKE_AGENT_KEY_MARKER_7391"
 
-apply_agents() { # BODY [SKILL_DIR_NAME] [SKILL_MD_CONTENT]
+write_agents() { # BODY [SKILL_DIR_NAME] [SKILL_MD_CONTENT]
   local body=$1 skill_name=${2:-} skill_md=${3:-}
   rm -rf "$try"
   mkdir "$try"
@@ -19,8 +19,9 @@ apply_agents() { # BODY [SKILL_DIR_NAME] [SKILL_MD_CONTENT]
   fi
   sed -i '0,/open_ports: .*/s//&, home: test_home()/' "$try/config/machines.blood"
   sed -i "s/\"uv\",/\"uv\", $agent_pkgs,/" "$try/config/machines.blood"
-  apply "$try"
 }
+
+apply_agents() { write_agents "$@" && apply "$try"; }
 
 setup_fakes() {
   # Like Claude Code and Codex, use the host store instead of downloading in every new VM.

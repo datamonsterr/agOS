@@ -197,6 +197,73 @@ h11_after_restart() {
     ' | grep -Fx H11_BOOT_OK && [[ $(system) == "$before" ]]
 }
 
+h11_profile_conflicts() {
+  local before path
+  before=$(system) || return
+  write_agents 'namespace fleet
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.agents.instructions = "Shared"
+    h
+}
+pub fn extra() -> Vec<File> {
+    [
+        File { path: "/etc/codex/config.toml", text: "# owner" },
+        File { path: "/etc/opencode/AGENTS.md", text: "owner" },
+        File { path: "/etc/opencode/opencode.json", text: "{}" },
+    ]
+}' || return
+  sed -i 's/home: test_home()/home: test_home(), files: extra()/' "$try/config/machines.blood"
+  if apply "$try" >"$state/err" 2>&1; then echo "an /etc file replaced the profile"; return 1; fi
+  for path in codex/config.toml opencode/AGENTS.md opencode/opencode.json; do
+    grep -F "/etc/$path" "$state/err" | grep -F home.agents || { cat "$state/err"; return 1; }
+  done
+  [[ $(system) == "$before" ]]
+}
+
+h11_files_beside_profile() {
+  write_agents 'namespace fleet
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.agents.codex_rules = "# profile"
+    h.agents.claude = std.json.Value.parse("{\"env\":{\"SHARED\":\"yes\"}}") ?? .Null
+    h.agents.subagents = [Prompt { name: "reader", description: "Reads", text: "Read" }]
+    h.agents.skills = [Skill { name: "guide", from: "skills/guide" }]
+    h
+}
+pub fn extra() -> Vec<File> {
+    [
+        File { path: "/etc/codex/config.toml", text: "# owner" },
+        File { path: "/etc/codex/rules/owner.rules", text: "# owner" },
+        File { path: "/etc/claude-code/managed-settings.d/owner.json", text: "{}" },
+        File { path: "/etc/opencode/agents/owner.md", text: "Own agent" },
+        File { path: "/etc/codex/skills/guide/extra.txt", text: "Extra" },
+    ]
+}' guide $'---\nname: guide\ndescription: Guide\n---\nNotes\n' || return
+  sed -i 's/home: test_home()/home: test_home(), files: extra()/' "$try/config/machines.blood"
+  apply "$try" || return
+  local check='set -eu
+    grep -q owner /etc/codex/config.toml
+    grep -q owner /etc/codex/rules/owner.rules
+    grep -q "{}" /etc/claude-code/managed-settings.d/owner.json
+    grep -q "Own agent" /etc/opencode/agents/owner.md
+    grep -q Extra /etc/codex/skills/guide/extra.txt'
+  local profile='grep -q profile /etc/codex/rules/profile.rules
+    grep -q SHARED /etc/claude-code/managed-settings.d/profile.json
+    grep -q Reads /etc/opencode/agents/reader.md
+    grep -q Notes /etc/codex/skills/guide/SKILL.md'
+  in_vm "$check; $profile" || return
+  sed -i 's/home: test_home()/home: empty_home()/' "$try/config/machines.blood"
+  apply "$try" || return
+  in_vm "$check
+    test ! -e /etc/codex/rules/profile.rules
+    test ! -e /etc/claude-code/managed-settings.d/profile.json
+    test ! -e /etc/opencode/agents/reader.md
+    test ! -e /etc/codex/skills/guide/SKILL.md
+    agos undo
+    $check; $profile"
+}
+
 tests() {
   setup_fakes || return
   expect H11 "instructions, inline and folder skills, commands and subagents reach all three next to user items" h11_one_source_all_three
@@ -206,4 +273,6 @@ tests() {
   timed "profile agents"
   expect - "the folder skill and user skills survive a restart after undo" h11_after_restart
   expect H11 "a GitHub token in a folder skill is refused without printing it" h11_private_skill_refused
+  expect - "a File cannot hide the profile or its instructions" h11_profile_conflicts
+  expect - "other files share agent directories across removal and undo" h11_files_beside_profile
 }

@@ -421,3 +421,54 @@ test "H13 the owner can set an agent model and still use the box" {
     assert toml_string_value(text, "model") == .Some("gpt-prof")
     assert toml_string_value(text, "developer_instructions") == .Some(h.agents.instructions)
 }
+
+test "only paths written by home.agents conflict with a machine or service file" {
+    provide { std.sys.MemFs } {
+        store()?
+        let base = machine([])
+        let m = base.clone()
+        let paths = [
+            "codex/config.toml", "codex/rules/profile.rules", "claude-code/managed-settings.d/profile.json",
+            "claude-code/.claude/rules/profile.md", "opencode/opencode.json", "opencode/AGENTS.md",
+            "claude-code/.claude/skills/guide/SKILL.md", "opencode/commands/start.md",
+            "codex/skills/start/agents/openai.yaml", "codex/agents/reader.toml",
+        ]
+        for path in paths { m.files.push(fleet.File { path: "/etc/$path", text: "" }) }
+        m.services = [fleet.Service {
+            name: "owned", run: "true", files: [fleet.File { path: "/etc/opencode/agents/reader.md", text: "" }]
+        }]
+        m.home.agents.claude = aj("{\"model\":\"other\"}")?
+        assert problems(BASE, m, base, index(), Map.new())? == []
+        m.home.agents = fleet.Agents {
+            instructions: "Instructions"
+            codex_rules: "# profile"
+            claude: aj("{\"env\":{\"OPT\":\"on\"}}")?
+            skills: [fleet.Skill { name: "guide", text: "---\nname: guide\ndescription: Guide\n---\n" }]
+            commands: [fleet.Prompt { name: "start", description: "Start", text: "Start" }]
+            subagents: [fleet.Prompt { name: "reader", description: "Read", text: "Read" }]
+        }
+        let found = problems(BASE, m, base, index(), Map.new())?
+        assert found.len() == paths.len() + 1
+        for f in m.all_files() {
+            assert found.any { p => explain(p).contains(f.path) && explain(p).contains("home.agents") }
+        }
+    }
+}
+
+test "an external skill shares a folder with extra files but its own assets stay protected" {
+    provide { std.sys.MemFs } {
+        store()?
+        std.sys.write_text("$RG/SKILL.md", "---\nname: guide\ndescription: Guide\n---\n")?
+        let m = machine([])
+        m.home.agents.skills = [fleet.Skill { name: "guide", from: "guide" }]
+        let folders: Map<str, str> = Map.new()
+        folders.insert("guide", RG.clone())
+        for path in ["SKILL.md", "bin/rg", "bin/rg/sub"] {
+            m.files = [fleet.File { path: "/etc/codex/skills/guide/$path", text: "mine" }]
+            let found = problems(BASE, m, m, index(), folders)?
+            assert found.len() == 1 && explain(found[0]).contains("home.agents")
+        }
+        m.files = [fleet.File { path: "/etc/codex/skills/guide/bin/mine", text: "mine" }]
+        assert problems(BASE, m, m, index(), folders)? == []
+    }
+}
