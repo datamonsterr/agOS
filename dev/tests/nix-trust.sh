@@ -157,8 +157,16 @@ update_rejects_added_cache_key() {
   apply_nix '["hello", "git"]' \
     "Part { nix: \"max-jobs = 2\\nextra-substituters = http://127.0.0.1:$cache_port?priority=50\\nextra-trusted-public-keys = $good_pub\\n\" }" || return
 
-  out=$(remote_bash "$release_port" "$fake_base" <<'SH'
-release_port=$1 fake_base=$2
+  out=$(remote_bash "$release_port" "$fake_base" "$good_pub" <<'SH'
+release_port=$1 fake_base=$2 good_pub=$3
+if ! grep -Fq "$good_pub" /etc/nix/agos.conf 2>/dev/null; then
+  echo "missing config key in /etc/nix/agos.conf before update trust test" >&2
+  exit 1
+fi
+if ! nix config show trusted-public-keys | grep -Fq "$good_pub"; then
+  echo "config key not active in nix config show trusted-public-keys before update trust test" >&2
+  exit 1
+fi
 sudo rm -f /var/lib/agos/failed-release
 r=0
 timeout 30 sudo AGOS_RELEASES="http://127.0.0.1:$release_port" agos-update </dev/null >/tmp/agos-update.log 2>&1 || r=$?

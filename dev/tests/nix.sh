@@ -258,6 +258,10 @@ rm -f /tmp/agos-slow-build.pid /tmp/agos-slow-build.out /tmp/agos-slow-build.err
 SH
   ) || return
   [[ $out == "done-42" ]] || { echo "expected done-42, got $out" >&2; return 1; }
+  in_vm 'grep -Fx "max-jobs = 3" /etc/nix/agos.conf' </dev/null || {
+    echo "missing 'max-jobs = 3' in /etc/nix/agos.conf after combined switch" >&2
+    return 1
+  }
 
   # Unrelated tools-only change must NOT restart nix-daemon.service.
   apply_nix '["hello", "git", "jq"]' \
