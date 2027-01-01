@@ -90,7 +90,7 @@ no_needle_in_vm_paths() { # NEEDLE PATH...
   printf '%s' "$needle" | in_vm "sudo bash -c 'set -euo pipefail
 needle=\$(cat)
 rc=0
-grep -rqIF -- \"\$needle\" \"\$@\" || rc=\$?
+grep -rqF -- \"\$needle\" \"\$@\" || rc=\$?
 case \$rc in
   1) exit 0 ;;
   0) echo \"found secret value in \$*\"; exit 1 ;;
@@ -515,7 +515,7 @@ undo_leaves_newest_value() {
 }
 
 secret_value_not_in_units_store_journal_or_messages() {
-  local canary canary_svc cur rc=0
+  local canary canary_svc cur prefix rc=0
   canary=harbor-lantern-canary-7419
   require_keys_dir || return
   drop_key canary.key || return
@@ -529,17 +529,23 @@ secret_value_not_in_units_store_journal_or_messages() {
     echo "canary did not crash and call on_fail"; exit 1' || return
   in_vm '[[ $(sudo cat /var/lib/canary/len) == 26 ]]' || { echo "canary did not read expected 26-byte key"; return 1; }
   in_vm 'sudo journalctl -b -o cat --no-pager | grep -Fx "AGOS_HOOK_CANARY_RAN len=26"' || { echo "on_fail did not read expected 26-byte key"; return 1; }
-  in_vm 'sudo agos-check' >"$state/canary-check" 2>&1 || true
+  in_vm 'sudo agos-check' >"$state/canary-check" 2>&1 || rc=$?
+  if [[ $rc != 1 ]] || ! grep -qF 'canary.service does not run' "$state/canary-check"; then
+    echo "agos-check did not report the failed canary service"
+    return 1
+  fi
   in_vm 'sudo systemctl reset-failed canary 2>/dev/null || true' || return
   cur=$(system) || return
   no_needle_in_files "$canary" "$state/canary-apply" "$state/canary-check" || return
-  # Prove the path search fails both on a planted value and on a missing path.
+  # Search text and binary files. An unreadable path must also fail the check.
   in_vm 'sudo rm -rf /run/agos-needle-probe && sudo install -d -m 0700 /run/agos-needle-probe' || return
-  printf '%s' "$canary" | in_vm 'sudo tee /run/agos-needle-probe/planted >/dev/null' || return
-  rc=0
-  no_needle_in_vm_paths "$canary" /run/agos-needle-probe >/dev/null 2>&1 || rc=$?
+  for prefix in '' '\0'; do
+    printf '%b%s' "$prefix" "$canary" | in_vm 'sudo tee /run/agos-needle-probe/planted >/dev/null' || return
+    rc=0
+    no_needle_in_vm_paths "$canary" /run/agos-needle-probe >/dev/null 2>&1 || rc=$?
+    [[ $rc == 1 ]] || { echo "path search missed a planted value (rc=$rc)"; return 1; }
+  done
   in_vm 'sudo rm -rf /run/agos-needle-probe' || return
-  [[ $rc == 1 ]] || { echo "path search missed a planted value (rc=$rc)"; return 1; }
   rc=0
   no_needle_in_vm_paths "$canary" /run/agos-needle-missing >/dev/null 2>&1 || rc=$?
   [[ $rc == 1 ]] || { echo "path search passed on a missing path (rc=$rc)"; return 1; }
