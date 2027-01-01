@@ -1266,10 +1266,42 @@ def firewall():
     check("the last step takes away a jump to a new chain", "-D INPUT -j ts-input" in done and "-D INPUT -j old" not in done, done)
 
 
+def nothing_stays_when_it_ends():
+    """The network of a look goes away after the look, also when the trial is over and the service ends at once."""
+    work = Path(tempfile.mkdtemp())
+    script = """
+import importlib.util, subprocess, sys, time
+from pathlib import Path
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("guard", sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(g)
+g.RUN = g.LOCKS = Path(sys.argv[2])
+g.NONCE = g.RUN / "nonce"
+g.open_outside = lambda targets: ""
+def run(*command, **more):
+    time.sleep(0.3)
+    with open(g.RUN / "done", "a") as done:
+        print(*command, file=done)
+    return subprocess.CompletedProcess(command, 0, "", "")
+g.run = run
+def look():
+    with g.outside([]):
+        pass
+g.together(look)
+"""
+    try:
+        subprocess.run([sys.executable, "-c", script, g.__file__, str(work)], check=True, timeout=30)
+        done = (work / "done").read_text() if (work / "done").exists() else ""
+        check("its network is gone", "ip netns del agos-guard" in done, done)
+    finally:
+        shutil.rmtree(work)
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, nothing_stays_when_it_ends)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)

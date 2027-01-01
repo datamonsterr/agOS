@@ -28,7 +28,7 @@ Part { ports: [
   Port { number: 8090 },
   Port { number: 8092, from: "192.0.2.2" },
   Port { number: 8092, from: "2001:db8:1::2" },
-  Port { number: 8093, from: "198.51.100.0/24" },
+  Port { number: 8093, from: "203.0.113.0/24" },
   Port { number: 8093, from: "2001:db8:2::/64" },
   Port { number: 8094, from: "p1" },
   Port { number: 8095, udp: true },
@@ -175,14 +175,14 @@ ip -n ns2 -6 route add default via 2001:db8:1::1
 
 ip netns add ns3
 ip link add p2 type veth peer name n3 netns ns3
-ip addr add 198.51.100.1/24 dev p2
+ip addr add 203.0.113.1/24 dev p2
 ip addr add 2001:db8:2::1/64 dev p2 nodad
 ip link set p2 up
 ip -n ns3 link set lo up
-ip -n ns3 addr add 198.51.100.2/24 dev n3
+ip -n ns3 addr add 203.0.113.2/24 dev n3
 ip -n ns3 addr add 2001:db8:2::2/64 dev n3 nodad
 ip -n ns3 link set n3 up
-ip -n ns3 route add default via 198.51.100.1
+ip -n ns3 route add default via 203.0.113.1
 ip -n ns3 -6 route add default via 2001:db8:2::1
 
 py=$(readlink -f "$(command -v python3 || true)" || true)
@@ -210,7 +210,7 @@ for port in 443 8097 8098; do
     exit 1
   }
 done
-timeout 5 bash -c "until ip netns exec ns3 '$py' /run/agos-port-probe.py tcp-cli 198.51.100.2 443 '' WHO 0.5 >/dev/null 2>&1; do sleep 0.1; done" || {
+timeout 5 bash -c "until ip netns exec ns3 '$py' /run/agos-port-probe.py tcp-cli 203.0.113.2 443 '' WHO 0.5 >/dev/null 2>&1; do sleep 0.1; done" || {
   echo "ns3 listener on port 443 did not start:"
   journalctl -u agos-port-ns3 --no-pager -n 20 || true
   exit 1
@@ -268,7 +268,7 @@ echo "$pod_gw" >/run/agos-podman-gw
 net_cidr=$("$py" -c "import ipaddress, sys; print(ipaddress.ip_interface(sys.argv[1]).network)" "$pod_cidr")
 echo "$net_cidr" >/run/agos-podman-cidr
 ip -n ns2 route replace "$net_cidr" via 192.0.2.1
-ip -n ns3 route replace "$net_cidr" via 198.51.100.1
+ip -n ns3 route replace "$net_cidr" via 203.0.113.1
 
 for port in 8110 8114 8115; do
   timeout 10 bash -c "until '$py' /run/agos-port-probe.py tcp-cli 127.0.0.1 $port '' WHO 0.5 >/dev/null 2>&1; do sleep 0.1; done" || {
@@ -373,7 +373,7 @@ probe_udp() { probe udp "$@"; }
 
 # Closed controls.
 probe_tcp closed ns2 192.0.2.1 8091 "" "control closed v4 8091 ns2"
-probe_tcp closed ns3 198.51.100.1 8091 "" "control closed v4 8091 ns3"
+probe_tcp closed ns3 203.0.113.1 8091 "" "control closed v4 8091 ns3"
 probe_tcp closed ns2 2001:db8:1::1 8091 "" "control closed v6 8091 ns2"
 probe_tcp closed ns3 2001:db8:2::1 8091 "" "control closed v6 8091 ns3"
 probe_udp closed ns2 192.0.2.1 8096 "" "control closed udp v4 8096 ns2"
@@ -381,33 +381,33 @@ probe_udp closed ns2 2001:db8:1::1 8096 "" "control closed udp v6 8096 ns2"
 
 # Open to all (v4 + v6, ns2 + ns3).
 probe_tcp open ns2 192.0.2.1 8090 "" "open-all v4 8090 ns2"
-probe_tcp open ns3 198.51.100.1 8090 "" "open-all v4 8090 ns3"
+probe_tcp open ns3 203.0.113.1 8090 "" "open-all v4 8090 ns3"
 probe_tcp open ns2 2001:db8:1::1 8090 "" "open-all v6 8090 ns2"
 probe_tcp open ns3 2001:db8:2::1 8090 "" "open-all v6 8090 ns3"
 
 # Only from one address (v4 + v6).
 probe_tcp open ns2 192.0.2.1 8092 192.0.2.2 "from-addr v4 8092 allowed 192.0.2.2"
 probe_tcp closed ns2 192.0.2.1 8092 192.0.2.3 "from-addr v4 8092 blocked 192.0.2.3"
-probe_tcp closed ns3 198.51.100.1 8092 198.51.100.2 "from-addr v4 8092 blocked ns3"
+probe_tcp closed ns3 203.0.113.1 8092 203.0.113.2 "from-addr v4 8092 blocked ns3"
 probe_tcp open ns2 2001:db8:1::1 8092 2001:db8:1::2 "from-addr v6 8092 allowed 2001:db8:1::2"
 probe_tcp closed ns2 2001:db8:1::1 8092 2001:db8:1::3 "from-addr v6 8092 blocked 2001:db8:1::3"
 probe_tcp closed ns3 2001:db8:2::1 8092 2001:db8:2::2 "from-addr v6 8092 blocked ns3"
 
 # Only from CIDR (v4 + v6).
-probe_tcp open ns3 198.51.100.1 8093 "" "from-cidr v4 8093 allowed ns3"
+probe_tcp open ns3 203.0.113.1 8093 "" "from-cidr v4 8093 allowed ns3"
 probe_tcp closed ns2 192.0.2.1 8093 "" "from-cidr v4 8093 blocked ns2"
 probe_tcp open ns3 2001:db8:2::1 8093 "" "from-cidr v6 8093 allowed ns3"
 probe_tcp closed ns2 2001:db8:1::1 8093 "" "from-cidr v6 8093 blocked ns2"
 
 # Only on one interface (p1 allowed, p2 blocked; v4 + v6).
 probe_tcp open ns2 192.0.2.1 8094 "" "from-iface p1 v4 8094 allowed ns2"
-probe_tcp closed ns3 198.51.100.1 8094 "" "from-iface p1 v4 8094 blocked ns3"
+probe_tcp closed ns3 203.0.113.1 8094 "" "from-iface p1 v4 8094 blocked ns3"
 probe_tcp open ns2 2001:db8:1::1 8094 "" "from-iface p1 v6 8094 allowed ns2"
 probe_tcp closed ns3 2001:db8:2::1 8094 "" "from-iface p1 v6 8094 blocked ns3"
 
 # UDP (v4 + v6).
 probe_udp open ns2 192.0.2.1 8095 "" "udp v4 8095 ns2"
-probe_udp open ns3 198.51.100.1 8095 "" "udp v4 8095 ns3"
+probe_udp open ns3 203.0.113.1 8095 "" "udp v4 8095 ns3"
 probe_udp open ns2 2001:db8:1::1 8095 "" "udp v6 8095 ns2"
 probe_udp open ns3 2001:db8:2::1 8095 "" "udp v6 8095 ns3"
 
@@ -463,7 +463,7 @@ if v4_fwd=$(iptables -S agos-forward 2>/dev/null); then
 fi
 
 # Published port of root (8110) and agent (8111) open to all.
-for ns_host in "ns2:192.0.2.1" "ns3:198.51.100.1"; do
+for ns_host in "ns2:192.0.2.1" "ns3:203.0.113.1"; do
   ns=${ns_host%%:*} host=${ns_host#*:}
   ip netns exec "$ns" "$py" /run/agos-port-probe.py tcp-cli "$host" 8110 "" WHO 1.0 >/dev/null 2>&1 ||
     miss "published root podman port 8110 is closed from $ns"
@@ -477,14 +477,14 @@ ip netns exec ns2 "$py" /run/agos-port-probe.py tcp-cli 192.0.2.1 8114 192.0.2.2
 if ip netns exec ns2 "$py" /run/agos-port-probe.py tcp-cli 192.0.2.1 8114 192.0.2.3 WHO 0.8 >/dev/null 2>&1; then
   miss "published root podman port 8114 is open from blocked 192.0.2.3"
 fi
-if ip netns exec ns3 "$py" /run/agos-port-probe.py tcp-cli 198.51.100.1 8114 198.51.100.2 WHO 0.8 >/dev/null 2>&1; then
+if ip netns exec ns3 "$py" /run/agos-port-probe.py tcp-cli 203.0.113.1 8114 203.0.113.2 WHO 0.8 >/dev/null 2>&1; then
   miss "published root podman port 8114 is open from blocked ns3"
 fi
 
 # Published root port 8115 only on interface p1.
 ip netns exec ns2 "$py" /run/agos-port-probe.py tcp-cli 192.0.2.1 8115 "" WHO 1.0 >/dev/null 2>&1 ||
   miss "published root podman port 8115 is closed on allowed interface p1"
-if ip netns exec ns3 "$py" /run/agos-port-probe.py tcp-cli 198.51.100.1 8115 "" WHO 0.8 >/dev/null 2>&1; then
+if ip netns exec ns3 "$py" /run/agos-port-probe.py tcp-cli 203.0.113.1 8115 "" WHO 0.8 >/dev/null 2>&1; then
   miss "published root podman port 8115 is open on blocked interface p2"
 fi
 
@@ -529,7 +529,7 @@ miss() { errs+=("\$1"); echo "MISS: \$1"; }
 # The host routes between two networks independently of the port forwarders.
 echo 1 >/proc/sys/net/ipv4/ip_forward
 echo 1 >/proc/sys/net/ipv6/conf/all/forwarding
-ip -n ns3 route replace 192.0.2.0/24 via 198.51.100.1
+ip -n ns3 route replace 192.0.2.0/24 via 203.0.113.1
 ip -n ns3 -6 route replace 2001:db8:1::/64 via 2001:db8:2::1
 "\$py" /run/agos-port-probe.py udp-cli 2001:db8:1::2 8099 "" WHO 0.8 | grep -qx 'u8099:2001:db8:1::1' ||
   miss "setup: IPv6 UDP target did not answer the host"
@@ -538,21 +538,21 @@ ip netns exec ns2 "\$py" /run/agos-port-probe.py tcp-cli 192.0.2.2 8098 "" WHO 0
 ip netns exec ns2 "\$py" /run/agos-port-probe.py tcp-cli 2001:db8:1::2 8098 "" WHO 0.8 >/dev/null 2>&1 ||
   miss "setup: ns2 target port 8098 is not listening on IPv6"
 
-r=\$(ip netns exec ns3 "\$py" /run/agos-port-probe.py tcp-cli 198.51.100.1 8120 "" WHO 1.0 2>&1 | tail -n 1) || r="ERR:\$r"
+r=\$(ip netns exec ns3 "\$py" /run/agos-port-probe.py tcp-cli 203.0.113.1 8120 "" WHO 1.0 2>&1 | tail -n 1) || r="ERR:\$r"
 [[ \$r == "t8097:192.0.2.1" ]] || miss "fwd-addr v4 got '\$r' (want t8097:192.0.2.1)"
 
 r=\$(ip netns exec ns3 "\$py" /run/agos-port-probe.py tcp-cli 2001:db8:2::1 8122 "" WHO 1.0 2>&1 | tail -n 1) || r="ERR:\$r"
 [[ \$r == "t8097:2001:db8:1::1" ]] || miss "fwd-addr v6 got '\$r' (want t8097:2001:db8:1::1)"
 
-r=\$(ip netns exec ns3 "\$py" /run/agos-port-probe.py tcp-cli 198.51.100.1 8121 "" WHO 1.0 2>&1 | tail -n 1) || r="ERR:\$r"
+r=\$(ip netns exec ns3 "\$py" /run/agos-port-probe.py tcp-cli 203.0.113.1 8121 "" WHO 1.0 2>&1 | tail -n 1) || r="ERR:\$r"
 [[ \$r == "t8112:\$pod_gw" ]] || miss "fwd-ctr got '\$r' (want t8112:\$pod_gw)"
 
-r=\$(ip netns exec ns3 "\$py" /run/agos-port-probe.py udp-cli 198.51.100.1 8123 "" WHO 1.0 2>&1 | tail -n 1) || r="ERR:\$r"
+r=\$(ip netns exec ns3 "\$py" /run/agos-port-probe.py udp-cli 203.0.113.1 8123 "" WHO 1.0 2>&1 | tail -n 1) || r="ERR:\$r"
 [[ \$r == "u8099:192.0.2.1" ]] || miss "fwd-udp got '\$r' (want u8099:192.0.2.1)"
 
 r=\$(ip netns exec ns3 "\$py" /run/agos-port-probe.py udp-cli 2001:db8:2::1 8124 "" WHO 1.0 2>&1 | tail -n 1) || r="ERR:\$r"
 [[ \$r == "u8099:2001:db8:1::1" ]] || miss "fwd-udp6 got '\$r' (want u8099:2001:db8:1::1)"
-ip netns exec ns3 "\$py" /run/agos-port-probe.py udp-sessions 198.51.100.1 8123 || miss "IPv4 UDP sessions"
+ip netns exec ns3 "\$py" /run/agos-port-probe.py udp-sessions 203.0.113.1 8123 || miss "IPv4 UDP sessions"
 ip netns exec ns3 "\$py" /run/agos-port-probe.py udp-sessions 2001:db8:2::1 8124 || miss "IPv6 UDP sessions"
 
 # Ordinary routing must still work. An unpublished container port stays closed.
@@ -712,7 +712,7 @@ for tbl in iptables ip6tables; do
   before[$tbl]=$("$tbl" -S FORWARD)
 done
 allowed() {
-  ip netns exec ns3 "$(</run/agos-python3)" /run/agos-port-probe.py tcp-cli 198.51.100.1 8115 "" WHO 1.0 | grep -q '^t8115:'
+  ip netns exec ns3 "$(</run/agos-python3)" /run/agos-port-probe.py tcp-cli 203.0.113.1 8115 "" WHO 1.0 | grep -q '^t8115:'
 }
 allowed || miss "the allow rule did not open 8115 before reload"
 systemctl reload firewall.service
@@ -897,14 +897,14 @@ try_conn() { # UNIT HOST PORT
 # Opposite first: net-yes reaches ns2 (v4, v6) and ns3 (v4).
 try_conn net-yes 192.0.2.2 443 | grep -q '^t443:' || miss "net-yes could not reach 192.0.2.2:443"
 try_conn net-yes 2001:db8:1::2 443 | grep -q '^t443:' || miss "net-yes could not reach [2001:db8:1::2]:443"
-try_conn net-yes 198.51.100.2 443 | grep -q '^t443:' || miss "net-yes could not reach 198.51.100.2:443"
+try_conn net-yes 203.0.113.2 443 | grep -q '^t443:' || miss "net-yes could not reach 203.0.113.2:443"
 # IPAddressDeny=any blocks v4, v6, and ns3.
 if try_conn net-no 192.0.2.2 443 >/dev/null 2>&1; then miss "net-no reached 192.0.2.2:443"; fi
 if try_conn net-no 2001:db8:1::2 443 >/dev/null 2>&1; then miss "net-no reached [2001:db8:1::2]:443"; fi
-if try_conn net-no 198.51.100.2 443 >/dev/null 2>&1; then miss "net-no reached 198.51.100.2:443"; fi
+if try_conn net-no 203.0.113.2 443 >/dev/null 2>&1; then miss "net-no reached 203.0.113.2:443"; fi
 # IPAddressDeny=192.0.2.0/24 blocks ns2 but allows ns3.
 if try_conn net-sub 192.0.2.2 443 >/dev/null 2>&1; then miss "net-sub reached denied 192.0.2.2:443"; fi
-try_conn net-sub 198.51.100.2 443 | grep -q '^t443:' || miss "net-sub could not reach allowed 198.51.100.2:443"
+try_conn net-sub 203.0.113.2 443 | grep -q '^t443:' || miss "net-sub could not reach allowed 203.0.113.2:443"
 ((${#errs[@]} == 0)) || exit 1
 echo agos-ports-svc-deny-ok
 EOF
