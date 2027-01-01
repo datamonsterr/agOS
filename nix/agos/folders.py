@@ -20,7 +20,7 @@ def secret(data, binary=False):
         return not binary or pem.search(data) is not None
     if binary:
         return False
-    for prefix in (b"sk-", b"ghp_", b"github_pat_", b"xoxb-", b"xoxp-", b"AKIA"):
+    for prefix in (b"sk-", b"ghp_", b"gho_", b"ghu_", b"ghs_", b"ghr_", b"github_pat_", b"xoxb-", b"xoxp-", b"AKIA"):
         suffix = access_key if prefix == b"AKIA" else token
         start = 0
         while (at := data.find(prefix, start)) >= 0:
