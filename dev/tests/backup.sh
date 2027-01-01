@@ -38,9 +38,10 @@ SH
     "$hk")
   config_backup "$part" || return
   check_backup_wrapper peer "sftp:agent@$peer_ip:$peer_dir/repo" "$bkp_pass" || return
-  # Wait for the timer itself to trigger the backup.
+  # Wait for the timer to run the job and release the exclusive lock used by forget.
   in_vm "for ((i = 0; i < 150; i++)); do
-    if sudo test -f $peer_dir/repo/config && [[ \$(sudo /etc/backup/peer snapshots --json 2>/dev/null | jq 'length' || echo 0) -ge 1 ]]; then exit 0; fi
+    if sudo test -f $peer_dir/repo/config && [[ \$(systemctl show -P ActiveState backup-peer.service) == inactive ]] &&
+        [[ \$(sudo /etc/backup/peer snapshots --json | jq 'length') -ge 1 ]]; then exit 0; fi
     sleep 0.2
   done
   echo 'timer did not run backup-peer within 30s'; exit 1" || { unit_journal peer; return 1; }

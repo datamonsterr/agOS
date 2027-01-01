@@ -58,6 +58,8 @@ drop_key() { # NAME
 blood_str() { jq -Rn --arg s "$1" '$s'; }
 
 setup_backup_peer() {
+  # Register restic before the test sets a timer. A download during apply can miss it.
+  know "${built[@]}" || return
   in_vm "sudo bash -se" <<SH
 set -euo pipefail
 ip netns del $peer_ns 2>/dev/null || true
