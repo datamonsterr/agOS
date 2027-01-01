@@ -43,9 +43,15 @@ Use the arrow keys, Space and Enter, or a mouse. There are six pages.
 5. **Access.** Your SSH keys: from GitHub by user name, from the stick, or typed. A Tailscale key is optional. Compare the fingerprints with `ssh-keygen -lf KEY.pub`.
 6. **Erase and install.** Nothing on a disk changes before you press this button.
 
+![The page for the disk. The chosen one shows its partitions](../../../assets/install/disk.png)
+
+![The page for the software, with the recommended choice](../../../assets/install/software.png)
+
 ![The last page before the install, with the disk that it erases](../../../assets/install/summary.png)
 
 Nothing asks for a user, a password or partitions. The user is `agent`, and no password exists.
+
+![The last page after the install, with the command to log in](../../../assets/install/done.png)
 
 When it is ready, pull the stick out, and the machine restarts. A machine with UEFI also restarts by itself after 30 seconds. Then [use the machine](/agOS/guides/installed-machine/).
 
@@ -60,6 +66,8 @@ The stick keeps your answers. Start the next computer from it:
 | agOS already | Nothing. It asks you to pull the stick out. **Install it again** erases it, after one more question |
 
 When a disk changes, or another one appears, while the installer waits, it asks again. With two agOS sticks in one computer, it stops until you pull one out.
+
+![The question before the installer erases a disk with data](../../../assets/install/ask.png)
 
 Only one disk in a computer can have agOS, because the system finds its partitions by name. The installer refuses to use a second one, and says which disk to take out.
 
@@ -92,4 +100,4 @@ The installer asks `cloudflare.com` for the country of your address, to suggest 
 
 The page shows the reason and the log. **Try again** starts over on the same disk. When the installer itself stops, the page says that too, and goes on by itself when it is back. Ctrl+Alt+F2 opens a shell for root, and Ctrl+Alt+F1 goes back.
 
-`dev/stick test` installs four virtual machines from the real image, with UEFI and BIOS. It takes too long for a pull request, so somebody runs it by hand after a change of the installer. It has not been tried on many real computers.
+`dev/stick test` installs three virtual machines from the real image, with UEFI and BIOS, and starts the first one from the stick again. It takes too long for a pull request, so somebody runs it by hand after a change of the installer. It has not been tried on a real computer yet, and not with Wi-Fi.
