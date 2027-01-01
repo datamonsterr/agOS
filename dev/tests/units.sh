@@ -165,6 +165,31 @@ unrelated_base_failure() {
   config_units "$steady" hello && in_vm systemctl is-failed nix-daemon.service && daemon_ready
 }
 
+# A fault outside the agOS config survives every restart, even after rollback.
+failed_before_dropin() ( # add | undo | remove
+  local before rule=/run/systemd/system/nix-daemon.service.d/00-test-failure.conf
+  local dropin='Service { name: "nix-daemon", run: "", env: [EnvVar { name: "HARMLESS", value: "yes" }] }'
+  local file=/run/current-system/units/nix-daemon.service.d/zz-agos.conf
+  daemon_ready && config_units "$steady" || return
+  before=$(system) || return
+  [[ $1 == add ]] || config_units "$steady, $dropin" || return
+  in_vm "sudo mkdir -p '${rule%/*}' && test ! -e '$rule' && sudo tee '$rule' >/dev/null" <<'UNIT' || return
+[Unit]
+StartLimitIntervalSec=0
+[Service]
+Restart=no
+ExecStartPre=/bin/sh -c 'exit 76'
+UNIT
+  trap 'in_vm "sudo rm $rule && sudo systemctl daemon-reload" && daemon_ready' EXIT
+  in_vm 'sudo systemctl daemon-reload && ! sudo systemctl restart nix-daemon && systemctl is-failed nix-daemon' || return
+  case $1 in
+    add) config_units "$steady, $dropin" && in_vm test -f "$file" ;;
+    undo) in_vm agos undo && [[ $(system) == "$before" ]] && in_vm test ! -e "$file" ;;
+    remove) config_units "$steady" && in_vm test ! -e "$file" ;;
+  esac || return
+  in_vm 'systemctl is-failed nix-daemon && [[ /nix/var/nix/profiles/system -ef /run/current-system ]]'
+)
+
 # The hash order of these particular names happens to put the socket first even
 # in a single invocation. Check the two actual calls, independently of that order.
 socket_before_daemon() {
@@ -471,6 +496,9 @@ tests() {
   expect - "a base service that loops after startup also comes back" broken_dropin_goes_back "RuntimeMaxSec=150ms"
   expect - "hitting a service start limit also restores its socket" broken_dropin_goes_back "RuntimeMaxSec=150ms\\n[Unit]\\nStartLimitIntervalSec=30s\\nStartLimitBurst=2"
   expect - "an unrelated base failure does not block a change of tools" unrelated_base_failure
+  expect - "a lasting base failure allows a new drop-in" failed_before_dropin add
+  expect - "a lasting base failure allows undo of a drop-in" failed_before_dropin undo
+  expect - "a lasting base failure allows removing a drop-in" failed_before_dropin remove
   expect - "undo repairs a daemon and its socket after a late start limit" repair_after_limit undo
   expect - "undo starts the socket in its own call before the daemon" repair_after_limit order strace
   expect - "removing a drop-in repairs a daemon and its socket after a late start limit" repair_after_limit apply

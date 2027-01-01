@@ -53,6 +53,18 @@ same_files() {
 same_unit() {
   [[ -f $1/units/$3 && -f $2/units/$3 && $(<"$1/units/$3") == "$(<"$2/units/$3")" ]]
 }
+# A cut can leave an unchecked drop-in running. Only a difference for this
+# service makes its earlier failure evidence against the candidate.
+checked_dropin() { # UNIT SYSTEMS...
+  local file=$1.d/zz-agos.conf from
+  shift
+  for from in "$@"; do
+    [[ $from == "$default" ]] && continue
+    [[ -e $from/units/$file || -e $default/units/$file ]] || continue
+    same_unit "$from" "$default" "$file" || return 1
+  done
+  return 0
+}
 # A job we end can fail after the switch releases its lock. Ignore just that invocation,
 # whether it was the old or the new unit that named the hook.
 remember_stops() {
@@ -161,7 +173,7 @@ switch() {
   fi
   # On the way back each step still has to run, even if a previous one failed.
   ((failed == 0)) || [[ -n $back ]] || return 1
-  local state source recover=()
+  local state source recover=() retry=()
   for unit in "${!dropins[@]}"; do
     # NixOS writes these policies in the unit or in overrides.conf, including for aliases.
     source=$new/etc/systemd/system/$unit
@@ -182,7 +194,16 @@ switch() {
     else
       case $state in
         *ActiveState=active* | *ActiveState=reloading*) ;;
-        *ActiveState=failed* | *ActiveState=activating*) recover+=("$unit") ;;
+        *ActiveState=failed* | *ActiveState=activating*)
+          recover+=("$unit")
+          if checked_dropin "$unit" "${systems[@]}"; then
+            # The new settings may repair it. A fault that predates this
+            # change must still allow the operator to apply or undo it.
+            retry+=("$unit")
+            known+=$'\n'$unit
+            continue
+          fi
+          ;;
         *) continue ;; # Leave an idle service to its trigger.
       esac
       running_base[$unit]=1
@@ -219,6 +240,7 @@ switch() {
   ((${#sockets[@]} == 0)) || timeout 60 systemctl restart "${sockets[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
   ((${#others[@]} == 0)) || timeout 60 systemctl restart "${others[@]}" || failed=1
+  ((${#retry[@]} == 0)) || timeout 60 systemctl restart "${retry[@]}" || true
   # Someone stopped an unchanged service. Try it again, but its failure is not new.
   local start=()
   for unit in "${stopped[@]}"; do
