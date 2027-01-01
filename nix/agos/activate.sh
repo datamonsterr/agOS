@@ -292,12 +292,15 @@ switch() {
   done
   ((${#sockets[@]} == 0)) || timeout 60 systemctl restart "${sockets[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
+  # A failed apply may have spent the full 10 s on this daemon. Rollback needs only the restart job.
+  local daemon_args=()
+  [[ -z $back || $what == --undo ]] || daemon_args=(--no-block)
   if [[ -n ${restart[nix-daemon.service]-} ]]; then
-    timeout 10 systemctl restart nix-daemon.service || failed=1
+    timeout 10 systemctl "${daemon_args[@]}" restart nix-daemon.service || failed=1
   elif [[ -n $retry_daemon ]]; then
-    timeout 10 systemctl restart nix-daemon.service || true
+    timeout 10 systemctl "${daemon_args[@]}" restart nix-daemon.service || true
   elif [[ -n ${changes[nix]-} ]]; then
-    timeout 10 systemctl try-restart nix-daemon.service || failed=1
+    timeout 10 systemctl "${daemon_args[@]}" try-restart nix-daemon.service || failed=1
   fi
   ((failed == 0)) || [[ -n $back ]] || return 1
   ((${#others[@]} == 0)) || timeout 60 systemctl restart "${others[@]}" || failed=1

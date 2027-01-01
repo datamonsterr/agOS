@@ -301,7 +301,8 @@ SH
     echo "nix-daemon restart limit took ${elapsed} ms (expected ~10 s per attempt, <= 30 s total)" >&2
     return 1
   fi
-  [[ $(system) == "$before" ]]
+  grep -Fq "so this machine is back on $before" "$state/nix-limit" &&
+    [[ $(system) == "$before" && $(in_vm cat /run/agos-live </dev/null) == "$before" ]]
 }
 
 undo_restores_nix_conf() {
