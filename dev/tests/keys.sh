@@ -23,15 +23,10 @@ EOF
 }
 
 require_keys_dir() {
-  local mode owner
-  if in_vm 'sudo test -d /run/agos/keys'; then
-    mode=$(in_vm 'sudo stat -c %a /run/agos/keys') || return
-    owner=$(in_vm 'sudo stat -c %U /run/agos/keys') || return
-    [[ $mode == 700 && $owner == root ]] || { echo "/run/agos/keys is $owner:$mode (want root:700)"; return 1; }
-  else
-    echo "/run/agos/keys does not exist"
-    return 1
-  fi
+  local owner_mode
+  owner_mode=$(in_vm 'sudo test -d /run/agos/keys && sudo stat -c %U:%a /run/agos/keys') ||
+    { echo "/run/agos/keys does not exist"; return 1; }
+  [[ $owner_mode == root:700 ]] || { echo "/run/agos/keys is $owner_mode (want root:700)"; return 1; }
 }
 
 put_key() { # NAME VALUE
@@ -48,10 +43,11 @@ drop_key() { # NAME
   in_vm "sudo rm -f '/run/agos/keys/$1'"
 }
 
-never_started() { # UNIT
-  local ts
-  ts=$(in_vm "systemctl show -P ExecMainStartTimestampMonotonic '$1'") || return
-  [[ $ts == 0 ]] || { echo "$1 ExecMainStartTimestampMonotonic=$ts (expected 0)"; return 1; }
+never_started() { # UNIT...
+  in_vm "for unit in $*; do
+    ts=\$(systemctl show -P ExecMainStartTimestampMonotonic \"\$unit\") || exit 1
+    [[ \$ts == 0 ]] || { echo \"\$unit ExecMainStartTimestampMonotonic=\$ts (expected 0)\"; exit 1; }
+  done"
 }
 
 system() { in_vm readlink /run/current-system; }
@@ -180,10 +176,7 @@ missing_key_waits_and_check_names_both() {
     tail -n 20 "$state/apply-missing"
     return 1
   }
-  never_started keysvc || return
-  never_started keyport || return
-  never_started keysock.service || return
-  never_started keypath.service || return
+  never_started keysvc keyport keysock.service keypath.service || return
   in_vm 'sudo test ! -e /var/lib/keysvc/runs && sudo test ! -e /var/lib/keysock/runs && sudo test ! -e /var/lib/keypath/runs' || { echo "a waiting service ran without its key"; return 1; }
   in_vm '[[ $(systemctl is-active keysock.socket 2>/dev/null || true) != active && $(systemctl is-active keypath.path 2>/dev/null || true) != active ]]' || { echo "socket or path started without its key"; return 1; }
   in_vm 'echo trigger >/run/agos-key-watch/flag && sleep 1' || return
@@ -220,8 +213,7 @@ key_arrives_and_service_starts_within_5s() {
   wait_for_active keysock.socket 5 || return
   wait_for_active keypath.path 5 || return
   in_vm 'sleep 0.5' || return
-  never_started keysock.service || return
-  never_started keypath.service || return
+  never_started keysock.service keypath.service || return
   in_vm 'sudo test ! -e /var/lib/keysock/runs && sudo test ! -e /var/lib/keypath/runs' || { echo "keysock or keypath service started on key arrival before a trigger"; return 1; }
   in_vm 'cat /run/agos/keys/demo.key >/dev/null 2>&1' || rc=$?
   [[ $rc != 0 && $rc != 255 ]] || { echo "agent could read /run/agos/keys/demo.key directly (rc=$rc)"; return 1; }
@@ -452,8 +444,7 @@ restart_without_key_then_with_it() {
   up "$(<"$state/vm")" || return
   require_keys_dir || return
   in_vm 'sudo test ! -e /run/agos/keys/demo.key' || { echo "/run/agos/keys/demo.key survived restart"; return 1; }
-  never_started keysvc || return
-  never_started otherkey || return
+  never_started keysvc otherkey || return
   in_vm 'sudo test ! -e /var/lib/keysvc/seen' || { echo "keysvc wrote seen without demo.key after restart"; return 1; }
   check_out=$(in_vm 'sudo agos-check') || { echo "agos-check failed after restart without key"; return 1; }
   check_names_pair "$check_out" keysvc demo.key || return
@@ -472,7 +463,7 @@ undo_leaves_newest_value() {
   wait_for_seen keysvc harbor-lantern-undo-old 5 || return
   before=$(system) || return
   extra='Service { name: "extra", run: "exec sleep infinity" }'
-  config_keys "$steady, $keysvc, $otherkey, $extra" >/dev/null || return
+  config_keys "$steady, $keysvc, $otherkey, $extra" || return
   put_key demo.key harbor-lantern-undo-new || return
   wait_for_seen keysvc harbor-lantern-undo-new 5 || return
   undo_within 1 || return
