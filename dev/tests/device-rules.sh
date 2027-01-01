@@ -28,17 +28,20 @@ u4_udev_hand_rule_and_refusals() {
 
 u18_uaccess_and_on_demand_wants() {
   local rule wants svc
-  in_vm 'test -e /dev/loop0 && test -e /dev/loop1 && ! test -r /dev/loop0 && ! test -r /dev/loop1' || return
-  rule='ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="loop0", TAG+="uaccess"'
+  in_vm 'sudo modprobe loop && sudo udevadm settle --timeout=5 &&
+    test -e /dev/loop0 && test -e /dev/loop1 && ! test -r /dev/loop0 && ! test -r /dev/loop1' || return
+  # A block device gets a change event during undo. Its normal base rule is add-only.
+  config_files 'Part { files: [File { path: "/etc/udev/rules.d/98-agos-reset.rules", text: "KERNEL==\"loop0\", GROUP=\"disk\", MODE=\"0660\"\n" }] }' || return
+  rule=$(loop_rule)
   wants='ACTION=="add", SUBSYSTEM=="net", KERNEL=="agosdev0", TAG+="systemd", ENV{SYSTEMD_WANTS}+="dev-seen.service"'
-  svc='Service { name: "dev-seen", run: "echo seen >> seen", when: .OnDemand }'
+  svc='Service { name: "dev-seen", run: "echo seen >> seen; exec sleep infinity", when: .OnDemand }'
   in_vm 'sudo ip link del agosdev0 2>/dev/null || true' || return
   config_files "Part { services: [$svc], files: [File { path: \"/etc/udev/rules.d/99-agos-loop.rules\", text: $(blood_str "$rule"$'\n') }, File { path: \"/etc/udev/rules.d/99-agos-wants.rules\", text: $(blood_str "$wants"$'\n') }] }" || return
   in_vm 'grep -qF "TAG==\"uaccess\", GROUP=\"users\"" /etc/udev/rules.d/* &&
     test -r /dev/loop0 &&
     ! test -r /dev/loop1 &&
     [[ $(systemctl show -P ActiveState dev-seen.service) == inactive ]] &&
-    [[ $(systemctl show -P ExecMainStartTimestampMonotonic dev-seen.service) == 0 ]] &&
+    [[ $(systemctl show -P ExecMainStartTimestampMonotonic dev-seen.service) == 0 ]] && ! sudo test -e /var/lib/dev-seen/seen &&
     sudo ip link add agosdev0 type dummy &&
     for _ in $(seq 1 50); do [[ $(systemctl show -P ExecMainStartTimestampMonotonic dev-seen.service) -gt 0 ]] && break; sleep 0.1; done &&
     [[ $(systemctl show -P ExecMainStartTimestampMonotonic dev-seen.service) -gt 0 ]] &&
@@ -51,10 +54,11 @@ u18_uaccess_and_on_demand_wants() {
 u2_device_part() {
   local wants svc
   wants='ACTION=="add", SUBSYSTEM=="net", KERNEL=="agosu2", TAG+="systemd", ENV{SYSTEMD_WANTS}+="u2-dev.service"'
-  svc='Service { name: "u2-dev", run: "echo triggered >> hit", when: .OnDemand }'
+  svc='Service { name: "u2-dev", run: "echo triggered >> hit; exec sleep infinity", when: .OnDemand }'
   in_vm 'sudo ip link del agosu2 2>/dev/null || true' || return
   config_files "Part { services: [$svc], files: [File { path: \"/etc/udev/rules.d/99-agos-u2.rules\", text: $(blood_str "$wants"$'\n') }] }" || return
   in_vm '[[ $(systemctl show -P ActiveState u2-dev.service) == inactive && $(systemctl show -P ExecMainStartTimestampMonotonic u2-dev.service) == 0 ]] &&
+    ! sudo test -e /var/lib/u2-dev/hit &&
     sudo ip link add agosu2 type dummy &&
     for _ in $(seq 1 50); do [[ $(systemctl show -P ExecMainStartTimestampMonotonic u2-dev.service) -gt 0 ]] && break; sleep 0.1; done &&
     [[ $(systemctl show -P ExecMainStartTimestampMonotonic u2-dev.service) -gt 0 ]] &&

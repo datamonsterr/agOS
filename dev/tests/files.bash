@@ -39,3 +39,11 @@ system() { in_vm readlink /run/current-system; }
 blood_str() { # VALUE -> escaped Blood string literal
   jq -Rn --arg s "$1" '$s'
 }
+
+# No seat on this VM. The permission, like the tag, comes from the config.
+loop_rule() {
+  cat <<'RULE'
+ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="loop0", TAG+="uaccess"
+KERNEL=="loop0", TAG=="uaccess", GROUP="users", MODE="0660"
+RULE
+}

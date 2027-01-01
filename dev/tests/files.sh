@@ -106,10 +106,10 @@ survives_restart() {
   [[ $orig_swap != "$target_swap" ]] || target_swap=14
   base_sshd=$(in_vm cat /etc/ssh/sshd_config) || return
   good_sshd=$(blood_str "${base_sshd}"$'\nPort 2222\n') || return
-  rule='ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="loop0", TAG+="uaccess"'
+  rule=$(loop_rule)
   sys_rule='ACTION=="add", SUBSYSTEM=="net", KERNEL=="agostest0", ATTR{tx_queue_len}="1234"'
   wants='ACTION=="add", SUBSYSTEM=="net", KERNEL=="agosdev0", TAG+="systemd", ENV{SYSTEMD_WANTS}+="dev-seen.service"'
-  svc='Service { name: "dev-seen", run: "echo seen >> seen", when: .OnDemand }'
+  svc='Service { name: "dev-seen", run: "echo seen >> seen; exec sleep infinity", when: .OnDemand }'
   all="sysctl(\"vm.swappiness\", \"$target_swap\"), sys_value(\"/sys/block/vda/queue/read_ahead_kb\", \"256\"), module(\"dummy\", \"numdummies=2\"), module(\"br_netfilter\"), sysctl(\"net.bridge.bridge-nf-call-iptables\", \"0\"), folder(\"/srv/agos-dir-test\", \"agent\", \"0750\", \"2s\"), Part { services: [$svc], files: [File { path: \"/etc/agos-file-test/secret.conf\", text: \"top\n\", mode: \"0600\", owner: \"agent\", group: \"users\" }, File { path: \"/etc/ssh/sshd_config\", text: $good_sshd }, File { path: \"/etc/udev/rules.d/99-agos-loop.rules\", text: $(blood_str "$rule"$'\n') }, File { path: \"/etc/udev/rules.d/99-agos-sys.rules\", text: $(blood_str "$sys_rule"$'\n') }, File { path: \"/etc/udev/rules.d/99-agos-wants.rules\", text: $(blood_str "$wants"$'\n') }] }"
   config_files "$all" || return
   halt
