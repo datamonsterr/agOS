@@ -38,6 +38,25 @@ stays_awake() {
 }
 file_watchers() { [[ $(</proc/sys/fs/inotify/max_user_watches) -ge 524288 ]]; }
 tmp_on_disk() { findmnt -no FSTYPE -T /tmp | grep -vx tmpfs; }
+firewall_ports() {
+  local table rules jump problem problems=() failed=0
+  for table in iptables ip6tables; do
+    rules=$'\n'$("$table" -w -S)$'\n' || return 1
+    for jump in 'INPUT -j nixos-fw' 'nixos-fw -j agos-ports'; do
+      [[ $rules == *$'\n-A '"$jump"$'\n'* ]] ||
+        problems+=("$table is missing a firewall rule ($jump). See journalctl -u firewall and restart firewall.service.")
+    done
+    if [[ $rules == *$'\n-A agos-ports -j RETURN\n'* ]]; then
+      problems+=("$table-restore failed to load /run/current-system/agos/ports. See journalctl -u firewall, fix the open ports and run agos apply.")
+    fi
+  done
+  for problem in "${problems[@]}"; do
+    grep -qxF "$problem" <<<"${AGOS_KNOWN_FAILED:-}" && continue
+    echo "$problem"
+    failed=1
+  done
+  return "$failed"
+}
 no_failed_service() {
   # agos-activate names the services that failed before it: they say nothing about the new system.
   local failed
@@ -119,6 +138,7 @@ runaway_dies_in() { # SLICE
 }
 
 if [[ ${1:-} == --ssh ]]; then ssh_refuses_passwords; exit; fi
+if [[ ${1:-} == --firewall ]]; then firewall_ports; exit; fi
 
 run() {
   local id=$1 name=$2 start=${EPOCHREALTIME/./} status=ok
@@ -127,8 +147,8 @@ run() {
   wait $! || status=FAIL
   printf '%-4s %-5s %s (%d ms)\n' "$status" "$id" "$name" $(((${EPOCHREALTIME/./} - start) / 1000)) >"$out/$name.result"
 }
-started=9
-[[ ${1:-} != --all ]] || started=11
+started=10
+[[ ${1:-} != --all ]] || started=12
 run S4.1 ssh_refuses_passwords &
 run S4.1 sudo_without_password &
 run S4.2 tools_start &
@@ -136,6 +156,7 @@ run S4.2 foreign_program_starts &
 run S4.3 stays_awake &
 run S4.3 file_watchers &
 run S4.3 tmp_on_disk &
+run - firewall_ports &
 run - no_failed_service &
 run - services_run &
 [[ ${1:-} != --all ]] || run S4.5 container_without_root &

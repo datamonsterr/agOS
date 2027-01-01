@@ -50,8 +50,16 @@ let
       sed -i "0,\|init=$system/init|s||init=$profile/init|" ${entry}
     fi
   '';
-  # A base system without a config opens no port. The format is in compose/units.blood.
-  noPorts = "*filter\n:agos-ports - [0:0]\nCOMMIT\n";
+  # The format is in compose/units.blood. A base system without a config opens no port.
+  portRules = rules: pkgs.writeText "agos-ports" "*filter\n:agos-ports - [0:0]\n${rules}COMMIT\n";
+  # RETURN opens nothing and tells agos-check that the list did not load. A successful restore
+  # replaces the whole chain, including that rule, also on "agos apply" and undo.
+  closedPorts = portRules ''
+    -A agos-ports -j RETURN
+    -A nixos-fw -j agos-ports
+  '';
+  # A bad list fails activation, but must leave firewall.service running with closedPorts.
+  loadPorts = "-${lib.getExe agos.loadPorts} /run/current-system/agos/ports";
   # What NixOS does for /etc in each activation, for the folder in $1. It does not follow a link there, and
   # would find nothing and delete /etc/sudoers and the SSH keys.
   setupEtc =
@@ -66,19 +74,26 @@ in
     ln -s ${recipes} $out/agos/downloads
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
-    ln -s ${pkgs.writeText "agos-ports" noPorts} $out/agos/ports
+    ln -s ${portRules ""} $out/agos/ports
     ln -s ${pkgs.writeShellScript "agos-setup-etc" setupEtc} $out/agos/setup-etc
   '';
   # The services of the config, before those of the base.
   boot.extraSystemdUnitPaths = [ "/run/current-system/units" ];
   systemd.slices.agos.sliceConfig = memory;
-  # The open ports of the config have a chain of their own, which "agos apply" changes in one go. It is
-  # also written when the firewall starts.
+  # firewall-start runs with -e and has yet to block anything. Only link a closed chain here.
+  # Some bad rules load in a chain but then prevent the jump from INPUT. Load the config after
+  # that jump is in place, both on start and on reload.
   networking.firewall.extraCommands = ''
-    iptables-restore --noflush </run/current-system/agos/ports
-    ip6tables-restore --noflush </run/current-system/agos/ports
-    ip46tables -A nixos-fw -j agos-ports
+    for restore in iptables-restore ip6tables-restore; do
+      "$restore" --noflush <${closedPorts} || echo "$restore could not link agos-ports" >&2
+    done
   '';
+  # Drop references to chains like nixos-fw-accept before NixOS recreates them.
+  networking.firewall.extraStopCommands = "ip46tables -F agos-ports 2>/dev/null || true";
+  systemd.services.firewall.serviceConfig = {
+    ExecStartPost = loadPorts;
+    ExecReload = lib.mkAfter [ loadPorts ];
+  };
   # Not on a machine: what evaluates or installs NixOS, and the manual of Nix.
   system.disableInstallerTools = true;
   documentation.doc.enable = false;

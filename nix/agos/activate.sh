@@ -83,7 +83,7 @@ switch() {
   # At once, because they do not need each other. This is half of the time of a switch.
   [[ -n $etc ]] || { "$new/agos/setup-etc" "$new/etc" & jobs+=($!); }
   [[ -n $units ]] || { systemctl daemon-reload & jobs+=($!); }
-  [[ -n $ports ]] || { iptables-restore --noflush <"$new/agos/ports" && ip6tables-restore --noflush <"$new/agos/ports" & jobs+=($!); }
+  [[ -n $ports ]] || { agos-load-ports "$new/agos/ports" & jobs+=($!); }
   # Services can read their settings from the home folder as soon as they start.
   home_errors=
   if [[ -n $home ]]; then
@@ -130,6 +130,10 @@ if [[ $what == --undo ]]; then
 fi
 
 known=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1)
+if ! firewall=$(agos-check --firewall); then
+  say "firewall before the switch: $firewall"
+  known+=$'\n'$firewall
+fi
 # Also a service that did not run before and stays the same: it must not stop another change.
 for unit in "$new"/units/*.wants/*; do
   unit=${unit##*/}
