@@ -1245,7 +1245,7 @@ class Files(unittest.TestCase):
         expected = {
             ".goat2/threads.sqlite": "first", ".local/share/goat2-provider-tools/x/node_modules/y": "first", ".claude/plugins/x/node_modules/y": "first", ".local/share/goat2-host/state": "first",
             ".local/share/goat2-host/versions/1/bin": "again", ".ssh/private": "first", ".config/gh/hosts.yml": "first", ".codex/auth.json": "first",
-            ".claude.json": "first", ".local/bin/claude": "again", ".local/bin/mine": "home", ".config/systemd/user/goat2-host.service": "again",
+            ".claude.json": "first", ".bashrc": "first", ".local/bin/claude": "again", ".local/bin/mine": "home", ".config/systemd/user/goat2-host.service": "again",
             ".config/systemd/user/default.target.wants/goat2-host.service": "again", ".config/systemd/user/my.service": "first",
             ".cache/junk": "again", ".npm/_cacache/index": "again", "web/node_modules/pkg": "again", "tagged/entry": "again", "invalid/entry": "home",
             ".cache/proj/.git/HEAD": "home", ".cache/proj/file": "home", ".cache/proj/.env": "home", "tagged/.env.local": "home", ".cache/worktree/.git": "home",

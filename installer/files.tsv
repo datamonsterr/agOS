@@ -37,6 +37,7 @@ first	.local/share/goat2-host	State of the GOAT server.
 first	.local/share/goat2-provider-tools	Providers that GOAT has set up.
 first	.t3/userdata	T3 Code: state and logins. Its worktrees can be large, so they come with the rest.
 first	.ssh	SSH keys and settings.
+first	.bashrc	With a shell profile, agOS makes an empty one at its first start, and a file that is there stays.
 first	.config	Settings and sign-ins, such as the one of GitHub.
 first	.codex	Codex: sign-in and sessions.
 first	.claude	Claude Code: sign-in and sessions.
