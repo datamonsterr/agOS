@@ -373,6 +373,19 @@ SH
   done
 }
 
+failed_start_does_not_block_rotation() {
+  local broken='Service {
+    name: "bad-start", run: "exit 1", keys: ["demo.key"],
+    more: "[Service]\nType=oneshot\nRestart=no\n"
+  }'
+  drop_key demo.key || return
+  config_keys "$steady, $keysvc, $broken" >/dev/null || return
+  in_vm 'systemctl is-active --quiet keysvc && [[ $(systemctl show -P ConditionResult bad-start) == no ]]' || return
+  put_key demo.key harbor-lantern-replacement || return
+  wait_for_seen keysvc harbor-lantern-replacement 5 || return
+  in_vm 'systemctl is-failed --quiet bad-start && sudo systemctl reset-failed bad-start agos-keys.service'
+}
+
 key_update_with_trap_term_skips_on_fail() {
   local pid1 pid2 jlog_hook
   require_keys_dir || return
@@ -547,6 +560,7 @@ tests() {
   expect - "a key delivered after the start was skipped and before agos check keeps the change" key_arrives_before_check
   expect - "a new value or the same value changes the PID of who uses it and of nobody else" new_value_restarts_only_users_of_that_key
   expect - "two new values within 0.1 s and across restart gaps leave the last one running" two_rapid_values_keep_the_last
+  expect - "when one service fails to start the other still gets the new key" failed_start_does_not_block_rotation
   expect - "a key restart of a service that exits 1 on TERM does not call on_fail" key_update_with_trap_term_skips_on_fail
   expect - "a key arriving during a switch waits for the lock shared" key_arrives_during_switch_waits_for_shared_lock
   expect - "removing a key keeps the service running, and its next start waits" removed_key_keeps_running_next_start_waits
