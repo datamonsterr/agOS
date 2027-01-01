@@ -390,7 +390,7 @@ user_manager_exit_and_stop() {
 survives_restart_without_login() {
   local svc='Service { name: "boot-svc", run: "sleep infinity" }'
   local probe
-  probe=$(boot_probe_service 'svc=; for _ in $$(seq 1 50); do svc=$$(runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user show -P ActiveState boot-svc.service 2>/dev/null || true); [ \"$$svc\" = active ] && break; sleep 0.1; done; extra=\"svc=$$svc\\n\"')
+  probe=$(boot_probe_service 'svc=; for _ in $$(seq 1 50); do svc=$$(runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user show -P ActiveState boot-svc.service 2>/dev/null || true); [ \"$$svc\" = active ] && break; sleep 0.1; done; extra=\"svc=$$svc\"')
   apply_session "$(user_svc_body '' "$svc")" "$probe" || return
 
   halt

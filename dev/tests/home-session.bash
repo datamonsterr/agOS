@@ -78,7 +78,7 @@ boot_probe_service() { # WAIT_SCRIPT
 Service {
         name: "boot-probe"
         user: .Root
-        run: "sessions=0; while read -r sid _; do [ -n \"\$\$sid\" ] || continue; cls=\$\$(loginctl show-session -P Class \"\$\$sid\" 2>/dev/null || true); [ \"\$\$cls\" = user ] && sessions=\$\$((sessions + 1)); done < <(loginctl list-sessions --no-legend); user=\$\$(systemctl show -P ActiveState user@1000.service || true); $wait_script; printf \"sessions=%s\\nuser=%s\\n%s\" \"\$\$sessions\" \"\$\$user\" \"\$\$extra\" >probe"
+        run: "sessions=0; while read -r sid _; do [ -n \"\$\$sid\" ] || continue; cls=\$\$(loginctl show-session -P Class \"\$\$sid\" 2>/dev/null || true); [ \"\$\$cls\" = user ] && sessions=\$\$((sessions + 1)); done < <(loginctl list-sessions --no-legend); user=\$\$(systemctl show -P ActiveState user@1000.service || true); $wait_script; printf \"sessions=%s\\nuser=%s\\n%s\\n\" \"\$\$sessions\" \"\$\$user\" \"\$\$extra\" >probe"
         more: "[Unit]\nBefore=sshd.service\nAfter=user@1000.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\n"
     }
 EOF
