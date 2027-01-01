@@ -166,13 +166,15 @@ h11_after_restart() {
     in_vm '
       set -eu
       for dir in /etc/claude-code/.claude /etc/codex /etc/opencode; do
-        grep -q EXT_SKILL_BODY "$dir/skills/ext-skill/SKILL.md"
+        grep -q EXT_SKILL_BODY "$dir/skills/ext-skill/SKILL.md" || { echo "lost folder skill under $dir" >&2; exit 1; }
       done
       for dir in ~/.claude ~/.codex ~/.config/opencode; do
-        grep -q USER_SKILL_DESC "$dir/skills/user-skill/SKILL.md"
+        grep -q USER_SKILL_DESC "$dir/skills/user-skill/SKILL.md" || { echo "lost user skill under $dir" >&2; exit 1; }
       done
+      # As on update, the profile has only the saved Blood files and the stored folders.
+      agos apply /run/current-system/agos/config
       echo H11_BOOT_OK
-    ' | grep -Fx H11_BOOT_OK
+    ' | grep -Fx H11_BOOT_OK && [[ $(system) == "$before" ]]
 }
 
 tests() {

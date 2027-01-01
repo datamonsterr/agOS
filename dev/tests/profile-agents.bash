@@ -335,5 +335,7 @@ setup_user_items() {
     printf "%s\n" "---" "description: USER_CMD_DESC" "---" "USER_CMD_BODY" >~/.config/opencode/commands/user-cmd.md
     printf "%s\n" "---" "description: USER_AGENT_DESC" "mode: subagent" "---" "USER_AGENT_BODY" >~/.config/opencode/agents/user-agent.md
     printf "USER_AGENTS_MD\n" >~/.config/opencode/AGENTS.md
+    # These pre-existing user files must be on disk before agOS starts its own writes.
+    sync -f "$HOME"
   '
 }
