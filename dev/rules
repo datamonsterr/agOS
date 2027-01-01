@@ -46,9 +46,12 @@ results_grow() { # FILE, and the old one as input
   lost=$(comm -23 <(sort) <(sort "$1"))
   [[ -z $lost ]] || rule "docs/goals/results.jsonl only grows, and these lines are gone or changed: $lost"
 }
+# Since this branch started, main can have got more. So not with the newest main, as in "...HEAD" above.
 kept() {
-  local old
-  if old=$(git show "$base:docs/goals/results.jsonl"); then results_grow docs/goals/results.jsonl <<<"$old"; else rule "$base has no docs/goals/results.jsonl to compare with"; fi
+  local from old
+  git rev-parse --verify --quiet "$base^{commit}" >/dev/null || { rule "There is no $base to compare with: git fetch origin main"; return; }
+  from=$(git merge-base "$base" HEAD) || { rule "Git does not know where this branch left $base, maybe because this clone is not whole: git fetch --unshallow"; return; }
+  if old=$(git show "$from:docs/goals/results.jsonl"); then results_grow docs/goals/results.jsonl <<<"$old"; else rule "$from has no docs/goals/results.jsonl to compare with"; fi
 }
 if [[ ${1:-} == results ]]; then results_grow "$2"; exit "$broken"; fi
 if [[ ${1:-} == kept ]]; then kept; exit "$broken"; fi

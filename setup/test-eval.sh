@@ -6,10 +6,11 @@ cd "$(dirname "$0")/.."
 repo=$PWD dir=$(mktemp -d) failed=0
 trap 'rm -rf "$dir"' EXIT
 want() { # yes|no NAME COMMAND...
-  local wanted=$1 name=$2 got=no
+  # Not in the line of the command: a program has another number there than we do.
+  local wanted=$1 name=$2 got=no out=$dir/out$BASHPID
   shift 2
-  if "$@" >"$dir/out$BASHPID" 2>&1; then got=yes; fi
-  if [[ $got == "$wanted" ]]; then echo "ok: $name"; else echo "wrong: $name"; cat "$dir/out$BASHPID"; failed=1; fi
+  if "$@" >"$out" 2>&1; then got=yes; fi
+  if [[ $got == "$wanted" ]]; then echo "ok: $name"; else echo "wrong: $name"; cat "$out"; failed=1; fi
 }
 # Most of the time here is waiting. So what waits runs at the same time, each in a folder of its own.
 waiting=()
