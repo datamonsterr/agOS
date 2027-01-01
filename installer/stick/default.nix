@@ -8,7 +8,7 @@
   uefi,
 }:
 let
-  downloads = import ../../nix/downloads.nix { inherit lib; };
+  downloads = import ../../nix/downloads-with-curl.nix { inherit lib pkgs; };
   items = lib.concatMap (group: group.items) (lib.importJSON ../bundle.json);
   names = lib.unique (lib.concatMap (item: item.packages) (lib.filter (item: item.default) items));
   # A release on GitHub takes no file over 2 GB, and "dev/stick" fails above it. So the machine downloads the
