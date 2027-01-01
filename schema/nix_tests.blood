@@ -348,6 +348,25 @@ test "private keys and tokens in nix are refused without printing them" {
     }
 }
 
+test "Nix comments cannot put access tokens or URL credentials in the store" {
+    let value = "example-password"
+    for line in [
+        "# access-tokens = gitlab.example.test=PAT:$value",
+        "max-jobs = 2 # https://user:$value@cache.example.test/",
+        "# https://user:$value@cache.example.test/",
+    ] {
+        let found = problems(nix_machine([Part { nix: line.clone() }]))
+        assert found.len() == 1
+        let msg = explain(found[0])
+        assert msg.contains("private key or token") && !msg.contains(value)
+    }
+    let builder = build_on([Builder { host: "b1", host_key: test_host_key() }])
+    builder.nix = "${builder.nix.trim()} # https://user:$value@cache.example.test/\n"
+    let found = problems(nix_machine([builder]))
+    assert found.len() == 1 && explain(found[0]).contains("private key or token")
+    assert problems(nix_machine([Part { nix: "# owner@example.test uses https://cache.example.test/\n" }])) == []
+}
+
 test "build_on returns an empty Part for no machines" {
     assert build_on([]) == Part {}
 }
