@@ -45,6 +45,7 @@ pub fn test_home() -> Home {
                 keys: [
                     Key { name: \"MCP_KEY\", from: \"MY_KEY\", before: \"\" },
                     Key { name: \"PRE_VAL\", from: \"MY_KEY\", before: \"pre\\\"\$\$X \" },
+                    Key { name: \"OTHER_KEY\", from: \"variable\" },
                 ]
             },
             Mcp {
@@ -65,7 +66,7 @@ pub fn test_home() -> Home {
 
   in_vm "
     set -eu
-    export MY_KEY=$test_key SAME_KEY=$test_key
+    export MY_KEY=$test_key SAME_KEY=$test_key variable=present
 
     check_mcp_log() {
       local who=\$1
@@ -161,7 +162,7 @@ h12_missing_key_variable_isolated() {
   model_port=$(in_vm cat /tmp/agos-agents/port) || return
   in_vm "
     set -eu
-    unset MY_KEY SAME_KEY
+    unset MY_KEY SAME_KEY variable
     # Reload keeps the environment of the running OpenCode server. Start a new one without the keys.
     opencode service stop </dev/null
     rm -f /tmp/agos-agents/mcp.log /tmp/agos-agents/http.log
@@ -171,6 +172,8 @@ h12_missing_key_variable_isolated() {
     for want in SAME_KEY prof-same MY_KEY prof-ren prof-web; do
       grep -q \"\$want\" <<<\"\$chk\" || { echo \"agos check missing \$want: \$chk\"; exit 1; }
     done
+    # The checker must not mistake its own shell variables for a key.
+    grep -q 'prof-ren.*variable' <<<\"\$chk\" || { echo \"agos check missed a lowercase variable: \$chk\"; exit 1; }
     if grep -q 'SHELL_ONLY_VAR' <<<\"\$chk\"; then echo \"agos check reported shell.env var SHELL_ONLY_VAR as missing: \$chk\"; exit 1; fi
 
     # All three sessions and the user MCP server still work with MY_KEY/SAME_KEY unset.
