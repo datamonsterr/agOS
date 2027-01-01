@@ -749,7 +749,8 @@ direnv_trusted_neighbour_and_leave() {
   ' || return
 
   # Each cd must return to the prompt before the probe. A child Bash here could load the project itself.
-  in_vm 'python3 -' <<'PY'
+  # A pty has no terminal emulator to answer Fish's device queries.
+  in_vm 'fish_features=no-query-term python3 -' <<'PY'
 import errno, fcntl, os, pty, select, struct, termios, time
 
 def visit(shell):
@@ -891,7 +892,7 @@ pub fn test_home() -> Home {
     h
 }' '"zsh", "fish", "starship"' || return
 
-  in_vm 'TERM=xterm-256color python3 - <<"PY"
+  in_vm 'TERM=xterm-256color fish_features=no-query-term python3 - <<"PY"
 import errno, fcntl, os, pty, select, struct, termios, time
 
 for sh in ("bash", "zsh", "fish"):
