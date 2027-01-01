@@ -1,43 +1,7 @@
 # shellcheck shell=bash disable=SC2154
-# User services, sockets, timers (H10) and profile steps (H14) in a real VM.
-# shellcheck source=dev/tests/switch.bash
-. dev/tests/switch.bash
-
-apply_session() { # BODY [MACHINE_SERVICES_CSV] [EXTRA_FILES_CSV]
-  local body=$1 msvcs=${2:-} files=${3:-}
-  rm -rf "$try"
-  mkdir "$try"
-  cp -r workspace.blood config schema compose "$try"
-  cat >"$try/config/session_test.blood" <<EOF
-$body
-
-pub fn test_services() -> Vec<Service> { [$msvcs] }
-pub fn test_files() -> Vec<File> { [$files] }
-EOF
-  sed -i '0,/open_ports: .*/s//open_ports: [], services: test_services(), files: test_files(), home: test_home()/' "$try/config/machines.blood"
-  apply "$try"
-}
-
-check_vm() { # MARKER SCRIPT
-  local marker=$1 out
-  out=$(in_vm "$2" </dev/null 2>&1) || { printf '%s\n' "$out"; return 1; }
-  grep -Fxq "$marker" <<<"$out" || { echo "missing marker $marker in output:"; printf '%s\n' "$out"; return 1; }
-}
-
-user_svc_body() { # EXTRA_ENV [EXTRA_SERVICES] [STEPS]
-  local h5=$1 more=${2:-} steps=${3:-}
-  cat <<EOF
-namespace fleet
-
-pub fn test_home() -> Home {
-    let h = empty_home()
-    h.shell.env = [$h5]
-    h.services = [$more]
-    h.steps = [$steps]
-    h
-}
-EOF
-}
+# User services, sockets, timers, overrides, on_fail and manager handling (H10) in a real VM.
+# shellcheck source=dev/tests/home-session.bash
+. dev/tests/home-session.bash
 
 user_service_env_and_isolation() {
   local probe='Service {
@@ -48,7 +12,10 @@ user_service_env_and_isolation() {
   check_vm SESSION_ENV_OK '
     set -eu
     [[ -L /run/systemd/user && $(readlink /run/systemd/user) == /run/current-system/home/units ]] || { echo "/run/systemd/user is not a link to /run/current-system/home/units"; exit 1; }
-    ! find ~/.config/systemd/user -maxdepth 2 -name "session-probe*" 2>/dev/null | grep -q .
+    if find ~/.config/systemd/user -maxdepth 2 -name "session-probe*" 2>/dev/null | grep -q .; then
+      echo "unexpected session-probe unit under ~/.config/systemd/user"
+      exit 1
+    fi
     for _ in $(seq 1 50); do [[ -s ~/.local/state/session-probe ]] && grep -q podman= ~/.local/state/session-probe && break; sleep 0.1; done
     cat ~/.local/state/session-probe
     grep -Fxq "pwd=/home/agent" ~/.local/state/session-probe
@@ -61,12 +28,20 @@ user_service_env_and_isolation() {
     slice=$(systemctl --user show -P Slice session-probe.service)
     echo "slice=$slice"
     [[ $slice != agos.slice ]]
+    unit_file=/run/systemd/user/session-probe.service
+    if grep -qE "^(After=.*(network\.target|agos-home\.service)|WorkingDirectory=)" "$unit_file"; then
+      echo "unexpected base-unit line in $unit_file:"
+      grep -E "^(After=|WorkingDirectory=)" "$unit_file"
+      exit 1
+    fi
+    after=$(systemctl show -P After user@1000.service)
+    echo "user@.service After=$after"
+    grep -qw agos-home.service <<<"$after" || { echo "user@1000.service does not come after agos-home.service"; exit 1; }
+    timeout=$(systemctl show -P TimeoutStartUSec agos-home.service)
+    echo "agos-home.service TimeoutStartUSec=$timeout"
+    [[ $timeout == 30s ]] || { echo "expected agos-home.service TimeoutStartSec=30, got $timeout"; exit 1; }
     echo SESSION_ENV_OK
   '
-}
-
-reload_count() {
-  in_vm 'systemctl --user show -P ReloadCount' </dev/null
 }
 
 user_services_sockets_timers_and_restart() {
@@ -74,7 +49,7 @@ user_services_sockets_timers_and_restart() {
   local svc_a_two=${svc_a_one//one/two}
   local svc_b='Service { name: "svc-b", run: "sleep infinity" }'
   local tick='Service { name: "tick", run: "date +%s%N >>~/.local/state/tick-times", when: .At { calendar: "*:*:0/1" } }'
-  local sock='Service { name: "sock-echo", packages: ["python3"], run: "python3 -c \"import socket; f=socket.socket(fileno=3); c,_=f.accept(); c.sendall(b'\''SOCK_OK\\n'\''); c.close()\"", when: .OnConnect {}, more: "[Socket]\nListenStream=127.0.0.1:18091\n" }'
+  local sock='Service { name: "sock-echo", packages: ["python3"], run: "python3 -c \"import socket; f=socket.socket(fileno=3); c,_=f.accept(); c.recv(1024); c.sendall(b'\''HTTP/1.0 200 OK'\'' + bytes([13,10,13,10]) + b'\''SOCK_OK'\'' + bytes([10])); c.close()\"", when: .OnConnect {}, more: "[Socket]\nListenStream=127.0.0.1:18091\n" }'
 
   apply_session "$(user_svc_body 'EnvVar { name: "AGOS_H5_VAR", value: "v1" }' "$svc_a_one, $svc_b, $tick, $sock")" || return
   check_vm H10_INITIAL_OK '
@@ -82,33 +57,42 @@ user_services_sockets_timers_and_restart() {
     systemctl --user is-active svc-a.service svc-b.service tick.timer sock-echo.socket
     for _ in $(seq 1 40); do [[ $(grep -c . ~/.local/state/tick-times 2>/dev/null || true) -ge 2 ]] && break; sleep 0.1; done
     [[ $(grep -c . ~/.local/state/tick-times) -ge 2 ]]
-    [[ $(curl -s --max-time 2 http://127.0.0.1:18091 || true) == SOCK_OK ]] || [[ $(timeout 2 python3 -c "import socket; s=socket.create_connection((\"127.0.0.1\",18091),2); print(s.recv(64).decode().strip())") == SOCK_OK ]]
+    [[ $(curl -fsS --max-time 2 http://127.0.0.1:18091) == SOCK_OK ]]
     grep -q "^one:" ~/.local/state/svc-a
     echo H10_INITIAL_OK
   ' || return
 
   local pids_before pids_after reloads_before reloads_after
-  pids_before=$(in_vm 'systemctl --user show -P MainPID svc-a.service svc-b.service | paste -sd" "' </dev/null) || return
-  [[ $pids_before =~ ^[1-9][0-9]*\ [1-9][0-9]*$ ]] || { echo "invalid pids: $pids_before"; return 1; }
+  pids_before=$(user_pids svc-a.service svc-b.service) || return
+  [[ $pids_before =~ ^[1-9][0-9]*\ [1-9][0-9]*$ ]] || { echo "invalid pids: [$pids_before]"; return 1; }
+  reloads_before=$(reload_count) || return
 
   apply_session "$(user_svc_body 'EnvVar { name: "AGOS_H5_VAR", value: "v1" }' "$svc_a_two, $svc_b, $tick, $sock")" || return
-  pids_after=$(in_vm 'systemctl --user show -P MainPID svc-a.service svc-b.service | paste -sd" "' </dev/null) || return
-  echo "pids before=$pids_before after-env=$pids_after"
+  pids_after=$(user_pids svc-a.service svc-b.service) || return
+  reloads_after=$(reload_count) || return
+  echo "pids before=$pids_before after-env=$pids_after reloads $reloads_before->$reloads_after"
+  [[ $pids_after =~ ^[1-9][0-9]*\ [1-9][0-9]*$ ]] || { echo "invalid pids: [$pids_after]"; return 1; }
   [[ ${pids_after% *} != "${pids_before% *}" && ${pids_after#* } == "${pids_before#* }" ]] || return
+  ((reloads_after == reloads_before + 1)) || { echo "expected exactly 1 daemon-reload on unit change: $reloads_before -> $reloads_after"; return 1; }
   check_vm SVC_A_TWO 'set -eu; grep -q "^two:" ~/.local/state/svc-a; echo SVC_A_TWO' || return
 
   pids_before=$pids_after
+  reloads_before=$reloads_after
   apply_session "$(user_svc_body 'EnvVar { name: "AGOS_H5_VAR", value: "v2" }' "$svc_a_two, $svc_b, $tick, $sock")" || return
-  pids_after=$(in_vm 'systemctl --user show -P MainPID svc-a.service svc-b.service | paste -sd" "' </dev/null) || return
-  echo "pids before-h5=$pids_before after-h5=$pids_after"
-  [[ $pids_after == "$pids_before" ]] || return
+  pids_after=$(user_pids svc-a.service svc-b.service) || return
+  reloads_after=$(reload_count) || return
+  echo "pids before-h5=$pids_before after-h5=$pids_after reloads $reloads_before->$reloads_after"
+  [[ $pids_after == "$pids_before" && $reloads_after == "$reloads_before" ]] || {
+    echo "unexpected reload or restart on H5 change: pids $pids_before -> $pids_after, reloads $reloads_before -> $reloads_after"
+    return 1
+  }
 
-  reloads_before=$(reload_count) || return
+  reloads_before=$reloads_after
   apply_session "$(user_svc_body 'EnvVar { name: "AGOS_H5_VAR", value: "v2" }' "$svc_a_two, $svc_b, $tick, $sock")" "" 'File { path: "/etc/agos-session-bump", text: "1\n" }' || return
-  pids_after=$(in_vm 'systemctl --user show -P MainPID svc-a.service svc-b.service | paste -sd" "' </dev/null) || return
+  pids_after=$(user_pids svc-a.service svc-b.service) || return
   reloads_after=$(reload_count) || return
   [[ $pids_after == "$pids_before" && $reloads_after == "$reloads_before" ]] || {
-    echo "unexpected reload or restart: pids $pids_before -> $pids_after, reloads $reloads_before -> $reloads_after"
+    echo "unexpected reload or restart on unrelated change: pids $pids_before -> $pids_after, reloads $reloads_before -> $reloads_after"
     return 1
   }
 }
@@ -132,25 +116,91 @@ user_override_wins() {
   local before manual='Service { name: "manual", run: "echo ours >~/.local/state/manual; sleep infinity" }'
   before=$(system)
   in_vm 'set -eu; mkdir -p ~/.config/systemd/user; printf "[Service]\nExecStart=/bin/sh -c '\''echo theirs >~/.local/state/manual; sleep infinity'\''\n" >~/.config/systemd/user/manual.service' </dev/null || return
-  ! apply_session "$(user_svc_body '' "$manual")" >"$state/refused" 2>&1 || { echo "expected refusal with 'move it aside':"; cat "$state/refused"; return 1; }
-  if ! grep -q "move it aside" "$state/refused" || [[ $(system) != "$before" ]]; then cat "$state/refused"; return 1; fi
+  if apply_session "$(user_svc_body '' "$manual")" >"$state/refused" 2>&1; then
+    echo "expected refusal with 'move it aside':"
+    cat "$state/refused"
+    return 1
+  fi
+  if ! grep -q "move it aside" "$state/refused" || grep -q "so this machine is back on" "$state/refused" || [[ $(system) != "$before" ]]; then
+    cat "$state/refused"
+    return 1
+  fi
 
   in_vm 'set -eu; ln -sf /dev/null ~/.config/systemd/user/manual.service' </dev/null || return
-  ! apply_session "$(user_svc_body '' "$manual")" >"$state/refused" 2>&1 || { echo "expected refusal for mask with 'move it aside':"; cat "$state/refused"; return 1; }
-  if ! grep -q "move it aside" "$state/refused" || [[ $(system) != "$before" ]]; then cat "$state/refused"; return 1; fi
+  if apply_session "$(user_svc_body '' "$manual")" >"$state/refused" 2>&1; then
+    echo "expected refusal for mask with 'move it aside':"
+    cat "$state/refused"
+    return 1
+  fi
+  if ! grep -q "move it aside" "$state/refused" || grep -q "so this machine is back on" "$state/refused" || [[ $(system) != "$before" ]]; then
+    cat "$state/refused"
+    return 1
+  fi
 
   in_vm 'rm -f ~/.config/systemd/user/manual.service' </dev/null || return
   apply_session "$(user_svc_body '' "$manual")" || return
   check_vm OURS_OK 'set -eu; for _ in $(seq 1 30); do [[ -s ~/.local/state/manual ]] && break; sleep 0.1; done; grep -Fxq ours ~/.local/state/manual; echo OURS_OK' || return
 
+  local inv_before inv_after
   in_vm 'set -eu; printf "[Service]\nExecStart=/bin/sh -c '\''echo theirs >~/.local/state/manual; sleep infinity'\''\n" >~/.config/systemd/user/manual.service; systemctl --user daemon-reload; systemctl --user restart manual.service' </dev/null || return
+  inv_before=$(in_vm 'systemctl --user show -P InvocationID manual.service' </dev/null) || return
+  [[ -n $inv_before ]] || { echo "empty InvocationID for manual.service"; return 1; }
   apply_session "$(user_svc_body '' "${manual//ours/ours-v2}")" >"$state/out-override" 2>&1 || { cat "$state/out-override"; return 1; }
   grep -q "manual" "$state/out-override" || { echo "override was not named:"; cat "$state/out-override"; return 1; }
+  inv_after=$(in_vm 'systemctl --user show -P InvocationID manual.service' </dev/null) || return
+  [[ $inv_after == "$inv_before" ]] || { echo "their unit was restarted: InvocationID $inv_before -> $inv_after"; return 1; }
   check_vm THEIRS_STAYS 'set -eu; grep -Fxq theirs ~/.local/state/manual; echo THEIRS_STAYS' || return
 
   in_vm 'rm -f ~/.config/systemd/user/manual.service' </dev/null || return
   apply_session "$(user_svc_body '' "${manual//ours/ours-v2}")" "" 'File { path: "/etc/agos-session-bump", text: "3\n" }' || return
   check_vm OURS_BACK 'set -eu; grep -Fxq ours-v2 ~/.local/state/manual; echo OURS_BACK'
+}
+
+user_service_on_fail() {
+  local boom_v1='Service { name: "boom", run: "echo BOOM_JOURNAL_TOKEN; trap '\''exit 11'\'' TERM; sleep 60 & wait", on_fail: "id=$$MONITOR_INVOCATION_ID; { printf '\''HOOK_START id=%s\\n'\'' \"$$id\"; cat; } >>~/.local/state/boom-hook" }'
+  local boom_v2=${boom_v1/sleep 60/sleep 61}
+  in_vm 'rm -f ~/.local/state/boom-hook' </dev/null || return
+  apply_session "$(user_svc_body '' "$boom_v1")" || return
+  apply_session "$(user_svc_body '' "$boom_v2")" || return
+  check_vm ON_FAIL_QUIET_ON_SWITCH '
+    set -eu
+    sleep 0.5
+    if [[ -e ~/.local/state/boom-hook ]] && grep -q "^HOOK_START " ~/.local/state/boom-hook; then
+      echo "on_fail ran during switch:"
+      cat ~/.local/state/boom-hook
+      exit 1
+    fi
+    echo ON_FAIL_QUIET_ON_SWITCH
+  ' || return
+
+  check_vm ON_FAIL_CRASH_AND_HOUR '
+    set -eu
+    systemctl --user is-active boom.service
+    id=$(systemctl --user show -P InvocationID boom.service)
+    [[ -n $id ]] || { echo "empty InvocationID for boom.service"; exit 1; }
+    for _ in $(seq 1 30); do journalctl --user-unit boom.service --no-pager | grep -q BOOM_JOURNAL_TOKEN && break; sleep 0.1; done
+    systemctl --user kill -s KILL boom.service
+    for _ in $(seq 1 40); do
+      if [[ -s ~/.local/state/boom-hook ]] && grep -Fxq "HOOK_START id=$id" ~/.local/state/boom-hook; then break; fi
+      sleep 0.1
+    done
+    grep -Fxq "HOOK_START id=$id" ~/.local/state/boom-hook || { echo "missing HOOK_START for $id:"; cat ~/.local/state/boom-hook 2>/dev/null || true; exit 1; }
+    grep -q "BOOM_JOURNAL_TOKEN" ~/.local/state/boom-hook || { echo "on_fail did not read journal:"; cat ~/.local/state/boom-hook; exit 1; }
+    [[ $(grep -c "^HOOK_START " ~/.local/state/boom-hook) == 1 ]]
+    # Crash a second time within the same hour: the hook must not run again.
+    for _ in $(seq 1 40); do
+      cur=$(systemctl --user show -P InvocationID boom.service)
+      [[ -n $cur && $cur != "$id" && $(systemctl --user show -P ActiveState boom.service) == active ]] && break
+      sleep 0.1
+    done
+    cur=$(systemctl --user show -P InvocationID boom.service)
+    [[ -n $cur && $cur != "$id" ]] || { echo "boom.service did not restart after kill"; exit 1; }
+    systemctl --user kill -s KILL boom.service
+    sleep 1.5
+    hits=$(grep -c "^HOOK_START " ~/.local/state/boom-hook)
+    [[ $hits == 1 ]] || { echo "on_fail ran more than once in an hour ($hits):"; cat ~/.local/state/boom-hook; exit 1; }
+    echo ON_FAIL_CRASH_AND_HOUR
+  '
 }
 
 user_service_failure_and_broken() {
@@ -159,40 +209,85 @@ user_service_failure_and_broken() {
   apply_session "$(user_svc_body '' "$good")" || return
   local before
   before=$(system)
-  ! apply_session "$(user_svc_body '' "$bad")" >"$state/refused" 2>&1 || { echo "expected failure with 'boom-home':"; cat "$state/refused"; return 1; }
-  if ! grep -q "boom-home" "$state/refused" || ! grep -q "so this machine is back on $before" "$state/refused" || [[ $(system) != "$before" ]]; then cat "$state/refused"; return 1; fi
+  if apply_session "$(user_svc_body '' "$bad")" >"$state/refused" 2>&1; then
+    echo "expected failure with 'boom-home':"
+    cat "$state/refused"
+    return 1
+  fi
+  if ! grep -q "boom-home" "$state/refused" || ! grep -q "so this machine is back on $before" "$state/refused" || [[ $(system) != "$before" ]]; then
+    cat "$state/refused"
+    return 1
+  fi
   check_vm OLD_TEXT_OK 'set -eu; systemctl --user is-active svc-a.service; grep -Fxq old-good ~/.local/state/svc-a-text; echo OLD_TEXT_OK' || return
 
-  local flaky='Service { name: "flaky", run: "test ! -e /tmp/agos-flaky-fail || exit 3; sleep infinity" }'
+  local flaky='Service { name: "flaky", run: "test ! -e /tmp/agos-flaky-fail || exit 3; sleep infinity", more: "[Service]\nRestart=no\n" }'
+  local flaky_act='Service { name: "flaky-act", run: "test ! -e /tmp/agos-flaky-fail || exit 3; sleep infinity" }'
   in_vm 'rm -f /tmp/agos-flaky-fail' </dev/null || return
-  apply_session "$(user_svc_body '' "$good, $flaky")" || return
-  in_vm 'set -eu; touch /tmp/agos-flaky-fail; systemctl --user restart flaky.service || true; for _ in $(seq 1 40); do [[ $(systemctl --user show -P ActiveState flaky.service) == failed ]] && break; sleep 0.1; done; systemctl --user is-failed flaky.service' </dev/null || return
-  apply_session "$(user_svc_body '' "$good, $flaky")" "" 'File { path: "/etc/agos-session-bump", text: "4\n" }' >"$state/out-broken" 2>&1 || { cat "$state/out-broken"; return 1; }
-  grep -q "flaky" "$state/out-broken" || { echo "previously broken service was not named:"; cat "$state/out-broken"; return 1; }
+  apply_session "$(user_svc_body '' "$good, $flaky, $flaky_act")" || return
+  in_vm '
+    set -eu
+    touch /tmp/agos-flaky-fail
+    systemctl --user restart flaky.service flaky-act.service || true
+    for _ in $(seq 1 40); do
+      [[ $(systemctl --user show -P ActiveState flaky.service) == failed ]] && break
+      sleep 0.1
+    done
+    systemctl --user is-failed flaky.service
+    for _ in $(seq 1 40); do
+      st=$(systemctl --user show -P ActiveState flaky-act.service)
+      nr=$(systemctl --user show -P NRestarts flaky-act.service)
+      [[ $st == activating && $nr -ge 1 ]] && break
+      sleep 0.1
+    done
+    [[ $(systemctl --user show -P ActiveState flaky-act.service) == activating ]]
+  ' </dev/null || return
+  apply_session "$(user_svc_body '' "$good, $flaky, $flaky_act")" "" 'File { path: "/etc/agos-session-bump", text: "4\n" }' >"$state/out-broken" 2>&1 || { cat "$state/out-broken"; return 1; }
+  grep -q "flaky" "$state/out-broken" || { echo "previously failed service was not named:"; cat "$state/out-broken"; return 1; }
+  grep -q "flaky-act" "$state/out-broken" || { echo "previously activating service was not named:"; cat "$state/out-broken"; return 1; }
   in_vm 'rm -f /tmp/agos-flaky-fail' </dev/null || return
 }
 
 user_service_refusals() {
   local before
   before=$(system)
+  in_vm 'test -e /etc/systemd/user/podman.service -o -e /etc/systemd/user/podman.socket' </dev/null || { echo "base lacks podman user unit"; return 1; }
+
+  if apply_session "$(user_svc_body '' 'Service { name: "agos-box-clean", run: "sleep 60" }')" >"$state/refused" 2>&1; then
+    echo "was accepted: agos-box-clean"
+    return 1
+  fi
+  if ! grep -q "agos-" "$state/refused" || grep -q "that is a service of the machine" "$state/refused" || grep -q "so this machine is back on" "$state/refused" || [[ $(system) != "$before" ]]; then
+    cat "$state/refused"
+    return 1
+  fi
+
   for bad in \
-    'Service { name: "agos-box-clean", run: "sleep 60" }' \
+    'Service { name: "podman", run: "sleep 60" }' \
     'Service { name: "bad-user", run: "sleep 60", user: .Root }' \
     'Service { name: "bad-port", run: "sleep 60", open_ports: [8099] }' \
+    'Service { name: "bad-files", run: "sleep 60", files: [File { path: "/etc/agos-no", text: "x" }] }' \
     'Service { name: "bad-run", run: "" }'; do
-    ! apply_session "$(user_svc_body '' "$bad")" >"$state/refused" 2>&1 || { echo "was accepted: $bad"; return 1; }
-    if ! grep -q "that is a service of the machine" "$state/refused" || [[ $(system) != "$before" ]]; then cat "$state/refused"; return 1; fi
+    if apply_session "$(user_svc_body '' "$bad")" >"$state/refused" 2>&1; then
+      echo "was accepted: $bad"
+      return 1
+    fi
+    if ! grep -q "that is a service of the machine" "$state/refused" || grep -q "so this machine is back on" "$state/refused" || [[ $(system) != "$before" ]]; then
+      cat "$state/refused"
+      return 1
+    fi
   done
 }
 
 user_manager_exit_and_stop() {
-  local svc='Service { name: "svc-a", run: "echo mgr-ok >~/.local/state/mgr; sleep infinity" }'
+  local svc_v1='Service { name: "svc-a", run: "echo mgr-v1 >~/.local/state/mgr; sleep infinity" }'
+  local svc_v2='Service { name: "svc-a", run: "echo mgr-v2 >~/.local/state/mgr; sleep infinity" }'
+  local svc_v3='Service { name: "svc-a", run: "echo mgr-v3 >~/.local/state/mgr; sleep infinity" }'
   in_vm 'systemctl --user exit || true; sleep 0.5' </dev/null || return
-  apply_session "$(user_svc_body '' "$svc")" || return
-  check_vm MGR_BACK 'set -eu; systemctl --user is-active svc-a.service; grep -Fxq mgr-ok ~/.local/state/mgr; echo MGR_BACK' || return
+  apply_session "$(user_svc_body '' "$svc_v1")" || return
+  check_vm MGR_BACK 'set -eu; systemctl --user is-active svc-a.service; grep -Fxq mgr-v1 ~/.local/state/mgr; echo MGR_BACK' || return
 
-  # Prepare a previous generation with an unrelated /etc file so undo can run while frozen.
-  apply_session "$(user_svc_body '' "$svc")" "" 'File { path: "/etc/agos-undo-target", text: "undo-me\n" }' || return
+  # Prepare a second generation with a changed user service and /etc file so undo touches user systemd.
+  apply_session "$(user_svc_body '' "$svc_v2")" "" 'File { path: "/etc/agos-undo-target", text: "undo-me\n" }' || return
   local before
   before=$(system)
   in_vm '
@@ -202,184 +297,81 @@ user_manager_exit_and_stop() {
     sudo kill -STOP "$mgr"
     echo "$mgr" >~/.local/state/frozen-mgr
   ' </dev/null || return
+
   local rc=0
-  timeout 25 apply_session "$(user_svc_body '' "${svc//mgr-ok/mgr-frozen}")" >"$state/frozen-apply" 2>&1 || rc=$?
-  if ((rc == 0)) || [[ $(system) != "$before" ]]; then
+  apply_session_limit 25 "$(user_svc_body '' "$svc_v3")" "" 'File { path: "/etc/agos-undo-target", text: "undo-me\n" }' >"$state/frozen-apply" 2>&1 || rc=$?
+  if ((rc == 0 || rc == 124 || rc == 127)) || [[ $(system) != "$before" ]]; then
     in_vm 'sudo kill -CONT "$(cat ~/.local/state/frozen-mgr)" 2>/dev/null || true' </dev/null || true
+    echo "unexpected frozen apply rc=$rc (system=$(system), expected=$before):"
     cat "$state/frozen-apply"
     return 1
   fi
+  if grep -q "so this machine is back on" "$state/frozen-apply" || ! grep -qiE 'user.*(manager|systemd)|timeout|timed out|silent|no answer' "$state/frozen-apply"; then
+    in_vm 'sudo kill -CONT "$(cat ~/.local/state/frozen-mgr)" 2>/dev/null || true' </dev/null || true
+    echo "frozen apply did not refuse cleanly before switch:"
+    cat "$state/frozen-apply"
+    return 1
+  fi
+  [[ $(in_vm 'wc -l </run/agos-live' </dev/null) == 1 ]] || {
+    in_vm 'sudo kill -CONT "$(cat ~/.local/state/frozen-mgr)" 2>/dev/null || true' </dev/null || true
+    echo "/run/agos-live should have 1 line after refusal"
+    return 1
+  }
+
+  # Undo gen2 -> gen1 across a user service change while frozen: other steps finish, error is named, agos-live keeps both.
   local undo_rc=0
-  timeout 30 in_vm 'agos undo' </dev/null >"$state/frozen-undo" 2>&1 || undo_rc=$?
+  in_vm 'timeout 30 agos undo </dev/null' </dev/null >"$state/frozen-undo" 2>&1 || undo_rc=$?
+  local undo_live
+  undo_live=$(in_vm 'wc -l </run/agos-live' </dev/null) || undo_live=0
   in_vm 'sudo kill -CONT "$(cat ~/.local/state/frozen-mgr)" 2>/dev/null || true; rm -f ~/.local/state/frozen-mgr' </dev/null || true
-  ((undo_rc == 0)) || { cat "$state/frozen-undo"; return 1; }
+  if ((undo_rc != 0)) || ! grep -qiE 'user.*(manager|systemd)|timeout|timed out|silent|no answer' "$state/frozen-undo"; then
+    echo "frozen undo failed or did not name the user manager (rc=$undo_rc):"
+    cat "$state/frozen-undo"
+    return 1
+  fi
   [[ $(in_vm 'test ! -e /etc/agos-undo-target && echo UNDONE' </dev/null) == UNDONE ]] || return
-  apply_session "$(user_svc_body '' "${svc//mgr-ok/mgr-thawed}")" || return
-  check_vm MGR_THAWED 'set -eu; grep -Fxq mgr-thawed ~/.local/state/mgr; echo MGR_THAWED'
-}
+  [[ $undo_live == 2 ]] || { echo "expected /run/agos-live to keep both systems (got $undo_live lines)"; return 1; }
 
-step_runs_once_and_reports_failure() {
-  local s1='Step { name: "count-step", run: "test -e /tmp/agos-step-ok || { echo STEP_FAIL_LINE; exit 1; }; echo run >>~/.local/state/step-count", reads: [".config/step-input"] }'
-  local s2=${s1/echo run/echo run2}
-  in_vm 'rm -f ~/.local/state/step-count ~/.local/state/agos/steps/count-step; touch /tmp/agos-step-ok' </dev/null || return
+  # Next apply after thaw repairs the rest.
+  apply_session "$(user_svc_body '' "$svc_v1")" || return
+  check_vm MGR_THAWED 'set -eu; grep -Fxq mgr-v1 ~/.local/state/mgr; [[ $(wc -l </run/agos-live) == 1 ]]; echo MGR_THAWED' || return
 
-  local body
-  body=$(cat <<EOF
-namespace fleet
-pub fn test_home() -> Home {
-    let h = empty_home()
-    h.files = [HomeFile { path: ".config/step-input", text: "v1\n", run: false }, HomeFile { path: ".config/other", text: "a\n", run: false }]
-    h.steps = [$s1]
-    h
-}
-EOF
-)
-  apply_session "$body" >"$state/step-out" 2>&1 || { cat "$state/step-out"; return 1; }
-  grep -q "steps run: count-step, see agos check" "$state/step-out" || { echo "missing 'steps run: count-step, see agos check':"; cat "$state/step-out"; return 1; }
-  check_vm STEP_1 'set -eu; for _ in $(seq 1 40); do [[ -s ~/.local/state/agos/steps/count-step ]] && break; sleep 0.1; done; [[ $(wc -l <~/.local/state/step-count) == 1 ]]; echo STEP_1' || return
-
-  # No change: does not run again.
-  apply_session "$body" || return
-  check_vm STEP_STILL_1 'set -eu; sleep 0.5; [[ $(wc -l <~/.local/state/step-count) == 1 ]]; echo STEP_STILL_1' || return
-
-  # Unrelated file change: does not run again.
-  apply_session "${body/text: \"a\\n\"/text: \"b\\n\"}" || return
-  check_vm STEP_UNRELATED_1 'set -eu; sleep 0.5; [[ $(wc -l <~/.local/state/step-count) == 1 ]]; echo STEP_UNRELATED_1' || return
-
-  # File in reads changes: runs again.
-  apply_session "${body/text: \"v1\\n\"/text: \"v2\\n\"}" || return
-  check_vm STEP_READ_2 'set -eu; for _ in $(seq 1 40); do [[ $(wc -l <~/.local/state/step-count) == 2 ]] && break; sleep 0.1; done; [[ $(wc -l <~/.local/state/step-count) == 2 ]]; echo STEP_READ_2' || return
-
-  # Failing step: apply succeeds and agos check names it with its last lines.
-  in_vm 'rm -f /tmp/agos-step-ok' </dev/null || return
-  local fail_body=${body/text: \"v1\\n\"/text: \"v2\\n\"}
-  fail_body=${fail_body/"$s1"/"$s2"}
-  apply_session "$fail_body" >"$state/step-fail-out" 2>&1 || { cat "$state/step-fail-out"; return 1; }
-  grep -q "steps run: count-step, see agos check" "$state/step-fail-out" || { cat "$state/step-fail-out"; return 1; }
-  check_vm STEP_FAIL_REPORTED '
-    set -eu
-    for _ in $(seq 1 40); do
-      out=$(sudo agos-check 2>&1 || true)
-      if grep -q "count-step" <<<"$out" && grep -q "STEP_FAIL_LINE" <<<"$out"; then break; fi
-      sleep 0.1
-    done
-    out=$(sudo agos-check 2>&1 || true)
-    echo "$out"
-    grep -q "count-step" <<<"$out"
-    grep -q "STEP_FAIL_LINE" <<<"$out"
-    [[ $(systemctl --user show -P Restart agos-steps.service) == on-failure ]]
-    echo STEP_FAIL_REPORTED
-  ' || return
-
-  # Fix sentinel and restart agos-steps: succeeds and clears check report.
-  in_vm 'set -eu; touch /tmp/agos-step-ok; systemctl --user restart agos-steps.service' </dev/null || return
-  check_vm STEP_RECOVERED '
-    set -eu
-    for _ in $(seq 1 40); do [[ $(wc -l <~/.local/state/step-count) == 3 ]] && break; sleep 0.1; done
-    [[ $(wc -l <~/.local/state/step-count) == 3 ]]
-    out=$(sudo agos-check 2>&1 || true)
-    ! grep -q "STEP_FAIL_LINE" <<<"$out"
-    echo STEP_RECOVERED
-  '
-}
-
-steps_order_and_no_overlap() {
-  local first='Step { name: "first", run: "test ! -e /tmp/step-lock && touch /tmp/step-lock; echo first-start >>~/.local/state/step-order; sleep 0.5; echo first-end >>~/.local/state/step-order; rm -f /tmp/step-lock; exit 1" }'
-  local second='Step { name: "second", run: "test ! -e /tmp/step-lock || { echo OVERLAP >>~/.local/state/step-order; exit 2; }; echo second-start >>~/.local/state/step-order; echo second-end >>~/.local/state/step-order" }'
-  in_vm 'rm -f /tmp/step-lock ~/.local/state/step-order' </dev/null || return
-  apply_session "$(user_svc_body '' '' "$first, $second")" || return
-  check_vm ORDER_OK '
-    set -eu
-    for _ in $(seq 1 50); do grep -q second-end ~/.local/state/step-order 2>/dev/null && break; sleep 0.1; done
-    cat ~/.local/state/step-order
-    ! grep -q OVERLAP ~/.local/state/step-order
-    [[ $(paste -sd"," ~/.local/state/step-order) == first-start,first-end,second-start,second-end ]]
-    echo ORDER_OK
-  '
-}
-
-steps_async_refused_and_undo() {
-  local slow='Step { name: "slow-step", run: "sleep 10; echo done >~/.local/state/slow-done" }'
-  in_vm 'rm -f ~/.local/state/slow-done' </dev/null || return
-  local start=${EPOCHREALTIME/./} elapsed_ms
-  apply_session "$(user_svc_body '' '' "$slow")" >"$state/slow-out" 2>&1 || { cat "$state/slow-out"; return 1; }
-  elapsed_ms=$(((${EPOCHREALTIME/./} - start) / 1000))
-  echo "--    slow step apply: ${elapsed_ms} ms"
-  ((elapsed_ms < 6000)) || { echo "apply waited for the 10 s step (${elapsed_ms} ms)"; return 1; }
-  grep -q "steps run: slow-step, see agos check" "$state/slow-out" || { echo "missing 'steps run: slow-step, see agos check':"; cat "$state/slow-out"; return 1; }
-  check_vm SLOW_DONE 'set -eu; for _ in $(seq 1 150); do [[ -s ~/.local/state/slow-done ]] && break; sleep 0.1; done; grep -Fxq done ~/.local/state/slow-done; echo SLOW_DONE' || return
-
-  # Refused system never runs its step.
-  local refused='Step { name: "refused-step", run: "touch /tmp/refused-step-ran" }'
-  in_vm 'rm -f /tmp/refused-step-ran' </dev/null || return
-  ! apply_session "$(user_svc_body '' '' "$refused")" 'Service { name: "boom-sys", run: "exit 3" }' >"$state/refused" 2>&1 || { cat "$state/refused"; return 1; }
-  check_vm REFUSED_NO_STEP 'set -eu; sleep 0.5; test ! -e /tmp/refused-step-ran; echo REFUSED_NO_STEP' || return
-
-  # Undo reruns the previous step whose hash is not the last one that succeeded.
-  local s_old='Step { name: "undo-step", run: "echo old >>~/.local/state/undo-step" }'
-  local s_new='Step { name: "undo-step", run: "echo new >>~/.local/state/undo-step" }'
-  in_vm 'rm -f ~/.local/state/undo-step' </dev/null || return
-  apply_session "$(user_svc_body '' '' "$s_old")" || return
-  check_vm UNDO_STEP_1 'set -eu; for _ in $(seq 1 40); do [[ -s ~/.local/state/undo-step ]] && break; sleep 0.1; done; [[ $(paste -sd"," ~/.local/state/undo-step) == old ]]; echo UNDO_STEP_1' || return
-  apply_session "$(user_svc_body '' '' "$s_new")" || return
-  check_vm UNDO_STEP_2 'set -eu; for _ in $(seq 1 40); do [[ $(wc -l <~/.local/state/undo-step) == 2 ]] && break; sleep 0.1; done; [[ $(paste -sd"," ~/.local/state/undo-step) == old,new ]]; echo UNDO_STEP_2' || return
-  in_vm 'agos undo' </dev/null || return
-  check_vm UNDO_STEP_3 'set -eu; for _ in $(seq 1 40); do [[ $(wc -l <~/.local/state/undo-step) == 3 ]] && break; sleep 0.1; done; [[ $(paste -sd"," ~/.local/state/undo-step) == old,new,old ]]; echo UNDO_STEP_3'
-}
-
-steps_full_disk_and_cut() {
-  # Full disk on ~/.local/state/agos/steps prevents the step from executing.
-  local full='Step { name: "full-step", run: "touch /tmp/full-disk-step-ran" }'
+  # Unrelated change while frozen with home services: succeeds and names the silent manager.
   in_vm '
     set -eu
-    rm -f /tmp/full-disk-step-ran
-    mkdir -p ~/.local/state/agos/steps
-    sudo mount -t tmpfs -o size=64k,mode=0755,uid=1000,gid=100 tmpfs ~/.local/state/agos/steps
-    dd if=/dev/zero of=~/.local/state/agos/steps/.fill bs=1k count=64 2>/dev/null || true
+    mgr=$(systemctl show -P MainPID user@1000.service)
+    [[ $mgr -gt 0 ]]
+    sudo kill -STOP "$mgr"
+    echo "$mgr" >~/.local/state/frozen-mgr
   ' </dev/null || return
-  apply_session "$(user_svc_body '' '' "$full")" >"$state/full-out" 2>&1 || true
-  check_vm FULL_DISK_OK '
-    set -eu
-    sleep 0.5
-    test ! -e /tmp/full-disk-step-ran || { echo "step ran despite full disk"; exit 1; }
-    sudo umount ~/.local/state/agos/steps
-    systemctl --user start agos-steps.service
-    for _ in $(seq 1 40); do test -e /tmp/full-disk-step-ran && break; sleep 0.1; done
-    test -e /tmp/full-disk-step-ran || { echo "step did not run after freeing disk"; exit 1; }
-    echo FULL_DISK_OK
-  ' || { in_vm 'sudo umount ~/.local/state/agos/steps 2>/dev/null || true' </dev/null || true; return 1; }
+  local rel_rc=0
+  apply_session_limit 25 "$(user_svc_body '' "$svc_v1")" "" 'File { path: "/etc/agos-silent-bump", text: "ok\n" }' >"$state/frozen-unrelated" 2>&1 || rel_rc=$?
+  in_vm 'sudo kill -CONT "$(cat ~/.local/state/frozen-mgr)" 2>/dev/null || true; rm -f ~/.local/state/frozen-mgr' </dev/null || true
+  if ((rel_rc != 0)) || ! grep -qiE 'user.*(manager|systemd)|timeout|timed out|silent|no answer' "$state/frozen-unrelated"; then
+    echo "unrelated change while manager frozen failed or did not name it (rc=$rel_rc):"
+    cat "$state/frozen-unrelated"
+    return 1
+  fi
+  [[ $(in_vm 'test -f /etc/agos-silent-bump && echo LIVE' </dev/null) == LIVE ]] || return
 
-  # Cut in the middle lets the step run again and leaves no new hash until success.
-  local cut='Step { name: "cut-step", run: "echo start >>~/.local/state/cut-step; sleep 5; echo done >>~/.local/state/cut-step" }'
-  in_vm 'rm -f ~/.local/state/cut-step ~/.local/state/agos/steps/cut-step' </dev/null || return
-  apply_session "$(user_svc_body '' '' "$cut")" || return
-  check_vm CUT_RERUN_OK '
+  # Without home services, an unrelated switch does not start or call the user manager.
+  in_vm 'systemctl --user exit || true; sleep 0.5' </dev/null || return
+  apply_session "$(user_svc_body '' '')" "" 'File { path: "/etc/agos-no-svc-bump", text: "1\n" }' || return
+  check_vm NO_USER_MGR_CALL '
     set -eu
-    for _ in $(seq 1 40); do grep -q start ~/.local/state/cut-step 2>/dev/null && break; sleep 0.1; done
-    grep -q start ~/.local/state/cut-step || { echo "cut-step never started"; exit 1; }
-    systemctl --user kill -s KILL agos-steps.service
-    sleep 0.3
-    test ! -s ~/.local/state/agos/steps/cut-step || { echo "cut-step hash was written before completion"; exit 1; }
-    systemctl --user start agos-steps.service
-    for _ in $(seq 1 100); do grep -q done ~/.local/state/cut-step 2>/dev/null && break; sleep 0.1; done
-    [[ $(grep -c start ~/.local/state/cut-step) == 2 ]]
-    test -s ~/.local/state/agos/steps/cut-step
-    echo CUT_RERUN_OK
+    test -f /etc/agos-no-svc-bump
+    st=$(systemctl show -P ActiveState user@1000.service)
+    echo "user@1000.service=$st"
+    [[ $st == inactive ]] || { echo "user@1000.service was started without home services"; exit 1; }
+    echo NO_USER_MGR_CALL
   '
 }
 
 survives_restart_without_login() {
   local svc='Service { name: "boot-svc", run: "sleep infinity" }'
-  local step='Step { name: "boot-step", run: "echo boot >>~/.local/state/boot-step" }'
-  local probe='Service {
-        name: "boot-probe"
-        user: .Root
-        run: "sessions=$$(loginctl list-sessions --no-legend | wc -l); user=$$(systemctl show -P ActiveState user@1000.service || true); svc=; for _ in $$(seq 1 50); do svc=$$(runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user show -P ActiveState boot-svc.service 2>/dev/null || true); [ \"$$svc\" = active ] && break; sleep 0.1; done; printf \"sessions=%s\\nuser=%s\\nsvc=%s\\n\" \"$$sessions\" \"$$user\" \"$$svc\" >probe"
-        more: "[Unit]\nBefore=sshd.service\nAfter=user@1000.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\n"
-    }'
-  in_vm 'rm -f ~/.local/state/boot-step' </dev/null || return
-  apply_session "$(user_svc_body '' "$svc" "$step")" "$probe" || return
-  check_vm BEFORE_REBOOT 'set -eu; for _ in $(seq 1 40); do [[ -s ~/.local/state/boot-step ]] && break; sleep 0.1; done; [[ $(wc -l <~/.local/state/boot-step) == 1 ]]; echo BEFORE_REBOOT' || return
+  local probe
+  probe=$(boot_probe_service 'svc=; for _ in $$(seq 1 50); do svc=$$(runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user show -P ActiveState boot-svc.service 2>/dev/null || true); [ \"$$svc\" = active ] && break; sleep 0.1; done; extra=\"svc=$$svc\\n\"')
+  apply_session "$(user_svc_body '' "$svc")" "$probe" || return
 
   halt
   up "$(<"$state/vm")" || return
@@ -388,8 +380,6 @@ survives_restart_without_login() {
     sudo cat /var/lib/boot-probe/probe
     sudo grep -Fxq "sessions=0" /var/lib/boot-probe/probe
     sudo grep -Fxq "svc=active" /var/lib/boot-probe/probe
-    sleep 0.5
-    [[ $(wc -l <~/.local/state/boot-step) == 1 ]]
     echo BOOT_NO_LOGIN_OK
   '
 }
@@ -399,7 +389,10 @@ undo_removes_user_services() {
   apply_session "$(user_svc_body '' '')" || return
   check_vm UNDO_CLEAN '
     set -eu
-    ! systemctl --user is-active boot-svc.service
+    if systemctl --user is-active --quiet boot-svc.service; then
+      echo "boot-svc.service still active after removal"
+      exit 1
+    fi
     echo UNDO_CLEAN
   ' || return
   in_vm 'agos undo' </dev/null || return
@@ -407,17 +400,14 @@ undo_removes_user_services() {
 }
 
 tests() {
-  expect - "H10 user service runs in home folder with session bus, H5 env, Podman socket and no agos.slice" user_service_env_and_isolation
+  expect - "H10 user service runs in home folder with session bus, H5 env, Podman socket, no agos.slice and user@ ordering" user_service_env_and_isolation
   expect H10 "runs services, sockets and timers of the user, and starts them again when their settings change" user_services_sockets_timers_and_restart
   expect - "H10 agent can stop, read logs and disable user service without root; next apply starts it" agent_stop_journal_and_disable
   expect - "H10 ~/.config/systemd/user wins, refuses new service, ignores later override, restores when deleted" user_override_wins
-  expect - "H10 user service failures refuse change and restore old text; previously broken service is named" user_service_failure_and_broken
-  expect - "H10 refuses base user unit name, user!=Agent, open_ports and empty run" user_service_refusals
-  expect - "H10 systemctl --user exit is restarted, and kill -STOP refuses apply while undo continues" user_manager_exit_and_stop
-  expect H14 "runs a program once after a change of the profile, and says so when it fails" step_runs_once_and_reports_failure
-  expect - "H14 two steps run in order without overlap even when the first fails" steps_order_and_no_overlap
-  expect - "H14 step of 10 s does not delay switch; refused system never runs step; undo reruns old step" steps_async_refused_and_undo
-  expect - "H14 full disk prevents step from running; cut mid-step lets it run again" steps_full_disk_and_cut
-  expect - "H10 H14 after restart without login: user service runs and succeeded step does not rerun" survives_restart_without_login
+  expect - "H10 user on_fail runs once an hour with journal output and not during a switch" user_service_on_fail
+  expect - "H10 user service failures refuse change and restore old text; previously broken or activating services are named" user_service_failure_and_broken
+  expect - "H10 refuses agos- prefix, base user unit, user!=Agent, open_ports, files and empty run" user_service_refusals
+  expect - "H10 systemctl --user exit is restarted, kill -STOP refuses service change while unrelated change and undo go on" user_manager_exit_and_stop
+  expect - "H10 after restart without login: user service runs with zero user sessions" survives_restart_without_login
   expect - "H10 undo removes user services" undo_removes_user_services
 }
