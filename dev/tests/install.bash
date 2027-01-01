@@ -79,7 +79,7 @@ boot_disk() {
     -drive "file=$image,format=raw,if=virtio" -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:$first_port-:22" \
     8>&- </dev/null >"$state/qemu.log" 2>&1 &
   while ((SECONDS - start < 100)); do
-    in_vm true 2>/dev/null && { timed "boot from $1 disk"; return; }
+    ssh_wait=2 in_vm true 2>/dev/null && { timed "boot from $1 disk"; return; }
     running || ((SECONDS - start < 5)) || break
     sleep 1
   done

@@ -18,7 +18,7 @@ lockout_goes_back() {
   sleep 2
   while ((SECONDS - start < 90)); do
     # The lock is free when agos-activate has finished.
-    if in_vm 'sudo flock /run/agos-activate.lock readlink /run/current-system; tail -n 3 /run/agos-activate.log' >"$state/now" 2>/dev/null; then break; fi
+    if ssh_wait=2 in_vm 'sudo flock /run/agos-activate.lock readlink /run/current-system; tail -n 3 /run/agos-activate.log' >"$state/now" 2>/dev/null; then break; fi
     sleep 0.5
   done
   cat "$state/now"

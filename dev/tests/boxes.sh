@@ -101,7 +101,7 @@ power_cut() {
   in_vm 'echo b | sudo tee /proc/sysrq-trigger' >/dev/null 2>&1
   sleep 1
   local start=$SECONDS
-  until in_vm systemctl --user is-active timers.target >/dev/null 2>&1; do ((SECONDS - start < 60)) || return 1; sleep 0.3; done
+  until ssh_wait=2 in_vm systemctl --user is-active timers.target >/dev/null 2>&1; do ((SECONDS - start < 60)) || return 1; sleep 0.3; done
   in_vm 'uptime; for i in $(seq 50); do [[ -e /run/user/1000/agos-box/ready ]] && exit; sleep 0.2; done; echo "the timer did not run"; exit 1' && nothing_left &&
     as_agent 'agos box run -- true && agos box rm'
 }

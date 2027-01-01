@@ -21,7 +21,7 @@ let
   };
   inherit (live.config.system.build) toplevel;
   # What only its maker may give away is not in our files, as on the stick.
-  downloads = import ../../nix/downloads.nix { inherit lib; };
+  downloads = import ../../nix/downloads-with-curl.nix { inherit lib pkgs; };
   closure = pkgs.callPackage ../stick/closure.nix { } (lib.attrValues downloads);
   all = closure "agos-remote-paths" ([ toplevel ] ++ packages);
   store =

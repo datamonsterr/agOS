@@ -21,6 +21,7 @@ import socket
 import subprocess
 import sys
 import time
+import zoneinfo
 
 IMAGE = pathlib.Path(sys.argv[1])
 SHARED = pathlib.Path("/agos")
@@ -50,6 +51,8 @@ UNITS = {
     "KillSignal=SIGHUP\nTimeoutStopSec=1\n",
     "systemd.unit-dropin.multi-user.target": "[Unit]\nWants=test-log.service test-console.service\n",
 }
+# As the page writes them, such as "America/New York".
+ZONES = {zone.replace("_", " ") for zone in zoneinfo.available_timezones() if "/" in zone and not zone.startswith("Etc/")}
 KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "+": "shift-equal", "=": "equal", "@": "shift-2", "_": "shift-minus", ":": "shift-semicolon"}
 
 
@@ -147,8 +150,9 @@ class Vm:
         self.ask("screendump", filename=str(file), format="png")
         return file
 
-    def picture(self, what, *texts, seconds=60, without=None):
-        """Waits until all these texts can be read on the screen, and `without` cannot, and keeps a picture."""
+    def picture(self, what, *texts, seconds=60, without=None, one_of=()):
+        """Waits until all these texts and `one_of` them can be read on the screen, and `without` cannot, and keeps a
+        picture."""
         self.number += 1
         end = time.monotonic() + seconds
         while True:
@@ -160,6 +164,8 @@ class Vm:
             missing = [text for text in texts if not any(plain(text) in plain(way) for way in seen)]
             if without and any(plain(without) in plain(way) for way in seen):
                 missing.append(f"no {without}")
+            if one_of and not any(plain(text) in plain(way) for text in one_of for way in seen):
+                missing.append(f"one of {len(one_of)}, such as {min(one_of)}")
             if not missing:
                 return
             assert self.process.poll() is None, "QEMU ended"
@@ -448,7 +454,8 @@ def first():
         machine.shell("systemctl start agos-installer")
         machine.picture("check-again", "Is this computer ready?", "Online, 192.0.2.15")
         machine.key("ret")
-        machine.picture("machine", "Name and time zone", "Asia")
+        # It suggests a zone of the country that it is in. Without an answer from the network, it would stay "UTC".
+        machine.picture("machine", "Name and time zone", one_of=ZONES)
         # The list of time zones opens over the page, goes to what somebody types, and closes.
         machine.key("up", times=2)
         machine.key("spc")
