@@ -21,6 +21,7 @@ silent_warnings_are_refused() {
   refuse_file 'duplicate' 'Part { files: [File { path: "/etc/tmpfiles.d/90-dup.conf", text: "d /srv/dup 0755 agent - -\nd /srv/dup 0755 agent - -\n" }] }' || return
   refuse_file 'duplicate' 'Part { files: [File { path: "/etc/tmpfiles.d/90-dup.conf", text: "d /srv/dup 0755 agent - -\nd /srv/dup 0700 root - -\n" }] }' || return
   refuse_file 'mode' 'Part { files: [File { path: "/etc/udev/rules.d/90-badmode.rules", text: "SUBSYSTEM==\"net\", MODE=\"rw\"\n" }] }' || return
+  refuse_file '95-agos-bad.rules' 'Part { files: [File { path: "/etc/udev/rules.d/95-agos-bad.rules", text: "AGOS_UNKNOWN==\"value\"\n" }] }' || return
   refuse_file '/nonexistent/agos-prog' 'Part { files: [File { path: "/etc/udev/rules.d/90-missing-run.rules", text: "SUBSYSTEM==\"net\", RUN+=\"/nonexistent/agos-prog\"\n" }] }' || return
   refuse_file 'agos_no_such_module_xyz' 'no_module("agos_no_such_module_xyz")' || return
   refuse_file 'unknown option' 'module("dummy", "none_of_these=1")' || return

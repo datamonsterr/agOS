@@ -302,28 +302,46 @@ def tmpfiles():
     restore("/sys/", writes)
 
 
-def verify_rules(files, packaged):
-    if not files:
-        return
-    flags = ["--resolve-names=late"] if packaged else []
-    run("udevadm", "verify", "--no-style", "--no-summary", *flags, *files, files=files)
+def rule_problems(file):
     # verify accepts both MODE="rw" and a program that udevd cannot execute.
     assignment = re.compile(r'(?:^|,)\s*(MODE|RUN(?:\{program\})?|IMPORT\{program\}|PROGRAM)\s*[+:!-]?={1,2}\s*"(.*?)"')
-    for line in records(files):
+    for line in records([file]):
         for field, value in assignment.findall(line):
             if field == "MODE":
                 if not re.fullmatch("[0-7]{3,4}", value):
-                    raise ValueError(f"invalid udev mode {value!r}")
+                    yield f"invalid udev mode {value!r} in {file}"
                 continue
             if not value.strip():
                 continue
             program = value.split(maxsplit=1)[0]
+            if program.startswith(("$", "%")):
+                continue
             if program.startswith("/run/current-system/"):
                 path = new / program.removeprefix("/run/current-system/")
             else:
                 path = Path(os.environ["UDEV_LIB"], program)
             if not path.is_file() or not os.access(path, os.X_OK):
-                raise ValueError(f"udev cannot run {path}")
+                yield f"udev cannot run {path}"
+
+
+def verify_rules(files, packaged):
+    if not files:
+        return
+    flags = ["--resolve-names=late"] if packaged else []
+    problems = set()
+    try:
+        run("udevadm", "verify", "--no-style", "--no-summary", *flags, *files, files=files)
+    except ValueError as error:
+        problems.add(str(error))
+    for file in files:
+        try:
+            problems.update(rule_problems(file))
+        except (OSError, UnicodeError) as error:
+            problems.add(f"{file}: {error}")
+    if problems and not packaged:
+        raise ValueError("\n".join(sorted(problems)))
+    for problem in sorted(problems):
+        say(problem)
 
 
 def udev():

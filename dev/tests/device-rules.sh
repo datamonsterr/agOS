@@ -76,6 +76,13 @@ pkg=$(mktemp -d)
 mkdir -p "$pkg"/{etc,lib}/udev/rules.d "$pkg"/share/dbus-1/{system.d,system-services}
 echo 'KERNEL=="loop1", ENV{AGOS_LOOP}="yes"' >"$pkg/lib/udev/rules.d/91-agos-package.rules"
 echo 'KERNEL=="loop1", ENV{AGOS_LOOP}=="yes", GROUP="users", MODE="0660"' >"$pkg/etc/udev/rules.d/92-agos-package.rules"
+cat >"$pkg/lib/udev/rules.d/94-agos-optional.rules" <<'RULES'
+KERNEL=="agos-unused", RUN+="/nonexistent/agos-package-tool arg"
+KERNEL=="agos-unused", PROGRAM=="/nonexistent/agos-package-tool"
+KERNEL=="agos-unused", RUN+="$env{REMOVE_CMD}"
+KERNEL=="agos-unused", RUN+="%E{AGOS_CMD}"
+RULES
+echo 'AGOS_UNKNOWN=="value"' >"$pkg/etc/udev/rules.d/95-agos-bad.rules"
 cat >"$pkg/share/dbus-1/system.d/org.agos.Live.conf" <<'XML'
 <busconfig>
   <policy user="agent"><allow own="org.agos.Live"/></policy>
@@ -97,7 +104,10 @@ echo installed
 SH
   trap 'in_vm '\''sudo umount "$(realpath /run/current-system/agos/packages)"'\''' EXIT
   service='Service { name: "onbus", when: .OnDemand, run: "exec /run/current-system/sw/bin/dbus-test-tool echo --system --name=org.agos.Live" }'
-  config_files "Part { packages: [\"agos-test-device\"], services: [$service], files: [File { path: \"/etc/udev/rules.d/93-agos-local.rules\", text: \"KERNEL==\\\"loop0\\\", GROUP=\\\"disk\\\"\n\" }] }" || return
+  config_files "Part { packages: [\"agos-test-device\"], services: [$service], files: [File { path: \"/etc/udev/rules.d/93-agos-local.rules\", text: \"KERNEL==\\\"loop0\\\", GROUP=\\\"disk\\\"\n\" }] }" 2>&1 | tee "$state/rules" || return
+  [[ $(grep -Fc 'udev cannot run /nonexistent/agos-package-tool' "$state/rules") == 1 ]] &&
+    grep -Fq '95-agos-bad.rules' "$state/rules" &&
+    ! grep -Eq 'cannot run .*(REMOVE_CMD|AGOS_CMD)' "$state/rules" || return
   in_vm 'test -r /dev/loop1 && ! test -r /dev/loop0 &&
     test -e /etc/udev/rules.d/93-agos-local.rules &&
     [[ $(systemctl show -P ActiveState onbus) == inactive ]] &&
