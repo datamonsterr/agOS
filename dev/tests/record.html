@@ -1,0 +1,20 @@
+<!doctype html><meta charset=utf-8><title>start</title>
+<style>body{margin:0;background:#fff;height:3000px}div,input,button{position:absolute;border:0}p{margin:560px 100px}
+#button{left:100px;top:100px;width:200px;height:100px;background:#12ab34}
+#text{left:400px;top:100px;width:400px;height:100px;background:#ab1234;color:#fff;font-size:30px;outline:0}
+#box{left:100px;top:300px;width:100px;height:100px;background:#3412ab}
+#send{left:100px;top:450px;width:200px;height:80px;background:#ab8012}
+#toast{position:fixed;right:20px;bottom:20px;width:300px;height:60px;background:#c81ec8;display:none}</style>
+<button id=button></button><input id=text type=password><div id=box></div><button id=send></button><div id=toast></div>
+<p>The text of a page, so that a scroll shows.</p>
+<script>
+const say = text => document.title = text
+button.onclick = () => say("clicked")
+text.oninput = () => say("typed")
+let from
+box.onpointerdown = event => { from = event; box.setPointerCapture(event.pointerId) }
+box.onpointermove = event => { if (from) box.style.transform = `translate(${event.x - from.x}px, ${event.y - from.y}px)` }
+box.onpointerup = () => { say("dragged"); from = null }
+onscroll = () => say(scrollY > 0 ? "scrolled" : "top")
+send.onclick = () => { toast.style.display = "block"; setTimeout(() => { toast.style.display = "none"; say("message gone") }, 2000) }
+</script>

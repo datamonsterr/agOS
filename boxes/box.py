@@ -288,6 +288,9 @@ class Box:
                               capture_output=True, text=True, errors="replace")
         if done.returncode != 0 or not os.path.exists(file):
             raise Failed(f"no picture: {done.stderr.strip()}")
+        if os.path.exists(f"{self.dir}/record"):
+            import record
+            record.shot(self)
         return file
 
     def watch(self, stay=False):

@@ -8,6 +8,7 @@ worktree, or 30 minutes after its last use.
   agos box run --detach -- npm run dev        two boxes can use the same port
   agos box open http://localhost:3000         in Chromium
   agos box shot                               look at it, then click, type and drag
+  agos box record start "The new button"      then do that, and "agos box record stop demo.mp4" is a video of it
 """
 
 import argparse
@@ -20,7 +21,7 @@ import time
 import mcp
 from apps import add
 from box import UID, Box, boxes, clean, prepare
-from screen import ACTIONS, Failed
+from screen import ACTIONS, Failed, parameters
 
 COMMANDS = {"add": add, **ACTIONS}
 
@@ -52,7 +53,7 @@ def show():
 def arguments():
     parser = argparse.ArgumentParser(prog="agos box", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--name", help="a second box for this worktree, or a box without a worktree")
-    commands = parser.add_subparsers(dest="do", required=True, metavar="COMMAND")
+    commands = parser.add_subparsers(dest="action", required=True, metavar="COMMAND")
 
     def command(name, text):
         new = commands.add_parser(name, help=text, description=text)
@@ -69,11 +70,12 @@ def arguments():
     for name, function in COMMANDS.items():
         text = " ".join(function.__doc__.split())
         new = command(name, text[0].lower() + text[1:])
-        names = function.__code__.co_varnames[1:function.__code__.co_argcount]
-        defaults = dict(zip(reversed(names), reversed(function.__defaults__ or ())))
+        names, types, defaults, has_subtitle = parameters(function)
         for argument in names:
             optional = {"nargs": "?", "default": defaults[argument]} if argument in defaults else {}
-            new.add_argument(argument, type=function.__annotations__[argument], **optional)
+            new.add_argument(argument, type=types[argument], **optional)
+        if has_subtitle:
+            new.add_argument("--say", default="", metavar="TEXT", help="what happens here, as a subtitle for agos box record")
     watch = command("watch", "look at the screen and take over the mouse, for people")
     watch.add_argument("--stay", action="store_true", help=argparse.SUPPRESS)
     watch.add_argument("box", nargs="?", help="any box that agos box list shows")
@@ -86,7 +88,7 @@ def arguments():
 
 def main():
     args = vars(arguments())
-    do, extra = args.pop("do"), args.pop("name")
+    do, extra = args.pop("action"), args.pop("name")
     if UID == 0:
         raise Failed("run this without sudo: a box belongs to the user of the agent")
     if do == "mcp":
