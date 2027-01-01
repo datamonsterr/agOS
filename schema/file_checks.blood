@@ -41,8 +41,9 @@ priv fn tmpfile_problem(line: str) -> str {
     if words.len() != 6 || !is_user_name(words[3]) || !octal_mode(words[2]) {
         return "a folder needs one path, an octal mode and a user name"
     }
+    if is_of_system(path, true) { return "folder cannot change $path. The system manages this path" }
     let reserved: Vec<str> = [
-        "/", "/etc", "/etc/ssh", "/nix", "/usr", "/boot", "/run", "/root", "/tmp",
+        "/", "/etc", "/nix", "/usr", "/boot", "/run", "/root", "/tmp",
         "/var", "/var/lib", "/var/tmp", "/var/log", "/home",
     ]
     if reserved.contains(path) || (path.starts_with("/home/") && path.split("/").len() == 3) {
