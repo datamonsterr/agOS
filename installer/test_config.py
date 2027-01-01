@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -102,6 +103,66 @@ class Config(unittest.TestCase):
                     for item in items:
                         for package in item["packages"]:
                             self.assertEqual(f'"{package}"' in text, item["id"] in chosen, package)
+
+
+class Packages(unittest.TestCase):
+    """The part of install-system.sh that gets the packages, with a nix-store that only writes down what it is asked."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        for folder in ("bin", "base/agos/downloads", "store"):
+            (self.dir / folder).mkdir(parents=True)
+        for name in ("claude-code-1", "other-tool-2"):
+            (self.dir / f"store/{name}.drv").touch()
+            (self.dir / f"base/agos/downloads/{name}").symlink_to(self.dir / f"store/{name}.drv")
+        self.copies = ["/nix/store/git-1", "/nix/store/hello-2"]
+        self.own = ["/nix/store/claude-code-1", "/nix/store/other-tool-2"]
+        self.recipes = [str(self.dir / f"store/{name}.drv") for name in ("claude-code-1", "other-tool-2")]
+
+    def install(self, packages, fails="-", code=0):
+        """The exit code, the steps that it says, and what each nix-store had to get."""
+        calls = self.dir / "calls"
+        calls.unlink(missing_ok=True)
+        nix = self.dir / "bin/nix-store"
+        nix.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >>"$CALLS"\necho /nix/store/noise\n[[ $* != *"$FAILS"* ]] || exit "$CODE"\n')
+        nix.chmod(0o755)
+        script = Path("installer/install-system.sh").read_text()
+        part = script[script.index('echo "step packages"'):script.index("# compose reads the package trees")]
+        # The options that writeShellApplication sets.
+        run = subprocess.run(["bash", "-euo", "pipefail", "-c", part], capture_output=True, text=True, env={
+            "PATH": f"{self.dir}/bin:{os.environ['PATH']}", "CALLS": str(calls), "FAILS": fails, "CODE": str(code),
+            "root": "/mnt", "base": str(self.dir / "base"), "packages": "\n".join(packages)})
+        asked = []
+        for call in calls.read_text().splitlines() if calls.exists() else []:
+            # Each one installs into the new disk, and may take what the stick has.
+            options, _, paths = call.partition(" --realise ")
+            self.assertEqual(options, "--store /mnt --extra-substituters auto?trusted=1")
+            asked.append(paths.split())
+        return run.returncode, run.stdout.splitlines(), asked
+
+    PACKAGES = ["step packages", "progress 45 Installing tools"]
+    ALL = [*PACKAGES, "step system", "progress 80 Making the system"]
+
+    def test_never_copies_beside_a_recipe(self):
+        """Nix can hang forever when one process does both."""
+        mixed = [self.copies[0], self.own[0], self.copies[1], self.own[1]]
+        code, said, asked = self.install(mixed)
+        for paths in asked:
+            self.assertEqual(len({path.endswith(".drv") for path in paths}), 1, f"one process gets {paths}")
+        self.assertEqual((code, said, asked), (0, self.ALL, [self.copies, self.recipes]))
+
+    def test_only_one_kind_or_none(self):
+        for packages, asked in ((self.copies, [self.copies]), (self.own, [self.recipes]), ([], [])):
+            with self.subTest(packages=packages):
+                self.assertEqual(self.install(packages), (0, self.ALL, asked))
+
+    def test_a_failure_stops_the_install(self):
+        for fails, asked in (("hello-2", [self.copies]), ("other-tool-2.drv", [self.copies, self.recipes])):
+            for code in (1, 102):
+                with self.subTest(fails=fails, code=code):
+                    self.assertEqual(self.install(self.copies + self.own, fails, code), (code, self.PACKAGES, asked))
 
 
 if __name__ == "__main__":
