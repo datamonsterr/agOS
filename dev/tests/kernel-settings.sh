@@ -17,6 +17,39 @@ count_switch_execs() { # SYSTEM
     '\'' \"\$log\"'"
 }
 
+cut_sysctl() {
+  local next
+  next=$(stage_config "$1" "") || return
+  in_vm "sudo bash -se -- $next" <<'SH' | grep -Fx cut
+default=$(realpath /nix/var/nix/profiles/system)
+gate=$(mktemp -d)
+trap 'rm -rf "$gate"' EXIT
+cat >"$gate/cut" <<'BASH'
+#!/bin/sh
+"$real" "$@" || exit 1
+# Between the kernel write and putting back the saved value of the removed key.
+touch "$gate/hit"
+kill -KILL "$switch"
+exit 1
+BASH
+chmod +x "$gate/cut"
+cat >"$gate/watch" <<'BASH'
+python3() {
+  if [[ ${3:-} == apply ]]; then
+    export real=$SYSTEMD_SYSCTL switch=$$ SYSTEMD_SYSCTL=$gate/cut
+  fi
+  command python3 "$@"
+}
+BASH
+if gate=$gate BASH_ENV=$gate/watch agos-activate "$1" </dev/null; then exit 1; fi
+flock -w 5 /run/agos-activate.lock true
+[[ -e $gate/hit && /run/current-system -ef $1 && /nix/var/nix/profiles/system -ef $default ]]
+[[ $(wc -l </run/agos-live) == 2 ]]
+grep -q 'kernel/panic' /var/lib/agos/before
+echo cut
+SH
+}
+
 u7_sysctl_before_cut_and_refusals() {
   local orig target orig_panic panic_target before start ms bad
   orig=$(in_vm cat /proc/sys/vm/swappiness) || return
@@ -35,11 +68,14 @@ u7_sysctl_before_cut_and_refusals() {
   undo_within 1 || return
   [[ $(in_vm cat /proc/sys/vm/swappiness) == "$orig" ]] || return
   in_vm "! sudo grep -q 'vm/swappiness\\|vm\\.swappiness' /var/lib/agos/before 2>/dev/null" || return
-  # Simulate a cut between two lines of /var/lib/agos/before: next apply restores the leftover line and deletes it.
+  # A real cut must leave enough on disk to restore even a value set by hand.
+  in_vm 'echo 19 | sudo tee /proc/sys/kernel/panic' || return
   config_files "sysctl(\"vm.swappiness\", \"$target\"), sysctl(\"kernel.panic\", \"$panic_target\")" || return
   [[ $(in_vm cat /proc/sys/kernel/panic) == "$panic_target" ]] || return
+  cut_sysctl "sysctl(\"vm.swappiness\", \"$target\")" || return
   config_files "sysctl(\"vm.swappiness\", \"$target\")" || return
-  [[ $(in_vm cat /proc/sys/kernel/panic) == "$orig_panic" && $(in_vm cat /proc/sys/vm/swappiness) == "$target" ]] || return
+  [[ $(in_vm cat /proc/sys/kernel/panic) == 19 && $(in_vm cat /proc/sys/vm/swappiness) == "$target" ]] || return
+  in_vm "echo $orig_panic | sudo tee /proc/sys/kernel/panic" || return
   in_vm "! sudo grep -q 'kernel/panic\\|kernel\\.panic' /var/lib/agos/before 2>/dev/null" || return
   config_files "" || return
   before=$(system) || return
