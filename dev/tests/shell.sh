@@ -840,14 +840,22 @@ direnv_use_flake() {
     devShells.x86_64-linux.default = derivation {
       name = "agos-direnv-shell";
       system = "x86_64-linux";
-      builder = "/bin/sh";
-      args = ["-c" "mkdir -p $out; echo FLAKE_SHELL_OK >$out/marker"];
+      builder = "${builtins.storePath (builtins.getEnv "TEST_BASH")}/bin/bash";
+      outputs = [ "out" ];
       FLAKE_OK = "from-flake";
     };
   };
 }
 NIX
-    printf "nix_direnv_version 3.0.0 || exit 1\nuse flake\n" >~/dev/flake-proj/.envrc
+    cat >~/dev/flake-proj/.envrc <<'\''RC'\''
+nix_direnv_version 3.0.0 || exit 1
+bash=$(realpath /run/current-system/sw/bin/bash)
+export TEST_BASH=${bash%/bin/bash}
+use flake . --impure
+RC
+    # The first load builds the shell and reports that on stderr. The cached load must be quiet.
+    out=$(cd ~/dev/flake-proj && timeout 60 bash -c "printenv FLAKE_OK" </dev/null)
+    [[ $out == from-flake ]] || { echo "first use flake returned: $out"; exit 1; }
     out=$(cd ~/dev/flake-proj && timeout 120 bash -c "printf %s \"\${FLAKE_OK:-MISSING}\"" </dev/null 2>&1) || {
       echo "use flake command failed: $out"
       exit 1
