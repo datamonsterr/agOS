@@ -16,7 +16,7 @@ pub fn test_home() -> Home {
     h.agents = Agents {
         instructions: \"PROF_INSTR_MARK café\"
         skills: [
-            Skill { name: \"prof-skill\", text: \"---\\nname: prof-skill\\ndescription: PROF_SKILL_DESC\\n---\\nPROF_SKILL_BODY\\n\" },
+            Skill { name: \"prof-skill\", text: \"---\\nname: prof-skill\\ndescription:\\n  PROF_SKILL_DESC\\n---\\nPROF_SKILL_BODY\\n\" },
             Skill { name: \"ext-skill\", from: \"skills/ext-skill\" },
         ]
         commands: [Prompt { name: \"prof-cmd\", description: \"PROF_CMD_DESC\", text: \"PROF_CMD_BODY\" }]
@@ -25,7 +25,7 @@ pub fn test_home() -> Home {
         opencode: j(\"{\\\"model\\\":\\\"fake/prof-model\\\",\\\"providers\\\":{\\\"fake\\\":{\\\"name\\\":\\\"fake\\\",\\\"package\\\":\\\"aisdk:@ai-sdk/openai-compatible\\\",\\\"settings\\\":{\\\"baseURL\\\":\\\"http://127.0.0.1:$model_port/v1\\\",\\\"apiKey\\\":\\\"x\\\"},\\\"models\\\":{\\\"prof-model\\\":{\\\"name\\\":\\\"p\\\"}}}}}\")
     }
     h
-}" "ext-skill" $'---\nname: ext-skill\ndescription: EXT_SKILL_DESC\n---\nEXT_SKILL_BODY\n' || return
+}" "ext-skill" $'---\nname: ext-skill\ndescription: "EXT_SKILL_DESC\n  from a folder"\n---\nEXT_SKILL_BODY\n' || return
 
   in_vm "
     set -eu
