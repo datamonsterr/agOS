@@ -30,7 +30,8 @@ priv fn lf_index() -> Index {
     Index { text: "ripgrep\t$LF_RG\trg\nudevpkg\t$LF_PKG\t\nudevpkg2\t$LF_PKG2\t\n" }
 }
 
-/// Base v3 has udev/rules.d, dbus-1 and fonts/conf.d as real folders of links (from `/*` in core).
+/// Base v2 has udev/rules.d and dbus-1 as real folders of links (from `/*` in core),
+/// while fonts stays a single symlink until U34.
 priv fn lf_store() needs { std.sys.Fs } fails { std.sys.IoError } {
     for dir in [
         "$LF_BASE/bin",
@@ -38,7 +39,6 @@ priv fn lf_store() needs { std.sys.Fs } fails { std.sys.IoError } {
         "$LF_ETC/sysctl.d",
         "$LF_ETC/udev/rules.d",
         "$LF_ETC/dbus-1/system.d",
-        "$LF_ETC/fonts/conf.d",
         "$LF_ETC/systemd/system",
         LF_UDEV,
         LF_DBUS,
@@ -62,8 +62,7 @@ priv fn lf_store() needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.symlink("/nix/store/s/ssh_other", "$LF_ETC/ssh/other")?
     std.sys.Fs.symlink("$LF_UDEV/50-base.rules", "$LF_ETC/udev/rules.d/50-base.rules")?
     std.sys.Fs.symlink("$LF_DBUS/system.conf", "$LF_ETC/dbus-1/system.conf")?
-    std.sys.Fs.symlink("$LF_FONTS/fonts.conf", "$LF_ETC/fonts/fonts.conf")?
-    std.sys.Fs.symlink(LF_FONTS, "$LF_ETC/linked")?
+    std.sys.Fs.symlink(LF_FONTS, "$LF_ETC/fonts")?
     std.sys.Fs.symlink("$LF_SYSCTL/60-nixos.conf", "$LF_ETC/sysctl.d/60-nixos.conf")?
     for (path, text) in [
         ("$LF_BASE/activate", "system=$LF_BASE\n"),
@@ -192,12 +191,9 @@ test "a File replaces a base file, drops old sidecars, and keeps linked folders 
         assert !t.leaves.contains("etc/logrotate.conf.uid")
         assert !t.leaves.contains("etc/logrotate.conf.gid")
 
-        let in_font_dir = lf_machine([], [fleet.File { path: "/etc/fonts/conf.d/99-test.conf", text: "<fontconfig/>\n" }])
-        assert problems(LF_BASE, in_font_dir, lf_machine([], []), lf_index(), Map.new())? == []
-
-        let in_linked = lf_machine([], [fleet.File { path: "/etc/linked/99-test.conf", text: "<fontconfig/>\n" }])
-        assert problems(LF_BASE, in_linked, lf_machine([], []), lf_index(), Map.new())? == [
-            .FileOfBase { machine: "box", path: "/etc/linked/99-test.conf", base: "/etc/linked" }
+        let in_font_link = lf_machine([], [fleet.File { path: "/etc/fonts/conf.d/99-test.conf", text: "<fontconfig/>\n" }])
+        assert problems(LF_BASE, in_font_link, lf_machine([], []), lf_index(), Map.new())? == [
+            .FileOfBase { machine: "box", path: "/etc/fonts/conf.d/99-test.conf", base: "/etc/fonts" }
         ]
     }
 }
