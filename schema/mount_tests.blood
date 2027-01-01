@@ -41,11 +41,13 @@ test "mount and swap fields default empty and decode older JSON (U20 U28)" {
     assert std.json.decode<Machine>(std.json.encode(m))? == m
 }
 
-test "system folders and /home/agent are refused as mount targets (U20)" {
+test "system folders, their subpaths and /home/agent are refused as mount targets (U20)" {
     let system_dirs: Vec<str> = [
         "/", "/nix", "/boot", "/etc", "/run", "/proc", "/sys", "/dev",
         "/usr", "/bin", "/lib", "/lib64", "/root", "/tmp",
         "/home", "/var", "/var/lib", "/var/log", "/home/agent",
+        "/nix/store", "/etc/ssh", "/run/agos", "/proc/sys",
+        "/sys/fs", "/dev/shm", "/boot/efi", "/usr/local",
     ]
     for path in system_dirs {
         let m = mount_sample()
@@ -146,17 +148,41 @@ test "control chars, trailing backslashes and empty values are refused in mount 
     }
 }
 
-test "raid helper builds a part with mdadm and an assembly service (U20)" {
+test "raid helper builds a oneshot root assembly service and refuses bad names or UUIDs (U20)" {
     let part = raid("data", "12345678:90abcdef:12345678:90abcdef")
     assert part.packages.contains("mdadm")
     let found = false
     for s in part.services {
-        if s.run.contains("mdadm --assemble --run /dev/md/data --uuid=12345678:90abcdef:12345678:90abcdef") {
+        let cmd = "mdadm --assemble --run /dev/md/data --uuid=12345678:90abcdef:12345678:90abcdef"
+        if s.run.contains(cmd) {
             found = true
             assert s.user is .Root
+            assert s.run.contains("test -e /dev/md/data ||")
+            let test_at = s.run.find("test -e /dev/md/data ||")?
+            let cmd_at = s.run.find(cmd)?
+            assert test_at < cmd_at
+            assert s.more.contains("Type=oneshot")
+            assert s.more.contains("RemainAfterExit=yes")
+            assert !s.more.contains("ExecStop")
         }
     }
     assert found
+
+    for bad_name in ["a b", "x; rm"] {
+        let m = mount_sample()
+        m.parts = [raid(bad_name, "12345678:90abcdef:12345678:90abcdef")]
+        let errs = problems(m)
+        assert errs.len() == 1
+        assert explain(errs[0]).contains("\"box\"")
+    }
+
+    for bad_uuid in ["not-a-uuid", "12345678:90abcdef; rm"] {
+        let m = mount_sample()
+        m.parts = [raid("data", bad_uuid)]
+        let errs = problems(m)
+        assert errs.len() == 1
+        assert explain(errs[0]).contains("\"box\"")
+    }
 }
 
 test "each swap kind is allowed at most once and sizes must be positive (U28)" {
