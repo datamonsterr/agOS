@@ -68,6 +68,10 @@ remember_stops() {
 }
 # Keep these through a rollback. A failed restart can leave a formerly active service stopped.
 declare -A running_base=()
+deferred=()
+report_deferred() {
+  ((${#deferred[@]} == 0)) || say "changes to ${deferred[*]} take effect after a restart"
+}
 # Compare with Bash alone. A change of the tools comes here too, and 45 processes made it 10% slower.
 switch() {
   local new=$1 back=${2:-} from path unit systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0
@@ -107,8 +111,15 @@ switch() {
     fi
   done
   # Wait for the start of each active base service. Leave an idle one to its trigger.
-  local state
+  local state source
   for unit in "${!dropins[@]}"; do
+    # NixOS writes these policies in the unit or in overrides.conf, including for aliases.
+    source=$new/etc/systemd/system/$unit
+    [[ -e $source ]] || continue
+    if grep -qE '^X-(RestartIfChanged=false|ReloadIfChanged=true)$' "$source" "$source.d/"*.conf; then
+      deferred+=("$unit")
+      continue
+    elif (($? != 1)); then failed=1; continue; fi
     if [[ -z ${running_base[$unit]-} ]]; then
       state=$(systemctl show -P ActiveState "$unit") || { failed=1; continue; }
       [[ $state == active || $state == reloading ]] || continue
@@ -244,6 +255,7 @@ if [[ $what == --undo ]]; then
   if { [[ $new == "$default" ]] || keep "$new" --switch-generation "$before"; } >>"$log" 2>&1 && switch "$new" back >>"$log" 2>&1; then
     report_home
     say "back on $new"
+    report_deferred
     exit 0
   fi
   cat "$log" 2>/dev/null || true
@@ -275,6 +287,7 @@ try() {
 if try >>"$log" 2>&1; then
   report_home
   say "now on $new"
+  report_deferred
   # agOS never changes a running kernel.
   [[ $(realpath /run/booted-system/kernel) == $(realpath "$new/kernel") ]] || say "restart needed for the new kernel"
 else

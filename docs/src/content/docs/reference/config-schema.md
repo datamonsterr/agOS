@@ -177,6 +177,8 @@ Service {
 
 To change a base service, use its name and `run: ""` with `env`, `files` or `more`. For example, set `more: "[Service]\nMemoryMax=536870912\n"` on `nix-daemon`. To limit a user's processes, use `user-1000.slice` and `[Slice]` with the user's numeric ID. Removing the drop-in restores the base settings.
 
+If a running service fails to start with its new settings, `agos apply` rolls back. The base protects some services, including D-Bus and logind, from a restart during a switch. `agos apply` names any changes that take effect after the machine restarts.
+
 `agos apply` checks changed units before the switch. In `more`, leave `User`, `Group`, `DynamicUser`, `Slice`, `ExecStart` and the trigger's target to agOS. Use only sections that have a unit, keep each setting on one line, and omit `RestartMode` when using `on_fail`.
 
 ## File
