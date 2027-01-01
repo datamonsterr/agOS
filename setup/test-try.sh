@@ -52,7 +52,7 @@ busy() { # NAME WHAT_THEY_DO CONDITION
   date +%N >change
   git add -A
   git commit -q -m "$1"
-  printf '#!/bin/bash\n%s\ncat check\nexit 1\n' "$2" >.agos/busy
+  printf '#!/bin/sh\n%s\ncat check\nexit 1\n' "$2" >.agos/busy
   cp dev/check .agos/check
   git update-index --assume-unchanged dev/check
   cat .agos/busy >dev/check
