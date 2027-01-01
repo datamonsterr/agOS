@@ -23,6 +23,21 @@ sidebar: { order: 2 }
 | `auto_update` | Boolean controlling the update timer |
 | `agent_memory_percent` | Integer from 10 through 95 inclusive |
 | `home` | A `Home` from `schema/home.blood` with Git defaults for the machine and files for `agent`. Defaults to `empty_home()` |
+| `parts` | List of `Part` values from `schema/part.blood`. Defaults to `[]` |
+
+## Parts
+
+Use a `Part` to share a group of settings across machines. Its `packages`, `services`, `files` and `open_ports` follow the same rules as the machine's lists. Each defaults to `[]`.
+
+```blood
+namespace fleet
+
+pub fn status_page(port: u64) -> Part {
+    Part { packages: ["curl"], services: [web_page(port, "Ready")] }
+}
+```
+
+Set `parts: [status_page(8080)]` on a machine. The machine's own settings come first, followed by the parts in order. Each package is kept once. Service names, file paths and ports must be unique across all parts and the machine, including the files and ports of services. A conflict names both places, such as `machine` and `parts[0]`. Changes to parts go live with `agos apply`.
 
 ## Home profiles
 

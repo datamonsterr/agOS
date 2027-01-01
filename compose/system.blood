@@ -23,15 +23,6 @@ pub fn explain(problem: Problem) -> str {
     }
 }
 
-/// The settings that only a new base system can change. Everything else is in what we make here.
-priv fn base_settings(m: fleet.Machine) -> Vec<(str, str)> {
-    [
-        ("name", "${m.name}"), ("role", "${m.role}"), ("boot", "${m.boot}"), ("state_version", "${m.state_version}"),
-        ("ssh_keys", "${m.ssh_keys}"), ("watchdog_secs", "${m.watchdog_secs}"),
-        ("auto_update", "${m.auto_update}"), ("agent_memory_percent", "${m.agent_memory_percent}"),
-    ]
-}
-
 /// The packages of the machine and of its services, each one once.
 priv fn all_packages(m: fleet.Machine) -> Vec<str> {
     let all = m.packages.clone()
@@ -39,40 +30,16 @@ priv fn all_packages(m: fleet.Machine) -> Vec<str> {
     all
 }
 
-/// What the base has at a path in /etc, or at a folder above it that is one link and cannot be opened.
-priv fn in_base(base: str, path: str) -> Option<str> needs { std.sys.Fs } {
-    let at = ""
-    let parts = path.split("/")
-    for i in 1..parts.len() {
-        at.push("/${parts[i]}")
-        let kind = try { std.sys.Fs.stat("$base$at")?.kind } catch { std.sys.IoError { .. } => return .None }
-        // "etc" itself is a link.
-        if at != "/etc" && !(kind is .Dir) { return .Some(at) }
-    }
-    .Some(at)
-}
-
 /// Everything that is wrong, so one run is enough to fix all of it.
-pub fn problems(base: str, m: fleet.Machine, built_for: fleet.Machine, index: Index) -> Vec<Problem> needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn problems(base: str, machine: fleet.Machine, built_for: fleet.Machine, index: Index) -> Vec<Problem> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let m = fleet.join_parts(machine)
     let found: Vec<Problem> = []
     for name in all_packages(m) {
         if index.find(name) is .None {
             found.push(.UnknownPackage { machine: m.name.clone(), name: name.clone(), closest: closest(index, name) })
         }
     }
-    for s in m.services {
-        if std.sys.Fs.exists("$base/etc/systemd/system/${s.name}.service")? {
-            found.push(.ServiceOfBase { machine: m.name.clone(), name: s.name.clone() })
-        }
-    }
-    for f in m.all_files() {
-        if in_base(base, f.path) is .Some(at) { found.push(.FileOfBase { machine: m.name.clone(), path: f.path.clone(), base: at }) }
-    }
-    let now = base_settings(m)
-    let then = base_settings(built_for)
-    for i in 0..now.len() {
-        if now[i].1 != then[i].1 { found.push(.NeedsNewBase { machine: m.name.clone(), setting: now[i].0.clone() }) }
-    }
+    check_base(base, m, built_for, mut found)?
     found
 }
 
@@ -106,7 +73,8 @@ priv fn take_base(mut t: Tree, base: str, folder: str, renames: Vec<(str, str)>)
 }
 
 /// Everything that the store needs before we can look into the packages.
-pub fn package_paths(m: fleet.Machine, index: Index) -> Vec<str> {
+pub fn package_paths(machine: fleet.Machine, index: Index) -> Vec<str> {
+    let m = fleet.join_parts(machine)
     let paths: Vec<str> = []
     for name in all_packages(m) { if index.find(name) is .Some(p) { paths.append_cloned(p.paths) } }
     paths
@@ -117,7 +85,8 @@ pub fn package_paths(m: fleet.Machine, index: Index) -> Vec<str> {
 pub struct Source { pub path: str, pub text: str }
 
 /// The heart: the new system from the base system, one machine of the config and the package index.
-pub fn tree(base: str, m: fleet.Machine, index: Index, source: Vec<Source>) -> Tree needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>) -> Tree needs { std.sys.Fs } fails { std.sys.IoError } {
+    let m = fleet.join_parts(machine)
     let t = Tree.new()
     let own = self_path("agos-${m.name}")
     let files = m.all_files()
@@ -135,6 +104,7 @@ pub fn tree(base: str, m: fleet.Machine, index: Index, source: Vec<Source>) -> T
             t.put("etc/$at", .Link { to: "$own/files/$at" })
         }
     }
+    add_live(mut t, m)
     // It also keeps the base in the store.
     t.put("base", .Link { to: base.clone() })
     let programs = ""

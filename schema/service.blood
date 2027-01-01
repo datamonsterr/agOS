@@ -26,17 +26,6 @@ pub enum When { Always, At { calendar: str } }
 @derive(std.Json, Copy, Eq, Show)
 pub enum User { Agent, Root, Own }
 
-/// A file in /etc. Every user can read it, so it is no place for a secret.
-@derive(std.Json, Eq, Show)
-pub struct File { pub path: str, pub text: str }
-
-/// Everything that the machine and its services write in /etc.
-pub fn Machine.all_files(m: Machine) -> Vec<File> {
-    let all = m.files.clone()
-    for s in m.services { all.append_cloned(s.files) }
-    all
-}
-
 pub fn Machine.all_ports(m: Machine) -> Vec<u64> {
     let all = m.open_ports.clone()
     for s in m.services { all.append_cloned(s.open_ports) }

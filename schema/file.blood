@@ -1,0 +1,12 @@
+namespace fleet
+
+/// A file in /etc. Every user can read it, so it is no place for a secret.
+@derive(std.Json, Eq, Show)
+pub struct File { pub path: str, pub text: str }
+
+/// Everything that the machine and its services write in /etc.
+pub fn Machine.all_files(m: Machine) -> Vec<File> {
+    let all = m.files.clone()
+    for s in m.services { all.append_cloned(s.files) }
+    all
+}

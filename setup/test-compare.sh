@@ -179,6 +179,7 @@ export AGOS_VMS=$dir/vms AGOS_FREE_MB=0
 state=$(folder_of "$dir/vm")
 mkdir -p vm/{dev/tests,boxes,core,nix,schema,compose,config,generated,bin} "$state"
 cp "$root/dev/vm" vm/dev/
+cp "$root/schema/live-settings.json" vm/schema/
 cd vm
 touch flake.nix flake.lock blood-toolchain.json version.txt schema/a.blood workspace.blood
 echo 'packages: []' >config/machines.blood

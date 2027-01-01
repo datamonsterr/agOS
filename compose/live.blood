@@ -1,0 +1,24 @@
+namespace compose
+
+/// Only files of the config count. A link to the base, such as the empty port rules, needs no step.
+priv fn add_live(mut t: Tree, m: fleet.Machine) {
+    let ports = m.all_ports()
+    if !ports.is_empty() { t.put_text("agos/ports", port_rules(ports)) }
+
+    let lines: Vec<str> = []
+    for (name, root) in [("ports", "agos/ports")] {
+        let files = Tree.new()
+        let prefix = "$root/"
+        t.leaves.for_each { path, item =>
+            if (path == root || path.starts_with(prefix)) && item is .File { .. } {
+                files.put(path, item.clone())
+            }
+        }
+        // The archive sorts the paths and includes the name and contents of every file.
+        if !files.leaves.is_empty() { lines.push("$name ${nix_hash(nar(files).view_of())}\n") }
+    }
+    if !lines.is_empty() {
+        lines.sort()
+        t.put_text("agos/live", std.text.join(lines, ""))
+    }
+}

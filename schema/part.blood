@@ -1,0 +1,62 @@
+namespace fleet
+
+/// What a function gives for one purpose. A machine is its own settings and all of its parts.
+@derive(std.Json, Eq, Show)
+pub struct Part {
+    pub packages: Vec<str> = []
+    pub services: Vec<Service> = []
+    pub files: Vec<File> = []
+    pub open_ports: Vec<u64> = []
+}
+
+/// Reasons that a machine's parts are refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum PartInvalid {
+    DuplicatePort { name: str, port: u64, first: str, second: str }
+    DuplicateFile { name: str, path: str, first: str, second: str }
+    DuplicateService { name: str, service: str, first: str, second: str }
+}
+
+pub fn PartInvalid.explain(p: PartInvalid) -> str {
+    match p {
+        .DuplicatePort { name, port, first, second } =>
+            "machine \"$name\": port $port is in both $first and $second"
+        .DuplicateFile { name, path, first, second } =>
+            "machine \"$name\": file \"$path\" is in both $first and $second"
+        .DuplicateService { name, service, first, second } =>
+            "machine \"$name\": service \"$service\" is in both $first and $second"
+    }
+}
+
+pub fn PartInvalid.to_invalid(p: PartInvalid) -> Invalid {
+    match p {
+        .DuplicatePort { name, port, first: "machine", second: "machine" } => .DuplicatePort { name: name.clone(), port }
+        .DuplicateFile { name, path, first: "machine", second: "machine" } => .DuplicateFile { name: name.clone(), path: path.clone() }
+        .DuplicateService { name, service, first: "machine", second: "machine" } => .DuplicateService { name: name.clone(), service: service.clone() }
+        _ => .Area { text: p.explain() }
+    }
+}
+
+/// A package may occur more than once. The first one decides the order of the tools.
+pub fn join_parts(machine: Machine) -> Machine {
+    let m = machine.clone()
+    let parts = std.mem.take(mut m.parts)
+    for p in move parts {
+        m.packages.append_move(move p.packages)
+        m.services.append_move(move p.services)
+        m.files.append_move(move p.files)
+        m.open_ports.append_move(move p.open_ports)
+    }
+    let seen: Set<str> = Set.new()
+    m.packages.retain { p => seen.insert_str_view(p) }
+    m
+}
+
+/// Where a setting came from, in the order that join_parts puts it in.
+priv fn places(m: Machine, own: u64, count: Part -> u64) -> Vec<str> {
+    let names = Vec.filled(own, "machine")
+    for i in 0..m.parts.len() {
+        names.append_move(Vec.filled(count(m.parts[i]), "parts[$i]"))
+    }
+    names
+}

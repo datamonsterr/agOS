@@ -29,14 +29,10 @@
           ]
           ++ extra;
         };
-      # compose/ adds these. dev/vm has the same list, to know when it must build.
+      # compose adds these. Keep the empty lists that an older machine.json needs.
       notInBase =
         m:
-        (removeAttrs m [
-          "services"
-          "files"
-          "home"
-        ])
+        (removeAttrs m (lib.importJSON ./schema/live-settings.json))
         // {
           packages = [ ];
           open_ports = [ ];
