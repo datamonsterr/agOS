@@ -145,9 +145,10 @@ priv fn agent_links(mut links: Map<str, str>, a: fleet.Agents, leaves: Vec<(str,
     }
 }
 
-// Claude Code and Codex skip linked rules. Codex also skips a linked SKILL.md.
+// Claude Code and Codex skip linked rules. Codex skips a linked SKILL.md and cannot spawn a linked agent.
 priv fn agent_copy(path: str) -> bool {
     path == "/etc/claude-code/.claude/rules/profile.md" || path == "/etc/codex/rules/profile.rules" ||
+        path.starts_with("/etc/codex/agents/") ||
         (path.starts_with("/etc/codex/skills/") && path.ends_with("/SKILL.md") && path.split("/").len() == 6)
 }
 
