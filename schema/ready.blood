@@ -36,3 +36,18 @@ priv fn server(name: str) -> Service {
 pub fn goat2() -> Service { server("goat2") }
 pub fn t3code() -> Service { server("t3code") }
 pub fn orca() -> Service { server("orca") }
+
+/// Run a container image as a systemd service. `image` has a digest (`NAME@sha256:...`) or is the ID of
+/// an image already in storage. `folders` entries are `"/here:/there"`, with optional `":ro"`.
+pub fn container(
+    name: str,
+    image: str,
+    ports: Vec<Port> = [],
+    folders: Vec<str> = [],
+    env: Vec<EnvVar> = [],
+    command: str = "",
+    keys: Vec<str> = [],
+    user: User = .Root,
+) -> Part {
+    Part {}
+}
