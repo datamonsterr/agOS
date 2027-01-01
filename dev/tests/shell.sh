@@ -634,7 +634,7 @@ pub fn test_home() -> Home { empty_home() }' || return
   '
 }
 
-direnv_pkgs='"direnv", "nix-direnv"'
+direnv_pkgs='"direnv", "nix-direnv", "zsh", "fish"'
 
 direnv_bash_env_and_modes() {
   apply_shell 'namespace fleet
@@ -651,7 +651,7 @@ pub fn test_home() -> Home {
     if [[ ! -r $BASH_ENV ]]; then echo "BASH_ENV is not readable: $BASH_ENV"; exit 1; fi
     rm -rf ~/dev/proj ~/noenv
     mkdir -p ~/dev/proj/sub ~/noenv
-    printf "export FROM_ENVRC=loaded_ok\n" >~/dev/proj/.envrc
+    printf "echo hit >>loads\nexport FROM_ENVRC=loaded_ok\nbash -c true\n" >~/dev/proj/.envrc
     printf "#!/usr/bin/env bash\nprintf %%s \"\${FROM_ENVRC:-MISSING}\"\n" >~/dev/proj/check.sh
     chmod +x ~/dev/proj/check.sh
 
@@ -663,6 +663,7 @@ pub fn test_home() -> Home {
     [[ $got == loaded_ok ]] || { echo "subfolder bash -c got: $got"; exit 1; }
     got=$(cd ~/dev/proj && ./check.sh </dev/null)
     [[ $got == loaded_ok ]] || { echo "script got: $got"; exit 1; }
+    [[ $(wc -l <~/dev/proj/loads) -eq 4 ]] || { echo ".envrc loaded more than once per shell"; exit 1; }
     echo __MODES_OK__
   ' || return
 
@@ -726,52 +727,50 @@ direnv_trusted_neighbour_and_leave() {
     echo __SYMLINK_OK__
   ' || return
 
-  # Interactive shell with controlling terminal: send each cd on its own line so PROMPT_COMMAND runs direnv.
-  in_vm 'python3 - <<"PY"
+  # Each cd must return to the prompt before the probe. A child Bash here could load the project itself.
+  in_vm 'python3 -' <<'PY'
 import errno, fcntl, os, pty, select, struct, termios, time
 
-pid, fd = pty.fork()
-if pid == 0:
-    os.execvp("bash", ["bash", "-i"])
-fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
-buf = b""
-def step(line, wait=0.8):
-    global buf
-    os.write(fd, (line + "\n").encode("utf-8"))
-    end = time.time() + wait
-    while time.time() < end:
-        r, _, _ = select.select([fd], [], [], 0.05)
-        if r:
-            try:
-                chunk = os.read(fd, 65536)
+def visit(shell):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.environ["TERM"] = "xterm-256color"
+        os.execvp(shell, [shell, "-i"])
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
+
+    def step(folder, variable, value):
+        probe = f"""python3 -c 'import os; print("VALUE", os.getenv("{variable}", "OFF"), sep="=")'"""
+        os.write(fd, f"cd {folder}\n{probe}\n".encode())
+        out = b""
+        end = time.monotonic() + 8
+        while not any(word in out for word in (b"VALUE=yes", b"VALUE=OFF", b"VALUE=evil")) and time.monotonic() < end:
+            if select.select([fd], [], [], 0.1)[0]:
+                try:
+                    chunk = os.read(fd, 65536)
+                except OSError as e:
+                    if e.errno == errno.EIO:
+                        break
+                    raise
                 if not chunk:
                     break
-                buf += chunk
-            except OSError as e:
-                if e.errno == errno.EIO:
-                    break
-                raise
+                out += chunk
+        assert b"cannot set terminal process group" not in out, f"{shell} lacked a controlling tty: {out!r}"
+        assert f"VALUE={value}".encode() in out, f"{shell} in {folder}: {out!r}"
+        if folder in ("~/dev-other/app", "~/untrusted"):
+            assert b"direnv allow" in out, f"{shell} did not say how to trust {folder}: {out!r}"
 
-step("", 0.5)
-step("cd ~/dev/app", 1.0)
-step("echo IN=${TRUSTED:-OFF}", 0.5)
-step("cd ~", 1.0)
-step("echo LEFT=${TRUSTED:-OFF}", 0.5)
-step("cd ~/dev-other/app", 1.0)
-step("echo NEIGH=${NEIGHBOUR:-OFF}", 0.5)
-step("cd ~/untrusted", 1.0)
-step("echo OUT=${UNTRUSTED:-OFF}", 0.5)
-step("exit", 1.0)
-os.close(fd)
-os.waitpid(pid, 0)
-text = buf.decode("utf-8", errors="replace")
-assert "cannot set terminal process group" not in text, f"bash lacked controlling tty: {text!r}"
-assert "IN=yes" in text, f"trusted project did not load: {text!r}"
-assert "LEFT=OFF" in text, f"leaving project did not unload: {text!r}"
-assert "NEIGH=OFF" in text, f"neighbour project loaded: {text!r}"
-assert "OUT=OFF" in text, f"untrusted project loaded: {text!r}"
-assert "direnv" in text.lower(), f"expected guidance outside trusted folders: {text!r}"
-PY' </dev/null
+    try:
+        step("~/dev/app", "TRUSTED", "yes")
+        step("~", "TRUSTED", "OFF")
+        step("~/dev-other/app", "NEIGHBOUR", "OFF")
+        step("~/untrusted", "UNTRUSTED", "OFF")
+    finally:
+        os.close(fd)
+        os.waitpid(pid, 0)
+
+for sh in ("bash", "zsh", "fish"):
+    visit(sh)
+PY
 }
 
 direnv_socket_without_shlvl() {
@@ -828,12 +827,13 @@ direnv_use_flake() {
   };
 }
 NIX
-    printf "use flake\n" >~/dev/flake-proj/.envrc
+    printf "nix_direnv_version 3.0.0 || exit 1\nuse flake\n" >~/dev/flake-proj/.envrc
     out=$(cd ~/dev/flake-proj && timeout 120 bash -c "printf %s \"\${FLAKE_OK:-MISSING}\"" </dev/null 2>&1) || {
       echo "use flake command failed: $out"
       exit 1
     }
     [[ $out == from-flake ]] || { echo "use flake expected from-flake, got: $out"; exit 1; }
+    [[ -x ~/dev/flake-proj/.direnv/bin/nix-direnv-reload ]] || { echo "nix-direnv did not prepare the project"; exit 1; }
     echo __FLAKE_OK__
   '
 }
