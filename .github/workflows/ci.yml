@@ -88,7 +88,7 @@ jobs:
         with:
           persist-credentials: false
       # In the container of dev/remote, which has other programs than this computer. Here only SSH is a shell. The
-      # part "worktrees" runs the same check without it. This takes 70 s longer, and the VMs still take the longest.
+      # part "checks" runs the same check without it. This takes 70 s longer, and the VMs still take the longest.
       - run: |
           mkdir ~/hop
           cat >~/hop/ssh <<'END'
@@ -146,7 +146,7 @@ jobs:
           fetch-depth: ${{ matrix.part == 'speed' && 2 || 1 }}
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       # The other parts use Blood only in the VM. Not cached: the download takes 3 s, and saving a cache took 4 s.
-      - if: matrix.part == 'worktrees'
+      - if: matrix.part == 'worktrees' || matrix.part == 'checks'
         run: setup/blood.sh ~/blood && echo "$HOME/blood" >>"$GITHUB_PATH"
       # The main that GitHub merged this pull request into. The newest one can be faster for another reason.
       - if: matrix.part == 'speed'
