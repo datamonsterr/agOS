@@ -446,7 +446,8 @@ restart_without_key_then_with_it() {
   local check_out
   require_keys_dir || return
   config_keys "$steady, $keysvc, $otherkey" >/dev/null || { echo "could not set default config before restart"; return 1; }
-  in_vm 'sudo rm -f /var/lib/keysvc/seen /var/lib/otherkey/seen' || return
+  # halt cuts the power. Persist the deletion so an old marker cannot look like a new run.
+  in_vm 'sudo rm -f /var/lib/keysvc/seen /var/lib/otherkey/seen && sync -f /var/lib' || return
   halt
   up "$(<"$state/vm")" || return
   require_keys_dir || return
