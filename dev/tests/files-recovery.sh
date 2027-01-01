@@ -3,6 +3,22 @@
 # shellcheck source=dev/tests/files.bash
 . dev/tests/files.bash
 
+empty_and_selected_values() {
+  local choice value
+  in_vm 'echo | sudo tee /proc/sys/net/ipv4/ip_local_reserved_ports' || return
+  choice=$(in_vm 'grep -oE "\[[a-z]+\]" /sys/kernel/mm/transparent_hugepage/enabled') || return
+  value=never
+  [[ $choice != '[never]' ]] || value=madvise
+  config_files "sysctl(\"net.ipv4.ip_local_reserved_ports\", \"8080\"), sys_value(\"/sys/kernel/mm/transparent_hugepage/enabled\", \"$value\")" || return
+  in_vm "grep -x 8080 /proc/sys/net/ipv4/ip_local_reserved_ports &&
+    grep -F '[$value]' /sys/kernel/mm/transparent_hugepage/enabled &&
+    echo 8081 | sudo tee /proc/sys/net/ipv4/ip_local_reserved_ports" || return
+  config_files "" || return
+  in_vm "grep -x '' /proc/sys/net/ipv4/ip_local_reserved_ports &&
+    grep -F '$choice' /sys/kernel/mm/transparent_hugepage/enabled &&
+    ! sudo grep -E 'reserved_ports|hugepage/enabled' /var/lib/agos/before"
+}
+
 cut_during_check() {
   local config next
   config_files 'sysctl("vm.swappiness", "11")' || return
@@ -55,6 +71,7 @@ keep_going_on_the_way_back() {
 }
 
 tests() {
+  expect U7 "removing a setting restores an empty value and the selected word in a list, even after a manual edit" empty_and_selected_values
   expect - "a cut in the check and a failed retry return SSH and sysctl to the default system" cut_during_check
   expect - "a blocked folder on rollback leaves a repair pending and still puts SSH back" keep_going_on_the_way_back
 }
