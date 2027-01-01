@@ -208,6 +208,20 @@
         dev-system = dev.toplevel;
         # Only the three agent profile tests need OpenCode in their VM.
         dev-opencode = pkgs.opencode;
+        # Only dev/tests/databases.sh needs PostgreSQL 18, Redis and strace in its VM.
+        dev-databases = pkgs.linkFarm "dev-databases" (
+          lib.concatMap (
+            name:
+            map (o: {
+              name = "${name}-${o}";
+              path = pkgs.${name}.${o};
+            }) pkgs.${name}.meta.outputsToInstall
+          ) [
+            "postgresql_18"
+            "redis"
+            "strace"
+          ]
+        );
         # dev/eval runs it in the VM.
         eval = pkgs.callPackage ./nix/eval.nix { };
         # For the tests of agos-activate: a good change, and one that locks you out.

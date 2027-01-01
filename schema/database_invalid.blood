@@ -1,0 +1,30 @@
+namespace fleet
+
+/// Reasons that a database definition is refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum DatabaseInvalid {
+    BadDatabaseName { database: str }
+    DuplicateDatabase { database: str }
+    ReservedDatabase { database: str }
+    BadRedisName { name: str }
+    BadRedisPort { name: str, port: u64 }
+}
+
+pub fn DatabaseInvalid.explain(d: DatabaseInvalid) -> str {
+    match d {
+        .BadDatabaseName { database } =>
+            "postgres database \"$database\": use 1 to 63 of a-z, 0-9, _ and -, not starting with - or ."
+        .DuplicateDatabase { database } =>
+            "postgres database \"$database\" is listed twice"
+        .ReservedDatabase { database } =>
+            "postgres database \"$database\" is reserved by PostgreSQL"
+        .BadRedisName { name } =>
+            "redis \"$name\": use 1 to 20 of a-z, 0-9 and -, with no - at the start or end"
+        .BadRedisPort { name, port } =>
+            "redis \"$name\": port $port must be 1 to 65535"
+    }
+}
+
+pub fn DatabaseInvalid.to_invalid(d: DatabaseInvalid) -> Invalid {
+    .Area { text: d.explain() }
+}

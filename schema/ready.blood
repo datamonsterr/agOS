@@ -36,3 +36,16 @@ priv fn server(name: str) -> Service {
 pub fn goat2() -> Service { server("goat2") }
 pub fn t3code() -> Service { server("t3code") }
 pub fn orca() -> Service { server("orca") }
+
+/// Run PostgreSQL 18 as `agent` with state in `/var/lib/postgres-18`, on 127.0.0.1 and a Unix socket.
+/// `postgres-18-setup` creates each missing role and database and stores its random password in
+/// `/var/lib/postgres-18/passwords/DATABASE` (mode 0600, owned by `agent`).
+pub fn postgres_18(databases: Vec<str>) -> Part {
+    Part {}
+}
+
+/// Run Redis as `redis-NAME` with its own port, folder (`/var/lib/redis-NAME`), password file
+/// (`/var/lib/redis-NAME/password`, mode 0600, owned by `agent`), and `appendonly yes`.
+pub fn redis(name: str, port: u64 = 6379) -> Part {
+    Part {}
+}

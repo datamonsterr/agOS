@@ -1,0 +1,231 @@
+namespace fleet
+
+priv fn db_machine(parts: Vec<Part>) -> Machine {
+    let m = sample()
+    m.open_ports = []
+    m.parts = parts.clone()
+    m
+}
+
+priv fn db_with_ctl(prefix: str, b: u8, suffix: str) -> str {
+    let raw: Vec<u8> = std.bytes.of_str(prefix)
+    raw.push(b)
+    for i in 0..suffix.len() { raw.push(suffix.byte(i)) }
+    std.text.from_utf8(raw) ?? ""
+}
+
+priv fn find_service(p: Part, name: str) -> Option<Service> {
+    for s in p.services {
+        if s.name == name { return .Some(s.clone()) }
+    }
+    .None
+}
+
+priv fn has_more_line(more: str, line: str) -> bool {
+    for raw in more.lines() {
+        if raw.trim() == line { return true }
+    }
+    false
+}
+
+priv fn repeat_a(count: u64) -> str {
+    let out = ""
+    for _ in 0..count { out.push("a") }
+    out
+}
+
+priv fn db_refused_has(p: Part, needle: str) -> bool {
+    for msg in p.refused {
+        if msg.contains(needle) { return true }
+    }
+    false
+}
+
+priv fn db_problems_has(m: Machine, needle: str) -> bool {
+    for problem in problems(m) {
+        if explain(problem).contains(needle) { return true }
+    }
+    false
+}
+
+test "DatabaseInvalid reasons explain offending values" {
+    let cases: Vec<(DatabaseInvalid, Vec<str>)> = [
+        (.BadDatabaseName { database: "app;drop" }, ["app;drop"]),
+        (.DuplicateDatabase { database: "alpha" }, ["alpha"]),
+        (.ReservedDatabase { database: "template1" }, ["template1"]),
+        (.BadRedisName { name: "Bad_Name" }, ["Bad_Name"]),
+        (.BadRedisPort { name: "cache", port: 0 }, ["cache", "0"]),
+    ]
+    for (reason, tokens) in cases {
+        let msg = reason.explain()
+        for tok in tokens { assert msg.contains(tok) }
+        assert reason.to_invalid() == .Area { text: msg }
+    }
+}
+
+test "postgres_18 builds postgres-18 and postgres-18-setup services as agent with safe defaults" {
+    let p = postgres_18(["alpha", "app_1", "my-app", "order"])
+    assert p.refused == []
+    assert p.open_ports == []
+    assert p.ports == []
+    assert p.services.len() == 2
+
+    let .Some(pg) = find_service(p, "postgres-18") else { assert false; return }
+    assert pg.user == .Agent
+    assert pg.packages.contains("postgresql_18")
+    assert pg.open_ports == []
+    assert pg.ports == []
+    assert has_more_line(pg.more, "KillSignal=SIGINT")
+    assert has_more_line(pg.more, "KillMode=mixed")
+    assert has_more_line(pg.more, "TimeoutStopSec=120")
+    assert pg.run.contains("--locale-provider=builtin")
+    assert pg.run.contains("--locale=C.UTF-8")
+    assert !pg.run.contains("alpha")
+    assert !pg.run.contains("my-app")
+    assert !pg.run.contains("order")
+
+    let .Some(setup) = find_service(p, "postgres-18-setup") else { assert false; return }
+    assert setup.user == .Agent
+    assert setup.packages.contains("postgresql_18")
+    assert setup.open_ports == []
+    assert setup.ports == []
+    assert has_more_line(setup.more, "After=postgres-18.service")
+    assert has_more_line(setup.more, "Requires=postgres-18.service")
+    assert has_more_line(setup.more, "Type=oneshot")
+    assert has_more_line(setup.more, "RemainAfterExit=yes")
+    assert has_more_line(setup.more, "Restart=no")
+    assert setup.run.contains("/var/lib/postgres-18/passwords")
+    assert !setup.run.contains("PGPASSWORD")
+    assert setup.env == []
+
+    assert problems(db_machine([p])) == []
+}
+
+test "adding a database changes only postgres-18-setup and leaves postgres-18 identical" {
+    let p1 = postgres_18(["alpha", "my-app"])
+    let p2 = postgres_18(["alpha", "my-app", "beta"])
+    assert p1.refused == [] && p2.refused == []
+    let .Some(pg1) = find_service(p1, "postgres-18") else { assert false; return }
+    let .Some(pg2) = find_service(p2, "postgres-18") else { assert false; return }
+    let .Some(s1) = find_service(p1, "postgres-18-setup") else { assert false; return }
+    let .Some(s2) = find_service(p2, "postgres-18-setup") else { assert false; return }
+    assert pg1 == pg2
+    assert s1 != s2
+    assert !s1.run.contains("beta")
+    assert s2.run.contains("beta")
+}
+
+test "postgres_18 accepts 63-byte and quote-needing names and refuses bad, duplicate and reserved names" {
+    let max_ok = repeat_a(63)
+    let ok = postgres_18([max_ok, "my-app", "order", "app_1"])
+    assert ok.refused == []
+    assert problems(db_machine([ok])) == []
+
+    let too_long = repeat_a(64)
+    let bad_names: Vec<str> = [
+        "",
+        "-app",
+        ".app",
+        "a/b",
+        "../app",
+        "app\\",
+        "my app",
+        "app;drop",
+        "app'x",
+        "app\"x",
+        "app$$x",
+        "app`x`",
+        "MyApp",
+        db_with_ctl("app", 10, "x"),
+        db_with_ctl("app", 13, "x"),
+        db_with_ctl("app", 0, "x"),
+        db_with_ctl("app", 9, "x"),
+        too_long,
+    ]
+    for bad in bad_names {
+        let p = postgres_18([bad.clone()])
+        assert !p.refused.is_empty()
+        assert !problems(db_machine([p])).is_empty()
+    }
+
+    for reserved in ["postgres", "template0", "template1"] {
+        let p = postgres_18([reserved.clone()])
+        assert db_refused_has(p, reserved)
+        assert db_problems_has(db_machine([p]), reserved)
+    }
+
+    let dup = postgres_18(["alpha", "alpha"])
+    assert db_refused_has(dup, "alpha")
+    assert db_problems_has(db_machine([dup]), "alpha")
+}
+
+test "redis builds an isolated redis-NAME service with default or custom port and no secret in argv or env" {
+    let def = redis("cache")
+    assert def.refused == []
+    assert def.open_ports == []
+    assert def.ports == []
+    assert def.services.len() == 1
+    let .Some(r1) = find_service(def, "redis-cache") else { assert false; return }
+    assert r1.user == .Agent
+    assert r1.packages.contains("redis")
+    assert r1.open_ports == []
+    assert r1.ports == []
+    assert r1.env == []
+    assert r1.run.contains("6379")
+    assert r1.run.contains("127.0.0.1")
+    assert r1.run.contains("appendonly")
+    assert r1.run.contains("/var/lib/redis-cache/password")
+    assert !r1.run.contains("--requirepass")
+    assert !r1.run.contains("REDIS_PASSWORD")
+
+    let custom = redis("sessions", 6381)
+    assert custom.refused == []
+    let .Some(r2) = find_service(custom, "redis-sessions") else { assert false; return }
+    assert r2.run.contains("6381")
+    assert r2.run.contains("/var/lib/redis-sessions/password")
+
+    assert problems(db_machine([def, custom])) == []
+}
+
+test "redis checks name length, characters and port edges" {
+    let max_ok = repeat_a(20)
+    assert redis(max_ok, 1).refused == []
+    assert redis("edge-hi", 65535).refused == []
+
+    let too_long = repeat_a(21)
+    let bad_names: Vec<str> = [
+        "",
+        "Cache",
+        "my_cache",
+        "my cache",
+        "-cache",
+        "cache-",
+        "a/b",
+        "cache\\",
+        db_with_ctl("a", 10, "b"),
+        db_with_ctl("a", 0, "b"),
+        too_long,
+    ]
+    for bad in bad_names {
+        let p = redis(bad, 6379)
+        assert !p.refused.is_empty()
+        assert !problems(db_machine([p])).is_empty()
+    }
+
+    for port in [0u64, 65536] {
+        let p = redis("cache", port)
+        assert db_refused_has(p, "$port")
+        assert db_problems_has(db_machine([p]), "$port")
+    }
+}
+
+test "duplicate postgres_18 or redis service names are refused and Part.refused reaches problems" {
+    let dup_pg = db_machine([postgres_18(["alpha"]), postgres_18(["beta"])])
+    assert db_problems_has(dup_pg, "postgres-18")
+
+    let dup_redis = db_machine([redis("cache", 6380), redis("cache", 6381)])
+    assert db_problems_has(dup_redis, "redis-cache")
+
+    let custom_refused = db_machine([Part { refused: ["database refused for test"] }])
+    assert db_problems_has(custom_refused, "database refused for test")
+}
