@@ -541,6 +541,7 @@ test "a shared skill keeps its folders and assets when a machine file comes and 
         std.sys.write_text("$RG/SKILL.md", guide)?
         let m = machine([])
         m.home.agents.instructions = "Read me"
+        m.home.agents.codex_rules = "prefix_rule(pattern=[\"touch\"], decision=\"forbidden\")\n"
         m.home.agents.skills = [
             fleet.Skill { name: "guide", from: "guide" },
             fleet.Skill { name: "inline", text: "---\nname: inline\ndescription: Inline\n---\n" },
@@ -557,9 +558,10 @@ test "a shared skill keeps its folders and assets when a machine file comes and 
             assert leaf_of(t, "etc/$dir/$name")? == .Link { to: "/run/current-system/home/agents/$dir/$name" }
             assert leaf_of(alone, "etc/$dir/$name")? == leaf_of(t, "etc/$dir/$name")?
         }
-        // Claude skips linked rules and Codex skips linked SKILL.md files.
+        // Neither client loads linked rules. Codex also skips linked SKILL.md files.
         for (path, text) in [
             ("claude-code/.claude/rules/profile.md", "Read me"),
+            ("codex/rules/profile.rules", m.home.agents.codex_rules.clone()),
             ("$dir/SKILL.md", guide.clone()),
             ("codex/skills/inline/SKILL.md", m.home.agents.skills[1].text.clone()),
         ] {
