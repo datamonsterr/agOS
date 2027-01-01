@@ -176,10 +176,10 @@ prepare_session() { # NEW BACK FROM...
   fi
   for from in "$new" "$@"; do user_hooks+=("$from/home/units"/agos-failed@*.service); done
   if ((${#user_hooks[@]})) && [[ -z ${session_lock:-} ]]; then
-    exec {session_lock}>/run/agos-session.lock && chmod 0644 /run/agos-session.lock && flock -x -w 1 "$session_lock" || {
+    if ! exec {session_lock}>/run/agos-session.lock || ! chmod 0644 /run/agos-session.lock || ! flock -x -w 1 "$session_lock"; then
       echo "agos-session: could not lock /run/agos-session.lock"
       return 1
-    }
+    fi
   fi
   session_ready=1
 }
