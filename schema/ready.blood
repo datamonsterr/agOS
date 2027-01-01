@@ -39,5 +39,9 @@ pub fn orca() -> Service { server("orca") }
 
 /// Secret Service on the user's session bus, backed by oo7-server.
 pub fn secret_service() -> Service {
-    Service { name: "", run: "" }
+    Service {
+        name: "secret-service"
+        packages: ["oo7-server"]
+        run: "set -eu; umask 077; state=$${XDG_STATE_HOME:-$$HOME/.local/state}/secret-service; data=$${XDG_DATA_HOME:-$$HOME/.local/share}; word=$$state/password; mkdir -p \"$$state\"; if [ ! -s \"$$word\" ]; then if [ -e \"$$data/keyrings/v1/login.keyring\" ] || [ -e \"$$data/keyrings/login.keyring\" ]; then echo \"secret-service: keyring exists without $$word; refusing to create a new password\" >&2; exit 1; fi; tmp=$$(mktemp \"$$state/.password.XXXXXX\"); od -An -tx1 -N32 /dev/urandom | tr -d ' \\n' >\"$$tmp\"; chmod 0600 \"$$tmp\"; sync \"$$tmp\"; mv -f \"$$tmp\" \"$$word\"; sync \"$$state\"; fi; bin=; for p in /nix/store/*-oo7-server-*/libexec/oo7-daemon; do if [ -x \"$$p\" ]; then bin=$$p; break; fi; done; if [ -z \"$$bin\" ]; then echo \"secret-service: oo7-daemon not found\" >&2; exit 1; fi; exec \"$$bin\" --login <\"$$word\""
+    }
 }
