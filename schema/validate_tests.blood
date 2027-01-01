@@ -764,11 +764,11 @@ test "H9 projects without direnv and nix-direnv are refused" {
     assert problems(m) == []
 }
 
-test "H9 project folders refuse tilde, root, home folder, relative paths, and control chars" {
+test "H9 project folders refuse the home folder and its parents, relative paths, and control chars" {
     let m = sample()
     m.packages = ["direnv", "nix-direnv"]
     let refused: Vec<str> = [
-        "", "~", "~/", "/", "/home/agent", "/home/agent/", "/home//agent/.", "~/./", "//",
+        "", "~", "~/", "/", "/home", "/home/./", "/home/agent", "/home/agent/", "/home//agent/.", "~/./", "//",
         "dev", "./dev", "../dev", "~/dev/../other", "/srv/../tmp", "~other/dev",
         "~/dev\n", "/srv/\rwork", "~/dev${with_byte(0)}",
     ]
@@ -776,7 +776,7 @@ test "H9 project folders refuse tilde, root, home folder, relative paths, and co
         m.home.shell.projects = [folder.clone()]
         assert problems(m) == [.BadProjectFolder { name: "box", folder: folder.clone() }]
     }
-    let allowed: Vec<str> = ["~/dev", "~/dev/", "/srv/work", "~/dev-other", "/home/agent/dev"]
+    let allowed: Vec<str> = ["~/dev", "~/dev/", "/srv/work", "~/dev-other", "/home/agent/dev", "/home-other"]
     for folder in allowed {
         m.home.shell.projects = [folder.clone()]
         assert problems(m) == []

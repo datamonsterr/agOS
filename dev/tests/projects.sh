@@ -11,6 +11,8 @@ direnv_bash_env_and_modes() {
 pub fn test_home() -> Home {
     let h = empty_home()
     h.shell.projects = ["~/dev"]
+    h.shell.env = [EnvVar { name: "STAGE", value: "profile" }]
+    h.shell.path = ["~/bin"]
     h
 }' "$direnv_pkgs" || return
 
@@ -36,28 +38,81 @@ pub fn test_home() -> Home {
     echo __MODES_OK__
   ' || return
 
-  # Claude Code Bash tool sees .envrc via BASH_ENV.
-  in_vm 'cat >/tmp/model.py' <dev/tests/model.py
+  shell_speed projects
+}
+
+direnv_claude() {
+  in_vm 'cat >/tmp/model.py' <dev/tests/model.py || return
   check_vm __CLAUDE_DIRENV_OK__ '
     set -eu
-    rm -f /tmp/cc-direnv-out /tmp/cc-direnv-log
+    mkdir -p ~/dev/{proj,second}/tools
+    echo "PATH_add tools" >>~/dev/proj/.envrc
+    printf "export FROM_ENVRC=second\nPATH_add tools\n" >~/dev/second/.envrc
+    for project in proj second; do
+      printf "#!/bin/sh\necho %s\n" "$project" >~/dev/$project/tools/project-tool
+      chmod +x ~/dev/$project/tools/project-tool
+    done
     cd ~/dev/proj
-    coproc MODEL { exec python3 /tmp/model.py "printf %s \"\${FROM_ENVRC:-MISSING}\" >/tmp/cc-direnv-out"; }
+    probe="echo \${FROM_ENVRC:-MISSING} \$(project-tool) >>/tmp/cc-direnv-out"
+    coproc MODEL { exec python3 /tmp/model.py "$probe && cd ../second" "$probe"; }
     read -r port <&"${MODEL[0]}"
-    ANTHROPIC_BASE_URL=http://127.0.0.1:$port ANTHROPIC_API_KEY=none timeout 60 claude -p "Run it" </dev/null >/tmp/cc-direnv-log 2>&1 || true
-    kill "$MODEL_PID"; wait "$MODEL_PID" || true
-    if [[ ! -f /tmp/cc-direnv-out ]]; then
-      echo "Claude Bash tool did not create /tmp/cc-direnv-out; claude output:"
-      cat /tmp/cc-direnv-log
-      exit 1
-    fi
-    got=$(cat /tmp/cc-direnv-out)
-    [[ $got == loaded_ok ]] || { echo "Claude Bash tool got: $got"; cat /tmp/cc-direnv-log; exit 1; }
+    export ANTHROPIC_BASE_URL=http://127.0.0.1:$port ANTHROPIC_API_KEY=none
+    trap '\''kill "$MODEL_PID"; wait "$MODEL_PID" || true'\'' EXIT
+    failed=0
+    for start in plain loaded; do
+      if [[ $start == loaded ]]; then . "$BASH_ENV"; fi
+      : >/tmp/cc-direnv-out
+      timeout 60 claude --add-dir ~/dev/second -p "Run it" </dev/null >/tmp/cc-direnv-log 2>&1 || cat /tmp/cc-direnv-log
+      got=$(</tmp/cc-direnv-out)
+      if [[ $got != $'\''loaded_ok proj\nsecond second'\'' ]]; then
+        echo "Claude Bash tool ($start) expected each project variable and tool, got: $got"
+        failed=1
+      fi
+    done
     rm -f /tmp/cc-direnv-out /tmp/cc-direnv-log /tmp/model.py
+    ((failed == 0))
     echo __CLAUDE_DIRENV_OK__
-  ' || return
+  '
+}
 
-  shell_speed projects
+direnv_child_shells() {
+  check_vm __CHILD_OK__ '
+    set -eu
+    [[ $STAGE == profile && $PATH == "$HOME/bin:"* ]]
+    mkdir -p ~/dev/child/tools
+    cd ~/dev/child
+    printf "export STAGE=project\nPATH_add tools\n" >.envrc
+    . "$BASH_ENV"
+    [[ $STAGE == project && $PATH == "$PWD/tools:$HOME/bin:"* ]]
+    failed=0
+    for cmd in "bash -c" "bash -lc" "bash -ic" "zsh -c" "fish -c"; do
+      read -r sh mode <<<"$cmd"
+      got=$("$sh" "$mode" "printenv STAGE PATH" </dev/null)
+      if [[ $got != "project"$'\''\n'\''"$PWD/tools:$HOME/bin:"* ]]; then
+        echo "$cmd lost the project environment: $got"
+        failed=1
+      fi
+    done
+    ((failed == 0))
+    echo __CHILD_OK__
+  '
+}
+
+direnv_background() {
+  check_vm __BACKGROUND_OK__ '
+    set -eu
+    mkdir -p ~/dev/background
+    cd ~/dev/background
+    printf "sleep 15 &\necho \$! >pid\nexport STARTED=yes\n" >.envrc
+    trap '\''[[ ! -s pid ]] || kill "$(<pid)" 2>/dev/null || true'\'' EXIT
+    timeout 3 bash -c "printenv STARTED" </dev/null >result 2>err || {
+      echo "bash -c failed or waited for the background process"
+      cat err
+      exit 1
+    }
+    [[ $(<result) == yes ]] && kill -0 "$(<pid)" || exit 1
+    echo __BACKGROUND_OK__
+  '
 }
 
 direnv_trusted_neighbour_and_leave() {
@@ -241,7 +296,10 @@ pub fn test_home() -> Home { shell_home() }" "$direnv_pkgs" || return
 }
 
 tests() {
-  expect H9 "BASH_ENV loads .envrc for bash -c, -lc, scripts and Claude Code with at most 1 ms overhead" direnv_bash_env_and_modes
+  expect H9 "BASH_ENV loads .envrc for bash -c, -lc and scripts with at most 1 ms overhead" direnv_bash_env_and_modes
+  expect H9 "Claude Code uses each project’s variables and tools after changing directories" direnv_claude
+  expect H9 "child Bash, Zsh and Fish keep project overrides ahead of the profile" direnv_child_shells
+  expect H9 "bash -c returns while a program started by .envrc still runs" direnv_background
   expect H9 "bash -c with socket stdin and no SHLVL loads a trusted .envrc" direnv_socket_without_shlvl
   expect H9 "trusted project loads and unloads while neighbour, untrusted and escaping .envrc stay blocked" direnv_trusted_neighbour_and_leave
   expect H9 "use flake loads a project devShell with nix-direnv" direnv_use_flake

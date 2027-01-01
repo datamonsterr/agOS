@@ -138,6 +138,7 @@ PY' </dev/null || return
     [[ $got == "CMD_OK:ssh" ]] || { echo "expected CMD_OK:ssh, got: $got"; exit 1; }
     if [[ -n ${START_MARK:-} ]]; then echo "START_MARK leaked into SSH command: $START_MARK"; exit 1; fi
     if command -v agos-hi >/dev/null 2>&1; then echo "alias agos-hi leaked into SSH command"; exit 1; fi
+    sudo env HOME="$HOME" /run/current-system/tools/bin/fish -ic "test \$EUID -eq 0; and not set -q START_MARK; and not functions -q agos-hi" </dev/null
     echo __SSH_OK__
   ' || return
 
@@ -361,6 +362,7 @@ pub fn test_home() -> Home {
 }' || return
   check_vm __V1_OK__ '
     set -eu
+    [[ -f ~/.bashrc && ! -s ~/.bashrc && ! -L ~/.bashrc ]]
     cmd=$(live-cmd) || { echo "live-cmd missing or failed in v1"; exit 1; }
     [[ $cmd == CMD_V1 ]] || { echo "expected CMD_V1, got: $cmd"; exit 1; }
     got=$(bash -ic "printf \"%s|%s\" \"\$(live-hi)\" \"\${LIVE_START:-UNSET}\"" </dev/null 2>/dev/null)
@@ -372,6 +374,7 @@ pub fn test_home() -> Home {
 
 pub fn test_home() -> Home {
     let h = empty_home()
+    h.files = [HomeFile { path: ".bashrc", text: "# from the profile\n", run: false }]
     h.shell = Shell {
         aliases: [Alias { name: "live-hi", command: "printf LIVE_V2" }]
         commands: [Script { name: "live-cmd", text: "#!/bin/sh\nprintf CMD_V2\n" }]
@@ -384,6 +387,7 @@ pub fn test_home() -> Home {
 }' || return
   check_vm __V2_OK__ '
     set -eu
+    [[ -L ~/.bashrc && $(<~/.bashrc) == "# from the profile" ]]
     cmd=$(live-cmd) || { echo "live-cmd missing or failed in v2"; exit 1; }
     [[ $cmd == CMD_V2 ]] || { echo "expected CMD_V2, got: $cmd"; exit 1; }
     got=$(bash -ic "printf \"%s|%s\" \"\$(live-hi)\" \"\${LIVE_START:-UNSET}\"" </dev/null 2>/dev/null)
@@ -394,6 +398,7 @@ pub fn test_home() -> Home {
   check_vm __UNDO_OK__ '
     set -eu
     agos undo
+    [[ -f ~/.bashrc && ! -s ~/.bashrc && ! -L ~/.bashrc ]]
     cmd=$(live-cmd) || { echo "live-cmd missing after undo"; exit 1; }
     [[ $cmd == CMD_V1 ]] || { echo "expected CMD_V1 after undo, got: $cmd"; exit 1; }
     got=$(bash -ic "printf \"%s|%s\" \"\$(live-hi)\" \"\${LIVE_START:-UNSET}\"" </dev/null 2>/dev/null)
@@ -601,6 +606,14 @@ pub fn test_home() -> Home {
     [[ $got_sh == v1 ]] || { echo "shell after undo expected v1, got: $got_sh"; exit 1; }
     got_svc=$(systemd-run --user --quiet --wait --collect --pipe printenv AGOS_GEN </dev/null || echo UNSET)
     [[ $got_svc == v1 ]] || { echo "user service after undo expected v1, got: $got_svc"; exit 1; }
+    got_path=$(systemd-run --user --quiet --wait --collect --pipe printenv PATH </dev/null)
+    [[ $got_path == "$HOME/bin-v1:"* && $got_path != *bin-v2* ]] || { echo "wrong user PATH after undo: $got_path"; exit 1; }
+    mkdir -p ~/.config/environment.d
+    printf "AGOS_GEN=user\nPATH=/opt/mine:\$PATH\n" >~/.config/environment.d/90-local.conf
+    systemctl --user daemon-reload
+    got=$(systemd-run --user --quiet --wait --collect --pipe printenv AGOS_GEN PATH </dev/null)
+    rm ~/.config/environment.d/90-local.conf
+    [[ $got == "user"$'\''\n'\''"/opt/mine:$HOME/bin-v1:"* ]] || { echo "lost user overrides: $got"; exit 1; }
     echo __UNDO_OK__
   ' || return
 
