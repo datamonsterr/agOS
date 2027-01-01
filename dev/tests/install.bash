@@ -185,9 +185,10 @@ updates_alone() {
 }
 # The next release has a base for each way to start. This machine takes its own, and keeps its edited config.
 # With BIOS it has the firmware already, and works without that file. With UEFI the next firmware is another one.
-updates() { # MODE NEXT_BASE RELEASE_KEY
+updates() { # MODE NEXT_BASE PUBLIC_KEY PID_OF_PACK
   local web=$state/web/download/v$next firmware news
-  in_vm '! systemctl is-active agos-update.timer' && pack "$3/secret" "base-$1=$2" || return
+  in_vm '! systemctl is-active agos-update.timer' || return
+  wait "$4" || { cat "$work/packed"; return 1; }
   firmware=$(nix-store --query --requisites "$2" | grep -e -linux-firmware-for-pcs) || return
   firmware=${firmware#/nix/store/}
   if zstd -dqc "$web/agos.tar.zst" | tar -t | grep -F "${firmware%%-*}"; then echo "the large file has the firmware too"; return 1; fi
@@ -196,7 +197,7 @@ updates() { # MODE NEXT_BASE RELEASE_KEY
   # The update has no space in /boot until it removes this file, which no system needs.
   in_vm 'sudo bash -es' <<<"$fill"fill || return
   # The machine knows only the real key, which no test has.
-  in_vm 'cat >key && sudo mount --bind key /etc/agos/release.pub && sudo AGOS_RELEASES="file://$HOME/web" agos-update' <"$3/public" >"$state/updated" || { cat "$state/updated"; return 1; }
+  in_vm 'cat >key && sudo mount --bind key /etc/agos/release.pub && sudo AGOS_RELEASES="file://$HOME/web" agos-update' <"$3" >"$state/updated" || { cat "$state/updated"; return 1; }
   cat "$state/updated"
   news=$(grep -c "has new firmware" "$state/updated")
   [[ $1 == bios && $news == 0 || $1 == uefi && $news == 1 ]] &&
@@ -437,14 +438,19 @@ GUEST
 }
 
 disk_tests() (
-  local vm=$1 key=$2 tools=$4 boot_test=$5 next_base=${6:-} release_key=${7:-} extra_qemu image work version
+  local vm=$1 key=$2 tools=$4 boot_test=$5 next_base=${6:-} release_key=${7:-} extra_qemu image work version packing=
   timed "download and build"
   version=$(<version.txt)
   # From a test that somebody stopped. No other test runs now: dev/vm has a lock for that.
   rm -rf "$PWD"/.agos/disk.*
   work=$(mktemp -d "$PWD/.agos/disk.XXXXXXXX")
   image=$work/target.raw
-  trap 'halt; rm -rf "$work"' EXIT
+  trap 'halt; [[ -z $packing ]] || kill "$packing" 2>/dev/null || true; rm -rf "$work"' EXIT
+  # The next release gets ready while the first machine starts. This computer only waits then.
+  if [[ $part != access ]]; then
+    pack "$release_key/secret" "base-$mode=$next_base" >"$work/packed" 2>&1 &
+    packing=$!
+  fi
   truncate -s 24G "$image"
   if [[ $EUID == 0 ]]; then chown -R 1000 "$work"; fi
   extra_qemu="-drive file=$image,format=raw,if=none,id=target -device virtio-blk-pci,drive=target,serial=agos-target"
@@ -474,7 +480,8 @@ disk_tests() (
   if [[ $part != update ]]; then expect - "the way back to the installer needs no tool of the config" way_back_has_its_programs; fi
   if [[ $part != access ]]; then
     version=$next
-    expect - "a new release brings its $mode base, and the config stays" updates "$mode" "$next_base" "$release_key"
+    expect - "a new release brings its $mode base, and the config stays" updates "$mode" "$next_base" "$release_key/public" "$packing"
+    packing=
     expect - "an agOS that has not confirmed itself keeps its base" keeps_way_back
   fi
   if [[ $part != update ]]; then
