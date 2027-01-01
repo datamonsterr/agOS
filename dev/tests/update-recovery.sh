@@ -20,9 +20,14 @@ SH
 }
 
 download_retries() {
-  local before path status=0 cache='substituters = http://127.0.0.1:8099/cache'
+  local before path status=0
   # Undo the broken service and put its failure record aside.
-  in_vm 'agos undo && sudo mv /var/lib/agos/failed-release failed-service' || return
+  in_vm 'bash -se' <<'SH' || return
+agos undo
+sudo mv /var/lib/agos/failed-release failed-service
+sed -i 's|, services: \[Service { name: "old-only".*|, parts: [Part { nix: "extra-substituters = http://127.0.0.1:8099/cache?priority=50\\n" }]|' agos/config/machines.blood
+agos apply agos/config
+SH
   before=$(in_vm readlink /run/current-system)
   # Give git one more output in the release index. The cache lists it but cannot serve it yet.
   path=$(in_vm 'bash -se' <<'SH'
@@ -36,14 +41,14 @@ sudo mount --bind packages "$index"
 echo "$path"
 SH
   ) || return
-  update "$cache" >"$state/refused" || status=$?
+  update >"$state/refused" || status=$?
   cat "$state/refused"
   echo "agos-update exited with $status"
   [[ $status == 3 && $(in_vm readlink /run/current-system) == "$before" ]] &&
     [[ $(in_vm realpath /nix/var/nix/profiles/system) == "$before" ]] &&
     grep -F "$path" "$state/refused" | grep -F 'nothing changed' &&
     in_vm "test ! -e $path && test ! -e /var/lib/agos/failed-release && mv nar web/cache/" &&
-    update "$cache" && [[ $(in_vm cat /etc/agos/version) == "$next" ]] &&
+    update && [[ $(in_vm cat /etc/agos/version) == "$next" ]] &&
     in_vm 'grep -qx downloaded /run/current-system/tools/share/agos-test && sudo umount "$(realpath /run/current-system/agos/packages)"'
 }
 
