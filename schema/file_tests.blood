@@ -281,7 +281,7 @@ test "folder returns /etc/tmpfiles.d/00-agos-NAME.conf with path, owner, mode an
         let t = l.trim()
         let fields = t.split(" ").filter { w => !w.is_empty() }
         t.starts_with("d ") && t.contains("/srv/app") && t.contains("0755") && t.contains("agent") &&
-            fields.len() >= 7 && fields[6] == "-"
+            fields.len() >= 6 && fields[5] == "-"
     }
 
     let aged = folder("/srv/cache", "nobody", "0750", "10d")
@@ -291,7 +291,7 @@ test "folder returns /etc/tmpfiles.d/00-agos-NAME.conf with path, owner, mode an
         let t = l.trim()
         let fields = t.split(" ").filter { w => !w.is_empty() }
         t.starts_with("d ") && t.contains("/srv/cache") && t.contains("0750") && t.contains("nobody") &&
-            fields.len() >= 7 && fields[6] == "10d"
+            fields.len() >= 6 && fields[5] == "10d"
     }
 
     let safe_without_age = sample()
