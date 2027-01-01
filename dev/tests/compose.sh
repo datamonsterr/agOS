@@ -87,6 +87,17 @@ missing_copy_is_refused() {
   refused_download '["hello", "git", "no-copy", "own-tool"]' 'could not download .*-no-copy, nothing changed' &&
     ! grep 'could not download .*-own-tool' "$state/err" && in_vm '[[ ! -e maker/asked ]]'
 }
+# A cleanup can remove a live program after "agos apply" looked. Here the live tools link to one that is not there. Its
+# recipe would get another program, and must not run: this process may ask a cache.
+vanished_program_is_refused() {
+  local status=0
+  in_vm 'mkdir maker/bin && cp -P /run/current-system/tools/bin/* maker/bin/ &&
+    path=$(awk -F "\t" "\$1 == \"no-copy\" { print \$2 }" maker/packages) && ln -s "$path" maker/bin/no-copy &&
+    ln -s "$(readlink -e maker/recipe)" "maker/downloads/${path##*/}" &&
+    sudo mount --bind maker/bin "$(realpath /run/current-system/tools/bin)"' || return
+  missing_copy_is_refused && in_vm 'agos apply agos/config; [[ $? == 3 ]]' || status=1
+  in_vm 'sudo umount "$(realpath /run/current-system/tools/bin)" && rm maker/downloads/*-no-copy' && return "$status"
+}
 missing_download_is_refused() {
   refused_download '["hello", "git", "own-tool"]' 'could not download .*-own-tool, nothing changed' && in_vm '[[ -s maker/asked ]]'
 }
@@ -95,7 +106,7 @@ download_asks_no_cache() {
   in_vm 'rm -f maker/asked
     ! sudo NIX_CONFIG="extra-substituters = http://127.0.0.1:8097" agos-apply agos/config && cat maker/asked &&
     grep "^GET /own-tool" maker/asked &&
-    awk "/^GET/ { cache = /nix-cache-info|narinfo/ } cache && /-own-tool\.drv/ { asks = 1 } END { exit asks }" maker/asked'
+    awk "/^GET/ { cache = /nix-cache-info|narinfo/ } /-own-tool\.drv/ { seen = 1; if (cache) asks = 1 } END { exit asks || !seen }" maker/asked'
 }
 wrong_download_is_refused() {
   in_vm 'echo something else >maker/files/own-tool' && refused_download '["hello", "git", "own-tool"]' 'hash mismatch'
@@ -111,12 +122,13 @@ own_process_for_downloads() {
     in_vm 'cat maker/asked && type -P sl && own-tool | grep "from its maker" && grep -- "-own-tool.drv" maker/asked &&
       grep -x "copies there" maker/asked && ! grep -- "-sl-" maker/asked && ! grep -x "copies missing" maker/asked'
 }
-# One process more would make each edit slower.
+# One process more would make each edit slower, and so would a question to a cache.
 no_process_without_download() {
-  in_vm 'sudo strace -f -s 4096 -qq -e trace=execve -o maker/trace agos-apply agos/config' &&
+  in_vm 'rm -f maker/asked
+    sudo NIX_CONFIG="extra-substituters = http://127.0.0.1:8097" strace -f -s 4096 -qq -e trace=execve -o maker/trace agos-apply agos/config && [[ ! -e maker/asked ]]' &&
     in_vm 'grep -E "execve\(.*/nix-store\".*--realise" maker/trace | grep -v ENOENT' >"$state/realise" || return
   cat "$state/realise"
-  [[ $(wc -l <"$state/realise") == 1 ]] && grep -- '-own-tool.drv' "$state/realise"
+  [[ $(wc -l <"$state/realise") == 1 ]] && grep -- '-own-tool"' "$state/realise" && ! grep '\.drv' "$state/realise"
 }
 no_process_for_a_service() {
   packages '["hello", "git", "strace"], services: [Service { name: "own", run: "own-tool; exec sleep infinity", packages: ["own-tool"] }]' &&
@@ -213,6 +225,7 @@ tests() {
   expect S2.2 "Claude Code is downloaded from its maker" claude_comes_from_its_maker
   expect - "a program from its maker, and a package that no cache has" maker
   expect - "a package that the cache does not have changes nothing" missing_copy_is_refused
+  expect - "a live program that a cleanup removed changes nothing, and its recipe does not run" vanished_program_is_refused
   expect - "a download that its maker does not have changes nothing" missing_download_is_refused
   expect - "a download from its maker asks no cache" download_asks_no_cache
   expect - "a download with another hash changes nothing" wrong_download_is_refused

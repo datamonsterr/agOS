@@ -47,7 +47,8 @@ realise() { # NAME OF THE ROOT, PATHS...
   (($#)) || return 0
   for path in "$@"; do
     recipe=$from/agos/downloads/${path##*/}
-    [[ ! -e $recipe ]] || path=$(readlink -e "$recipe")
+    # Only this process may run a recipe. What was live and is gone now ends the apply, and the next one gets it.
+    [[ $root != own ]] || path=$(readlink -e "$recipe")
     inputs+=("$path")
   done
   # No cache has these, and who asks one has a thread for it when Nix forks, see below.
