@@ -263,6 +263,15 @@ pub fn extra() -> Vec<File> {
     test ! -e /etc/codex/skills/guide/SKILL.md
     TIMEFORMAT='--    undo: %3R s'
     time agos undo
+    $check; $profile" || return
+  # The opposite change used to put a link in the way of the old copies.
+  sed -i 's/home: empty_home()/home: test_home()/' "$try/config/machines.blood"
+  sed -i '\@path: "/etc/codex/skills/guide/extra.txt"@d' "$try/config/agents_test.blood"
+  apply "$try" || return
+  in_vm "set -eu
+    $profile
+    test ! -e /etc/codex/skills/guide/extra.txt
+    agos undo
     $check; $profile"
 }
 
