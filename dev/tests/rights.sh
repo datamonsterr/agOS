@@ -149,15 +149,19 @@ uid=$(id -u nobody)
 grep -Fx "uid=$uid euid=$uid" <<<"$status" || { echo "$status" >&2; exit 1; }
 
 # Confirm our LD_PRELOAD trap actually fires on the unwrapped binary.
-mark=$(mktemp /tmp/agos-evil-base.XXXXXX)
-chmod 0666 "$mark"
-sudo -u nobody env LD_PRELOAD="$probe_pkg/lib/libagos-evil.so" AGOS_EVIL_MARK="$mark" "$probe_pkg/bin/agos-rights-probe" status >/dev/null 2>&1
-if ! grep -qx PRELOADED "$mark"; then
-  rm -f "$mark"
+# Use a non-sticky 0777 dir so Linux fs.protected_regular does not block O_CREAT by nobody.
+mdir=$(mktemp -d /tmp/agos-evil-base.XXXXXX)
+chmod 0777 "$mdir"
+mark="$mdir/hit"
+errf="$mdir/err"
+sudo -u nobody env LD_PRELOAD="$probe_pkg/lib/libagos-evil.so" AGOS_EVIL_MARK="$mark" "$probe_pkg/bin/agos-rights-probe" status >/dev/null 2>"$errf"
+if ! grep -qx PRELOADED "$mark" 2>/dev/null || ! grep -qx EVIL_PRELOAD_RAN "$errf" 2>/dev/null; then
   echo "expected LD_PRELOAD trap to fire on unwrapped binary" >&2
+  cat "$errf" >&2 || true
+  rm -rf "$mdir"
   exit 1
 fi
-rm -f "$mark"
+rm -rf "$mdir"
 echo agos-rights-baseline-ok
 SH
 ) || { echo "$out"; return 1; }
@@ -176,12 +180,15 @@ refuses_unsafe_rights() {
   refuse_rights "symlink to script" "rights(\"$script_pkg\", \"linked-script\", [\"cap_net_raw\"])" 'myscript' || return
   refuse_rights "non-ELF text file" "rights(\"$script_pkg\", \"textprog\", [\"cap_net_raw\"])" 'textprog' || return
   refuse_rights "bash interpreter" 'rights("bash", "bash", [])' 'bash' || return
+  refuse_rights "sh shell" 'rights("bash", "sh", [])' 'sh' || return
   refuse_rights "python3 interpreter" 'rights("python3", "python3", ["cap_net_raw"])' 'python3' || return
   refuse_rights "disguised symlink to bash" "rights(\"$disguise_pkg\", \"myhelper\", [\"cap_net_raw\"])" 'myhelper.*bash|bash.*myhelper' || return
   refuse_rights "symlink outside /nix/store" "rights(\"$outside_pkg\", \"outside\", [\"cap_net_raw\"])" 'outside' || return
   refuse_rights "base wrapper sudo" 'rights("tcpdump", "sudo", ["cap_net_raw"])' 'sudo.*base|base.*sudo' || return
   refuse_rights "base wrapper mount" 'rights("tcpdump", "mount", [])' 'mount.*base|base.*mount' || return
+  refuse_rights ".real suffix" 'rights("tcpdump", "tcpdump.real", ["cap_net_raw"])' 'tcpdump\.real' || return
   refuse_rights "duplicate program name" 'rights("tcpdump", "tcpdump", ["cap_net_raw"]), rights("tcpdump", "tcpdump", [])' 'tcpdump' || return
+  refuse_rights "duplicate capability" 'rights("tcpdump", "tcpdump", ["cap_net_raw", "cap_net_raw"])' 'cap_net_raw' || return
   refuse_rights "capability with +ep" 'rights("tcpdump", "tcpdump", ["cap_net_raw+ep"])' 'cap_net_raw\+ep' || return
 }
 
@@ -246,10 +253,10 @@ grep -Fx "raw_socket=ok" <<<"$su_out" || { echo "$su_out" >&2; exit 1; }
 
 # 4. Dangerous environment variables are stripped on BOTH cap and setuid wrappers, harmless vars pass.
 for w in agos-rights-probe agos-setuid-probe; do
-  mark=$(mktemp /tmp/agos-evil-wrap.XXXXXX)
-  chmod 0666 "$mark"
-  errf=$(mktemp /tmp/agos-evil-err.XXXXXX)
-  chmod 0666 "$errf"
+  mdir=$(mktemp -d /tmp/agos-evil-wrap.XXXXXX)
+  chmod 0777 "$mdir"
+  mark="$mdir/hit"
+  errf="$mdir/err"
   env_out=$(sudo -u nobody env \
     LD_PRELOAD="$probe_pkg/lib/libagos-evil.so" \
     AGOS_EVIL_MARK="$mark" \
@@ -284,11 +291,11 @@ for w in agos-rights-probe agos-setuid-probe; do
     "/run/wrappers/bin/$w" status 2>"$errf")
   if test -s "$mark" || grep -q EVIL_PRELOAD_RAN "$errf"; then
     cat "$errf" >&2
-    rm -f "$mark" "$errf"
+    rm -rf "$mdir"
     echo "LD_PRELOAD executed through $w" >&2
     exit 1
   fi
-  rm -f "$mark" "$errf"
+  rm -rf "$mdir"
   grep -Fx "safe_var=ok-42" <<<"$env_out" || { echo "$w: $env_out" >&2; exit 1; }
   grep -Fx "leaked=" <<<"$env_out" || { echo "$w leaked env: $env_out" >&2; exit 1; }
 done
@@ -335,7 +342,7 @@ done
 for name in tcpdump agos-rights-probe agos-setuid-probe; do
   real="/run/wrappers/bin/$name.real"
   [[ -L $real ]] || { echo "expected symlink $real" >&2; exit 1; }
-  owner=$(stat -h -c '%U' "$real")
+  owner=$(stat -c '%U' "$real")
   [[ $owner == root ]] || { echo "$real owned by $owner, expected root" >&2; exit 1; }
   target=$(readlink -f "$real")
   [[ $target == /nix/store/* ]] || { echo "$real points outside /nix/store: $target" >&2; exit 1; }
@@ -357,13 +364,22 @@ sudo ln -sfn /nonexistent/agos-cut /run/wrappers/bin-tmp
 ok_count=0
 fail_log=$(mktemp /tmp/agos-sudo-fail.XXXXXX)
 count_file=$(mktemp /tmp/agos-sudo-cnt.XXXXXX)
-chmod 0666 "$fail_log" "$count_file"
 stop_file=$(mktemp /tmp/agos-sudo-stop.XXXXXX)
+chmod 0666 "$fail_log" "$count_file"
 rm -f "$stop_file"
+
+hammer=
+cleanup_hammer() {
+  touch "$stop_file"
+  if [[ -n $hammer ]]; then wait "$hammer" 2>/dev/null || true; fi
+  rm -f "$stop_file"
+}
+trap cleanup_hammer EXIT
 
 (
   n=0
-  while [[ ! -e $stop_file ]]; do
+  start=$SECONDS
+  while [[ ! -e $stop_file ]] && ((SECONDS - start < 25)); do
     if out=$(sudo -n id -u 2>&1) && [[ $out == "0" ]]; then
       n=$((n + 1))
     else
@@ -371,14 +387,16 @@ rm -f "$stop_file"
     fi
   done
   echo "$n" >"$count_file"
-) &
+) </dev/null >/dev/null 2>&1 &
 hammer=$!
 
 for i in 1 2 3 4 5; do
-  sudo systemctl restart suid-sgid-wrappers.service
+  if ! timeout 30 sudo systemctl restart suid-sgid-wrappers.service; then
+    echo "suid-sgid-wrappers.service failed on restart $i" >&2
+    exit 1
+  fi
   if [[ -e /run/wrappers/bin-tmp || -L /run/wrappers/bin-tmp ]]; then
     echo "stale /run/wrappers/bin-tmp remained after restart $i" >&2
-    touch "$stop_file"; wait "$hammer"
     exit 1
   fi
   if ((i == 2)); then
@@ -386,16 +404,26 @@ for i in 1 2 3 4 5; do
     sudo touch /run/wrappers/bin-tmp/leftover
   fi
 done
+
+# Simulate a cut mid-run with SIGKILL; sudo must keep working and a restart recovers cleanly.
+sudo systemctl start --no-block suid-sgid-wrappers.service || true
+sudo systemctl kill -s KILL suid-sgid-wrappers.service 2>/dev/null || true
+[[ $(sudo -n id -u) == "0" ]]
+sudo systemctl reset-failed suid-sgid-wrappers.service 2>/dev/null || true
+timeout 30 sudo systemctl restart suid-sgid-wrappers.service
+
 touch "$stop_file"
 wait "$hammer"
+hammer=
 ok_count=$(<"$count_file")
 if [[ -s $fail_log ]]; then
   cat "$fail_log" >&2
-  rm -f "$fail_log" "$count_file" "$stop_file"
+  rm -f "$fail_log" "$count_file"
   exit 1
 fi
-rm -f "$fail_log" "$count_file" "$stop_file"
-echo "--    sudo calls during 5 wrapper swaps: $ok_count ok, 0 failed"
+rm -f "$fail_log" "$count_file"
+trap - EXIT
+echo "--    sudo calls during 5 wrapper swaps + SIGKILL recovery: $ok_count ok, 0 failed"
 ((ok_count > 0)) || { echo "sudo loop did not run" >&2; exit 1; }
 
 # Restarting suid-sgid-wrappers.service must KEEP our wrappers (single writer).
