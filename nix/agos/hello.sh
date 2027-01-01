@@ -2,7 +2,9 @@
 system=/run/current-system
 selected() { [[ -f $system/units/$1.service ]]; }
 echo "agOS $(cat /etc/agos/version) on $(</proc/sys/kernel/hostname)"
-if grep -q -- '--dport 22 ' "$system/agos/ports"; then
+ports=$system/agos/ports4
+[[ -f $ports ]] || ports=$system/agos/ports
+if grep -qxF -- '-A agos-ports -p tcp --dport 22 -j ACCEPT' "$ports"; then
   echo "Connect with your SSH key"
   prefix="  ssh agent@"
 else

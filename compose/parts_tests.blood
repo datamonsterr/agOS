@@ -88,6 +88,7 @@ test "each field of Part leaves base settings alone and each base field of Machi
         fleet.Part { services: [fleet.Service { name: "app", run: "true" }] },
         fleet.Part { files: [fleet.File { path: "/etc/app/x", text: "hi" }] },
         fleet.Part { open_ports: [8081] },
+        fleet.Part { ports: [fleet.Port { number: 8081, udp: true }] },
     ]
     for p in changed_parts {
         let m = base.clone()

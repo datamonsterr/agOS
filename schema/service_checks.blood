@@ -46,6 +46,21 @@ priv fn check_env(name: str, s: Service, mut found: Vec<Invalid>) {
     }
 }
 
+priv fn check_keys(name: str, s: Service, mut found: Vec<Invalid>) {
+    if s.keys.is_empty() { return }
+    if s.run.is_empty() && !s.forwards() {
+        found.push(KeyInvalid.KeysOnDropIn { name: name.clone(), service: s.name.clone() }.to_invalid())
+    }
+    let seen: Set<str> = Set.new()
+    for key in s.keys {
+        if key.is_empty() || key.starts_with(".") || key.starts_with("-") || !only_has(key, "-_.") {
+            found.push(KeyInvalid.BadKeyName { name: name.clone(), service: s.name.clone(), key: key.clone() }.to_invalid())
+        } else if !seen.insert(key.clone()) {
+            found.push(KeyInvalid.DuplicateKey { name: name.clone(), service: s.name.clone(), key: key.clone() }.to_invalid())
+        }
+    }
+}
+
 priv fn has_section(s: Service, section: str) -> bool {
     match section {
         "Unit" => true
@@ -84,9 +99,15 @@ priv fn check_more(name: str, s: Service, mut found: Vec<Invalid>) {
             found.push(ServiceInvalid.RetargetedUnit { name: name.clone(), service, section: section.clone(), key }.to_invalid())
         } else if key == "RestartMode" && !s.on_fail.is_empty() {
             found.push(ServiceInvalid.RestartModeWithOnFail { name: name.clone(), service }.to_invalid())
+        } else if key == "LoadCredential" || key == "LoadCredentialEncrypted" {
+            let value = pair.after.trim()
+            let id = value[0..(value.find(":") ?? value.len())].clone()
+            if s.keys.contains(id) {
+                found.push(KeyInvalid.LoadCredentialWithKeys { name: name.clone(), service, key: id }.to_invalid())
+            }
         }
     }
-    if s.when is .OnConnect { .. } && s.open_ports.is_empty() && !socket {
+    if s.when is .OnConnect { .. } && s.open_ports.is_empty() && s.ports.is_empty() && !socket {
         found.push(ServiceInvalid.NoSocket { name: name.clone(), service: s.name.clone() }.to_invalid())
     }
 }
@@ -107,5 +128,6 @@ priv fn check_service(machine: str, s: Service, mut found: Vec<Invalid>) {
         }
     }
     check_env(machine, s, mut found)
+    check_keys(machine, s, mut found)
     check_more(machine, s, mut found)
 }

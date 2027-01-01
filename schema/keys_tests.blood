@@ -1,0 +1,135 @@
+namespace fleet
+
+priv fn key_machine(services: Vec<Service>) -> Machine {
+    let m = sample()
+    m.services = services.clone()
+    m
+}
+
+priv fn key_svc(name: str, keys: Vec<str>) -> Service {
+    Service { name: name.clone(), run: "true", keys: keys.clone() }
+}
+
+priv fn key_with_ctl(prefix: str, b: u8, suffix: str) -> str {
+    let raw: Vec<u8> = std.bytes.of_str(prefix)
+    raw.push(b)
+    for i in 0..suffix.len() { raw.push(suffix.byte(i)) }
+    std.text.from_utf8(raw) ?? ""
+}
+
+test "a service without keys defaults to empty, also from older JSON" {
+    let s = Service { name: "app", run: "true" }
+    assert s.keys == []
+    let old = std.json.encode(s).replace(",\"keys\":[]", "")
+    assert !old.contains("\"keys\"")
+    assert std.json.decode<Service>(old)? == s
+
+    let with_keys = key_svc("app", ["api-key_1.2", "network.wireguard.private.wg0"])
+    assert std.json.decode<Service>(std.json.encode(with_keys))? == with_keys
+}
+
+test "KeyInvalid reasons explain the machine, service and key" {
+    let cases: Vec<(KeyInvalid, str)> = [
+        (.BadKeyName { name: "box", service: "app", key: ".bad" }, ".bad"),
+        (.DuplicateKey { name: "box", service: "app", key: "dup.key" }, "dup.key"),
+        (.LoadCredentialWithKeys { name: "box", service: "app", key: "demo.key" }, "demo.key"),
+        (.KeysOnDropIn { name: "box", service: "app" }, "keys"),
+    ]
+    for (reason, token) in cases {
+        let msg = reason.explain()
+        assert msg.contains("\"box\"") && msg.contains("\"app\"") && msg.contains(token)
+        assert reason.to_invalid() == .Area { text: msg }
+    }
+}
+
+test "bad key names are refused" {
+    let bad: Vec<str> = [
+        "", ".", "..", ".hidden", "-", "-lead",
+        "a/b", "../escape", "a:b", "a b", "a=b", "a$$b", "a@b",
+        "a\nb", "a\rb", "a\tb",
+        key_with_ctl("a", 0, "b"), key_with_ctl("a", 127, "b"),
+        "a\\", "café",
+    ]
+    for key in bad {
+        let s = key_svc("app", [key.clone()])
+        assert problems(key_machine([s])) == [
+            KeyInvalid.BadKeyName { name: "box", service: "app", key: key.clone() }.to_invalid()
+        ]
+    }
+    let ok = key_svc("app", ["a", "Z", "0", "_", "api-key_1.2.3", "network.wireguard.private.wg0", "end.", "end-"])
+    assert problems(key_machine([ok])) == []
+}
+
+test "duplicate key names on one service are refused, shared across services are allowed" {
+    let dup = key_svc("app", ["api.key", "api.key"])
+    assert problems(key_machine([dup])) == [
+        KeyInvalid.DuplicateKey { name: "box", service: "app", key: "api.key" }.to_invalid()
+    ]
+    let one = key_svc("one", ["shared.key"])
+    let two = key_svc("two", ["shared.key"])
+    assert problems(key_machine([one, two])) == []
+}
+
+test "LoadCredential and LoadCredentialEncrypted in more are refused only for a name in keys" {
+    for more in [
+        "[Service]\n  LoadCredential = demo:/run/agos/keys/demo\n",
+        "[Service]\nLoadCredentialEncrypted=demo:/run/agos/keys/demo\n",
+        "[Service]\n  LoadCredentialEncrypted = demo:/run/agos/keys/demo\n",
+    ] {
+        let s = key_svc("app", ["demo"])
+        s.more = more.clone()
+        assert problems(key_machine([s])) == [
+            KeyInvalid.LoadCredentialWithKeys { name: "box", service: "app", key: "demo" }.to_invalid()
+        ]
+    }
+
+    for more in [
+        "[Service]\nLoadCredential=other:/run/agos/keys/other\n",
+        "[Service]\nLoadCredentialEncrypted=other:/run/agos/keys/other\n",
+        "[Service]\nSetCredential=demo:value\n",
+        "[Service]\nImportCredential=demo\n",
+        "[Service]\n# LoadCredential=demo:/run/agos/keys/demo\n; LoadCredentialEncrypted=demo:/run/agos/keys/demo\nEnvironmentFile=/run/agos/keys/demo\n",
+    ] {
+        let s = key_svc("app", ["demo"])
+        s.more = more.clone()
+        assert problems(key_machine([s])) == []
+    }
+
+    let without_keys = key_svc("app", [])
+    without_keys.more = "[Service]\nLoadCredential=demo:/run/agos/keys/demo\nLoadCredentialEncrypted=demo:/run/agos/keys/demo\n"
+    assert problems(key_machine([without_keys])) == []
+}
+
+test "keys on a drop-in for a unit of the base are refused" {
+    let with_more = Service { name: "base-svc", run: "", keys: ["demo"], more: "[Service]\nMemoryMax=512M\n" }
+    assert problems(key_machine([with_more])) == [
+        KeyInvalid.KeysOnDropIn { name: "box", service: "base-svc" }.to_invalid()
+    ]
+
+    let keys_only = Service { name: "base-svc", run: "", keys: ["demo"] }
+    assert problems(key_machine([keys_only])) == [
+        KeyInvalid.KeysOnDropIn { name: "box", service: "base-svc" }.to_invalid()
+    ]
+
+    let slice = Service { name: "user-1000.slice", run: "", keys: ["demo"] }
+    assert problems(key_machine([slice])) == [
+        KeyInvalid.KeysOnDropIn { name: "box", service: "user-1000.slice" }.to_invalid()
+    ]
+}
+
+test "key problems inside parts and alongside on_fail are reported" {
+    let m = sample()
+    m.parts = [Part { services: [key_svc("app", [".bad"])] }]
+    assert problems(m) == [
+        KeyInvalid.BadKeyName { name: "box", service: "app", key: ".bad" }.to_invalid()
+    ]
+
+    let combo = key_svc("app", [".bad", "ok.key", "ok.key"])
+    combo.on_fail = "echo failed"
+    combo.more = "[Service]\nLoadCredential=x:/run/agos/keys/x\nLoadCredential=ok.key:/run/agos/keys/ok.key\n"
+    let found = problems(key_machine([combo]))
+    assert found.len() == 3
+    assert found.contains(KeyInvalid.BadKeyName { name: "box", service: "app", key: ".bad" }.to_invalid())
+    assert found.contains(KeyInvalid.DuplicateKey { name: "box", service: "app", key: "ok.key" }.to_invalid())
+    assert found.contains(KeyInvalid.LoadCredentialWithKeys { name: "box", service: "app", key: "ok.key" }.to_invalid())
+}

@@ -7,6 +7,9 @@
   runCommand,
 }:
 forbidden: name: roots:
+assert lib.assertMsg (lib.all (
+  d: d.builder != "builtin:fetchurl"
+) forbidden) "${name}: Nix's own download can hang a build, see nix/downloads-with-curl.nix";
 runCommand name
   {
     __structuredAttrs = true;

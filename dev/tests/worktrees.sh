@@ -35,6 +35,15 @@ new_setting_is_live() {
   sed -i '0,/watchdog_secs: .*/s//&\n            test_setting: 1/' "$copy/config/machines.blood"
   live_in_copy 'grep test_setting /run/current-system/agos/config/machines.blood'
 }
+# A VM that stands still for a moment, as a busy one does. The command waits for it, and does not fail.
+late_answer_is_no_failure() {
+  local pid since session port status=0
+  running && pkill -STOP --session "$session" || return
+  { sleep 4; pkill -CONT --session "$session"; } &
+  in_vm true || status=$?
+  wait $!
+  return "$status"
+}
 live_in_copy() { # COMMAND IN ITS VM
   { in_copy dev/vm && in_copy dev/vm ssh "$1"; } >"$state/copy.log" 2>&1 || { cat "$state/copy.log"; return 1; }
   sed -n 's/^ok   S1.2 /--    /p' "$state/copy.log" | grep .
@@ -45,6 +54,7 @@ tests() {
   expect S1.5 "another VM on its port gets no command" only_its_own_vm_gets_a_command
   expect S1.2 "an edit of the base system is live" base_edit_is_live
   expect S1.2 "a new setting is live" new_setting_is_live
+  expect - "a command waits for a VM that answers late" late_answer_is_no_failure
   in_copy dev/vm down
   rm -rf "$copy"
 }

@@ -1,0 +1,27 @@
+namespace fleet
+
+/// Reasons that a service's keys are refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum KeyInvalid {
+    BadKeyName { name: str, service: str, key: str }
+    DuplicateKey { name: str, service: str, key: str }
+    LoadCredentialWithKeys { name: str, service: str, key: str }
+    KeysOnDropIn { name: str, service: str }
+}
+
+pub fn KeyInvalid.explain(k: KeyInvalid) -> str {
+    match k {
+        .BadKeyName { name, service, key } =>
+            "machine \"$name\": service \"$service\": key \"$key\" must use only a-z, A-Z, 0-9, \"-\", \"_\" and \".\", and not start with \".\" or \"-\""
+        .DuplicateKey { name, service, key } =>
+            "machine \"$name\": service \"$service\": key \"$key\" is listed twice"
+        .LoadCredentialWithKeys { name, service, key } =>
+            "machine \"$name\": service \"$service\": \"$key\" is already passed from keys, so LoadCredential= or LoadCredentialEncrypted= with that name in more is not allowed"
+        .KeysOnDropIn { name, service } =>
+            "machine \"$name\": service \"$service\": keys cannot be used on a drop-in for a unit of the base"
+    }
+}
+
+pub fn KeyInvalid.to_invalid(k: KeyInvalid) -> Invalid {
+    .Area { text: k.explain() }
+}

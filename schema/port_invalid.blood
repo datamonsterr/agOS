@@ -1,0 +1,45 @@
+namespace fleet
+
+/// Reasons that a machine's port rules are refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum PortInvalid {
+    BadPortNumber { name: str, port: u64 }
+    BadPortRange { name: str, from_port: u64, to: u64 }
+    SshPortAlwaysOpen { name: str, from: str }
+    BadPortFrom { name: str, from: str }
+    DuplicatePortRule { name: str, port: u64, to: u64, udp: bool, from: str, first: str, second: str }
+    ConnectPortNotSingleTcp { name: str, service: str, port: u64, to: u64, udp: bool }
+}
+
+pub fn PortInvalid.explain(p: PortInvalid) -> str {
+    match p {
+        .BadPortNumber { name, port } =>
+            "machine \"$name\": port $port must be 1 to 65535"
+        .BadPortRange { name, from_port, to } =>
+            "machine \"$name\": port range $from_port to $to must end at or after $from_port and at most 65535"
+        .SshPortAlwaysOpen { name, from } => {
+            if from.is_empty() {
+                "machine \"$name\": TCP port 22 is always open when ssh is on. Use ssh to control it"
+            } else {
+                "machine \"$name\": TCP port 22 is always open when ssh is on and cannot be restricted to \"$from\""
+            }
+        }
+        .BadPortFrom { name, from } =>
+            "machine \"$name\": port source \"$from\" must be an interface, an IP address or a CIDR range with no \"+\", \"!\", control character or trailing \"\\\". Write the prefix length in decimal without leading zeros"
+        .DuplicatePortRule { name, port, to, udp, from, first, second } => {
+            let proto = if udp { "udp" } else { "tcp" }
+            let range = if to == 0 || to == port { "$port" } else { "$port-$to" }
+            let scope = if from.is_empty() { "everywhere" } else { from.clone() }
+            "machine \"$name\": $proto port $range from $scope is in both $first and $second"
+        }
+        .ConnectPortNotSingleTcp { name, service, port, to, udp } => {
+            let proto = if udp { "udp" } else { "tcp" }
+            let range = if to == 0 || to == port { "$port" } else { "$port-$to" }
+            "machine \"$name\": service \"$service\": OnConnect accepts only single TCP ports, not $proto port $range"
+        }
+    }
+}
+
+pub fn PortInvalid.to_invalid(p: PortInvalid) -> Invalid {
+    .Area { text: p.explain() }
+}
