@@ -199,7 +199,7 @@ if grep -rqF -- \"\$secret\" /etc /run/current-system/units /run/current-system/
   exit 1
 fi
 echo WG_TWO_NS_OK
-' _ $(printf '%q ' "$wg_name" "$wg_host_tun" "$wg_peer_tun" "${built[0]}/bin/wg") || return 1"
+' _ $(printf '%q ' "$wg_name" "$wg_host_tun" "$wg_peer_tun" "${built[0]}/bin/wg")" || return 1
   # Undo must remove the link and its route.
   in_vm 'agos undo' || return 1
   in_vm "sudo bash -se -- '$wg_name' '$wg_peer_tun'" <<'SH'
