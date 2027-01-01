@@ -29,7 +29,8 @@ pub fn sysctl(key: str, value: str) -> Part {
 pub fn module(name: str, options: str = "") -> Part {
     let files: Vec<File> = [File { path: "/etc/modules-load.d/90-agos-$name.conf", text: "$name\n" }]
     if !options.is_empty() {
-        files.push(File { path: "/etc/modprobe.d/90-agos-$name.conf", text: "options $name $options\n" })
+        // kmod appends options in filename order. The base sets defaults in systemd.conf.
+        files.push(File { path: "/etc/modprobe.d/zz-agos-$name.conf", text: "options $name $options\n" })
     }
     Part { files }
 }
@@ -37,7 +38,7 @@ pub fn module(name: str, options: str = "") -> Part {
 /// A kernel module blocked with `blacklist` and `install NAME /run/current-system/sw/bin/false`.
 pub fn no_module(name: str) -> Part {
     Part { files: [File {
-        path: "/etc/modprobe.d/90-agos-$name.conf"
+        path: "/etc/modprobe.d/zz-agos-$name.conf"
         text: "blacklist $name\ninstall $name /run/current-system/sw/bin/false\n"
     }] }
 }

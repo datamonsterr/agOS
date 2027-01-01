@@ -78,7 +78,8 @@ priv fn live_problem(f: File) -> str {
         if has_control(f.text, true) { return "remove control characters" }
         let lines = f.text.lines()
         if (file.starts_with("00-agos-") && dir == "tmpfiles.d") ||
-            (file.starts_with("90-agos-") && (dir == "sysctl.d" || dir == "modules-load.d" || (dir == "modprobe.d" && f.text.starts_with("options ")))) {
+            (file.starts_with("90-agos-") && (dir == "sysctl.d" || dir == "modules-load.d")) ||
+            (file.starts_with("zz-agos-") && dir == "modprobe.d" && f.text.starts_with("options ")) {
             if lines.len() != 1 { return "a setting must fit on one line" }
         }
         for raw in lines {
