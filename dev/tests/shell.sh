@@ -896,18 +896,11 @@ PY' </dev/null
 }
 
 shell_after_restart() {
-  apply_shell 'namespace fleet
-
-pub fn test_home() -> Home {
-    let h = empty_home()
-    h.shell = Shell {
-        aliases: [Alias { name: "hello", command: "echo ready" }]
-        env: [EnvVar { name: "AGOS_GEN", value: "after-boot" }]
-        projects: ["~/dev"]
-    }
-    h
-}' "$direnv_pkgs" || return
-  local before
+  local before example
+  example=$(sed -n '/^### Shell$/,/^```$/p' docs/src/content/docs/reference/config-schema.md |
+    sed '1,/^```blood$/d; $d') || return
+  apply_shell "$example
+pub fn test_home() -> Home { shell_home() }" "$direnv_pkgs" || return
   before=$(system)
   in_vm '[[ -f ~/.bashrc && ! -s ~/.bashrc ]] && rm ~/.bashrc &&
     mkdir -p ~/dev/restart && echo "export PROJECT=restored" >~/dev/restart/.envrc' || return
@@ -915,9 +908,10 @@ pub fn test_home() -> Home {
   up "$(<"$state/vm")" && [[ $(system) == "$before" ]] &&
     check_vm __RESTORED__ '
       set -eu
-      [[ -f ~/.bashrc && ! -s ~/.bashrc && $AGOS_GEN == after-boot ]]
-      [[ $(bash -ic hello </dev/null 2>/dev/null) == ready ]]
-      [[ $(systemd-run --user --quiet --wait --collect --pipe printenv AGOS_GEN) == after-boot ]]
+      [[ -f ~/.bashrc && ! -s ~/.bashrc && $WORK == "$HOME/dev" && $PATH == "$HOME/bin:"* ]]
+      [[ $(bash -ic "cdw && shopt -q histappend && pwd" </dev/null 2>/dev/null) == "$WORK" ]]
+      [[ $(work-root) == "$WORK" ]]
+      [[ $(systemd-run --user --quiet --wait --collect --pipe printenv WORK) == "$WORK" ]]
       [[ $(cd ~/dev/restart && bash -c "printenv PROJECT" </dev/null) == restored ]]
       echo __RESTORED__
     '
