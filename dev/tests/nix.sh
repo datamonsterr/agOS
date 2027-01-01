@@ -196,7 +196,7 @@ in derivation {
   name = \"$name\";
   system = \"x86_64-linux\";
   builder = \"\${bash}/bin/bash\";
-  args = [\"-c\" \"export PATH=\${coreutils}/bin; sleep 6.17; printf done-%s\\\\n \$((6 * 7)) >\$out\"];
+  args = [\"-c\" \"export PATH=\${coreutils}/bin; sleep 6.17; echo done-\$((6 * 7)) >\$out\"];
 }' >/tmp/agos-slow-build.out 2>/tmp/agos-slow-build.err || r=\$?; echo \$r >/tmp/agos-slow-build.rc" </dev/null >/dev/null 2>&1 &
 echo $! >/tmp/agos-slow-build.pid
 # Wait until the exact sandboxed `sleep 6.17` process is running (not the outer bash command string).

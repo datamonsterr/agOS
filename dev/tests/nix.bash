@@ -112,7 +112,7 @@ build_pkg() { # NAME MARKER_NUM
     name = \"$name\";
     system = \"x86_64-linux\";
     builder = \"\${bash}/bin/bash\";
-    args = [\"-c\" \"export PATH=\${coreutils}/bin; mkdir -p \$out/bin; printf '#!/bin/sh\\\\necho built-%s\\\\n' \$((6 * $n)) >\$out/bin/$name; chmod +x \$out/bin/$name\"];
+    args = [\"-c\" \"export PATH=\${coreutils}/bin; mkdir -p \$out/bin; printf '#!/bin/sh\necho built-%s\n' \$((6 * $n)) >\$out/bin/$name; chmod +x \$out/bin/$name\"];
   }"
 }
 
@@ -149,7 +149,7 @@ sudo chmod 644 "$key_dir/pkg1" "$key_dir/pkg2" "$key_dir/pkg_unsigned" "$key_dir
 to_delete=("$key_dir/pkg1" "$key_dir/pkg2" "$key_dir/pkg_unsigned")
 
 if [[ $with_release == 1 ]]; then
-  fake_base=$(build_pkg nixos-system-x86_64-linux-99.0.0 11)
+  fake_base=$(build_pkg nixos-system-vm-99.0.0 11)
   sudo nix store sign --key-file "$key_dir/good.sec" "$fake_base"
   # Put the fake base signed only by the config's added key in BOTH the config cache and the release tarball.
   sudo nix copy --to "file://$cache_dir" "$fake_base"

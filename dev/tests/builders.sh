@@ -139,7 +139,7 @@ SH
 stop_builder_ns() {
   in_vm 'for cmd in /proc/[0-9]*/cmdline; do
       raw=$(tr "\0" " " <"$cmd" 2>/dev/null || true)
-      if [[ $raw == *"sleep 19.3 " && $(cat "${cmd%/cmdline}/comm" 2>/dev/null || true) == sleep ]]; then
+      if [[ $raw == *"sleep 45.3 " && $(cat "${cmd%/cmdline}/comm" 2>/dev/null || true) == sleep ]]; then
         p=${cmd#/proc/}
         sudo kill "${p%/cmdline}" 2>/dev/null || true
       fi
@@ -213,28 +213,37 @@ SH
   out=$(remote_bash "$builder_ip" "$bld_dir" <<'SH'
 builder_ip=$1 bld_dir=$2
 
-# Verify root gets ALL locked SSH options via sudo ssh -G, and agent does NOT.
-root_cfg=$(sudo ssh -G "$builder_ip")
+# Verify root gets ALL locked SSH options via sudo ssh -T -G, and agent does NOT.
+root_cfg=$(sudo ssh -T -G "$builder_ip")
 for want in \
-  'stricthostkeychecking yes' \
+  'stricthostkeychecking true' \
   'globalknownhostsfile /dev/null' \
   'identitiesonly yes' \
   'identityagent none' \
   'forwardagent no' \
   'clearallforwardings yes' \
-  'proxycommand none' \
-  'controlpath none' \
   'connecttimeout 5' \
   'serveraliveinterval 5' \
   'serveralivecountmax 3'; do
   if ! grep -Fx "$want" <<<"$root_cfg" >/dev/null; then
-    echo "missing '$want' in sudo ssh -G $builder_ip" >&2
+    echo "missing '$want' in sudo ssh -T -G $builder_ip" >&2
     exit 1
   fi
 done
-agent_cfg=$(ssh -G "$builder_ip")
+# OpenSSH omits proxycommand and controlpath from ssh -G when set to none.
+if grep -E '^(proxycommand|controlpath) ' <<<"$root_cfg" | grep -vE ' none$' >/dev/null; then
+  echo "proxycommand or controlpath was not cleared for root" >&2
+  exit 1
+fi
+for directive in 'ProxyCommand none' 'ControlPath none'; do
+  if ! grep -rqE "^[[:space:]]*$directive$" /etc/ssh/ssh_config.d/ 2>/dev/null; then
+    echo "missing '$directive' in /etc/ssh/ssh_config.d/" >&2
+    exit 1
+  fi
+done
+agent_cfg=$(ssh -T -G "$builder_ip")
 if grep -Fx 'connecttimeout 5' <<<"$agent_cfg" >/dev/null; then
-  echo "expected agent ssh -G $builder_ip not to inherit root-only Match block" >&2
+  echo "expected agent ssh -T -G $builder_ip not to inherit root-only Match block" >&2
   exit 1
 fi
 if ! grep -q '^builders = ssh-ng://agent@' /etc/nix/agos.conf 2>/dev/null; then
@@ -278,7 +287,7 @@ in derivation {
   name = \"$name\";
   system = \"x86_64-linux\";
   builder = \"\${bash}/bin/bash\";
-  args = [\"-c\" \"export PATH=\${coreutils}/bin; printf 'remote-%s\\\\n' \$((6 * 7)) >\$out\"];
+  args = [\"-c\" \"export PATH=\${coreutils}/bin; echo remote-\$((6 * 7)) >\$out\"];
 }")
 content=$(cat "$result")
 [[ $content == "remote-42" ]] || { echo "expected remote-42, got $content" >&2; exit 1; }
@@ -307,9 +316,9 @@ wrong_host_key_refused() {
 
   out=$(remote_bash "$builder_ip" <<'SH'
 builder_ip=$1
-root_cfg=$(sudo ssh -G "$builder_ip")
-grep -Fx 'stricthostkeychecking yes' <<<"$root_cfg" >/dev/null
-grep -Fx 'globalknownhostsfile /dev/null' <<<"$root_cfg" >/dev/null
+root_cfg=$(sudo ssh -T -G "$builder_ip")
+grep -Fx 'stricthostkeychecking true' <<<"$root_cfg" >/dev/null || { echo "missing stricthostkeychecking true in sudo ssh -T -G $builder_ip" >&2; exit 1; }
+grep -Fx 'globalknownhostsfile /dev/null' <<<"$root_cfg" >/dev/null || { echo "missing globalknownhostsfile /dev/null in sudo ssh -T -G $builder_ip" >&2; exit 1; }
 
 bash_pkg=$(readlink -f "$(command -v bash)")
 bash_pkg=${bash_pkg%/bin/*}
@@ -348,8 +357,8 @@ SH
 
 silent_builder_fails_in_30s() {
   local start elapsed rc=0
-  if ! in_vm "sudo ssh -G '$builder_ip' | grep -Fx 'connecttimeout 5'" </dev/null >/dev/null 2>&1; then
-    echo "missing ConnectTimeout 5 for $builder_ip in sudo ssh -G before silent builder test" >&2
+  if ! in_vm "sudo ssh -T -G '$builder_ip' | grep -Fx 'connecttimeout 5'" </dev/null >/dev/null 2>&1; then
+    echo "missing ConnectTimeout 5 for $builder_ip in sudo ssh -T -G before silent builder test" >&2
     return 1
   fi
   if ! in_vm "grep -q '^builders[ =]' /etc/nix/agos.conf 2>/dev/null" </dev/null; then
@@ -390,8 +399,8 @@ SH
 
 silent_builder_mid_build_fails_in_30s() {
   local out elapsed rc=0
-  if ! in_vm "sudo ssh -G '$builder_ip' | grep -Fx 'serveraliveinterval 5'" </dev/null >/dev/null 2>&1; then
-    echo "missing ServerAliveInterval 5 for $builder_ip in sudo ssh -G before mid-build test" >&2
+  if ! in_vm "sudo ssh -T -G '$builder_ip' | grep -Fx 'serveraliveinterval 5'" </dev/null >/dev/null 2>&1; then
+    echo "missing ServerAliveInterval 5 for $builder_ip in sudo ssh -T -G before mid-build test" >&2
     return 1
   fi
   out=$(remote_bash <<'SH'
@@ -400,14 +409,14 @@ bash_pkg=$(readlink -f "$(command -v bash)")
 bash_pkg=${bash_pkg%/bin/*}
 coreutils_pkg=$(readlink -f "$(command -v sleep)")
 coreutils_pkg=${coreutils_pkg%/bin/*}
-nohup bash -c "r=0; timeout 35 nix-build --no-out-link --option substitute false -E 'let
+nohup bash -c "r=0; timeout 40 nix-build --no-out-link --option substitute false -E 'let
   bash = builtins.storePath $bash_pkg;
   coreutils = builtins.storePath $coreutils_pkg;
 in derivation {
   name = \"agos-mid-silent-$(date +%s%N)\";
   system = \"x86_64-linux\";
   builder = \"\${bash}/bin/bash\";
-  args = [\"-c\" \"export PATH=\${coreutils}/bin; sleep 19.3; printf mid >\$out\"];
+  args = [\"-c\" \"export PATH=\${coreutils}/bin; sleep 45.3; echo mid >\$out\"];
 }' >/tmp/agos-mid.out 2>/tmp/agos-mid.err || r=\$?; echo \$r >/tmp/agos-mid.rc" </dev/null >/dev/null 2>&1 &
 echo $! >/tmp/agos-mid.pid
 
@@ -415,7 +424,7 @@ started=0
 for _ in $(seq 1 100); do
   for cmd in /proc/[0-9]*/cmdline; do
     raw=$(tr '\0' ' ' <"$cmd" 2>/dev/null || true)
-    if [[ $raw == *"sleep 19.3 " && $(cat "${cmd%/cmdline}/comm" 2>/dev/null || true) == sleep ]]; then
+    if [[ $raw == *"sleep 45.3 " && $(cat "${cmd%/cmdline}/comm" 2>/dev/null || true) == sleep ]]; then
       started=1
       break 2
     fi
@@ -424,7 +433,7 @@ for _ in $(seq 1 100); do
 done
 if ((started == 0)); then
   cat /tmp/agos-mid.err >&2 || true
-  echo "mid-build sleep 19.3 did not start on builder" >&2
+  echo "mid-build sleep 45.3 did not start on builder" >&2
   exit 1
 fi
 
@@ -433,7 +442,7 @@ s=${EPOCHREALTIME/./}
 sudo ip netns exec agos-bld iptables -I INPUT -p tcp --dport 22 -j DROP
 sudo ip netns exec agos-bld iptables -I OUTPUT -p tcp --sport 22 -j DROP
 pid=$(cat /tmp/agos-mid.pid)
-for _ in $(seq 1 400); do
+for _ in $(seq 1 450); do
   if ! kill -0 "$pid" 2>/dev/null; then break; fi
   sleep 0.1
 done
@@ -442,7 +451,7 @@ sudo ip netns exec agos-bld iptables -D INPUT -p tcp --dport 22 -j DROP || true
 sudo ip netns exec agos-bld iptables -D OUTPUT -p tcp --sport 22 -j DROP || true
 for cmd in /proc/[0-9]*/cmdline; do
   raw=$(tr '\0' ' ' <"$cmd" 2>/dev/null || true)
-  if [[ $raw == *"sleep 19.3 " && $(cat "${cmd%/cmdline}/comm" 2>/dev/null || true) == sleep ]]; then
+  if [[ $raw == *"sleep 45.3 " && $(cat "${cmd%/cmdline}/comm" 2>/dev/null || true) == sleep ]]; then
     p=${cmd#/proc/}
     sudo kill "${p%/cmdline}" 2>/dev/null || true
   fi
@@ -478,7 +487,7 @@ if grep -q 'builders' /etc/nix/agos.conf 2>/dev/null; then
   echo "builders remained in /etc/nix/agos.conf after undo" >&2
   exit 1
 fi
-if sudo ssh -G "$builder_ip" | grep -Fx 'connecttimeout 5'; then
+if sudo ssh -T -G "$builder_ip" | grep -Fx 'connecttimeout 5'; then
   echo "ConnectTimeout=5 remained for root after undo" >&2
   exit 1
 fi

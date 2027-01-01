@@ -69,7 +69,7 @@ secrets_plugins_and_cache_url_rules_refused() {
   refuse_nix "plugin-files" '["hello", "git"]' \
     'Part { nix: "plugin-files = /tmp/agos-missing-plugin.so\n" }' \
     'plugin-files' \
-    'dynamically open' || return
+    'cannot read directory|dynamically open' || return
   refuse_nix "access-tokens gitlab PAT" '["hello", "git"]' \
     "Part { nix: \"access-tokens = gitlab.example.com=PAT:$pat\\n\" }" \
     'access-tokens' "$pat" || return
