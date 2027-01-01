@@ -63,7 +63,7 @@ sidebar: { order: 1 }
 | `dev/changed [REF]` | Print whether a change needs the system tests and the docs build |
 | `dev/changed jobs CODE DOCS JOB=RESULT ...` | Fail when CI skipped a job that the change needs, or ran one that it does not. CI runs it |
 | `dev/rules` | Check repository rules and look for private data. Set `BASE` to compare with another version than `origin/main` |
-| `dev/merge` | Rebase the branch, wait for green CI and merge the pull request by squash. A `fix-eval/` branch also needs a comment from the skill `eval-review`, read before and after CI. Print the failures when CI is red |
+| `dev/merge [NUMBER COMMIT]` | Rebase the branch, wait for green CI and merge the pull request by squash. With a number and a full commit, only the pull request that was approved at this commit, whatever is checked out. It works in a folder of its own. It stops when somebody pushes meanwhile, or when the rebased files are not the ones of a merge with `main`. A `fix-eval/` branch also needs a comment from the skill `eval-review`, read before and after CI. Print the failures when CI is red |
 | `dev/remote HOST --remove` | Delete the remote development container, downloads and cached copies |
 | `dev/goals tests M0` | List criteria missing a test in M0 |
 | `dev/remote HOST dev/vm` | Run the VM loop on a disposable Docker and KVM host |

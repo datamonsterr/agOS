@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# Brings the pull request of this branch into main: rebases it, waits for a green "ci", and makes one commit
-# of it, with the title of the pull request. When "ci" is red, dev/why prints every failure.
+# Brings a pull request into main: rebases it, waits for a green "ci", and makes one commit of it, with the title of
+# the pull request. When "ci" is red, dev/why prints every failure.
+#   dev/merge NUMBER COMMIT   the one that somebody approved, at this commit, in full. Nothing of it must be here
+#   dev/merge                 your own: the pull request of the branch here, at its last commit, also when that is not
+#                             pushed yet
+# It works in a folder of its own, so other agents can switch this one meanwhile. When somebody pushes, it stops.
 # A fix-eval/ branch also needs a comment of the skill eval-review for the evals and targets of this moment. It is
 # read before CI, and again right before the merge.
 #   dev/merge reviewed FINGERPRINT   only that question, for the comments that it reads
@@ -27,52 +31,113 @@ reviewed() { # FINGERPRINT
   [[ $(fingerprint "$commit" 2>/dev/null) == "$1" ]] || { echo "The commit of the review has other evals or targets: $verdict"; return 1; }
 }
 api() { gh api "repos/{owner}/{repo}/$1" --jq "$2" 2>/dev/null; }
-# May this branch change what it changes?
+# May this commit change what it changes?
 allowed() {
-  local print
-  BASE=origin/main dev/rules protected "$branch" || return
+  local print comments
+  BASE=$main dev/rules protected "$branch" "$sha" || return
   [[ $branch == fix-eval/* ]] || return 0
-  { print=$(fingerprint HEAD) && gh pr view "$branch" --json comments | reviewed "$print"; } ||
-    { echo "This changes the evals, and nobody has passed it. Use the skill eval-review. It ends with a comment, and its first line is: eval-review: pass $print commit=$(git rev-parse --short HEAD)"; return 1; }
+  { print=$(fingerprint "$sha") && comments=$(gh pr view "$number" --json comments) && reviewed "$print" <<<"$comments"; } ||
+    { echo "This changes the evals, and nobody has passed it. Use the skill eval-review. It ends with a comment, and its first line is: eval-review: pass $print commit=${sha:0:12}"; return 1; }
+}
+refuse() { echo "Not merged: $*"; exit 1; }
+# Asks GitHub once. Sets "number", "branch" and "head", the last commit there.
+look() { # NUMBER|BRANCH
+  local said state base fork
+  said=$(gh pr view "$1" --json number,state,baseRefName,isCrossRepository,headRefName,headRefOid \
+    --jq '"\(.number) \(.state) \(.baseRefName) \(.isCrossRepository) \(.headRefName) \(.headRefOid)"' 2>/dev/null) ||
+    refuse "GitHub shows no pull request for $1. Without one there is no ci: gh pr create --draft"
+  read -r number state base fork branch head <<<"$said"
+  [[ $1 == "$number" || $1 == "$branch" ]] || refuse "GitHub shows #$number of $branch for $1"
+  [[ $state == OPEN ]] || refuse "#$number is $state"
+  [[ $base == main ]] || refuse "#$number goes into $base, and not into main"
+  [[ $fork == false ]] || refuse "#$number comes from another repository, and its branch there cannot be pushed from here"
 }
 case ${1:-} in reviewed | fingerprint) "$@"; exit ;; esac
+# A number that is too big would be the name of a branch for gh.
+(($# == 0)) || [[ $# == 2 && $1 =~ ^[1-9][0-9]{0,8}$ && $2 =~ ^[0-9a-f]{40}$ ]] || { echo "usage: dev/merge [NUMBER COMMIT], and COMMIT has all 40 characters"; exit 2; }
 mail=$(git config user.email)
 # Without this address, GitHub writes the private one of the account into the commit.
 [[ $mail == *@users.noreply.github.com ]] || { echo "Set user.email to the noreply address of GitHub first"; exit 1; }
-branch=$(git branch --show-current)
-[[ $branch != main && -z $(git status --porcelain) ]] || { echo "Run this on a branch, with everything committed"; exit 1; }
-gh pr view "$branch" --json number >/dev/null 2>&1 || { echo "Open a draft pull request first: gh pr create --draft. Without one, there is no ci"; exit 1; }
+if (($#)); then
+  look "$1"
+  commit=$2
+  [[ $number == "$1" && $head == "$commit" ]] || refuse "the last commit of #$number on GitHub is $head, and not $commit"
+  git cat-file -e "$commit^{commit}" 2>/dev/null || git fetch --quiet origin "$commit"
+else
+  branch=$(git branch --show-current)
+  [[ -n $branch && $branch != main && -z $(git status --porcelain) ]] || { echo "Run this on a branch, with everything committed"; exit 1; }
+  commit=$(git rev-parse "refs/heads/$branch")
+  look "$branch"
+  # What is there must be in what is here. After a rebase below, that is the commit that it was made of.
+  known=$(git rev-parse --verify --quiet "refs/dev-merge/$number/$head") || known=$head
+  git merge-base --is-ancestor "$known" "$commit" 2>/dev/null ||
+    refuse "GitHub has $head, and your branch is not made of it. When nobody else pushed: git push --force-with-lease, dev/merge"
+fi
+echo "Merging #$number, the branch $branch, at $commit"
 
+shared=$PWD dir=$(mktemp -d)
+clean() {
+  cd "$shared"
+  git worktree remove --force "$dir/tree" 2>/dev/null || true
+  rm -rf "$dir"
+}
+trap clean EXIT
+git worktree add --quiet --detach "$dir/tree" "$commit"
+cd "$dir/tree"
+again="git push --force-with-lease, and dev/merge"
+(($# == 0)) || again="git push --force-with-lease, and somebody looks at the new commit"
+sha=$commit
 for _ in 1 2 3; do
-  git fetch --quiet origin main
-  git merge-base --is-ancestor origin/main HEAD || git rebase --quiet origin/main || {
-    echo "Another change is in the way, in: $(git diff --name-only --diff-filter=U | paste -sd' ')"
-    echo "Fix the marks, and in SPEC.md keep each ✅ of both sides. Then: git add FILES, git rebase --continue, dev/merge"
+  # Not origin/main: a branch can have this name too. Git keeps refs/worktree/ for this folder alone.
+  git fetch --quiet origin +refs/heads/main:refs/worktree/main
+  main=$(git rev-parse --verify refs/worktree/main)
+  if ! git merge-base --is-ancestor "$main" "$sha"; then
+    git checkout --quiet --detach "$commit"
+    git rebase --quiet "$main" || {
+      echo "Another change is in the way, in: $(git diff --name-only --diff-filter=U | paste -sd' ')"
+      echo "On your branch: git fetch origin main, git rebase origin/main. Fix the marks, and in SPEC.md keep each ✅ of both sides."
+      echo "Then: git add FILES, git rebase --continue, $again"
+      exit 1
+    }
+    sha=$(git rev-parse HEAD)
+  fi
+  # Git merges both once more, without the steps of the rebase. Each line must be at the same place.
+  { merged=$(git merge-tree --write-tree "$main" "$commit") && tree=$(git rev-parse "$sha^{tree}") && [[ $tree == "$merged" ]]; } || {
+    echo "Not merged: the rebase of $commit onto main is not what a merge of both is. Somebody must look:"
+    echo "On your branch: git fetch origin main, git rebase origin/main. When it is right: $again"
     exit 1
   }
   allowed || exit 1
-  sha=$(git rev-parse HEAD)
-  [[ $(git ls-remote origin "refs/heads/$branch" | cut -f1) == "$sha" ]] || git push --quiet --force-with-lease origin "HEAD:$branch"
+  if [[ $head != "$sha" ]]; then
+    git push --quiet --force-with-lease="refs/heads/$branch:$head" origin "$sha:refs/heads/$branch" || refuse "somebody else pushed to $branch"
+    [[ $sha == "$commit" ]] || { git update-ref "refs/dev-merge/$number/$sha" "$commit"; echo "After the rebase, it is $sha"; }
+  fi
   state='' start=$SECONDS
   while ((SECONDS - start < 900)); do
-    state=$(api "commits/$sha/check-runs?check_name=ci" '[.check_runs[] | select(.status == "completed").conclusion][0] // empty') || true
+    state=$(api "commits/$sha/check-runs?check_name=ci" '[.check_runs[] | select(.status == "completed").conclusion][0] // empty') || state=''
     [[ -z $state ]] || break
     sleep 10
   done
   if [[ $state != success ]]; then
     echo "ci: ${state:-no result after 15 minutes}"
-    dev/why || true
+    run=$(gh run list --workflow ci.yml --commit "$sha" --limit 1 --json databaseId --jq '.[0].databaseId') || run=''
+    [[ -z $run ]] || dev/why "$run" || true
     exit 1
   fi
-  gh pr ready "$branch" >/dev/null 2>&1 || true
-  # CI took minutes, and a review can have refused it meanwhile.
+  # CI took minutes. Somebody can have pushed or closed it meanwhile, and a review can have refused it.
   allowed || exit 1
+  look "$number"
+  [[ $head == "$sha" ]] || refuse "the last commit of #$number on GitHub is $head, and not $sha"
+  gh pr ready "$number" >/dev/null 2>&1 || true
   # GitHub refuses when main has moved since. Then again from the start.
-  if gh pr merge "$branch" --squash --match-head-commit "$sha" --author-email "$mail"; then
-    dev/vm down || true
-    echo "Merged. Now delete the worktree and the branch: git worktree remove, git branch -D $branch"
+  if gh pr merge "$number" --squash --match-head-commit "$sha" --author-email "$mail"; then
+    git for-each-ref --format='delete %(refname)' "refs/dev-merge/$number/" | git update-ref --stdin
+    echo "Merged #$number"
+    (($# == 0)) || exit 0
+    "$shared/dev/vm" down || true
+    echo "Now delete the worktree and the branch: git worktree remove, git branch -D $branch"
     echo "If its VM runs on another computer, before that: dev/remote HOST dev/vm down"
     exit
   fi
 done
-exit 1
+refuse "GitHub refused it three times"
