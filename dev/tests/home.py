@@ -494,6 +494,7 @@ runpy.run_path(os.environ["HOME_LINKS"])
         broken_new.write_text("{broken", encoding="utf-8")
         err = self.apply(self.merge_system({".config/broken-new.json": '{"a":1}'}), "check", False)
         self.assertIn("broken-new.json", err)
+        self.assertIn("comments and trailing commas", err)
 
         pre = self.home / ".config/pre.json"
         pre.write_text('{"k":1}\n', encoding="utf-8")
@@ -510,6 +511,9 @@ runpy.run_path(os.environ["HOME_LINKS"])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
         self.assertEqual(pre.read_text(encoding="utf-8"), "{broken")
+        removed = self.apply(self.empty, "check")
+        self.assertIn(".local/state/agos/settings", removed)
+        self.assertIn("old values", removed)
 
     def test_h7_a_blocked_existing_file_does_not_stop_the_others(self):
         target = self.home / "dir/prefs"

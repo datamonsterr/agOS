@@ -381,7 +381,7 @@ def combine(proc, current, ours, owned):
         raise OSError("compose merge stopped")
     result = json.loads(reply)
     if result is None:
-        raise ValueError("expected a JSON object with unique keys")
+        raise ValueError("expected a JSON object with unique keys. JSON comments and trailing commas are not supported")
     return result
 
 
@@ -451,6 +451,8 @@ def settings_changes(proc, todo, active, saved, writing):
                 changes[path] = change
         except (ValueError, PermissionError, FileExistsError) as e:
             message = f"~/{path}: {e}. Fix the file and run agos apply again"
+            if path not in active:
+                message += f". Deleting ~/{settings} stops retries but discards the old values for all merged files"
             if path in saved:
                 notice(message)
             else:

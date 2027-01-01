@@ -76,15 +76,17 @@ namespace fleet
 
 pub fn editor_home() -> Home {
     let h = empty_home()
+    let font = std.json.object()
+    font.push("family", .Str { value: "Monospace" })
+    let preferences = std.json.object()
+    preferences.push("theme", .Str { value: "dark" })
+    preferences.push("font", std.json.ObjectBuilder.finish(move font))
     h.settings = [
         Settings {
             path: ".config/editor/preferences.json"
             format: .Json
             keep: true
-            value: .Object {
-                keys: std.buf.one("theme")
-                values: std.buf.one(.Str { value: "dark" })
-            }
+            value: std.json.ObjectBuilder.finish(move preferences)
         },
     ]
     h
@@ -103,17 +105,23 @@ With `keep: false` the whole file is a read-only link. Choose a format the progr
 
 INI and lines need nonempty keys and single-line text without leading or trailing spaces. INI keys cannot contain `=` or `:` or start with `#`, `;` or `[`. A line key cannot contain the separator.
 
-Use `keep: true` with `.Json` when the program writes the file too. In the example the profile sets `theme` and leaves other keys alone. Objects merge recursively. Lists and other values are replaced in full. The file keeps its permissions. A new one is private to `agent` (mode `0600`). Leave `PATH.agos-new` free next to it.
+Use `keep: true` with `.Json` when the program writes the file too. Objects merge recursively. The example sets `theme` and `font.family` and leaves a program's `font.size` alone. Lists and other values are replaced in full. agOS can change spaces and line breaks even when the values are the same. It preserves file permissions and creates new files with mode `0600`. Leave `PATH.agos-new` free next to the file.
 
-On first use, a broken file, a link or a directory in the way stops the switch. If a file already in the profile breaks, agOS reports it and continues. A program that saves an older copy can overwrite the profile's keys. The next boot, switch or `agos apply` sets them again.
+Use plain JSON. Comments and trailing commas are unsupported. On first use, an invalid or unwritable file, a personal link or a directory in the way stops the switch. If a file already in the profile breaks, agOS reports it and continues.
+
+Close the program before applying changes. A save between agOS's last check and the file replacement can be lost. A program that saves an older copy afterward can overwrite the profile's keys. The next boot, switch or `agos apply` sets them again.
+
+You can switch an agOS link to `keep: true` with a single `agos apply`. To go back to a link, first apply a profile without that path. Move any remaining personal files aside, then add the link and apply again.
 
 Removing a key or undoing the change restores the previous value, or removes the key if it was absent. A value the program has since changed stays as it is. agOS saves the values it needs for undo in `~/.local/state/agos/settings` (mode `0600`). A release from before this feature leaves both the merged file and that list untouched on rollback. The next release that understands the list uses it to restore or reapply the keys.
+
+If a file still triggers warnings after it leaves the profile, fix it and run `agos apply` to restore its old values. Deleting `~/.local/state/agos/settings` stops these retries and permanently discards the saved values for **all** merged files.
 
 ### Folders and binary files
 
 In a profile, set `h.folders = [Folder { path: ".config/editor/themes/night", from: "themes/night" }]` to link `~/.config/editor/themes/night` to a snapshot of `themes/night` in the config folder. Declare one `Folder` per theme or skill so an agent can add another beside it.
 
-`from` names a file or directory below the config folder. Relative links must resolve inside the copied directory. Bytes, executable bits and empty directories survive. Everybody can read the snapshot in the store, so keep credentials out of it. Run `agos apply` after editing the source. Updates and undo can reuse a generation's snapshot even after the source disappears.
+`from` names a file or directory below the config folder. Spaces and accented letters are allowed. Relative links must resolve inside the copied directory. Bytes, executable bits and empty directories survive. Everybody can read the snapshot in the store, so keep credentials out of it. agOS checks text for private keys and tokens. It treats files with a NUL byte in the first 8,000 bytes as binary and skips that check. Run `agos apply` after editing the source. Updates and undo can reuse a generation's snapshot even after the source disappears.
 
 ### Git
 

@@ -289,6 +289,16 @@ pub fn test_home() -> Home {
     agos apply agos/config | grep -F "this config is live already"'
 }
 
+settings_example() {
+  local example
+  example=$(sed -n '/^### Settings$/,/^```$/p' docs/src/content/docs/reference/config-schema.md |
+    sed '1,/^```blood$/d; $d') || return
+  in_vm 'mkdir -p ~/.config/editor && echo "{\"font\":{\"size\":14}}" >~/.config/editor/preferences.json' || return
+  apply_home "$example
+pub fn test_home() -> Home { editor_home() }" || return
+  in_vm 'jq -e ". == {\"theme\":\"dark\",\"font\":{\"family\":\"Monospace\",\"size\":14}}" ~/.config/editor/preferences.json'
+}
+
 settings_npm() {
   in_vm '
     set -eu
@@ -561,6 +571,7 @@ tests() {
   expect H7 "merged JSON settings keep other keys, rights, exact numbers, and program edits" settings_merge_keeps_other_keys
   expect H7 "removing a merged key or undoing restores the old value and keeps program edits" settings_merge_undo_restores
   expect H7 "a broken file added by this change is refused, and one already in the profile is named" settings_merge_broken_file
+  expect H7 "the settings example in the reference keeps the editor's font size" settings_example
   expect H7 "npm sees the profile setting and its own edit survives undo" settings_npm
   expect H7 "a restart reapplies the settings of the booted system" settings_merge_on_boot
   expect H15 "a folder preserves arbitrary bytes, run bits, empty folders, and internal links after GC" folder_contents_roundtrip

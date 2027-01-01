@@ -21,7 +21,7 @@ pub fn explain(problem: Problem) -> str {
         .NeedsNewBase { machine, setting } => "machine \"$machine\": $setting is part of the base system, and \"agos apply\" cannot change it yet"
         .ServiceOfBase { machine, name } => "machine \"$machine\": service \"$name\": the base system has a service with this name, take another one"
         .FileOfBase { machine, path, base } => "machine \"$machine\": file \"$path\": $base is part of the base system"
-        .BadFolder { machine, from } => "machine \"$machine\": folder from \"$from\": choose a readable file or folder under the config, with only relative links that stay inside it"
+        .BadFolder { machine, from } => "machine \"$machine\": folder from \"$from\": choose a readable file or folder under the config. Use only relative links that stay inside it. Fix any errors above and run agos apply again"
     }
 }
 

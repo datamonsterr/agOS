@@ -221,6 +221,8 @@ test "H15 each folder has one home link and stays in the store with its system" 
 }
 
 test "H15 missing folders are named with all the other problems" {
+    let advice = explain(.BadFolder { machine: "box", from: "missing" })
+    assert advice.contains("missing") && advice.contains("agos apply")
     let m = machine(["ripgrap"])
     m.home.folders = [
         fleet.Folder { path: ".config/one", from: "missing" },
