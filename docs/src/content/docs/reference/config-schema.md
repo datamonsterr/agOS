@@ -141,15 +141,43 @@ Git reads the defaults through `/etc/gitconfig` for all users, including `sudo g
 
 | Field | Accepted value or meaning |
 | --- | --- |
-| `name` | Unique on the machine, 1–26 lowercase ASCII letters, digits or hyphens. Not the name of a service in the base system |
+| `name` | Unique on the machine, 1–26 lowercase ASCII letters, digits or hyphens. A name from the base system is reserved for a drop-in |
 | `run` | A shell command. It starts in `/var/lib/NAME`, a folder of its own that stays |
-| `packages` | Packages whose programs `run` uses. Programs of the base system are there too, the tools of the machine are not |
-| `when` | `.Always`, the default: starts at boot, and again when it ends. `.At { calendar: "Mon 03:00" }`: starts at a [systemd time](https://www.freedesktop.org/software/systemd/man/latest/systemd.time.html), also later when the machine was off |
-| `user` | `.Agent`, the default. `.Root`. `.Own`: a user that only this service has |
-| `open_ports` | As for the machine. `agos-check` waits until something listens on them |
-| `files` | Files in `/etc` for this service. A change in one of them starts it again |
+| `packages` | Programs for `run` and `on_fail`, in addition to those of the base system. List any machine tools you need here too |
+| `when` | `.Always` by default. Start at boot and again when the program ends |
+| `user` | `.Agent` by default, `.Root`, `.Own` for a private user, or `.Named { name: "alice" }` for an existing account |
+| `open_ports` | Open to every network. `agos-check` checks the listeners for `.Always` and the socket unit for `.OnConnect` |
+| `files` | Files in `/etc` for this service. Changing one restarts the service if it is running |
+| `env` | A list of `EnvVar { name: "LANG", value: "C" }`. Each name occurs once. Values keep spaces, quotes, dollar signs and line breaks. Other control characters are refused |
+| `on_fail` | A shell command with the service's user and environment. It reads up to the last 50 journal records of the failed run on standard input |
+| `more` | Extra systemd settings with their section headings. They come last. `[Timer]`, `[Socket]` and `[Path]` go to their own units. `[Unit]` goes to the service |
 
-All services together share the memory limit `agent_memory_percent`.
+Services share the memory limit `agent_memory_percent`. Anyone can read the unit files, so keep secrets out of these settings.
+
+To run once at each boot, keep the service active after it exits. An unchanged `agos apply` leaves it alone.
+
+```blood
+Service {
+    name: "once"
+    run: "echo once >> times"
+    more: "[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\n"
+}
+```
+
+### Other triggers
+
+- `.At { calendar: "Mon 03:00" }` uses a [systemd time](https://www.freedesktop.org/software/systemd/man/latest/systemd.time.html). A missed time runs once after boot unless you set `[Timer]\nPersistent=false` in `more`.
+- `.OnChange { path: "/run/agos-watch/flag" }` uses `PathChanged=` for a file or directory. Several quick changes can start a single run.
+- `.OnConnect {}` gives the program the listening sockets from `open_ports` or `[Socket]` in `more`. Set `to` to `HOST:PORT`, `[IPV6]:PORT` or an absolute socket path to put a proxy in front. Set `run: ""` if the backend is running already. For a backend that signals readiness, use `[Service]\nType=notify` so the proxy waits.
+- `.OnDemand` waits for someone to start the unit, for example with `sudo systemctl start NAME.service`.
+
+### Failures and overrides
+
+`on_fail` runs at most once an hour per service during a boot. It skips switches and undos. A program that exits with an error on a manual stop also counts as failed. A failed hook leaves the service alone. The hook has 30 seconds to finish.
+
+To change a base service, use its name and `run: ""` with `env`, `files` or `more`. For example, set `more: "[Service]\nMemoryMax=536870912\n"` on `nix-daemon`. To limit a user's processes, use `user-1000.slice` and `[Slice]` with the user's numeric ID. Removing the drop-in restores the base settings.
+
+`agos apply` checks changed units before the switch. In `more`, leave `User`, `Group`, `DynamicUser`, `Slice`, `ExecStart` and the trigger's target to agOS. Use only sections that have a unit, keep each setting on one line, and omit `RestartMode` when using `on_fail`.
 
 ## File
 
