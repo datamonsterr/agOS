@@ -2,21 +2,25 @@
 # A change replaces the only SSH key. It stays when somebody logs in with the new one. dev/vm runs this.
 # shellcheck source=dev/tests/guard.sh
 . dev/tests/guard.sh
-builds=(dev-new-key dev-other-key)
+builds=(dev-new-key dev-other-key dev-both-keys)
 
-# With the real times. Who tried the old key all the time can use it as soon as it works again: sshd blocks an address
+# Two changes: the new key comes, somebody logs in with the old one, and then the old one goes. That login says nothing
+# about the new key. With the real times, from the start of the second change. Who tried the old key all the time can use it as soon as it works again: sshd blocks an address
 # after some logins that failed.
 wrong_key() {
-  local before after
+  local before after start
   trusted
   before=$(system)
-  in_vm "sudo agos-activate ${built[0]}" | tee -a /dev/stderr | grep "Log in with a new one in 45 seconds" || return
+  in_vm "sudo agos-activate ${built[2]}" && in_vm true || return
+  start=$EPOCHSECONDS
+  in_vm "sudo agos-activate ${built[0]}" 2>&1 | tee -a /dev/stderr | grep "Log in with a new one in 45 seconds" || return
   ! in_vm true || { echo "the old key still opens it"; return 1; }
   comes_back 90 || return
+  echo "--    the old key works $((EPOCHSECONDS - start)) s after the start of the change"
   after=$(in_vm 'echo $(($(date +%s) - $(sudo journalctl -q -b -o short-unix -t agos-guard | grep "agos-activate: back on" | tail -n 1 | cut -d. -f1)))')
   echo "--    the first login came $after s after the way back"
   in_vm 'sudo journalctl -q -b -o short-monotonic -u sshd | grep -i penalt | tail -n 5'
-  ((after <= 5)) && as_before "$before" && went_back | tee -a /dev/stderr | grep "^${built[0]} went back to $before: none of the SSH keys"
+  ((after <= 5)) && as_before "$before" && went_back | tee -a /dev/stderr | grep "^${built[2]} ${built[0]} went back to $before: no SSH key that is known to work"
 }
 new_key() {
   trusted
@@ -25,13 +29,13 @@ new_key() {
   install -m 600 "${built[1]}" "$state/key"
   in_vm true || return
   sleep $((short * 2 + 5))
-  stays "${built[0]}"
+  stays "${built[0]}" && in_vm "sudo journalctl -q -b -o cat -t agos-guard" | grep -F "somebody logged in to this system with $(ssh-keygen -lf "${built[1]}" | cut -d' ' -f2)"
 }
 
 tests() {
   apply . >/dev/null
-  know "${built[0]}"
-  expect S5.1 "the only SSH key is a wrong one: back in 90 s" wrong_key
+  know "${built[0]}" "${built[2]}"
+  expect S5.1 "the only SSH key left is one that nobody has: back in 90 s" wrong_key
   expect S5.1 "a new key stays when somebody logs in with it" new_key
   timed "replace the key"
 }

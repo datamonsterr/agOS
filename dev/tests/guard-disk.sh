@@ -30,15 +30,30 @@ SH
   local r=$?
   in_vm 'sudo rm -f /var/lib/fill/most; sudo ls -l /var/lib/fill; sudo test -s /var/lib/fill/rest && sudo rm /var/lib/fill/rest' && return "$r"
 }
+# This computer is in the same network as the VM, and sees nothing of it. Each login from here would give the change more
+# time, so it does not ask.
+no_way_out() {
+  local before
+  trusted
+  before=$(system)
+  config "$(root route "sleep 5; ip route del default")"
+  applied "$short"
+  [[ $(system) != "$before" ]] || return
+  sleep $((short + 20))
+  as_before "$before" && in_vm 'for i in $(seq 20); do ip -4 route show default | grep . && exit; sleep 0.5; done; exit 1' &&
+    went_back | tee -a /dev/stderr | grep "there is no default route for IPv4"
+}
 
 tests() {
   apply . >/dev/null
-  expect S5.1 "without space for the way back, nothing changes" no_space_no_change
-  expect S5.1 "only root can hold the locks or change what the guard knows" only_root
+  expect - "without space for the way back, nothing changes" no_space_no_change
+  expect - "only root can hold the locks or change what the guard knows" only_root
   expect S5.1 "the disk is full: back in 90 s" disk_is_full
   start_again
   expect S5.1 "only the command of a service changes, and the network is gone" only_a_command
   start_again
   expect S5.1 "an undo that was killed is finished" undo_killed
+  start_again
+  expect S5.1 "the default route is gone: back in 90 s" no_way_out
   timed "full disk"
 }

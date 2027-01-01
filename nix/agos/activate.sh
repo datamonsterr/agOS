@@ -26,7 +26,8 @@ take_lock() {
 profile=/nix/var/nix/profiles/system
 old=$(realpath /run/current-system)
 default=$(realpath "$profile")
-: >"$log"
+# A full /run must not stop the way back.
+{ : >"$log"; } 2>/dev/null || true
 
 # Numbers of the systems that were the default, up to now and after an undo.
 generations() { find /nix/var/nix/profiles -name 'system-*-link' -printf '%f\n' | cut -d- -f2 | sort -n; }
@@ -56,6 +57,8 @@ same_base() {
 # The system that runs. While a switch works, also the one it goes to: when it fails or is cut off, parts
 # of both can run, and the next switch looks at the differences to both.
 live=/run/agos-live
+# Has the name of that system when the switch to it is done, and only links in the home folder are missing.
+no_home=/run/agos-no-home
 [[ -e $live ]] || realpath /run/booted-system >"$live"
 shopt -s nullglob globstar dotglob
 # The links in /etc follow /run/current-system. Only a new or missing name needs setup-etc.
@@ -99,7 +102,8 @@ switch() {
     fi
   done
   ((${#gone[@]} + ${#restart[@]} == 0)) || units=
-  echo "$new" >>"$live"
+  rm -f "$no_home"
+  echo "$new" >>"$live" || [[ -n $back ]] || return 1
   # Only what systemd has: it refuses the whole list when it does not know one of them.
   if ((${#gone[@]})); then
     if listed=$(limited systemctl list-units --all --full --plain --no-legend "${!gone[@]}"); then
@@ -158,17 +162,16 @@ switch() {
   done
   ((${#start[@]} == 0)) || timeout "$limit" systemctl start "${start[@]}" || true
   ((failed == 0)) || return
-  # An undo can succeed with a link in the way. The next switch still has work to do. Twice the same name at the end
-  # says that this one is complete.
-  if [[ -n $home_errors ]]; then echo "$new" >>"$live"; else echo "$new" >"$live"; fi
+  # An undo can succeed with a link in the way. Then the next switch still has work to do.
+  if [[ -n $home_errors ]]; then echo "$new" >"$no_home"; else echo "$new" >"$live"; fi
 }
 # Where the default entry of the boot menu starts: in the profile, or in one system. Nothing when we cannot know it.
 next_start() {
   local file=/boot/grub/grub.cfg name='' word rest found
   if [[ ! -e $file && -e /boot/loader/loader.conf ]]; then
     while read -r word rest; do [[ $word != preferred && $word != default || $rest == *\** ]] || name=$rest; done </boot/loader/loader.conf
-    # With a count of its starts, an entry has a longer name.
-    for file in ${name:+/boot/loader/entries/"${name%.conf}"*.conf}; do break; done
+    # With a count of its starts, an entry has a longer name. With none left, the newest entry starts.
+    for file in "/boot/loader/entries/${name:-none}" "/boot/loader/entries/${name%.conf}"+[1-9]*.conf; do [[ ! -e $file ]] || break; done
   fi
   found=$(grep -s -m 1 -o 'init=[^ ]*/init' "$file") || return 0
   found=${found#init=}
@@ -178,18 +181,22 @@ next_start() {
 is_default() {
   local start
   start=$(next_start)
-  [[ $(realpath "$profile") == "$1" && ( -z $start || $(realpath "$start") == "$1" ) ]]
+  # agos-guard says when the menu named the good system before. Then it must do so again.
+  [[ $(realpath "$profile") == "$1" && ( -z $start && -z ${AGOS_MENU:-} || $(realpath "${start:-/}") == "$1" ) ]]
 }
 # Makes a system the default. The boot menu names the profile, so it changes only with the base. Then it
 # first gets the new system by its own path: at no moment does it start the kernel of one system with
 # the rest of another.
+write_menu() { # SYSTEM
+  # After a power cut, the first of these stops the builder for ever, and the others fill the small partition.
+  rm -f /boot/loader/loader.tmp /boot/{loader/entries,EFI/nixos,kernels}/*.tmp
+  timeout "$limit" "$1/bin/switch-to-configuration" boot
+}
 keep() { # SYSTEM NIX-ENV-ARGUMENTS...
   local system=$1
   shift
   if ! same_base "$(realpath "$profile")" "$system" || [[ $(next_start) != "$profile" ]]; then
-    timeout "$limit" "$system/bin/switch-to-configuration" boot &&
-      limited nix-env --profile "$profile" "$@" &&
-      timeout "$limit" "$system/bin/switch-to-configuration" boot || return
+    write_menu "$system" && limited nix-env --profile "$profile" "$@" && write_menu "$system" || return
   else
     limited nix-env --profile "$profile" "$@" || return
   fi
@@ -197,15 +204,30 @@ keep() { # SYSTEM NIX-ENV-ARGUMENTS...
   limited sync "${profile%/*}"
 }
 
+# The menu has only the newest numbers. So an old system gets a new one, and all from its old one on go away.
+renumber() {
+  keep "$new" --set "$new" || return
+  local n now taken=()
+  now=$(readlink "$profile" | cut -d- -f2)
+  for n in $(generations); do ((n < ${before:-now} || n == now)) || taken+=("$n"); done
+  ((${#taken[@]} == 0)) || limited nix-env --profile "$profile" --delete-generations "${taken[@]}"
+}
+
 known='' stopped=()
 if [[ $what == --back ]]; then
+  # First what lets somebody in. After a power cut before the rest, agos-guard goes on.
+  failed=0
+  switch "$new" back || { say "not every step of going back worked"; failed=1; }
   # The number that it has already, so that the next undo goes to the one before it, and never to what locked us out.
   before=$(generations | while read -r n; do [[ $(realpath "$profile-$n-link") != "$new" ]] || echo "$n"; done | tail -n 1)
-  failed=0
   if ! is_default "$new"; then
-    if [[ -n $before ]]; then keep "$new" --switch-generation "$before"; else keep "$new" --set "$new"; fi
+    # An entry that has no starts left gets new ones.
+    for file in /boot/loader/entries/*+0{,-*}.conf; do
+      [[ ! -e $file ]] || ! grep -q "init=$new/init" "$file" || mv "$file" "${file%+*}.conf" || true
+    done
+    if [[ -z $before ]]; then keep "$new" --set "$new"; else keep "$new" --switch-generation "$before"; fi &&
+      { is_default "$new" || renumber; } && is_default "$new"
   fi || { say "could not make $new the default"; failed=1; }
-  switch "$new" back || { say "not every step of going back worked"; failed=1; }
   ((failed)) || say "back on $new"
   exit "$failed"
 fi
@@ -233,6 +255,7 @@ guard() { # SYSTEM apply|undo
 }
 if [[ $what == --undo ]]; then
   guard "$new" undo || say "nobody looks whether you can still log in after this"
+  [[ -e $new/sw/bin/agos-guard ]] || say "$new has no agos-guard. After a restart, nobody takes this undo back"
   if { is_default "$new" || keep "$new" --switch-generation "${before:-$current}"; } >>"$log" 2>&1 && switch "$new" back >>"$log" 2>&1; then
     report_home
     say "back on $new"
@@ -261,21 +284,10 @@ try() {
   [[ -z $undone ]] || nix-env --profile "$profile" --delete-generations $undone || return
   keep "$new" --set "$new"
 }
-# True when somebody has to show that they have a new key, see judge in guard.py.
-new_keys() {
-  local line file=etc/ssh/authorized_keys.d/agent had=
-  [[ -s $old/$file && ! -s /home/agent/.ssh/authorized_keys ]] || return
-  while read -r _ line _; do
-    [[ -z $line ]] || had=1
-    [[ -z $line || $(cat "$new/$file" 2>/dev/null) != *"$line"* ]] || return
-  done <"$old/$file"
-  [[ -n $had ]]
-}
 wait "$guarded" || { say "nothing has changed"; exit 1; }
 if try >>"$log" 2>&1; then
   report_home
   say "now on $new"
-  ! new_keys || say "none of the SSH keys from before opens this machine any more. Log in with a new one in 45 seconds, or this change goes back"
   # agOS never changes a running kernel.
   [[ $(realpath /run/booted-system/kernel) == $(realpath "$new/kernel") ]] || say "restart needed for the new kernel"
 else

@@ -92,7 +92,9 @@
         dev-next = (devVm { system.nixos.label = lib.mkForce "9.9.9"; }).toplevel;
         dev-release-key = dev.releaseKey;
         dev-lockout = (devVm { services.openssh.enable = lib.mkForce false; }).toplevel;
-        # Only another key opens this one.
+        # A second key opens this one too, and then only that one.
+        dev-both-keys =
+          (devVm { users.users.agent.openssh.authorizedKeys.keys = [ dev.otherPublicKey ]; }).toplevel;
         dev-new-key =
           (devVm { users.users.agent.openssh.authorizedKeys.keys = lib.mkForce [ dev.otherPublicKey ]; })
           .toplevel;

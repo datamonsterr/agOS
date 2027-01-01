@@ -1,5 +1,6 @@
 """The guard without a VM: every combination of its decision, and its service in a made-up machine with a clock of its
 own, where each write, each command and the service itself fail once. dev/check runs this."""
+import base64
 import contextlib
 import importlib.util
 import itertools
@@ -18,6 +19,8 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("guard", Path(__file__).parents[2] / "nix/agos/guard.py")
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
+KEYS = {name: "ssh-ed25519 " + base64.b64encode(name.encode()).decode() for name in ("old", "new", "wrong")}
+real_sleep = time.sleep
 GOOD, BAD, OTHER = (f"/nix/store/{name}-agos-vm" for name in ("good", "bad", "other"))
 SAID, WANTED = [], sys.argv[1:]
 g.say = SAID.append
@@ -47,58 +50,78 @@ class Sysrq:
 
 class Machine:
     """What the guard sees. "refuses": the systems that let nobody in. "sticky": going back does not help, and a restart
-    does. "dead": nothing helps. "fail": the number of the write or command that fails."""
+    does. "dead": nothing helps. "fail": the number of the write or command that fails. "slow": each step takes all the time
+    that it may have, and then works. "breaks": seconds from now until "refuses" begins. "fault": what the look sees then."""
 
-    def __init__(self, current=GOOD, default=GOOD, refuses=(), ours=True, sticky=False, dead=False, fail=None, how="error", full=False):
+    def __init__(self, current=GOOD, default=GOOD, refuses=(), ours=True, sticky=False, dead=False, fail=None, how="error", full=False, slow=False, breaks=0, keys=None, fault="machine"):
         Machine.last = self
         self.folder = Path(tempfile.mkdtemp(dir=root))
         self.refuses, self.ours, self.sticky, self.dead, self.full = set(refuses), ours, sticky, dead, full
         self.fail, self.how, self.calls = fail, how, 0
         self.now, self.restarts, self.boots, self.lost_at, self.back_at, self.activations = 1000.0, 0, 0, None, None, 0
-        self.stuck = sticky
+        self.stuck, self.slow, self.fault_is, self.keys, self.events, self.looks = sticky, slow, fault if ours else "network", keys or {}, [], 0
+        self.until, self.held = float("inf"), None
+        self.breaks_at, self.epoch, self.ran = self.now + breaks, time.time() - self.now, []
         f = self.folder
         g.HOME, g.RUN, g.ROOTS = f / "home", f / "run", f / "roots"
         g.STATE, g.REASON, g.RESERVE, g.TOOLS = (g.HOME / n for n in ("trial.json", "went-back", "reserve", "tools"))
         g.LOCKS, g.COPY, g.SEEN, g.FIRST, g.NONCE, g.WAYS = (g.RUN / n for n in ("locks", "trial.json", "seen", "first", "nonce", "ways.json"))
-        g.SWITCH_LOCK, g.CURRENT, g.DEFAULT, g.LIVE = f / "switch.lock", f / "current", f / "default", f / "live"
-        g.INSTALLER, g.BOOT, g.FAILED_RELEASE, g.RESERVED = f / "confirm", f / "boot", f / "failed-release", 4096
+        g.SWITCH_LOCK, g.CURRENT, g.DEFAULT, g.LIVE, g.NO_HOME, g.SKIP = (f / n for n in ("switch.lock", "current", "default", "live", "no-home", "home/skip"))
+        g.INSTALLER, g.REACHED, g.BOOT, g.FAILED_RELEASE, g.RESERVED = f / "confirm", f / "reached", f / "boot", f / "failed-release", 4096
         g.GRUB, g.LOADER = f / "grub.cfg", f / "loader"
         g.GRUB.write_text(f"linux /kernel init={g.DEFAULT}/init\nlinux /kernel init={OTHER}/init\n")
-        self.at_look, self.logins = None, []
+        self.at_look, self.logins_ = None, []
         os.environ["AGOS_ACTIVATE"] = "/nix/store/tools-agos-activate/bin/agos-activate"
         sys.argv = ["/nix/store/tools-agos-guard/bin/agos-guard"]
-        g.uptime, g.run, g.look, g.logged_in = lambda: self.now, self.run, self.look, self.logged_in
+        g.uptime, g.run, g.look, g.logins = lambda: self.now, self.run, self.look, self.logins
         g.time, g.SYSRQ = self, Sysrq()
         g.write, g.nap = self.write, self.nap
         g.end_at = None
         self.link(g.CURRENT, current)
         self.link(g.DEFAULT, default)
         g.BOOT.write_text("0")
+        g.SWITCH_LOCK.touch()
         g.folders()
 
     def link(self, path, to):
         with contextlib.suppress(FileNotFoundError):
             path.unlink()
         path.symlink_to(to)
+        self.stamp(path)
+
+    def stamp(self, path):
+        os.utime(path, (self.time(), self.time()), follow_symlinks=False)
+
+    def live(self, text):
+        g.LIVE.write_text(text)
+        self.stamp(g.LIVE)
 
     def system(self):
         return os.path.realpath(g.CURRENT)
 
     def lets_in(self):
-        return not self.dead and self.system() not in self.refuses and not (self.stuck and self.lost_at)
+        return not self.dead and (self.system() not in self.refuses or self.now < self.breaks_at) and not (self.stuck and self.lost_at)
 
     def sleep(self, seconds):
-        self.now += seconds
+        end = self.now + seconds
+        for event in sorted((e for e in self.events if e[0] <= end), key=lambda e: e[0]):
+            self.events.remove(event)
+            self.now = max(self.now, event[0])
+            event[1]()
+        self.now = max(self.now, end)
         if self.lets_in():
             if self.lost_at and self.back_at is None:
                 self.back_at = self.now
         elif self.lost_at is None:
-            self.lost_at = self.now
+            self.lost_at = self.breaks_at if self.breaks_at > self.now - seconds else self.now
         if self.now > self.until:
             raise Late
 
     def time(self):
-        return time.time()
+        return self.epoch + self.now
+
+    def monotonic(self):
+        return self.now
 
     def nap(self, seconds):
         self.sleep(seconds)
@@ -112,21 +135,26 @@ class Machine:
         return False
 
     def write(self, path, text, mode=0o600):
-        if self.fault() or self.full and g.HOME in path.parents:
+        if self.fault() or self.full and (g.HOME if self.full is True else self.full) in path.parents:
             raise OSError("no space left")
         real_write(path, text, mode)
 
     def run(self, *command, seconds=6, **more):
         bad = self.fault()
-        self.sleep(0.1)
+        seconds = g.allowed(seconds)
+        if seconds <= 0:
+            return subprocess.CompletedProcess(command, 124, "", g.LATE)
+        self.ran.append(command)
+        if not command[0].endswith("agos-activate"):
+            self.sleep(seconds if self.slow else 0.1)
         if command[0].endswith("agos-activate"):
             self.activations += 1
             check("the space is free before the switch", not g.RESERVE.exists())
-            self.sleep(4)
+            self.sleep(seconds - 0.1 if self.slow else 4)
             if not bad:
                 self.link(g.CURRENT, command[2])
                 self.link(g.DEFAULT, command[2])
-                g.LIVE.write_text(command[2])
+                self.live(command[2])
                 g.GRUB.write_text(f"init={g.DEFAULT}/init\n")
         if command[:2] == ("systemctl", "reboot") and not bad:
             raise Restart
@@ -134,28 +162,30 @@ class Machine:
 
     def ways(self, can):
         level = 2 if can else 0
-        return {"at": self.now, "boot": g.read(g.BOOT), "system": self.system(), "others": {}, "routers": [["eth0", "router"]], "keys": ["key"], "knows": True,
-                "own": level if self.ours else 2, "cards": {"eth0": {"up": True, "carrier": True, "addresses": {"4": "a"}, "logins": {"4": level if self.ours else 2}}}}
+        return {"at": self.now, "boot": g.read(g.BOOT), "system": self.system(), "others": {}, "routers": [["eth0", "router"]], "keys": self.keys.get(self.system(), ["key"]), "knows": True,
+                "default": ["4"], "client": "", "measured": True, "why": "", "own": level if self.fault_is == "machine" else 2, "cards": {"eth0": {"up": True, "carrier": True, "addresses": {"4": "a"}, "logins": {"4": level if self.fault_is == "machine" else 2}}}}
 
     def look(self, before=None):
-        now = self.seen_before(before)
-        self.sleep(3)
+        self.looks += 1
+        now = self.ways(self.lets_in())
+        self.sleep(g.allowed(g.LOOK) if self.slow else min(3, g.allowed(3)))
         if self.at_look:
             self.at_look()
             return now
         now = self.ways(self.lets_in())
-        if not self.lets_in() and not self.ours:
+        if not self.lets_in() and self.fault_is == "network":
             now["routers"] = []
+        if not before:
+            now["others"] = {name: known for name, (_, known) in now["others"].items()}
+            now["keys"] = g.known_to_work(now["keys"], {key for _, key, _ in self.logins_}) or now["keys"]
         return now
 
-    def logged_in(self, cursor, after):
+    def logins(self, cursor):
         """Each login is in the journal once."""
-        new = self.logins[cursor or 0:]
-        return any(at > after for at in new), len(self.logins)
+        return self.logins_[cursor or 0:], len(self.logins_)
 
-    def seen_before(self, before):
-        """A login that began now, and ends after a switch."""
-        return self.ways(self.lets_in())
+    def enter(self, key="old"):
+        self.logins_.append((self.time(), g.fingerprint(KEYS[key]), "192.0.2.9"))
 
     def begin(self, new, by="apply"):
         g.begin(new, by)
@@ -163,7 +193,7 @@ class Machine:
     def switch(self, new, default=None):
         self.link(g.CURRENT, new)
         self.link(g.DEFAULT, default or new)
-        g.LIVE.write_text(new)
+        self.live(new)
 
     def watch(self, seconds):
         """systemd starts it again after a second, and a restart starts the default."""
@@ -191,12 +221,15 @@ class Machine:
         g.BOOT.write_text(str(self.boots))
         shutil.rmtree(g.RUN)
         g.folders()
+        # No program from before has a lock any more.
+        if self.held:
+            self.held.close()
         self.link(g.CURRENT, os.path.realpath(g.DEFAULT))
         g.LIVE.unlink(missing_ok=True)
         self.now += 30
 
 
-real_write, real_look, real_run, real_logged_in = g.write, g.look, g.run, g.logged_in
+real_write, real_look, real_run, real_logins = g.write, g.look, g.run, g.logins
 root = tempfile.mkdtemp(dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
 failed = 0
 
@@ -217,29 +250,29 @@ def trial_of(m, new, by="apply", default=None):
 def every_decision():
     """Every combination. What each answer needs, and what each state must lead to."""
     answers = set()
-    for home, by, wrong, ours, there, free, restarted in itertools.product((True, False), ("apply", "undo", "guard"), ("no login", None), *[(True, False)] * 4):
-        for lost, age, whole, tried, repaired in itertools.product((0, 10, 24, 30, 55, 59, 90, 400), (0, 30, 299, 300, 600), (0, 29, 30), (None, 0, 6, 299, 300), (None, 0, 30)):
+    for home, by, wrong, ours, sure, there, free, restarted in itertools.product((True, False), ("apply", "undo", "guard"), ("no login", None), *[(True, False)] * 5):
+        for lost, age, whole, tried, repaired in itertools.product((0, 10, 24, 30, 52, 53, 58, 90, 400), (0, 30, 299, 300, 600), (0, 29, 30), (None, 0, 6, 299, 300), (None, 0, 30)):
             at = 1000.0
-            t = {"want": GOOD if home else BAD, "good": GOOD, "by": by, "since": at - age, "ours": 30, "network": 65, "boot": "b", "restarted": "a" if restarted else "b" if home else ""}
-            args = (t, wrong, ours, there, free, at, at if not wrong else at - lost, at - whole, 0 if tried is None else at - tried, 0 if repaired is None else at - repaired)
+            t = {"want": GOOD if home else BAD, "good": GOOD, "by": by, "since": at - age, "ours": 30, "network": 58, "boot": "b", "restarted": "a" if restarted else "b" if home else ""}
+            seen = at if not wrong else at - lost
+            args = (t, wrong, ours, sure, there, free, at, at, seen, seen + 58, at - whole, 0 if tried is None else at - tried, 0 if repaired is None else at - repaired)
             step = g.decide(*args)
             answers.add(step)
-            case = (step, home, by, wrong, ours, there, free, restarted, lost, age, whole, tried, repaired)
-            limit = 24 if ours else 59
+            case = (step, home, by, wrong, ours, sure, there, free, restarted, lost, age, whole, tried, repaired)
+            due = lost > 52 or ours and sure and lost >= 24
             if step == "end":
                 check("ends only when it is there", not wrong and there and free and (home or age >= 300), case)
             if step == "back":
-                check("goes back only from a change", not home and (wrong and lost >= limit or not wrong and not there), case)
+                check("goes back only from a change", not home and (wrong and due or not wrong and not there), case)
             if step == "restart":
                 check("restarts once, and only the old system", home and wrong and not restarted and lost >= 45, case)
             if step == "repair":
                 check("repairs only the old system", home and wrong and there, case)
-            if wrong and not home and lost >= limit:
+                check("a card that was just turned on has 6 s to connect", tried is None or tried >= 6, case)
+            if wrong and not home and due:
                 check("no login: back", step == "back", case)
             if wrong and home and not there and free and tried is None:
                 check("an undo that was cut off goes on at once", step == "go", case)
-            if step == "repair":
-                check("a card that was just turned on has 6 s to connect", tried is None or tried >= 6, case)
             if wrong and home and by == "guard":
                 check("always does something for the old system", step != "wait" or tried in (0,) or repaired in (0,), case)
             if not wrong and not there and free and whole >= 30 and tried is None:
@@ -247,6 +280,81 @@ def every_decision():
             if not wrong and not there and not free and not home and age >= 600:
                 check("a switch that hangs ends", step == "back", case)
     check("every answer happens", answers == {"end", "wait", "back", "go", "repair", "restart"}, answers)
+
+
+def each_bad_state_ends():
+    """Nobody can log in. Somebody has the lock for a while, one step fails once, and maybe no restart is possible. From each
+    of these it comes to a login, or to the old system with its one restart."""
+    for held, fail, no_note, ours, sticky in itertools.product((0, 30, 200), (None, "agos-activate", "reboot", "systemctl"), (False, True), (True, False), (False, True)):
+        m = Machine(refuses=[BAD], ours=ours, sticky=sticky)
+        trial_of(m, BAD)
+        m.until = m.now + 2000
+        lock = open(g.SWITCH_LOCK, "r+")
+        if held:
+            # An old kernel step: no signal ends it, and no program is found that has it.
+            g.fcntl.flock(lock, g.fcntl.LOCK_EX)
+            m.events.append((m.now + held, lock.close))
+            m.held = lock
+        real, failed_once = m.run, []
+
+        def run(*command, real=real, failed_once=failed_once, fail=fail, **more):
+            if fail and not failed_once and any(fail in word for word in command):
+                failed_once.append(1)
+                return subprocess.CompletedProcess(command, 1, "", "no")
+            return real(*command, **more)
+
+        g.run, g.holders, real_holders = run, dict, g.holders
+        if no_note:
+            real_save = g.save
+            g.save = lambda trial: real_save(trial) and not trial["restarted"]
+        try:
+            end = m.watch(1500)
+        finally:
+            lock.close()
+            g.holders = real_holders
+            if no_note:
+                g.save = real_save
+        check("a login, or the old system with one restart", m.system() == GOOD and (end == "over" or sticky and no_note), (held, fail, no_note, ours, sticky, end, m.system(), m.restarts))
+
+
+def slowest():
+    """Each step takes all the time that it may have, and the login breaks at any moment. From then on, 90 s."""
+    longest = {}
+    for fault in ("machine", "network"):
+        for tenth in range(0, 400, 7):
+            m = Machine(refuses=[BAD], ours=fault == "machine", slow=True, breaks=tenth / 10 + 60)
+            m.until = m.now + 1000
+            m.slow = False
+            trial_of(m, BAD)
+            m.slow, real = True, g.take_switch_lock
+            g.take_switch_lock = lambda *a, m=m, real=real: m.sleep(4) or real(*a)
+            try:
+                m.watch(400)
+            finally:
+                g.take_switch_lock = real
+            check("the old system comes back", m.system() == GOOD and m.back_at, (fault, tenth, m.system()))
+            longest[fault] = max(longest.get(fault, 0), (m.back_at or 9999) - m.lost_at)
+    # A wrong key. The switch itself is slow too: the login is gone after a second, and it is done later.
+    for done in (1, 5, 13, 20, 30):
+        m = Machine(refuses=[BAD], keys={GOOD: [KEYS["old"]], BAD: [KEYS["wrong"]]}, fault="key")
+        m.until = m.now + 1000
+        m.begin(BAD)
+        lock = open(g.SWITCH_LOCK, "r+")
+        g.fcntl.flock(lock, g.fcntl.LOCK_EX)
+        m.live(f"{GOOD}\n{BAD}")
+        m.events += [(m.now + 1, lambda m=m: m.link(g.CURRENT, BAD)), (m.now + done, lambda m=m, lock=lock: (m.switch(BAD), lock.close()))]
+        start, m.slow, real = m.now, True, g.take_switch_lock
+        g.take_switch_lock = lambda *a, m=m, real=real: m.sleep(4) or real(*a)
+        try:
+            m.watch(400)
+        finally:
+            g.take_switch_lock = real
+        check("the old key works again", m.system() == GOOD and m.back_at, (done, m.system()))
+        longest["key"] = max(longest.get("key", 0), (m.back_at or 9999) - m.lost_at)
+        going = next(s for s in SAID[::-1] if s.startswith("nobody can log in since"))
+        check("and there were about 45 s for the new one", m.back_at - 24 - start - min(done, 13) >= 38, (done, m.back_at - 24 - start, going))
+    print("     longest time without a login: " + ", ".join(f"{fault} {seconds:.0f} s" for fault, seconds in longest.items()))
+    check("in 90 s", max(longest.values()) <= 90, longest)
 
 
 def faults():
@@ -312,8 +420,7 @@ def good_change_stays():
 def evidence_is_of_this_switch():
     """A look takes seconds, and somebody can switch meanwhile."""
     # An undo to a system that does not let in any more. What was seen belongs to the one before.
-    m = Machine(refuses=[GOOD])
-    m.refuses = set()
+    m = Machine()
     trial_of(m, BAD)
     m.until = m.now + 1000
 
@@ -326,63 +433,83 @@ def evidence_is_of_this_switch():
     m.at_look = undo
     m.watch(25)
     check("a login into the system before does not end the trial", g.STATE.exists() and not any("trial is over" in s for s in SAID[-4:]), SAID[-4:])
-    # Somebody who came from outside, before the switch and after it. The journal has both when the next look begins.
-    for age, stays in ((5, True), (-1, False)):
-        m = Machine()
+
+
+def a_login_proves_its_moment():
+    """Somebody logs in, then the SSH server stops, and then the five minutes are over."""
+    for stops in (120, *range(285, 312, 3)):
+        m = Machine(refuses=[BAD], breaks=stops)
         trial_of(m, BAD)
-        m.until = m.now + 1000
-
-        def undo():
-            m.refuses = {GOOD}
-            m.begin(GOOD, "undo")
-            m.switch(GOOD)
-            m.logins.append(time.time() - age)
-            m.at_look = None
-
-        def at_the_end(cursor, after, m=m):
-            # Not the first one, which only looks where the journal ends.
-            end = time.time() + 5
-            while cursor is not None and m.at_look and time.time() < end:
-                time.sleep(0.001)
-            return m.logged_in(cursor, after)
-
-        m.at_look, g.logged_in = undo, at_the_end
-        m.watch(20)
-        # Who came after it ends the trial at the next look, because that one counts.
-        check("only who came after the switch counts", g.STATE.exists() == stays, (age, SAID[-4:]))
+        m.events.append((m.now + stops - 2, m.enter))
+        end = m.watch(1000)
+        check("a login from before does not end the trial", m.system() == GOOD and end == "over" and m.back_at - m.lost_at <= 60, (stops, m.system(), end, SAID[-4:]))
+    # While people come in, it waits. What the machine sees of itself is not all.
+    m = Machine(refuses=[BAD])
+    trial_of(m, BAD)
+    m.events += [(m.now + n, m.enter) for n in range(5, 100, 10)]
+    start = m.now
+    m.watch(1000)
+    check("the last login moves the time", m.system() == GOOD and m.back_at - start >= 110, m.back_at - start)
 
 
 def nobody_stays_blocked():
-    """sshd blocks who tried in vain."""
-    m = Machine(refuses=[BAD])
-    real, ran = m.run, []
-    g.run = lambda *c, **k: ran.append((m.system(), c)) or (subprocess.CompletedProcess(c, 0, "sshd.service loaded active running\n", "") if c[:2] == ("systemctl", "list-units") else real(*c, **k))
-    trial_of(m, BAD)
-    m.watch(1000)
-    check("sshd starts again in the old system", (GOOD, ("systemctl", "restart", "sshd.service")) in ran, [c for _, c in ran if c[0] == "systemctl"])
+    """sshd blocks who tried in vain, until it starts again. That can fail, and the guard can be killed just before."""
+    for how, n in itertools.product(("error", "crash"), range(12)):
+        m = Machine(refuses=[BAD])
+        m.until, real, started, failed_, seen = m.now + 1000, m.run, [1.0], [], []
+
+        def run(*c, **k):
+            if c[:2] == ("systemctl", "list-units"):
+                return subprocess.CompletedProcess(c, 0, "sshd.service loaded active running\n", "")
+            if "--property=ActiveEnterTimestampMonotonic" in c:
+                return subprocess.CompletedProcess(c, 0, f"{started[0] * 1e6:.0f}\n", "")
+            if m.system() == GOOD and g.load():
+                seen.append(c)
+                if len(seen) in (n, n + 1):
+                    if how == "crash":
+                        raise Crash
+                    return subprocess.CompletedProcess(c, 1, "", "no")
+            if c[:2] == ("systemctl", "restart") and "sshd.service" in c:
+                started[0] = m.now
+            return real(*c, **k)
+
+        g.run = run
+        trial_of(m, BAD)
+        seen.clear()
+        blocked = m.now + 1
+        end = m.watch(1000)
+        check("sshd has started since", end == "over" and m.system() == GOOD and started[0] > blocked, (how, n, end, started))
 
 
 def who_came_long_ago():
     """The service was killed while nobody can log in, and its journal has somebody from before that."""
     m = Machine(refuses=[BAD])
+    m.enter()
+    m.now += 100
+    m.breaks_at = m.now
     trial_of(m, BAD)
-    os.utime(g.LIVE, (0, 0))
-    os.utime(g.CURRENT, (0, 0), follow_symlinks=False)
-    m.logins.append(time.time() - 1)
-    real_write(g.SEEN, str(m.now - 20))
+    real_write(g.SEEN, str(m.now))
     m.watch(1000)
-    check("that does not count again", m.system() == GOOD and m.back_at - m.lost_at <= 20, (m.system(), m.back_at - m.lost_at))
+    check("that does not count again", m.system() == GOOD and m.back_at - m.lost_at <= 45, (m.system(), m.back_at - m.lost_at))
 
 
 def who_came_from_outside():
     Machine()
-    g.logged_in = real_logged_in
-    said = []
+    g.logins, said = real_logins, []
     g.run = lambda *c, **k: subprocess.CompletedProcess(c, 0, said[0] if c[0] == "journalctl" else json.dumps([{"ifname": "eth0", "addr_info": [{"local": "192.0.2.1"}]}]), "")
-    line = "{} vm sshd-session[7]: Accepted publickey for agent from {} port 5 ssh2: ED25519 x\n-- cursor: s=1;i=2\n"
-    for at, who, want in ((100.5, "192.0.2.9", True), (99.5, "192.0.2.9", False), (100.5, "192.0.2.1", False), (100.5, g.THERE, False), (100.5, "2001:db8::9", True)):
-        said[:] = [line.format(f"{at:.6f}", who)]
-        check("a login", g.logged_in("c", 100.0) == (want, "s=1;i=2"), (at, who, g.logged_in("c", 100.0)))
+    line = "100.500000 vm sshd-session[7]: Accepted {} for {} from {} port 5 ssh2{}\n-- cursor: s=1;i=2\n"
+    print_ = "SHA256:iK0/x+y"
+    for how, user, who, rest, want in (
+        ("publickey", "agent", "192.0.2.9", f": ED25519 {print_}", [(100.5, print_, "192.0.2.9")]), ("publickey", "agent", "2001:db8::9", f": ED25519 {print_}", [(100.5, print_, "2001:db8::9")]),
+        ("publickey", "agent", "192.0.2.1", f": ED25519 {print_}", []), ("publickey", "agent", g.THERE, f": ED25519 {print_}", []), ("publickey", "root", "192.0.2.9", f": ED25519 {print_}", []),
+        # That proves no key, only the moment.
+        ("password", "agent", "192.0.2.9", "", [(100.5, "", "192.0.2.9")]),
+    ):
+        said[:] = [line.format(how, user, who, rest)]
+        check("a login", g.logins("c") == (want, "s=1;i=2"), (how, user, who, g.logins("c")))
+    # ssh-keygen -l says the same.
+    key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+    check("the name of a key", g.fingerprint(key) == "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU", g.fingerprint(key))
 
 
 def quiet_while_it_switches():
@@ -413,6 +540,9 @@ def menu_of_the_boot_loader():
     trial_of(m, GOOD, "undo")
     g.GRUB.write_text(f"linux /kernel init={BAD}/init\n")
     check("it is not there when the next start is of another one", not g.arrived(GOOD))
+    for text in ("", "linux /kernel init=/nix/va"):
+        g.GRUB.write_text(text)
+        check("nor when nobody can know it", not g.arrived(GOOD) and g.arrived(GOOD, menu=False), text)
     g.GRUB.write_text(f"init={GOOD}/init\n")
     check("by its own path is good too", g.arrived(GOOD))
     g.GRUB.unlink()
@@ -422,6 +552,15 @@ def menu_of_the_boot_loader():
     check("also with UEFI", not g.arrived(GOOD))
     (g.LOADER / "entries/nixos-abc+2-1.conf").write_text(f"options init={g.DEFAULT}/init quiet\n")
     check("and there it can be right", g.arrived(GOOD))
+    for count, want in (("", True), ("+3", True), ("+2-1", True), ("+10-1", True), ("+0-3", False), ("+0", False)):
+        [path.rename(g.LOADER / f"entries/nixos-abc{count}.conf") for path in (g.LOADER / "entries").iterdir()]
+        check("an entry without starts left does not start", g.arrived(GOOD) == want, count)
+    # The mark of a switch that is done, when only links in the home folder are missing.
+    [path.rename(g.LOADER / "entries/nixos-abc.conf") for path in (g.LOADER / "entries").iterdir()]
+    for live, mark, want in ((f"{BAD}\n{GOOD}\n{GOOD}", "", False), (f"{BAD}\n{GOOD}", GOOD, True), (f"{BAD}\n{GOOD}", BAD, False), (GOOD, "", True), (f"{GOOD}\n{BAD}", GOOD, False)):
+        m.live(live)
+        g.NO_HOME.write_text(mark)
+        check("a switch that is done says so", g.arrived(GOOD) == want, (live, mark))
     # Somebody has a menu of their own.
     m = Machine()
     g.GRUB.write_text("init=/other/linux/init\n")
@@ -437,7 +576,9 @@ def look_has_an_end():
     start = m.now
 
     def hangs(command, timeout=None, **more):
-        m.now += timeout
+        # Nobody waits for the cleanup.
+        if threading.current_thread().daemon or threading.current_thread() is threading.main_thread():
+            m.now += timeout
         raise subprocess.TimeoutExpired(command, timeout)
 
     real, g.subprocess.run = g.subprocess.run, hangs
@@ -446,35 +587,107 @@ def look_has_an_end():
         ways = g.look()
     finally:
         g.subprocess.run = real
-    check("the look ends", m.now - start <= 25, m.now - start)
-    check("and nobody could log in", not g.works(ways), ways)
+    check("the look ends", m.now - start <= g.LOOK + 0.1, m.now - start)
+    check("and it says nothing", not ways["measured"], ways)
 
 
-def keys_belong_to_a_system():
-    m = Machine()
-    of = {GOOD: ["old"], BAD: ["new"], OTHER: ["new"]}
-    real = m.ways
-    m.ways = lambda can: {**real(can), "keys": of[m.system()]}
-    m.until = m.now + 1000
+def only_a_key_that_was_used():
+    """"old" works, and nobody has "wrong"."""
+    both = {GOOD: [KEYS["old"]], BAD: [KEYS["old"], KEYS["wrong"]], OTHER: [KEYS["wrong"]]}
+    for ended in (False, True):
+        m = Machine(keys=both)
+        m.enter()
+        trial_of(m, BAD)
+        m.until = m.now + 2000
+        m.events.append((m.now + 20, m.enter))
+        m.watch(400 if ended else 60)
+        check("the first change is good", m.system() == BAD and g.STATE.exists() != ended, SAID[-3:])
+        SAID.clear()
+        m.until = m.now + 1000
+        m.begin(OTHER)
+        check("it says so before the switch", any("Log in with a new one in 45 seconds" in s for s in SAID), SAID)
+        m.switch(OTHER)
+        end = m.watch(1000)
+        check("a key that nobody used is no way in", m.system() == (BAD if ended else GOOD) and end == "over" and not m.restarts, (ended, m.system(), end, SAID[-5:]))
+    # Somebody has the new one. Also when the login comes while the switch still runs, and another machine has only the old one.
+    for late in (False, True):
+        m = Machine(keys={GOOD: [KEYS["old"]], BAD: [KEYS["new"]]})
+        real = m.ways
+        m.ways = lambda can, real=real, m=m: {**real(can), "others": {"b": (2 if m.system() == GOOD else 1, [])}}
+        m.enter()
+        m.until = m.now + 1000
+        m.begin(BAD)
+        g.load()["ways"]["others"] == {"b": []} or check("the other machine counts", False, g.load()["ways"]["others"])
+        with g.lock(g.SWITCH_LOCK):
+            m.link(g.CURRENT, BAD)
+            m.now += 1
+            if late:
+                m.enter("new")
+            m.now += 3
+            m.switch(BAD)
+            g.os.utime(g.CURRENT, (m.time() - 4, m.time() - 4), follow_symlinks=False)
+        if not late:
+            m.events.append((m.now + 25, lambda m=m: m.enter("new")))
+        end = m.watch(1000)
+        check("a new key stays", m.system() == BAD and end == "over" and not m.activations, (late, m.system(), end, SAID[-4:]))
+        check("and it says which one", any(g.fingerprint(KEYS["new"]) in s for s in SAID), SAID[-4:])
+
+
+def who_has_the_lock():
+    """A real program has the lock of the switch: the one that made the bad change, or one that makes another change."""
+    for who in ("the same", "another", "a repair"):
+        m = Machine(refuses=[BAD])
+        m.until = m.now + 1000
+        holder = subprocess.Popen([sys.executable, "-c", "import fcntl,sys,time; f=open(sys.argv[1],'r+'); fcntl.flock(f,2); print(1,flush=True); time.sleep(60)", g.SWITCH_LOCK.as_posix()], stdout=subprocess.PIPE)
+        holder.stdout.readline()
+        trial_of(m, BAD)
+        trial = g.load()
+        check("who has it is found", g.holders() == {holder.pid: holder.pid}, g.holders())
+        # To look through all programs of this computer takes long.
+        g.holders, real = lambda: {holder.pid: holder.pid} if holder.poll() is None else {}, g.holders
+        trial["holder"] = holder.pid if who == "the same" else 1
+        g.save(trial)
+        start, slept = m.now, m.sleep
+        # The other program needs real time to end.
+        m.sleep = lambda seconds: (real_sleep(0.005), slept(seconds))
+        if who == "a repair":
+            m.events.append((m.now + 1, lambda: g.save({**trial, "since": m.now})))
+        file = g.take_switch_lock(trial, m.now + 15)
+        took, g.holders = m.now - start, real
+        alive = holder.poll() is None
+        holder.kill()
+        holder.wait()
+        if file:
+            file.close()
+        want = {"the same": (False, True, 3, 4.5), "another": (False, True, 15, 16.5), "a repair": (True, False, 1, 2)}[who]
+        check(who, (alive, bool(file)) == want[:2] and want[2] <= took <= want[3], (who, alive, bool(file), took))
+
+
+def who_came_while_it_waited():
+    """It takes time to get the lock, and somebody logs in meanwhile."""
+    m = Machine(refuses=[BAD])
     trial_of(m, BAD)
-    # Only once, and at once.
-    m.logins.append(time.time() + 1)
-    m.watch(60)
-    check("somebody has the new key", m.system() == BAD and not m.activations, SAID[-3:])
-    m.refuses = {OTHER}
-    m.until = m.now + 1000
-    m.begin(OTHER)
-    m.switch(OTHER)
-    SAID.clear()
-    end = m.watch(1000)
-    check("the old key works in the old system", m.system() == GOOD and end == "over" and not any("Repairing" in s for s in SAID) and not m.restarts, SAID[-5:])
+    real, waits = g.take_switch_lock, []
+
+    def slow(*a):
+        waits.append(m.now)
+        m.sleep(2)
+        if len(waits) == 1:
+            m.enter()
+        return real(*a)
+
+    g.take_switch_lock = slow
+    try:
+        m.watch(1000)
+    finally:
+        g.take_switch_lock = real
+    check("then it looks again", len(waits) > 1 and waits[1] - waits[0] >= 24 and m.system() == GOOD, waits)
 
 
 def always_with_the_lock():
-    """Nobody can switch while it repairs or restarts. Who never ends the switch gets ended."""
+    """Nobody can switch while it repairs or restarts."""
     seen = []
-    m = Machine(refuses=[BAD], dead=True)
-    m.dead = False
+    m = Machine(refuses=[BAD])
     trial_of(m, BAD)
     m.dead = True
     real, real_restart = g.repair, g.restart
@@ -490,26 +703,6 @@ def always_with_the_lock():
     finally:
         g.repair, g.restart = real, real_restart
     check("nobody else can have it", {n for n, _ in seen} == {"repair", "restart"} and not any(free for _, free in seen), seen[:6])
-
-
-def no_restart_while_somebody_can_log_in():
-    """The switch was cut off, and who has its lock cannot be ended. That alone is no reason to restart."""
-    m = Machine()
-    trial_of(m, BAD, default=GOOD)
-    real, g.take_switch_lock = g.take_switch_lock, lambda seconds: None
-    try:
-        m.watch(400)
-    finally:
-        g.take_switch_lock = real
-    check("no restart", m.restarts == 0, m.restarts)
-    m = Machine(refuses=[BAD])
-    trial_of(m, BAD, default=GOOD)
-    g.take_switch_lock = lambda seconds: None
-    try:
-        m.watch(400)
-    finally:
-        g.take_switch_lock = real
-    check("but when nobody can, one", m.restarts == 1 and m.system() == GOOD, (m.restarts, m.system()))
 
 
 def cut_off():
@@ -535,21 +728,54 @@ def cut_off():
 
 
 def installer_decides():
-    m = Machine(refuses=[BAD])
+    """Its file is there until the install is confirmed, and the other one as soon as somebody has reached this start."""
+    def start(current=GOOD, **more):
+        m = Machine(**more)
+        m.until = m.now + 5000
+        g.INSTALLER.write_text("")
+        return m
+
+    # Nobody has reached it. Each test login would count as somebody.
+    m = start(refuses=[BAD])
+    sys.argv[1:] = ["look"]
+    g.look, g.os.geteuid, real = real_look, lambda: 0, os.geteuid
+    try:
+        g.main()
+    finally:
+        g.os.geteuid = real
+    m.begin(BAD)
+    m.switch(BAD)
+    check("it says what it cannot see", any("not confirmed yet" in s for s in SAID[-3:]), SAID[-3:])
+    end = m.watch(900)
+    asked = [c for c in m.ran if "ssh" in c or "netns" in c]
+    check("no login, and nothing happens", not asked and not g.WAYS.exists() and end == "goes on" and m.system() == BAD and not m.activations, (asked[:2], end, m.system()))
+    # Now somebody has, and the file stays, maybe for days.
+    g.look = m.look
+    g.REACHED.write_text("")
+    begins, m.lost_at = m.now, None
+    end = m.watch(1000)
+    check("then the clocks start new", m.system() == GOOD and end == "over" and 20 <= m.back_at - begins <= 45, (m.system(), end, m.back_at and m.back_at - begins))
+    m = start(refuses=[BAD])
+    g.REACHED.write_text("")
     trial_of(m, BAD)
-    g.INSTALLER.write_text("")
-    m.fail = None
-    looks = m.calls
-    check("nothing happens during an install", m.watch(900) == "goes on" and m.system() == BAD and m.activations == 0, m.system())
-    check("not even a look", not any("nobody can" in s for s in SAID[-3:]) or m.calls - looks < 2000, m.calls)
-    g.INSTALLER.unlink()
-    start = m.now
-    m.lost_at = None
     m.watch(1000)
-    check("then the clock starts new", m.system() == GOOD and 20 <= m.back_at - start <= 90, (m.system(), m.back_at))
-    # Somebody repairs the config meanwhile, and the installer can be done in the middle of that.
-    m = Machine(refuses=[BAD])
-    g.INSTALLER.write_text("")
+    check("with both files it works as always", m.system() == GOOD and m.looks > 1, (m.system(), m.looks))
+    # A good change, and a start in the middle of its trial.
+    m = start()
+    g.REACHED.write_text("")
+    trial_of(m, BAD)
+    m.watch(100)
+    g.REACHED.unlink()
+    m.start_again()
+    looks = m.looks
+    m.watch(600)
+    check("after a start, it waits again", m.looks == looks and g.STATE.exists(), (looks, m.looks))
+    g.REACHED.write_text("")
+    begins = m.now
+    end = m.watch(1000)
+    check("and then the five minutes begin", m.system() == BAD and end == "over" and m.now - begins >= 295, (m.system(), end, m.now - begins))
+    # The install ends in the middle.
+    m = start(refuses=[BAD])
     trial_of(m, BAD)
     g.INSTALLER.unlink()
     m.watch(1000)
@@ -592,6 +818,80 @@ def no_change_without_a_watcher():
     check("a repair is possible when nobody can log in", not g.STATE.exists() and "nobody can log in here now" in SAID[-1], SAID[-1])
 
 
+def not_measured():
+    """The test itself fails. That is no login, and no "nobody can log in" either."""
+    broken = {"measured": False, "why": "no netns", "at": 0, "own": None, "cards": {}, "others": {}, "keys": []}
+    for good_looks, skip, want in ((0, False, "refused"), (1, False, "trial"), (0, True, "no trial")):
+        m = Machine()
+        m.until, left, real = m.now + 1000, [0], m.look
+        g.look = lambda before=None: broken if left.append(0) or good_looks == 0 or len(left) == 2 else real(before)
+        if skip:
+            g.SKIP.write_text("")
+        try:
+            m.begin(BAD)
+            got = "trial" if g.STATE.exists() else "no trial"
+        except SystemExit as error:
+            got = "refused" if "no netns" in error.code and "agos guard skip" in error.code else error.code
+        check("before a change", got == want and not g.SKIP.exists(), (good_looks, skip, got))
+    # In the trial. For some looks it says nothing, and until the deadline it goes back.
+    for bad_looks, stays in ((6, True), (1000, False)):
+        m = Machine()
+        trial_of(m, BAD)
+        left, real = [], m.look
+        g.look = lambda before=None, real=real, left=left, bad_looks=bad_looks, m=m: (m.sleep(2), broken)[1] if left.append(0) or len(left) <= bad_looks and m.system() == BAD else real(before)
+        start = m.now
+        end = m.watch(1000)
+        check("in the trial", m.system() == (BAD if stays else GOOD) and end == "over" and (stays or 52 <= m.now - start), (bad_looks, m.system(), end, m.now - start))
+    # No file in the memory can be written, for the whole trial.
+    m = Machine(refuses=[BAD])
+    trial_of(m, BAD)
+    m.full = g.RUN
+    end = m.watch(1000)
+    check("/run is full", m.system() == GOOD == os.path.realpath(g.DEFAULT) and m.back_at - m.lost_at <= 90, (m.system(), end, SAID[-5:]))
+
+
+def parts_of_a_look():
+    """The real look, and some of its commands fail."""
+    cards = [{"ifname": name, "flags": ["UP", "LOWER_UP"], "addr_info": [{"family": "inet", "scope": "global", "local": address}]} for name, address in (("eth0", "192.0.2.5"), ("eth1", "203.0.113.5"))]
+    routes = [{"dst": "default", "gateway": "192.0.2.1", "dev": name, "flags": []} for name in ("eth0", "eth1")]
+
+    def look(fails=lambda command: False, before=None):
+        m = Machine()
+        g.look, g.logins = real_look, lambda cursor: ([], "c")
+        filters = []
+
+        def run(*c, seconds=6, always=False, **more):
+            if fails(c):
+                return subprocess.CompletedProcess(c, 2, "", "it failed")
+            if c[:2] == ("tc", "filter") and "add" in c:
+                filters.append(c[c.index("dst_ip") + 1])
+            said = {("ip", "-j", "addr"): json.dumps(cards), ("ip", "-j", "-4"): json.dumps(routes), ("tc", "filter", "show"): " ".join(f"dst_ip {f}" for f in filters)}.get(c[:3], "")
+            return subprocess.CompletedProcess(c, 0, g.SPACE if "ssh" in c else said, "")
+
+        g.run = run
+        return g.look(before)
+
+    fine = look()
+    levels = lambda ways: {name: card["logins"].get("4", "none") for name, card in ways["cards"].items()}
+    check("all works", fine["measured"] and fine["own"] == 2 and levels(fine) == {"eth0": 2, "eth1": 2} and fine["default"] == ["4"] and len(fine["routers"]) == 2, fine)
+    one = look(lambda c: c[:3] == ("tc", "filter", "add") and "203.0.113.5" in c)
+    check("no redirect for one card", levels(one) == {"eth0": 2, "eth1": None} and one["own"] == 2, one)
+    for name, fails in (("no redirect at all", lambda c: c[0] == "tc"), ("only the list of them fails", lambda c: c[:3] == ("tc", "filter", "show"))):
+        check(name, levels(look(fails)) == {"eth0": None, "eth1": None}, name)
+    check("in the trial, that is not a login", g.judge(fine, one)[1] == "network", g.judge(fine, one))
+    for name, fails in (("no network for the test", lambda c: "netns" in c and "add" in c), ("no key", lambda c: c[0] == "ssh-keygen")):
+        ways = look(fails)
+        check(name, not ways["measured"] and "it failed" in ways["why"] and not g.works(ways), ways)
+    Machine()
+    g.look, g.write = real_look, lambda *a: (_ for _ in ()).throw(OSError("no space"))
+    ways = g.look()
+    check("/run is full", not ways["measured"] and "no space" in ways["why"], ways)
+    for said, error, status, want in ((g.SPACE, "", 0, 2), ("entered\n", "", 1, -1), ("", "agent@x: Permission denied (publickey).", 255, 1), ("", "Connection refused", 255, 0),
+                                      ("", "no answer", 124, 0), ("", g.LATE, 124, None), ("", "", 127, None), ("", 'Cannot open network namespace "agos-guard"', 1, None)):
+        g.run = lambda *c, **k: subprocess.CompletedProcess(c, status, said, error)
+        check("a login", g.login("x") == want, (said, error, status, g.login("x")))
+
+
 def system_outside_the_store():
     """dev/tests/firewall.sh makes one below /run. The cleanup of the store cannot delete it."""
     m = Machine(current="/run/agos-test")
@@ -617,9 +917,9 @@ def changes_go_back_together():
 def who_can_log_in():
     card = lambda four=None, six=None, up=True, carrier=True: {"up": up, "carrier": carrier, "addresses": {k: "a" for k, v in (("4", four), ("6", six)) if v is not None},
                                                               "logins": {k: v for k, v in (("4", four), ("6", six)) if v is not None and up and carrier}}
-    ways = lambda cards, own=2, others=None, routers=(), keys=("k",), knows=True: {
-        "cards": cards, "own": own, "others": others or {}, "routers": list(routers), "keys": list(keys), "knows": knows}
-    wrong, silent, fine = "wrong", "silent", None
+    ways = lambda cards, own=2, others=None, routers=(), keys=("k",), knows=True, default=("4",), client="", **more: {
+        "cards": cards, "own": own, "others": others or {}, "routers": list(routers), "keys": list(keys), "knows": knows, "default": list(default), "client": client, "measured": True, "why": "", **more}
+    wrong, silent, key, fine = "machine", "network", "key", ""
     for name, before, now, want in (
         ("all works", ways({"a": card(2)}), ways({"a": card(2)}), fine),
         ("the address of the card is closed", ways({"a": card(2)}), ways({"a": card(0)}), wrong),
@@ -638,23 +938,41 @@ def who_can_log_in():
         ("only asks for a key", ways({"a": card(2)}), ways({"a": card(1)}, own=1), wrong),
         ("an older release only asks for a key", ways({"a": card(2)}), ways({"a": card(1)}, own=1, knows=False), fine),
         ("the router is away", ways({"a": card(2)}, routers=["r"]), ways({"a": card(2)}), silent),
-        ("another machine can", ways({"a": card(2)}, others={"b": []}), ways({"a": card(0)}, others={"b": (True, [])}), fine),
-        ("another machine is there and cannot", ways({"a": card(2)}, others={"b": []}), ways({"a": card(2)}, others={"b": (False, [])}), wrong),
+        ("another machine can", ways({"a": card(2)}, others={"b": []}), ways({"a": card(0)}, others={"b": (2, [])}), fine),
+        ("another machine is there and cannot", ways({"a": card(2)}, others={"b": []}), ways({"a": card(2)}, others={"b": (0, [])}), wrong),
         ("another machine is off", ways({"a": card(2)}, others={"b": []}), ways({"a": card(2)}, others={"b": (None, [])}), fine),
-        ("one is off, and one cannot", ways({"a": card(2)}, others={"b": [], "c": []}), ways({"a": card(2)}, others={"b": (None, []), "c": (False, [])}), wrong),
+        ("one is off, and one cannot", ways({"a": card(2)}, others={"b": [], "c": []}), ways({"a": card(2)}, others={"b": (None, []), "c": (0, [])}), wrong),
         ("the IPv6 address that worked is gone, and IPv4 never worked", ways({"a": card(0, 2)}), ways({"a": card(0)}), silent),
-        ("all keys are new", ways({"a": card(2)}), ways({"a": card(2)}, keys=["new"]), silent),
+        ("all keys are new", ways({"a": card(2)}), ways({"a": card(2)}, keys=["new"]), key),
+        ("another machine has only an old key", ways({"a": card(2)}, others={"b": []}), ways({"a": card(2)}, others={"b": (1, [])}), key),
+        ("nobody could test one card", ways({"a": card(2)}), ways({"a": {**card(2), "logins": {"4": None}}}), silent),
+        ("nobody could test a card that never let in", ways({"a": card(0)}), ways({"a": {**card(2), "logins": {"4": None}}}), fine),
+        ("nobody could test anything", ways({"a": card(2)}), ways({}, own=None, measured=False), silent),
+        ("the shell does not work", ways({"a": card(2)}), ways({"a": card(-1)}, own=-1), wrong),
+        ("the default route is gone", ways({"a": card(2)}, routers=["r"]), ways({"a": card(2)}, default=()), wrong),
+        ("it went with the address", ways({"a": card(2)}, routers=["r"]), ways({"a": card(2, carrier=False)}, default=()), silent),
+        ("no default route before", ways({"a": card(2)}, default=()), ways({"a": card(2)}, default=()), fine),
+        ("only the one of IPv6 is gone", ways({"a": card(2, 2)}, default="46"), ways({"a": card(2, 2)}, default="4"), fine),
+        ("only the one of IPv4 is gone", ways({"a": card(2, 2)}, default="46"), ways({"a": card(2, 2)}, default="6"), wrong),
+        ("another router answers", ways({"a": card(2)}, routers=[["a", "r"]]), ways({"a": card(2)}, routers=[["a", "s"]]), fine),
+        ("no way to the last client", ways({"a": card(2)}, client="192.0.2.9"), ways({"a": card(2)}), wrong),
+        ("after an install, any card is enough", ways({"a": card(2), "b": card(2)}, guessed=True), ways({"a": card(2), "b": card(0)}), fine),
+        ("after an install, no card", ways({"a": card(2), "b": card(2)}, guessed=True), ways({"a": card(0), "b": card(0)}), wrong),
         ("one key is new", ways({"a": card(2)}, keys=["k", "l"]), ways({"a": card(2)}, keys=["l", "new"]), fine),
     ):
-        why, ours = g.judge(before, now)
-        got = fine if not why else wrong if ours else silent
-        check(name, got == want, (got, why))
+        why, got = g.judge(before, now)
+        check(name, got == want and bool(why) == bool(got), (got, why))
+    before, now = ways({"a": card(2)}, others={"b": []}), ways({"a": card(2)}, others={"b": (1, [])}, keys=["new"])
+    check("somebody has used the new key", g.judge(before, now, ["new"], True)[1] == fine and g.judge(before, now, ["new"])[1] == key)
+    now["others"]["b"] = (0, [])
+    check("no connection is not about keys", g.judge(before, now, ["new"], True)[1] == wrong)
 
 
 def other_machine_brings_the_number():
     Machine()
     real_write(g.NONCE, "number")
-    for said, status, want in (("asked\ngot number\n", 0, True), ("asked\ngot number\n", 255, False), ("asked\nyes\ngot \n", 0, False), ("asked\n", 124, False), ("", 255, None), ("", 124, None), ("yes", 0, None)):
+    for said, status, want in (("asked\ngot number\n", 0, 2), ("asked\ngot number\n", 255, 0), ("asked\nyes\ngot \n", 0, 0), ("asked\n", 124, 0), ("", 255, None), ("", 124, None), ("yes", 0, None),
+                               ("asked\ngot agent@192.0.2.5: Permission denied (publickey).\n", 0, 1), ("asked\ngot agent@a: Permission denied (publickey).\ngot number\n", 0, 2)):
         g.run = lambda *c, **k: subprocess.CompletedProcess(c, status, said, "")
         check("another machine", g.ask("b", ["a"])[0] is want, (said, status, want))
 
@@ -680,9 +998,10 @@ def firewall():
     check("the last step takes away a jump to a new chain", "-D INPUT -j ts-input" in done and "-D INPUT -j old" not in done, done)
 
 
-TESTS = (every_decision, old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
+TESTS = (every_decision, each_bad_state_ends, slowest, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, who_came_while_it_waited,
+         old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         keys_belong_to_a_system, always_with_the_lock, no_restart_while_somebody_can_log_in, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
@@ -691,8 +1010,9 @@ if not WANTED:
 try:
     for test in TESTS:
         if test.__name__ in WANTED:
+            began = time.time()
             test()
-            print(f"{'FAIL' if failed else 'ok  '} {test.__name__}", flush=True)
+            print(f"{'FAIL' if failed else 'ok  '} {test.__name__} ({time.time() - began:.0f} s)", flush=True)
 finally:
     shutil.rmtree(root)
 sys.exit(failed > 0)

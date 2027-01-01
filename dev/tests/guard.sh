@@ -110,7 +110,7 @@ SH
   goes_back "$short" "$(root wall "sh /home/agent/wall")" &&
     in_vm 'sudo iptables -S INPUT; sudo iptables -S INPUT | grep -q -- "-j from-others" && ! sudo iptables -S INPUT | grep -q -- "--dport 22 -j DROP"'
 }
-# agos-check sees this one, and the way back must start what was stopped.
+# agos-check sees this one, so it is no test of the guard. And the way back must start what was stopped.
 ssh_stopped() {
   local before
   trusted
@@ -193,7 +193,11 @@ router_starts_again() {
   away 40
   sleep 3
   ! timeout 4 "$0" ssh true || { echo "the router was not away"; return 1; }
-  comes_back 60 && ((gone >= 30)) && stays "$now"
+  comes_back 60 && ((gone >= 30)) && stays "$now" && saw_it
+}
+# It was the guard that decided, and it did not only sleep.
+saw_it() {
+  in_vm 'for i in $(seq 20); do sudo journalctl -q -b -o cat -t agos-guard | tail -n 30 | grep -x "somebody can log in again" && break; sleep 0.5; done; sudo journalctl -q -b -o cat -t agos-guard | tail -n 30 | grep "^nobody can log in since .*: .*the router does not answer"'
 }
 
 

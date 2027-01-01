@@ -19,20 +19,55 @@ if [[ $name == "$BAD" ]]; then
   exit 1
 fi
 case $name in
-  nix-env) ln -sfn "system-1-link" "$ROOT/nix/var/nix/profiles/system" ;;
+  nix-env)
+    cd "$ROOT/nix/var/nix/profiles"
+    case $3 in
+      --switch-generation) ln -sfn "system-$4-link" system ;;
+      --set)
+        n=$(($(ls | grep -o "[0-9]*" | sort -n | tail -n 1) + 1))
+        ln -s "$4" "system-$n-link" && ln -sfn "system-$n-link" system ;;
+      --delete-generations) for n in "${@:4}"; do mv "system-$n-link" "$ROOT/gone"; done ;;
+    esac ;;
+  "switch-to-configuration boot")
+    if [[ -e $ROOT/boot/loader ]]; then exec python3 -IS "${ROOT%/*}/builder" "$ROOT" "${0%/bin/*}"; fi
+    echo "linux /kernel init=$ROOT/nix/var/nix/profiles/system/init" >"$ROOT/boot/grub/grub.cfg" ;;
   "systemctl list-units") echo "bad.service loaded active running" ;;
   "switch-to-configuration test") ln -sfn "${0%/bin/*}" "$ROOT/run/current-system" ;;
 esac
 STUB
 chmod +x "$dir/commands/command"
+# The menu of UEFI: the last 20 systems, each with a name from its text and maybe a count of its starts, as in
+# systemd-boot-builder.py. What writes loader.conf is from there.
+{
+  echo "import os, re, sys, hashlib; from pathlib import Path"
+  sed -n '/^def write_loader_conf/,/^def get_bootspec/p' core/nixos/modules/system/boot/loader/systemd-boot/systemd-boot-builder.py | sed '$d'
+  cat <<'PYTHON'
+root, system = Path(sys.argv[1]), sys.argv[2]
+LOADER_CONF, TIMEOUT, BOOT_COUNTING, EDITOR, REBOOT_FOR_BITLOCKER, CONSOLE_MODE = root / "boot/loader/loader.conf", 5, True, False, False, "keep"
+links = sorted((root / "nix/var/nix/profiles").glob("system-*-link"), key=lambda p: int(p.name.split("-")[1]))[-20:]
+default, keep, entries = None, set(), root / "boot/loader/entries"
+for link in links:
+    text = f"version {link.name}\noptions init={os.path.realpath(link)}/init quiet\n"
+    name = "nixos-" + hashlib.sha256(text.encode()).hexdigest()
+    old = [p.name for p in entries.iterdir() if re.fullmatch(name + r"(\+[0-9]+(-[0-9]+)?)?\.conf", p.name) and p.read_text() == text]
+    if not old:
+        (entries / f"{name}.conf").write_text(text)
+    keep |= set(old or [f"{name}.conf"])
+    if os.path.realpath(link) == system:
+        default = f"{name}.conf"
+write_loader_conf(default)
+for path in entries.iterdir():
+    if path.name not in keep:
+        path.rename(root / "gone" / path.name)
+PYTHON
+} >"$dir/builder"
 for name in systemctl nix-env sync agos-load-ports agos-check agos-guard; do ln -s command "$dir/commands/$name"; done
 
 # Everything that it reaches on a machine is below $root instead.
-machine() { # ROOT BASE
+machine() { # ROOT BASE [LOADER]
   local root=$1 system n
-  mkdir -p "$root"/{run,home,boot/grub,nix/var/nix/profiles,etc/agos,base}
+  mkdir -p "$root"/{run,home,boot,gone,nix/var/nix/profiles,etc/agos,base}
   touch "$root/etc/agos/version"
-  echo "init=$root/nix/var/nix/profiles/system/init" >"$root/boot/grub/grub.cfg"
   for system in good bad; do
     # Nothing wants "quiet": a timer would start it.
     mkdir -p "$root/$system"/{etc,agos,bin,sw/bin,units/multi-user.target.wants,files}
@@ -49,6 +84,13 @@ machine() { # ROOT BASE
   ln -s "$root/bad" "$root/nix/var/nix/profiles/system-2-link"
   ln -s system-2-link "$root/nix/var/nix/profiles/system"
   ln -s "$root/bad" "$root/run/current-system"
+  if [[ ${3:-grub} == grub ]]; then
+    mkdir "$root/boot/grub"
+    echo "init=$root/nix/var/nix/profiles/system/init" >"$root/boot/grub/grub.cfg"
+  else
+    mkdir -p "$root/boot/loader/entries"
+    python3 -IS "$dir/builder" "$root" "$root/bad"
+  fi
   echo "$root/bad" >"$root/run/agos-live"
   # shellcheck disable=SC2016
   { echo 'set -euo pipefail'; cat nix/agos/live.sh 2>/dev/null || true; cat nix/agos/activate.sh; } |
@@ -57,8 +99,22 @@ machine() { # ROOT BASE
 back() { # ROOT BAD HOW
   local start=$EPOCHREALTIME
   status=0
-  ROOT=$1 BAD=$2 HOW=$3 AGOS_LOCKED=1 PATH=$dir/commands:$PATH timeout 25 bash "$1/activate" --back "$1/good" >"$1/said" 2>&1 9>"$1/lock" || status=$?
+  ROOT=$1 BAD=$2 HOW=$3 AGOS_LOCKED=1 AGOS_MENU=1 PATH=$dir/commands:$PATH timeout 25 bash "$1/activate" --back "$1/good" >"$1/said" 2>&1 9>"$1/lock" || status=$?
   seconds=$(((${EPOCHREALTIME/./} - ${start/./}) / 1000000))
+}
+# What agos-guard thinks.
+arrived() { # ROOT
+  python3 -B - "$1" <<'PYTHON'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("guard", "nix/agos/guard.py")
+g = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(g)
+root = sys.argv[1]
+for name in ("CURRENT", "DEFAULT", "LIVE", "NO_HOME", "GRUB", "LOADER"):
+    setattr(g, name, Path(f"{root}{getattr(g, name)}"))
+sys.exit(not g.arrived(f"{root}/good"))
+PYTHON
 }
 is() { [[ $(realpath "$1") == "$2" ]]; }
 one() { # BASE HOW BAD
@@ -74,12 +130,18 @@ one() { # BASE HOW BAD
   if [[ $3 == agos-home* ]]; then
     # A link in the way in the home folder is no reason to go back again. The next switch still has to do it.
     ((status == 0)) || wrong+=" it failed."
-    [[ $(tail -n 2 "$root/run/agos-live" | sort | uniq -c | xargs) == "2 $root/good" ]] || wrong+=" agos-guard would think that it was cut off."
+    arrived "$root" || wrong+=" agos-guard would think that it was cut off."
     : >"$root/ran"
     back "$root" none works
     grep -q "^agos-home" "$root/ran" || wrong+=" the next switch does not repair the home folder."
   elif [[ $3 != *" reset-failed" ]]; then
     ((status != 0)) || wrong+=" it says that everything worked."
+    # Also after the second attempt, when the link and the default are right already.
+    [[ $2 == hangs ]] || back "$root" "$3" "$2"
+    # Without "sync", all is there, and only a power cut in the next seconds can take it away.
+    ((status == 0)) || [[ $3 == sync ]] || ! arrived "$root" || wrong+=" agos-guard would think that it is done."
+    back "$root" none works
+    arrived "$root" || wrong+=" agos-guard would not see that the next one is done."
   fi
   if [[ -z $wrong ]]; then echo "ok: $3 $2, $1 base"; return; fi
   echo "wrong: $3 $2, $1 base:$wrong"
@@ -105,24 +167,51 @@ done
 # An agent takes the settings of a program from the config: they go back too, and cannot use up the time.
 cp "$dir/same-all" "$dir/settings-all"
 for how in fails hangs; do one settings "$how" "agos-home link" & jobs+=($!); done
-# The power went after GRUB got the bad system by its own path, and before the profile had it.
-for loader in grub systemd-boot; do
-  root=$dir/menu-$loader
-  machine "$root" other
-  ln -sfn system-1-link "$root/nix/var/nix/profiles/system"
-  if [[ $loader == grub ]]; then echo "linux /kernel init=$root/bad/init quiet" >"$root/boot/grub/grub.cfg"; else
-    rm "$root/boot/grub/grub.cfg"
-    mkdir -p "$root/boot/loader/entries"
-    printf 'timeout 5\npreferred nixos-abc.conf\ndefault nixos-*\n' >"$root/boot/loader/loader.conf"
-    echo "options init=$root/good/init" >"$root/boot/loader/entries/nixos-aaa.conf"
-    echo "options init=$root/bad/init quiet" >"$root/boot/loader/entries/nixos-abc+2-1.conf"
-  fi
+# What the menu can look like. Afterwards it starts the good system.
+p=nix/var/nix/profiles
+menu() { # NAME LOADER COMMANDS, in the folder of the machine
+  local root=$dir/menu-${1// /-} n
+  machine "$root" other "$2"
+  (cd "$root" && eval "$3")
   back "$root" none works
-  if grep -qx "switch-to-configuration boot" "$root/ran"; then echo "ok: the menu is written again, $loader"; else
-    echo "wrong: the next start is of the bad system, $loader"
-    failed=1
-  fi
+  n=$(readlink "$root/$p/system")
+  if ((status == 0)) && arrived "$root" && [[ -z $(find "$root/boot" -name '*.tmp') ]]; then echo "ok: $1 ($n)"; return; fi
+  echo "wrong: $1 ($n)"
+  sed 's/^/  /' "$root/said"
+  return 1
+}
+# The power went after the menu got the bad system, and before the profile had it.
+menu "GRUB is ahead" grub "ln -sfn system-1-link $p/system; echo \"linux /kernel init=\$root/bad/init quiet\" >boot/grub/grub.cfg" & jobs+=($!)
+menu "UEFI is ahead" systemd-boot "ln -sfn system-1-link $p/system" & jobs+=($!)
+menu "GRUB has an empty menu" grub "ln -sfn system-1-link $p/system; : >boot/grub/grub.cfg" & jobs+=($!)
+menu "GRUB has a menu that was cut" grub "ln -sfn system-1-link $p/system; echo 'linux /kernel init=/nix/va' >boot/grub/grub.cfg" & jobs+=($!)
+menu "UEFI has an empty menu" systemd-boot "ln -sfn system-1-link $p/system; : >boot/loader/loader.conf" & jobs+=($!)
+menu "UEFI has an entry that was cut" systemd-boot "ln -sfn system-1-link $p/system; for f in boot/loader/entries/*; do echo title >\$f; done" & jobs+=($!)
+menu "the power went while loader.conf was written" systemd-boot "touch boot/loader/loader.tmp boot/loader/entries/nixos-x.confabc.tmp" & jobs+=($!)
+menu "the good entry has no starts left" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); mv \$f \${f%.conf}+0-3.conf" & jobs+=($!)
+menu "the good entry still has starts" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); mv \$f \${f%.conf}+2-1.conf" & jobs+=($!)
+# The good system is not in the menu any more. The next undo still goes to the one before it, which has number 1.
+many="ln -sfn ../../../../base $p/system-1-link; mv $p/system-2-link gone; ln -s \$root/good $p/system-3-link
+  for n in {4..30}; do ln -s \$root/bad $p/system-\$n-link; done; ln -sfn system-30-link $p/system"
+for loader in grub systemd-boot; do
+  menu "more than 20 changes, $loader" "$loader" "$many; [[ $loader == grub ]] || python3 -IS $dir/builder \$root \$root/bad" || failed=1
+  root=$dir/menu-more-than-20-changes,-$loader
+  # See --undo in activate.sh.
+  now=$(readlink "$root/$p/system" | grep -o '[0-9]*')
+  before=$(find "$root/$p" -name 'system-*-link' | grep -o '[0-9]*-link$' | grep -o '[0-9]*' | sort -n | while read -r n; do ((n >= now)) || echo "$n"; done | tail -n 1)
+  [[ $before == 1 ]] || { echo "wrong: the next undo goes to $before, $loader"; failed=1; }
 done
+# /run is full: no file there can change.
+root=$dir/full
+machine "$root" same
+touch "$root/run/agos-activate.log"
+chmod a-w "$root"/run/agos-{live,activate.log}
+back "$root" none works
+if is "$root/run/current-system" "$root/good" && grep -q "systemctl restart" "$root/ran" && is "$root/$p/system" "$root/good"; then echo "ok: /run is full"; else
+  echo "wrong: a full /run stops the way back"
+  cat "$root/said"
+  failed=1
+fi
 # So that no step is forgotten when somebody gives it another name here.
 for step in "systemctl stop" "systemctl daemon-reload" "systemctl try-restart" agos-load-ports setup-etc "agos-home link" nix-env; do
   grep -qx "$step" "$dir/same-all" || { echo "wrong: this test does not see the step \"$step\""; failed=1; }

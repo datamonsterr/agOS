@@ -40,24 +40,30 @@ Undo leaves the source files alone. Remove your addition before applying the con
 
 ## When nobody can log in
 
-After apply and undo, the change is on trial for five minutes. The machine looks every ten seconds whether somebody can log in over SSH:
+After apply and undo, the change is on trial for five minutes. Every few seconds, the machine tests whether somebody can log in over SSH:
 
-- A login from another machine always counts.
 - It asks the other machines of the config to log in, when `agent` can log in between them in both directions.
-- It logs in to itself, through each network card that is connected and its firewall rules, and asks the router for an answer. Internet and tailnet do not count.
+- It logs in to itself, through each network card that is connected and its firewall rules. It needs its default route, and asks the router for an answer. Internet and tailnet do not count.
+- A login from another machine shows that its key works, and that somebody could log in at that moment. It does not replace the tests.
 
-If this fails for 30 seconds because of the machine, or for 65 seconds because the network is silent, the machine returns to the last system that passed its trial. It starts the services that ran before and restores the network. If it still refuses a login, it restarts once. A switch that was cut off is finished or taken back in the same way.
+If this fails for 30 seconds because of the machine, or for almost a minute because the network is silent, the machine returns to the last system that passed its trial. Somebody can log in again within 90 seconds. It starts the services that ran before and restores the network. If it still refuses a login, it restarts once. A switch that was cut off is finished or taken back in the same way.
 
-**When you replace the only SSH key, log in with the new one within 45 seconds.** Otherwise the machine cannot know that somebody has it, and undoes the change.
+**When you remove the SSH keys that were used so far, log in with a new one within 45 seconds after the change.** Apply says so before it switches. Otherwise the machine cannot know that somebody has the key, and undoes the change. Another machine that still has only an old key does not undo it after your login, but it cannot log in any more.
 
 Run `agos guard` to see what is on trial and why a change went back. `agos guard accept` ends the trial. Use it after a change that closes SSH on one network card on purpose. If the last change was an update, that release is skipped. To try it again, run `sudo rm /var/lib/agos/failed-release`.
+
+When the test itself does not work, apply changes nothing and says why. `agos guard skip` lets the next change go on without a trial.
 
 What it cannot do for you:
 
 - Each change starts the five minutes again. All changes since the last system that passed go back together, and `agos guard` names them.
 - A change that breaks the access only after the five minutes is not undone.
-- A router that is away for more than about 45 seconds during the trial undoes a good change. Apply it again.
+- A router that is away for more than about 40 seconds during the trial undoes a good change. Apply it again.
 - When nobody can log in before a change, that change has no trial, because it may be the repair. Apply says so.
+- Undo also works when nobody can look after it, because the test does not work or the disk is full. It warns, and has no trial then.
+- After an undo to a release without `agos guard`, nobody looks any more once the machine restarts. Undo says so.
+- When a network card cannot be tested, a change that closes SSH only there stays. Apply names the card.
+- After an install over SSH, nothing goes back until somebody has reached the machine. A change from before that moment is then tested less strictly: SSH must let the agent in through one of the network cards.
 - Only addresses and routes that somebody set by hand are put back. DHCP is asked again.
 - It takes back changes to the `INPUT` chain. Rules in nftables or other chains only go away with a restart.
 - Apply refuses a change when the disk has less than 16 MB left, because going back needs them.
