@@ -268,9 +268,10 @@ if grep -q 'uid=0' <<<"$sudo_out"; then
   echo "builder key unexpectedly got sudo: $sudo_out" >&2
   exit 1
 fi
-if sudo timeout 5 ssh "${ssh_opts[@]}" -o ExitOnForwardFailure=yes \
-  -L 127.0.0.1:18999:127.0.0.1:22 -N "agent@$builder_ip" </dev/null >/dev/null 2>&1; then
-  echo "builder key unexpectedly allowed TCP forwarding" >&2
+# Request a channel to the address on which this sshd listens. -L alone only opens a local port.
+forward=$(sudo timeout 5 ssh "${ssh_opts[@]}" -W "$builder_ip:22" "agent@$builder_ip" </dev/null 2>&1 || true)
+if [[ $forward == *SSH-2.0* || $forward != *"administratively prohibited"* ]]; then
+  echo "expected sshd to prohibit TCP forwarding, got: $forward" >&2
   exit 1
 fi
 
