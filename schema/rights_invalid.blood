@@ -1,0 +1,51 @@
+namespace fleet
+
+/// One program that gets more rights than its user has.
+/// An empty `caps` list means setuid root; otherwise those capabilities(7) names are raised into the ambient set.
+@derive(std.Json, Eq, Show)
+pub struct Right {
+    pub package: str
+    pub program: str
+    pub caps: Vec<str> = []
+}
+
+/// Reasons that a program wrapper in `rights()` is refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum RightsInvalid {
+    BadPackage { name: str, package: str }
+    BadProgram { name: str, program: str }
+    BadCap { name: str, program: str, cap: str }
+    DuplicateCap { name: str, program: str, cap: str }
+    DuplicateRight { name: str, program: str, first: str, second: str }
+    Interpreter { name: str, program: str, target: str }
+    BaseWrapper { name: str, program: str }
+    NotElf { name: str, program: str, target: str, reason: str }
+    WritablePath { name: str, program: str, target: str }
+}
+
+pub fn RightsInvalid.explain(r: RightsInvalid) -> str {
+    match r {
+        .BadPackage { name, package } =>
+            "machine \"$name\": rights package \"$package\" must be a non-empty package name or store path without control characters or trailing \"\\\""
+        .BadProgram { name, program } =>
+            "machine \"$name\": rights program \"$program\" must be a plain program name without \"/\", leading \".\" or \"-\", \".real\" suffix, or control characters"
+        .BadCap { name, program, cap } =>
+            "machine \"$name\": rights \"$program\": capability \"$cap\" must be a capabilities(7) name such as \"cap_net_raw\", without \"+ep\""
+        .DuplicateCap { name, program, cap } =>
+            "machine \"$name\": rights \"$program\": capability \"$cap\" is listed twice"
+        .DuplicateRight { name, program, first, second } =>
+            "machine \"$name\": rights \"$program\" is in both $first and $second"
+        .Interpreter { name, program, target } =>
+            "machine \"$name\": rights \"$program\": \"$target\" is a shell or interpreter and cannot be given extra rights"
+        .BaseWrapper { name, program } =>
+            "machine \"$name\": rights \"$program\": the base system already has a wrapper with this name"
+        .NotElf { name, program, target, reason } =>
+            "machine \"$name\": rights \"$program\": \"$target\" is not an ELF executable ($reason)"
+        .WritablePath { name, program, target } =>
+            "machine \"$name\": rights \"$program\": \"$target\" must be inside /nix/store and not writable by another user"
+    }
+}
+
+pub fn RightsInvalid.to_invalid(r: RightsInvalid) -> Invalid {
+    .Area { text: r.explain() }
+}

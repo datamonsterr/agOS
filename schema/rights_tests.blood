@@ -1,0 +1,205 @@
+namespace fleet
+
+priv fn rights_machine(parts: Vec<Part>) -> Machine {
+    let m = sample()
+    m.parts = parts.clone()
+    m
+}
+
+priv fn rights_ctl(prefix: str, b: u8, suffix: str) -> str {
+    let raw: Vec<u8> = std.bytes.of_str(prefix)
+    raw.push(b)
+    for i in 0..suffix.len() { raw.push(suffix.byte(i)) }
+    std.text.from_utf8(raw) ?? ""
+}
+
+priv fn all_rights_errors(p: Part, m: Machine) -> Vec<str> {
+    let out = p.refused.clone()
+    for err in problems(m) {
+        let text = explain(err)
+        if !out.contains(text) { out.push(text) }
+    }
+    out
+}
+
+priv fn has_error_with(errs: Vec<str>, tokens: Vec<str>) -> bool {
+    for err in errs {
+        let ok = true
+        for t in tokens {
+            if !err.contains(t) { ok = false }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+test "a Part without rights or refused defaults both to empty, also from older JSON" {
+    let p = Part {}
+    assert p.rights == []
+    assert p.refused == []
+    let old = std.json.encode(p).replace(",\"refused\":[]", "").replace(",\"rights\":[]", "")
+    assert !old.contains("\"rights\"") && !old.contains("\"refused\"")
+    assert std.json.decode<Part>(old)? == p
+}
+
+test "Right defaults caps to empty and roundtrips through JSON" {
+    let r = Right { package: "tcpdump", program: "tcpdump" }
+    assert r.caps == []
+    let full = Right { package: "tcpdump", program: "tcpdump", caps: ["cap_net_raw", "cap_net_admin"] }
+    assert std.json.decode<Right>(std.json.encode(r))? == r
+    assert std.json.decode<Right>(std.json.encode(full))? == full
+}
+
+test "RightsInvalid explains every refusal reason and wraps it in Invalid.Area" {
+    let cases: Vec<(RightsInvalid, Vec<str>)> = [
+        (.BadPackage { name: "box", package: "bad\\pkg" }, ["\"box\"", "bad\\pkg"]),
+        (.BadProgram { name: "box", program: "../evil" }, ["\"box\"", "../evil"]),
+        (.BadCap { name: "box", program: "tcpdump", cap: "cap_net_raw+ep" }, ["\"box\"", "tcpdump", "cap_net_raw+ep", "+ep"]),
+        (.DuplicateCap { name: "box", program: "tcpdump", cap: "cap_net_raw" }, ["\"box\"", "tcpdump", "cap_net_raw", "twice"]),
+        (.DuplicateRight { name: "box", program: "tcpdump", first: "parts[0]", second: "parts[1]" }, ["\"box\"", "tcpdump", "parts[0]", "parts[1]"]),
+        (.Interpreter { name: "box", program: "bash", target: "/nix/store/x/bin/bash" }, ["\"box\"", "bash", "interpreter"]),
+        (.BaseWrapper { name: "box", program: "sudo" }, ["\"box\"", "sudo", "base"]),
+        (.NotElf { name: "box", program: "mytool", target: "/nix/store/x/bin/mytool", reason: "script" }, ["\"box\"", "mytool", "script", "ELF"]),
+        (.WritablePath { name: "box", program: "mytool", target: "/tmp/mytool" }, ["\"box\"", "mytool", "/tmp/mytool", "writable"]),
+    ]
+    for (reason, tokens) in cases {
+        let msg = reason.explain()
+        for t in tokens { assert msg.contains(t) }
+        assert reason.to_invalid() == .Area { text: msg }
+    }
+}
+
+test "rights puts package and Right into Part, defaulting caps to empty for setuid root" {
+    let su = rights("mytool", "mytool")
+    assert su.refused == []
+    assert su.packages == ["mytool"]
+    assert su.rights == [Right { package: "mytool", program: "mytool", caps: [] }]
+    assert problems(rights_machine([su])) == []
+
+    let cap = rights("tcpdump", "tcpdump", ["cap_net_raw", "cap_net_admin"])
+    assert cap.refused == []
+    assert cap.packages == ["tcpdump"]
+    assert cap.rights == [Right { package: "tcpdump", program: "tcpdump", caps: ["cap_net_raw", "cap_net_admin"] }]
+    assert problems(rights_machine([cap])) == []
+
+    let store_pkg = "/nix/store/00000000000000000000000000000001-agos-probe"
+    let sp = rights(store_pkg, "agos-probe", ["cap_net_raw"])
+    assert sp.refused == []
+    assert sp.packages == [store_pkg.clone()]
+    assert problems(rights_machine([sp])) == []
+}
+
+test "rights refuses invalid program names both via rights() and hand-written Part" {
+    for bad in [
+        "",
+        "bin/tcpdump",
+        "../tcpdump",
+        "/usr/bin/tcpdump",
+        ".",
+        "..",
+        "-tcpdump",
+        ".hidden",
+        "tcpdump.real",
+        "tcp dump",
+        "tcpdump;id",
+        "tcpdump\\",
+        rights_ctl("tcp", 10, "dump"),
+        rights_ctl("tcp", 13, "dump"),
+        rights_ctl("tcp", 0, "dump"),
+        rights_ctl("tcp", 9, "dump"),
+    ] {
+        let p = rights("tcpdump", bad, ["cap_net_raw"])
+        let errs = all_rights_errors(p.clone(), rights_machine([p]))
+        assert !errs.is_empty()
+
+        let raw = Part { rights: [Right { package: "tcpdump", program: bad.clone(), caps: ["cap_net_raw"] }] }
+        assert !problems(rights_machine([raw])).is_empty()
+    }
+}
+
+test "rights refuses invalid package names and control characters" {
+    for bad in [
+        "",
+        "pkg\\",
+        rights_ctl("pkg", 10, "name"),
+        rights_ctl("pkg", 13, "name"),
+        rights_ctl("pkg", 0, "name"),
+    ] {
+        let p = rights(bad, "mytool", ["cap_net_raw"])
+        assert !all_rights_errors(p.clone(), rights_machine([p])).is_empty()
+        let raw = Part { rights: [Right { package: bad.clone(), program: "mytool", caps: ["cap_net_raw"] }] }
+        assert !problems(rights_machine([raw])).is_empty()
+    }
+}
+
+test "rights refuses capabilities with +ep, unknown names, commas, spaces, controls and duplicates" {
+    for bad in [
+        "",
+        "cap_net_raw+ep",
+        "cap_net_raw+eip",
+        "cap_net_raw=ep",
+        "cap_net_raw-ep",
+        "net_raw",
+        "cap_does_not_exist",
+        "cap_net_raw,cap_net_admin",
+        "cap_net_raw cap_net_admin",
+        "cap_net_raw\\",
+        rights_ctl("cap_net", 10, "_raw"),
+        rights_ctl("cap_net", 0, "_raw"),
+    ] {
+        let p = rights("tcpdump", "tcpdump", [bad.clone()])
+        let errs = all_rights_errors(p.clone(), rights_machine([p]))
+        assert has_error_with(errs, ["tcpdump", bad.clone()])
+
+        let raw = Part { rights: [Right { package: "tcpdump", program: "tcpdump", caps: [bad.clone()] }] }
+        assert !problems(rights_machine([raw])).is_empty()
+    }
+
+    let dup_cap = rights("tcpdump", "tcpdump", ["cap_net_raw", "cap_net_raw"])
+    assert has_error_with(all_rights_errors(dup_cap.clone(), rights_machine([dup_cap])), ["tcpdump", "cap_net_raw"])
+
+    let dup_raw = Part { rights: [Right { package: "tcpdump", program: "tcpdump", caps: ["cap_net_raw", "cap_net_raw"] }] }
+    assert !problems(rights_machine([dup_raw])).is_empty()
+}
+
+test "rights refuses shells and interpreters by name" {
+    for interp in [
+        "sh", "bash", "dash", "ash", "zsh", "fish", "csh", "tcsh", "ksh", "mksh", "busybox",
+        "python", "python3", "python3.12", "perl", "perl5", "ruby", "node", "nodejs",
+        "php", "lua", "awk", "gawk", "mawk", "sed", "env", "tclsh", "wish", "Rscript",
+        "julia", "bun", "deno",
+    ] {
+        let p = rights("pkg", interp, ["cap_net_raw"])
+        let errs = all_rights_errors(p.clone(), rights_machine([p]))
+        assert has_error_with(errs, [interp.clone()])
+
+        let raw = Part { rights: [Right { package: "pkg", program: interp.clone(), caps: [] }] }
+        assert !problems(rights_machine([raw])).is_empty()
+    }
+}
+
+test "rights refuses the same program name twice across parts or inside one part" {
+    let m_two = rights_machine([
+        rights("tcpdump", "tcpdump", ["cap_net_raw"]),
+        rights("other", "tcpdump", []),
+    ])
+    let errs = problems(m_two)
+    assert errs.len() == 1
+    let msg = explain(errs[0])
+    assert msg.contains("tcpdump") && msg.contains("parts[0]") && msg.contains("parts[1]")
+
+    let m_one = rights_machine([Part { rights: [
+        Right { package: "tcpdump", program: "tcpdump", caps: ["cap_net_raw"] },
+        Right { package: "other", program: "tcpdump", caps: [] },
+    ] }])
+    assert problems(m_one).len() == 1
+}
+
+test "join_parts keeps rights from every part" {
+    let m = rights_machine([
+        rights("tcpdump", "tcpdump", ["cap_net_raw"]),
+        rights("mytool", "mytool", []),
+    ])
+    assert m.parts.len() == 2
+    assert problems(m) == []
+}

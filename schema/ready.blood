@@ -36,3 +36,9 @@ priv fn server(name: str) -> Service {
 pub fn goat2() -> Service { server("goat2") }
 pub fn t3code() -> Service { server("t3code") }
 pub fn orca() -> Service { server("orca") }
+
+/// Give one program more rights than its user has: setuid root when `caps` is empty,
+/// or the named capabilities(7) without "+ep" raised into the ambient set.
+pub fn rights(package: str, program: str, caps: Vec<str> = []) -> Part {
+    Part {}
+}

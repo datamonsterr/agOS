@@ -1,0 +1,187 @@
+namespace compose
+
+const R_TCPDUMP: str = "/nix/store/00000000000000000000000000000031-tcpdump"
+const R_TOOL: str = "/nix/store/00000000000000000000000000000032-mytool"
+const R_BAD: str = "/nix/store/00000000000000000000000000000033-badprog"
+const R_BASH: str = "/nix/store/00000000000000000000000000000034-bash"
+const R_LINK: str = "/nix/store/00000000000000000000000000000035-linked"
+const R_OUT: str = "/nix/store/00000000000000000000000000000036-escape"
+
+priv fn elf_bytes() -> Vec<u8> { [0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00] }
+
+priv fn r_index() -> Index {
+    Index {
+        text: "bash\t$R_BASH\tbash\nbadprog\t$R_BAD\t\nescape\t$R_OUT\t\nfd\t$FD\tfd\nlinked\t$R_LINK\t\nmytool\t$R_TOOL\t\nripgrep\t$RG\trg\ntcpdump\t$R_TCPDUMP\ttcpdump\n"
+    }
+}
+
+priv fn r_store() needs { std.sys.Fs } fails { std.sys.IoError } {
+    store()?
+    for dir in [
+        "$R_TCPDUMP/bin",
+        "$R_TOOL/sbin",
+        "$R_BAD/bin/adir",
+        "$R_BASH/bin",
+        "$R_LINK/bin",
+        "$R_OUT/bin",
+        "/tmp/writable",
+    ] {
+        std.sys.Fs.make_dir_all(dir)?
+    }
+    std.sys.write_text("$BASE/agos/wrappers", "mount\nnewgidmap\nnewuidmap\nsg\nsu\nsudo\nsudoedit\numount\nunix_chkpwd\n")?
+    std.sys.Fs.write("$R_TCPDUMP/bin/tcpdump", elf_bytes())?
+    std.sys.Fs.write("$R_TOOL/sbin/mytool", elf_bytes())?
+    std.sys.Fs.write("$R_BASH/bin/bash", elf_bytes())?
+    std.sys.Fs.symlink("$R_BASH/bin/bash", "$R_BASH/bin/sh")?
+    std.sys.Fs.symlink("$R_BASH/bin/bash", "$R_LINK/bin/disguised")?
+    std.sys.Fs.symlink("$R_TCPDUMP/bin/tcpdump", "$R_LINK/bin/linked-tcpdump")?
+    std.sys.write_text("$R_BAD/bin/myscript", "#!/bin/sh\necho hi\n")?
+    std.sys.Fs.symlink("$R_BAD/bin/myscript", "$R_BAD/bin/linked-script")?
+    std.sys.Fs.symlink("$R_BAD/bin/linked-script", "$R_BAD/bin/nested-script")?
+    std.sys.Fs.write("$R_BAD/bin/short-elf", [0x7f, 0x45, 0x4c])?
+    std.sys.write_text("$R_BAD/bin/text-file", "just text\n")?
+    std.sys.write_text("$R_BAD/bin/empty-file", "")?
+    std.sys.Fs.symlink("/nix/store/00000000000000000000000000000099-missing/bin/nope", "$R_BAD/bin/broken")?
+    std.sys.Fs.symlink("$R_BAD/bin/loop-b", "$R_BAD/bin/loop-a")?
+    std.sys.Fs.symlink("$R_BAD/bin/loop-a", "$R_BAD/bin/loop-b")?
+    std.sys.Fs.write("/tmp/writable/prog", elf_bytes())?
+    std.sys.Fs.symlink("/tmp/writable/prog", "$R_OUT/bin/outside")?
+}
+
+priv fn rights_live_hash(t: Tree) -> Option<str> fails { NotFound, std.Malformed } {
+    if !t.leaves.contains("agos/live") { return .None }
+    for line in text_of(t, "agos/live")?.lines() {
+        let parts = line.split(" ")
+        if parts.len() >= 2 && parts[0] == "rights" { return .Some(parts[1].clone()) }
+    }
+    .None
+}
+
+priv fn r_machine(parts: Vec<fleet.Part>) -> fleet.Machine {
+    let m = machine([])
+    m.parts = parts.clone()
+    m
+}
+
+priv fn has_problem(found: Vec<Problem>, tokens: Vec<str>) -> bool {
+    for p in found {
+        let msg = explain(p)
+        let ok = true
+        for t in tokens {
+            if !msg.contains(t) { ok = false }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+test "a machine without rights writes no agos/rights and no rights live entry" {
+    provide { std.sys.MemFs } {
+        r_store()?
+        let t = tree(BASE, machine([]), r_index(), [], Map.new())?
+        assert !t.leaves.contains("agos/rights")
+        assert rights_live_hash(t)? is .None
+    }
+}
+
+test "compose writes agos/rights sorted by name, tracks it in agos/live, and keeps package references" {
+    provide { std.sys.MemFs } {
+        r_store()?
+        let m1 = r_machine([
+            fleet.rights("mytool", "mytool"),
+            fleet.rights("tcpdump", "tcpdump", ["cap_net_raw", "cap_net_admin"]),
+        ])
+        assert problems(BASE, m1, machine([]), r_index(), Map.new())? == []
+        assert base_settings(m1, false) == base_settings(machine([]), false)
+        assert package_paths(m1, r_index()).contains(R_TCPDUMP)
+        assert package_paths(m1, r_index()).contains(R_TOOL)
+
+        let t1 = tree(BASE, m1, r_index(), [], Map.new())?
+        let list1 = text_of(t1, "agos/rights")?
+        assert list1 == "mytool $R_TOOL/sbin/mytool setuid\ntcpdump $R_TCPDUMP/bin/tcpdump cap_net_raw,cap_net_admin\n"
+        let .Some(h1) = rights_live_hash(t1)? else { assert false; return }
+        assert !h1.is_empty()
+
+        // Reordering parts gives the exact same list and live hash.
+        let m_rev = r_machine([
+            fleet.rights("tcpdump", "tcpdump", ["cap_net_raw", "cap_net_admin"]),
+            fleet.rights("mytool", "mytool"),
+        ])
+        let t_rev = tree(BASE, m_rev, r_index(), [], Map.new())?
+        assert text_of(t_rev, "agos/rights")? == list1
+        assert rights_live_hash(t_rev)? == .Some(h1.clone())
+
+        // Changing an unrelated package leaves agos/rights and its live hash untouched.
+        let m_pkg = m1.clone()
+        m_pkg.packages = ["ripgrep"]
+        let t_pkg = tree(BASE, m_pkg, r_index(), [], Map.new())?
+        assert text_of(t_pkg, "agos/rights")? == list1
+        assert rights_live_hash(t_pkg)? == .Some(h1.clone())
+
+        // Changing caps changes both agos/rights and its live hash.
+        let m2 = r_machine([
+            fleet.rights("mytool", "mytool"),
+            fleet.rights("tcpdump", "tcpdump", ["cap_net_raw"]),
+        ])
+        let t2 = tree(BASE, m2, r_index(), [], Map.new())?
+        let .Some(h2) = rights_live_hash(t2)? else { assert false; return }
+        assert h2 != h1
+
+        // Symlink to a valid ELF is followed and resolved to the real store path.
+        let m_link = r_machine([fleet.rights("linked", "linked-tcpdump", ["cap_net_raw"])])
+        assert problems(BASE, m_link, machine([]), r_index(), Map.new())? == []
+        assert text_of(tree(BASE, m_link, r_index(), [], Map.new())?, "agos/rights")? ==
+            "linked-tcpdump $R_TCPDUMP/bin/tcpdump cap_net_raw\n"
+
+        // Store references keep the target package alive.
+        let new = system(BASE, m1, r_index(), [], Map.new())?
+        let refs = references(new.archive.view_of(), [BASE, R_TCPDUMP, R_TOOL, FD])
+        assert refs.contains(R_TCPDUMP) && refs.contains(R_TOOL)
+    }
+}
+
+test "compose refuses scripts and non-ELF targets after following symlinks, naming the script" {
+    provide { std.sys.MemFs } {
+        r_store()?
+        for prog in ["myscript", "linked-script", "nested-script"] {
+            let m = r_machine([fleet.rights("badprog", prog, ["cap_net_raw"])])
+            let found = problems(BASE, m, machine([]), r_index(), Map.new())?
+            assert has_problem(found, [prog.clone(), "myscript", "script"])
+        }
+        for prog in ["short-elf", "text-file", "empty-file", "broken", "loop-a", "adir", "missing"] {
+            let m = r_machine([fleet.rights("badprog", prog, ["cap_net_raw"])])
+            let found = problems(BASE, m, machine([]), r_index(), Map.new())?
+            assert !found.is_empty()
+            assert has_problem(found, [prog.clone()])
+        }
+    }
+}
+
+test "compose refuses a disguised symlink whose resolved target is an interpreter" {
+    provide { std.sys.MemFs } {
+        r_store()?
+        let m = r_machine([fleet.rights("linked", "disguised", ["cap_net_raw"])])
+        let found = problems(BASE, m, machine([]), r_index(), Map.new())?
+        assert has_problem(found, ["disguised", "bash"])
+    }
+}
+
+test "compose refuses a symlink whose resolved target escapes /nix/store" {
+    provide { std.sys.MemFs } {
+        r_store()?
+        let m = r_machine([fleet.rights("escape", "outside", ["cap_net_raw"])])
+        let found = problems(BASE, m, machine([]), r_index(), Map.new())?
+        assert has_problem(found, ["outside", "/tmp/writable/prog"])
+    }
+}
+
+test "compose refuses a wrapper name that the base system already provides" {
+    provide { std.sys.MemFs } {
+        r_store()?
+        for name in ["sudo", "sudoedit", "mount", "umount", "su", "newuidmap", "newgidmap", "unix_chkpwd"] {
+            let m = r_machine([fleet.rights("tcpdump", name, ["cap_net_raw"])])
+            let found = problems(BASE, m, machine([]), r_index(), Map.new())?
+            assert has_problem(found, [name.clone(), "base"])
+        }
+    }
+}
