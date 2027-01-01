@@ -10,7 +10,7 @@ namespace fleet
 pub fn test_home() -> Home {
     let h = empty_home()
     h.shell.env = [EnvVar { name: "SSH_AUTH_SOCK", value: "~/.local/state/agent.sock" }]
-    h.services = [Service { name: "key-agent", run: "exec ssh-agent -D -a \"$$SSH_AUTH_SOCK\"" }]
+    h.services = [Service { name: "key-agent", run: "mkdir -p ~/.local/state; if test -S \"$$SSH_AUTH_SOCK\"; then rm -f \"$$SSH_AUTH_SOCK\"; fi; exec ssh-agent -D -a \"$$SSH_AUTH_SOCK\"" }]
     h.git.email = "agent@example.com"
     h.steps = [Step { name: "git-email", run: "git config user.email >~/.local/state/git-email", reads: [".gitconfig"] }]
     h
