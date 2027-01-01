@@ -4,14 +4,19 @@
 . dev/tests/guard.sh
 builds=(dev-new-key dev-other-key)
 
-# With the real times.
+# With the real times. Who tried the old key all the time can use it as soon as it works again: sshd blocks an address
+# after some logins that failed.
 wrong_key() {
-  local before
+  local before after
   trusted
   before=$(system)
   in_vm "sudo agos-activate ${built[0]}" | tee -a /dev/stderr | grep "Log in with a new one in 45 seconds" || return
   ! in_vm true || { echo "the old key still opens it"; return 1; }
-  comes_back 90 && as_before "$before" && went_back | tee -a /dev/stderr | grep "^${built[0]} went back to $before: none of the SSH keys"
+  comes_back 90 || return
+  after=$(in_vm 'echo $(($(date +%s) - $(sudo journalctl -q -b -o short-unix -t agos-guard | grep "agos-activate: back on" | tail -n 1 | cut -d. -f1)))')
+  echo "--    the first login came $after s after the way back"
+  in_vm 'sudo journalctl -q -b -o short-monotonic -u sshd | grep -i penalt | tail -n 5'
+  ((after <= 5)) && as_before "$before" && went_back | tee -a /dev/stderr | grep "^${built[0]} went back to $before: none of the SSH keys"
 }
 new_key() {
   trusted
