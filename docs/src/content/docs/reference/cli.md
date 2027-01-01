@@ -60,14 +60,14 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 | `agos-install-system --check CONFIG_FOLDER` | On the installer, say what is wrong with a config. Touches no disk and needs no root |
 | `agos-install-system ROOT CONFIG_FOLDER` | On the installer as root, fill a mounted disk and install its boot loader |
 | `agos-activate SYSTEM` | Test a system store path and make it the boot default on success |
-| `agos apply [FOLDER]` | Evaluate and switch the local machine. Use `--base SYSTEM` before the folder to replace the base. Exit 3 means the home check blocked the switch. Fix the reported path and try again |
+| `agos apply [FOLDER]` | Evaluate and switch the local machine. Use `--base SYSTEM` before the folder to replace the base. Exit 3 means a package download failed or a home file blocked the switch. Check the reported path and try again |
 | `agos undo` | Restore the previous system generation |
 | `agos search WORD` | Search the local index by package or program name |
 | `agos evaluate [FOLDER]` | Print fleet JSON from a config directory (default current directory) |
 | `agos-home check SYSTEM` | Report every path that blocks the home profile before a switch. `agos-home link SYSTEM` restores the links as `agent` at boot, after a switch and on undo |
 | `agos-check` | Print each check with status, ID, name and time |
 | `agos-check --all` | Also start a container and exercise memory exhaustion |
-| `sudo agos-update` | Check the latest release and switch if eligible |
+| `sudo agos-update` | Check the latest release and switch if eligible. After exit 3, the next run retries the same release |
 | `agos box run -- COMMAND` | Run in the worktree’s box, creating it if needed |
 | `agos box add NAME` | Install a package from the official NixOS cache in the box |
 | `agos box shot [FILE]` | Write a PNG and print its path |
