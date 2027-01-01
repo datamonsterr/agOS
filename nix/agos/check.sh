@@ -45,7 +45,8 @@ tools_start() {
   keys=/run/current-system/home/agents/mcp-keys
   if [[ -f $keys ]]; then
     while read -r server variable; do
-      [[ -n ${!variable-} ]] || echo "MCP server $server needs $variable in the environment of the agent." >&3
+      # Only exported variables reach the programs, even if a shell variable has the same name.
+      [[ -n ${!variable-} && ${!variable@a} == *x* ]] || echo "MCP server $server needs $variable in the environment of the agent." >&3
     done <"$keys"
   fi
   wait' >"$out/broken" 3>"$out/mcp-missing"
