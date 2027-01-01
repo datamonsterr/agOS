@@ -72,7 +72,9 @@ service_runs() { # UNIT PORTS...
   shift
   while ((SECONDS - start < 10)); do
     for value in $(systemctl show -p ActiveState -p ActiveEnterTimestampMonotonic -p NRestarts "$unit"); do declare "$value"; done
-    [[ $unit != *.timer ]] || { [[ $ActiveState == active ]]; return; }
+    case $unit in
+      *.timer | *.socket | *.path) [[ $ActiveState == active ]]; return ;;
+    esac
     if [[ $ActiveState == active ]]; then
       mine=$# port=
       for port in "$@"; do

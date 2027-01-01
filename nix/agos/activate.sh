@@ -53,6 +53,25 @@ same_files() {
 same_unit() {
   [[ -f $1/units/$3 && -f $2/units/$3 && $(<"$1/units/$3") == "$(<"$2/units/$3")" ]]
 }
+# Check the candidate and its siblings together, while the old system still runs.
+verify_units() {
+  local path from unit check=() output status=0
+  for path in "$new"/units/*.{service,timer,socket,path,mount} "$new"/units/*.d/zz-agos.conf; do
+    unit=${path#"$new/units/"}
+    for from in "${ran[@]}"; do
+      same_unit "$from" "$new" "$unit" && continue
+      check+=("${unit%.d/zz-agos.conf}")
+      break
+    done
+  done
+  ((${#check[@]})) || return 0
+  output=$(cd "$new/units" && SYSTEMD_UNIT_PATH="$new/units:$new/etc/systemd/system:" \
+    timeout 60 systemd-analyze verify --man=no --recursive-errors=no "${check[@]}" 2>&1) || status=$?
+  [[ $status == 0 && -z $output ]] && return 0
+  say "cannot load ${check[*]} (systemd-analyze returned $status)"
+  echo "$output" >&2
+  return 1
+}
 # Compare with Bash alone. A change of the tools comes here too, and 45 processes made it 10% slower.
 switch() {
   local new=$1 back=${2:-} from path unit systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0
@@ -75,6 +94,14 @@ switch() {
       elif [[ -e $from/units/$unit ]]; then changed[$unit]=1
       fi
     done
+    for path in "$from"/units/*.d/zz-agos.conf "$new"/units/*.d/zz-agos.conf; do
+      unit=${path%/zz-agos.conf}
+      unit=${unit##*/}
+      same_unit "$from" "$new" "$unit/zz-agos.conf" && continue
+      units=
+      # Reload applies slice limits in place. Stopping a user slice would end its sessions.
+      [[ $unit != *.service.d ]] || changed[${unit%.d}]=1
+    done
     same_base "$from" "$new" || base=
     [[ $from/etc -ef $new/etc ]] || same_files "$from" "$new" || etc=
     # A cut may have left links of any of these systems. Compare names, never the files in the user's home.
@@ -82,6 +109,13 @@ switch() {
     if [[ -e $from/agos/home || -e $new/agos/home ]]; then
       [[ ${#systems[@]} == 1 && -e $from/agos/home && -e $new/agos/home && $(<"$from/agos/home") == "$(<"$new/agos/home")" ]] || home=1
     fi
+  done
+  # A socket cannot be replaced while the program still holds its old descriptor.
+  for unit in "${!restart[@]}" "${!gone[@]}"; do
+    [[ $unit == *.socket ]] || continue
+    gone[$unit]=1
+    gone[${unit%.socket}.service]=1
+    gone[agos-proxy@${unit%.socket}.service]=1
   done
   ((${#gone[@]} + ${#restart[@]} == 0)) || units=
   echo "$new" >>"$live"
@@ -180,6 +214,7 @@ if [[ $what == --undo ]]; then
   exit 1
 fi
 
+verify_units || exit 1
 if ! firewall=$(agos-check --firewall); then
   say "firewall before the switch: $firewall"
   known+=$'\n'$firewall
