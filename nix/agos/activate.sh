@@ -99,8 +99,8 @@ switch() {
   fi
   ((failed == 0)) || [[ -n $back ]] || return 1
   [[ -n $etc ]] || "$new/agos/setup-etc" "$new/etc" || failed=1
-  # Both activations above point /etc/static at a single generation.
-  [[ -n $base && -n $etc ]] || ln -sfnT /run/current-system/etc /etc/static || failed=1
+  # Both activations above and an older base can leave /etc/static on a single generation.
+  [[ -n $base && -n $etc && /etc/static -ef /run/current-system/etc ]] || ln -sfnT /run/current-system/etc /etc/static || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
   # Services can read their settings from the home folder as soon as they start.
   home_errors=

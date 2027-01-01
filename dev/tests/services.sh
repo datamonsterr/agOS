@@ -76,6 +76,13 @@ broken_service_goes_back() {
 }
 silent_port_goes_back() { goes_back "nothing listens on port 8085" 8090 "" "Service { name: \"deaf\", run: \"sleep 100\", open_ports: [8085] }"; }
 bad_time_goes_back() { goes_back "never" 8090 "" "Service { name: \"never\", run: \"true\", when: .At { calendar: \"99:99\" } }"; }
+file_follows_switch() {
+  config "" "$file" "" || return
+  # An older base's switch left this link pointing at a single generation.
+  in_vm 'sudo ln -sfnT "$(realpath /run/current-system)/etc" /etc/static' || return
+  config "" "${file/100/200}" "" && in_vm 'cat /etc/app/app.conf' | grep -Fx '200% "$HOME"'
+}
+
 # The switch ends after the link to the new system, and before its services start again. The one after it
 # must not think that all is done.
 cut_off_switch_is_finished() {
@@ -135,6 +142,7 @@ tests() {
   expect - "a service that does not listen on its port goes back" silent_port_goes_back
   expect - "a time that systemd does not know goes back" bad_time_goes_back
   expect - "a switch that was cut off is finished by the next one (S3.5)" cut_off_switch_is_finished
+  expect - "a change of text repairs an old link in /etc" file_follows_switch
   timed "go back"
   expect S3.9 "your own function, on two machines, and a wrong value changes nothing" own_function_on_two_machines
   expect - "all of it is there after a power cut" all_there_after_a_power_cut
