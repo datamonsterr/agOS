@@ -564,7 +564,9 @@ def installed(old):
         assert "?? draft" in out and "/home/user/.goat2/worktrees/task" in out, out
     left = ssh("agent", "ls -ld /.agos-remote /boot/agos-remote 2>/dev/null; sudo grep -rl 'agOS installer' /boot/grub /boot/loader 2>/dev/null; true")
     assert left == "", f"the installer is still on the disk: {left}"
-    print(ssh("agent", "agos-check"), end="")
+    checks = ssh("agent", "agos-check")
+    print(checks, end="")
+    assert "Warning: Codex" not in checks, "Codex does not start with the settings of its owner"
 
 
 def private_copy(text):
@@ -597,8 +599,18 @@ IDENTITY = ["/etc/ssh/ssh_host_ed25519_key.pub", "/etc/ssh/ssh_host_rsa_key.pub"
 NO_GOAT = "rm -rf ~/.goat2 ~/.local/share/goat2-host ~/.local/bin/goat2* && git -C ~/code/app worktree prune"
 
 
-# agOS keeps its config here, so this old file cannot come back.
-TAKEN = "mkdir -p ~/agos/config && echo of the old Linux >~/agos/config/machines.blood"
+# The settings of its owner. agOS has its own for both programs, in /etc.
+OWN = {".codex/config.toml": "hide_agent_reasoning = true\n", ".claude/settings.json": '{"cleanupPeriodDays": 99}\n'}
+# agOS keeps its config in ~/agos/config, so the old file there cannot come back.
+TAKEN = "mkdir -p ~/agos/config && echo of the old Linux >~/agos/config/machines.blood" + "".join(f" && printf %s {shlex.quote(text)} >~/{name}" for name, text in OWN.items())
+
+
+def keeps_own():
+    for name, text in OWN.items():
+        found = ssh("agent", f"cat ~/{name}", check=False)
+        assert found == text, f"the settings of the owner in ~/{name} are not what they were: {found!r}"
+
+
 # A container that exists, for the plan.
 CONTAINER = """sudo sh -c 'mkdir -p /var/lib/docker/containers/0123 && echo "{\\"Name\\": \\"/db\\"}" >/var/lib/docker/containers/0123/config.v2.json'"""
 
@@ -895,6 +907,7 @@ def finished(text, name):
     assert "files were there already" in text, text
     assert "agos/config/machines.blood" in ssh("agent", "cat /var/lib/agos/not-put-back").splitlines(), "the list does not name the file that was there already"
     assert "of the old Linux" not in ssh("agent", "cat ~/agos/config/machines.blood"), "the old file is in the place of the new config"
+    keeps_own()
 
 
 def restarts(old):
@@ -905,6 +918,8 @@ def restarts(old):
     wait_for("agent", 200, f"test $(cat /proc/sys/kernel/random/boot_id) != {boot.strip()}")
     time.sleep(10)
     installed(old)
+    # After agos-check has started both programs.
+    keeps_own()
 
 
 def gives_way(firmware):
@@ -995,6 +1010,13 @@ def new_config(firmware):
 
 
 BROKEN = 'Service { name: "broken", run: "exit 1" }'
+MORE = 'parts: [sysctl("vm.swappiness", "10"), folder("/srv/new")]'
+
+
+def has_more():
+    """What MORE asks for is live, and not only in a file."""
+    found = ssh("agent", "cat /proc/sys/vm/swappiness; stat -c '%U %a' /srv/new 2>&1", check=False).splitlines()
+    assert found == ["10", "agent 755"], f"the kernel setting or the folder of the config is not there: {found}"
 
 
 def new_boot(user, seconds, before):
@@ -1051,8 +1073,9 @@ def stays(firmware):
         said = ssh("agent", "sudo journalctl -u agos-way-in -u agos-confirm -o cat")
         for words in ("Restarting, because nobody can get in: there is no network", "Nobody could reach this machine for the second time"):
             assert words in said, f"{words!r} is not in the journal:\n{said}"
-        # Somebody takes the cause away, and then it is an agOS as every other one.
-        ssh("agent", f"cd ~/agos/config && sed -i 's/, {BROKEN}//' machines.blood && agos apply", seconds=900)
+        # Somebody takes the cause away, and then it is an agOS as every other one. The same change has files in /etc too.
+        ssh("agent", f"cd ~/agos/config && sed -i 's|, {BROKEN}||; s|^ *services: .*|&\\n        {MORE}|' machines.blood && agos apply", seconds=900)
+        has_more()
         ssh("agent", "sudo systemctl restart agos-confirm", seconds=400)
         text = Command(log=name).end(300)
         assert "runs agOS: ssh agent@studio" in text, text
@@ -1061,6 +1084,7 @@ def stays(firmware):
         time.sleep(5)
         new_boot("agent", 200, boot)
         assert "systemd.watchdog_sec" not in ssh("agent", "cat /proc/cmdline"), "it still starts as an agOS that is not confirmed"
+        has_more()
         assert ssh("agent", "cat ~/new-work").strip() == "made in agOS", "the new work is gone"
 
 
