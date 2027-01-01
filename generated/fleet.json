@@ -30,6 +30,7 @@
       "nodejs",
       "bun",
       "uv",
+      "docker-compose",
       "chromium"
     ],
     "services": [],
