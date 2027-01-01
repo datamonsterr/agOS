@@ -64,7 +64,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | | Done when an agent can, in Blood only | Homes | |
 |---|---|---|---|
 | U1 | add and remove a program | 1,273 | ✅ |
-| U2 | run a program as a service: again after a crash and at boot, or when something connects to it, calls it over D-Bus or changes a file. With its own user, folder, limits, environment and rights, a step before the first start, and only the files and devices that it names | 1,027 | ⬜ |
+| U2 | run a program as a service: again after a crash and at boot, or when something connects to it, calls it over D-Bus or changes a file. With its own user, folder, limits, environment and rights, a step before the first start, and only the files and devices that it names | 1,027 | ✅ |
 | U3 | run a program at a time of day or every few minutes, also when the machine was off at that time | 596 | ✅ |
 | U4 | put a file in `/etc` with an owner and rights | 888 | ✅ |
 | U5 | open a port to every network, or only to one interface or address, forward one to a container, VM or other machine, and stop one user or service from reaching a network | 891 | ⬜ |
