@@ -168,7 +168,7 @@ Service {
 
 - `.At { calendar: "Mon 03:00" }` uses a [systemd time](https://www.freedesktop.org/software/systemd/man/latest/systemd.time.html). A missed time runs once after boot unless you set `[Timer]\nPersistent=false` in `more`.
 - `.OnChange { path: "/run/agos-watch/flag" }` uses `PathChanged=` for a file or directory. Several quick changes can start a single run.
-- `.OnConnect {}` gives the program the listening sockets from `open_ports` or `[Socket]` in `more`. A socket file goes away when the socket stops. Set `to` to `HOST:PORT`, `[IPV6]:PORT` or an absolute socket path to put a proxy in front. With `run`, the proxy waits for the local backend to listen before forwarding the first connection. Set `run: ""` to forward to an existing listener.
+- `.OnConnect {}` gives the program the listening sockets from `open_ports` or `[Socket]` in `more`. If the program keeps exiting before it accepts a connection, systemd can hit the socket's trigger limit and stop listening until you run `sudo systemctl restart NAME.socket` or reboot. A socket file goes away when the socket stops. Set `to` to `HOST:PORT`, `[IPV6]:PORT` or an absolute socket path to put a proxy in front. With `run`, the proxy waits for the local backend to listen before forwarding the first connection. Set `run: ""` to forward to an existing listener.
 - `.OnDemand` waits for someone to start the unit, for example with `sudo systemctl start NAME.service`.
 
 ### Failures and overrides
