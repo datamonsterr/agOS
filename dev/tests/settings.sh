@@ -613,7 +613,7 @@ BLOOD
 }
 
 tests() {
-  expect - "settings in JSON, YAML, TOML, INI and lines round-trip through real parsers (H6)" settings_formats_roundtrip
+  expect H6 "settings in JSON, YAML, TOML, INI and lines round-trip through real parsers" settings_formats_roundtrip
   expect H7 "merged JSON settings keep other keys, rights, exact numbers, and program edits" settings_merge_keeps_other_keys
   expect H7 "removing a merged key or undoing restores the old value and keeps program edits" settings_merge_undo_restores
   expect H7 "a broken file added by this change is refused, and one already in the profile is named" settings_merge_broken_file
