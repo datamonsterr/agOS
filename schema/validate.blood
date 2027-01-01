@@ -14,7 +14,9 @@ priv fn label(name: str, limit: u64) -> bool {
 }
 
 /// "type base64 comment", with a key of at least 68 characters, as the shortest type (ed25519) has.
-priv fn is_ssh_key(key: str) -> bool {
+priv fn is_ssh_key(line: str) -> bool {
+    let restricted = "restrict,command=\"/run/current-system/sw/bin/nix-daemon --stdio\" "
+    let key = std.text.strip_prefix(line, restricted) ?? line.clone()
     let known = key.starts_with("ssh-") || key.starts_with("ecdsa-") || key.starts_with("sk-")
     known && !key.contains("\n") && !key.contains("\r") && key.contains(" AAAA") && key.len() >= 80
 }
@@ -58,7 +60,7 @@ priv fn is_of_system(path: str, folder: bool = false) -> bool {
     for own in [
         "passwd", "group", "shadow", "gshadow", "subuid", "subgid", "machine-id", "resolv.conf", "hostname", "static",
         "adjtime", ".clean", "NIXOS", "localtime", "localtime.mode", "hostname.mode", "pam.d", "systemd/system",
-        "systemd/user", ssh, "agos", "udev/hwdb.d",
+        "systemd/user", ssh, "agos", "udev/hwdb.d", "nix/agos.conf", "nix/nix.conf", "nix/machines",
     ] { if path == "/etc/$own" || path.starts_with("/etc/$own/") { return true } }
     false
 }
@@ -245,6 +247,7 @@ pub fn problems(machine: Machine) -> Vec<Invalid> {
         if !is_ssh_key(m.ssh_keys[i]) { found.push(.BadSshKey { name: m.name.clone(), key: m.ssh_keys[i].clone() }) }
     }
     check_ports(machine, m, services, mut found)
+    check_nix(machine, mut found)
     service_problems(m, services, paths, mut found)
     if m.watchdog_secs > 0 && m.watchdog_secs < 10 {
         found.push(.WatchdogTooShort { name: m.name.clone(), secs: m.watchdog_secs })

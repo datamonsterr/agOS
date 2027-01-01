@@ -16,6 +16,7 @@ pub enum NixInvalid {
     DuplicateSetting { name: str, key: str }
     BadPublicKey { name: str, key: str }
     BadNixLine { name: str, place: str, line: str }
+    RefusedSetting { name: str, key: str, reason: str }
     BadBuilderHost { name: str, host: str }
     BadBuilderKey { name: str, host: str }
     BadBuilderJobs { name: str, host: str, jobs: u64 }
@@ -32,6 +33,7 @@ pub fn NixInvalid.explain(p: NixInvalid) -> str {
             "machine \"$name\": nix public key \"$key\" must be NAME: followed by 44 base64 characters"
         .BadNixLine { name, place, line } =>
             "machine \"$name\": $place: invalid nix.conf line \"$line\"; avoid control characters and trailing \"\\\""
+        .RefusedSetting { name, key, reason } => "machine \"$name\": nix setting \"$key\": $reason"
         .BadBuilderHost { name, host } =>
             "machine \"$name\": builder host \"$host\" is not valid"
         .BadBuilderKey { name, host } =>
@@ -47,8 +49,40 @@ pub fn NixInvalid.to_invalid(p: NixInvalid) -> Invalid {
     .Area { text: p.explain() }
 }
 
-/// Gives one `builders` line for all machines, and SSH config using this machine's host key with ConnectTimeout=5.
+const BUILDER_URL: str = "ssh-ng://agent@"
+const BUILDER_KEY: str = "/etc/ssh/ssh_host_ed25519_key"
+
+priv fn builder_ssh(hosts: Vec<str>) -> File {
+    let text = ""
+    for host in hosts {
+        text.push("Match host $host localuser root\n")
+        text.push("  StrictHostKeyChecking yes\n  GlobalKnownHostsFile /dev/null\n")
+        text.push("  IdentitiesOnly yes\n  IdentityAgent none\n  ForwardAgent no\n  ClearAllForwardings yes\n")
+        text.push("  ProxyCommand none\n  ControlPath none\n")
+        text.push("  ConnectTimeout 5\n  ServerAliveInterval 5\n  ServerAliveCountMax 3\n")
+    }
+    File { path: "/etc/ssh/ssh_config.d/00-agos-build.conf", text }
+}
+
+// Nix wants just the type and key. Leave the field empty for an invalid key so validation can report it.
+priv fn builder_key(line: str) -> str {
+    if !no_controls(line) { return "" }
+    let fields = std.text.split_whitespace(line)
+    if fields.len() < 2 || fields[0] != "ssh-ed25519" || fields[1].len() != 68 ||
+        !fields[1].starts_with("AAAAC3NzaC1lZDI1NTE5AAAAI") || !is_base64_key(fields[1]) { return "" }
+    "ssh-ed25519 ${fields[1]}"
+}
+
+/// Nix logs in as the other agent with this machine's host key.
 pub fn build_on(machines: Vec<Builder>) -> Part {
-    let _ = machines
-    Part {}
+    if machines.is_empty() { return Part {} }
+    let entries: Vec<str> = []
+    for b in machines {
+        let key = std.enc.base64_str(builder_key(b.host_key), .Standard)
+        entries.push("$BUILDER_URL${b.host} x86_64-linux $BUILDER_KEY ${b.jobs} 1 - - $key")
+    }
+    Part {
+        nix: "builders = ${std.text.join(entries, " ; ")}\n"
+        files: [builder_ssh([b.host.clone() for b in machines])]
+    }
 }
