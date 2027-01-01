@@ -24,7 +24,7 @@ sidebar: { order: 2 }
 | `watchdog_secs` | 0 disables the watchdog. Otherwise at least 10 |
 | `auto_update` | Boolean controlling the update timer |
 | `agent_memory_percent` | Integer from 10 through 95 inclusive |
-| `home` | A `Home` from `schema/home.blood` with Git and outbound SSH defaults for the machine and files, settings, folders and shell preferences for `agent`. Defaults to `empty_home()` |
+| `home` | A `Home` from `schema/home.blood` with Git, SSH and coding agent defaults for the machine and files, settings, folders and shell preferences for `agent`. Defaults to `empty_home()` |
 | `parts` | List of `Part` values from `schema/part.blood`. Defaults to `[]` |
 
 ## Parts
@@ -181,6 +181,33 @@ Symlinking `~/.ssh/config` makes it read-only for the agent and risks OpenSSH `B
 `Ssh { hosts, known_hosts }` writes `/run/current-system/home/ssh/config` and `/run/current-system/home/ssh/known_hosts` only when non-empty. `/etc/ssh/ssh_config` includes the config file and adds the `known_hosts` file to `GlobalKnownHostsFile`, so `agos apply` and `agos undo` switch them atomically. A user's own `~/.ssh/config` is still read first and overrides matching scalar settings (first-match-wins), while `IdentityFile` entries accumulate from both `~/.ssh/config` and the profile.
 
 Each `SshHost { host, hostname, user, port, identity_file, identities_only, extra }` entry emits a `Host` block. `port: 0` omits `Port`; otherwise use `1` to `65535`. `extra` takes `SshOption { key, value }` pairs with ASCII alphanumeric OpenSSH keywords (excluding `Host`, `Match`, and `Include`). Values cannot contain control characters or secrets.
+
+### Coding agents
+
+`home.agents` shares instructions, skills, commands, subagents and MCP servers across Claude Code, Codex and OpenCode. Add the programs you use to `packages`. In this example, replace the test model `gpt-prof` with your model.
+
+```blood
+let h = empty_home()
+h.agents.instructions = "Run the project tests before handing back a change."
+h.agents.skills = [Skill { name: "review", from: "skills/review" }]
+let codex = std.json.object()
+codex.push("model", .Str { value: "gpt-prof" })
+h.agents.codex = std.json.ObjectBuilder.finish(move codex)
+```
+
+Put `SKILL.md` and its files in `config/skills/review`, or give the whole file as `text` instead of `from`. Its frontmatter must have `name: review` and a description. Use `Prompt { name, description, text }` for `commands` and `subagents`. Each prompt also takes `claude`, `codex` and `opencode` objects for options such as tools. Invoke a Codex command explicitly with `$name`.
+
+Use unique names of 1–64 lowercase ASCII letters, digits and internal hyphens. Skills and commands share names. Subagents and servers each have their own list. The server `box` belongs to agOS.
+
+| Settings object | Where it applies |
+| --- | --- |
+| `claude` | Claude Code manages `permissions`, `hooks` and `env` system-wide. Other settings merge into `~/.claude/settings.json`. |
+| `codex` | User and trusted project settings override `/etc/codex/config.toml`. A subagent's text replaces the shared instructions for that subagent. Use `codex_rules` for command rules. |
+| `opencode` | Permissions add to the system policy. Other settings merge into `~/.config/opencode/opencode.json`. |
+
+Projects can override merged defaults such as the model. The [settings](#settings) rules for edits and undo apply. Keep each merged file out of other home entries.
+
+Each `Mcp { name, kind, keys }` in `mcp` takes `.Program { command, args }` or `.Url { url }`. A program also accepts plain variables in `env`. For secrets use `Key { name: "Authorization", from: "MY_TOKEN", before: "Bearer " }`. The program reads `MY_TOKEN` at startup. Use exactly `"Bearer "` for Authorization and no prefix for other HTTP headers. Program variables can have any prefix. Keep values out of the public config, including `shell.env`. `agos check` warns about variables missing from the agent's login shell. In Claude Code the tools are called `mcp__plugin_agos_SERVER__TOOL`.
 
 ## Service
 
