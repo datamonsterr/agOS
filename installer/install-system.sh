@@ -58,11 +58,19 @@ echo "progress 10 Copying agOS"
 nix copy --quiet --no-check-sigs --to "$root" "$base"
 echo "step packages"
 echo "progress 45 Installing tools"
-# As in nixos-install, the live store is a trusted source for paths it already has.
 # Downloads from the maker, such as Claude Code, use the fixed hash in the base's recipe.
-while read -r path; do
-  [[ -z $path ]] || readlink -e "$base/agos/downloads/${path##*/}" || echo "$path"
-done <<<"$packages" | xargs -r nix-store --store "$root" --extra-substituters 'auto?trusted=1' --realise >/dev/null
+mapfile -t paths <<<"$packages"
+copies=() recipes=()
+for path in "${paths[@]}"; do
+  [[ -n $path ]] || continue
+  if recipe=$(readlink -e "$base/agos/downloads/${path##*/}"); then recipes+=("$recipe"); else copies+=("$path"); fi
+done
+# As in nixos-install, the live store is a trusted source for paths it already has.
+realise() { [[ $# == 0 ]] || nix-store --store "$root" --extra-substituters 'auto?trusted=1' --realise "$@" >/dev/null; }
+# Not in one process: Nix runs a recipe in a fork of itself. What another thread has locked at that moment, for
+# example to copy from the cache, stays locked in the fork, and it waits forever, with the disk erased.
+realise "${copies[@]}"
+realise "${recipes[@]}"
 
 echo "step system"
 echo "progress 80 Making the system"
