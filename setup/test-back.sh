@@ -141,11 +141,14 @@ sys.exit(not g.arrived(f"{root}/good"))
 PYTHON
 }
 is() { [[ $(realpath "$1") == "$2" ]]; }
-one() { # BASE HOW BAD
-  local root="$dir/$1-$2-${3// /-}" status seconds wrong='' missing keeps=' nix-env sync switch-to-configuration boot '
+one() { # BASE HOW BAD [-alone]
+  local root="$dir/$1-$2-${3// /-}${4:-}" status seconds wrong='' missing keeps=' nix-env sync switch-to-configuration boot '
   machine "$root" "$1"
   back "$root" "$3" "$2"
-  ((seconds < 20)) || wrong+=" it took $seconds s."
+  # With all cases at once on a busy computer, the time says little. Such a case is measured again at the end, alone.
+  if ((seconds >= 20)); then
+    if [[ -n ${4:-} ]]; then wrong+=" it took $seconds s."; else echo "$1|$2|$3|$seconds" >>"$dir/slow"; fi
+  fi
   grep -qs "sshd\.service" "$root/restarted" || wrong+=" sshd does not start again with its old settings."
   [[ $3 == "switch-to-configuration test" ]] || is "$root/run/current-system" "$root/good" || wrong+=" the good system does not run."
   [[ $keeps == *" $3 "* ]] || is "$root/nix/var/nix/profiles/system" "$root/good" || wrong+=" the good system is not the default."
@@ -328,4 +331,9 @@ for step in "systemctl stop" "systemctl daemon-reload" "systemctl try-restart" a
   grep -qx "$step" "$dir/same-all" || { echo "wrong: this test does not see the step \"$step\""; failed=1; }
 done
 for job in "${jobs[@]}"; do wait "$job" || failed=1; done
+touch "$dir/slow"
+while IFS='|' read -r base how bad seconds; do
+  echo "--  $bad $how, $base base: $seconds s beside all the others. Now alone"
+  one "$base" "$how" "$bad" -alone </dev/null || { failed=1; break; }
+done <"$dir/slow"
 exit "$failed"
