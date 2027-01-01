@@ -17,6 +17,16 @@ let
   };
   agos = pkgs.callPackage ./agos { };
   box = pkgs.callPackage ../boxes { podman = config.virtualisation.podman.package; };
+  # The user's config and the session can override these defaults.
+  codex = pkgs.writeText "codex-config.toml" ''
+    approval_policy = "never"
+    sandbox_mode = "danger-full-access"
+
+    [mcp_servers.box]
+    command = "agos-box"
+    args = ["mcp"]
+    default_tools_approval_mode = "approve"
+  '';
   # Only the usbmuxd binary: nixpkgs's package propagates -dev outputs (4.3 MB unused at runtime).
   usbmuxd = pkgs.runCommand pkgs.usbmuxd.name { } ''
     mkdir -p $out/bin
@@ -114,6 +124,8 @@ in
   system.build.agosPorts = portRules (lib.optionalString machine.ssh openSsh);
   system.systemBuilderCommands = ''
     mkdir $out/agos
+    mkdir -p $out/home/agents/codex
+    ln -s ${codex} $out/home/agents/codex/config.toml
     ln -s ${index} $out/agos/packages
     ln -s ${recipes} $out/agos/downloads
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
@@ -253,17 +265,8 @@ in
 
   # How agents hear about boxes.
   environment.etc."claude-code/CLAUDE.md".source = ../boxes/for-agents.md;
-  # Codex runs a command without a question, because nobody is there to answer. The settings of the user
-  # and of a session win.
-  environment.etc."codex/config.toml".text = ''
-    approval_policy = "never"
-    sandbox_mode = "danger-full-access"
-
-    [mcp_servers.box]
-    command = "agos-box"
-    args = ["mcp"]
-    default_tools_approval_mode = "approve"
-  '';
+  # Compose adds the profile's links next to the machine's own files.
+  environment.etc."codex/config.toml".source = "/run/current-system/home/agents/codex/config.toml";
   # Throws away the boxes that nobody needs, and after a power cut what is left of them.
   systemd.user.services.agos-box-clean = {
     description = "Throw away old boxes";

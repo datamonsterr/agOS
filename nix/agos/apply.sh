@@ -22,7 +22,8 @@ else
     "${sudo[@]}" "$tool" look </dev/null >/dev/null 2>&1 &
   fi
   fleet=$(agos-evaluate --with-source "${1:-.}")
-  if [[ $fleet == *'"folders":[{"path":'* ]]; then
+  # Folders and folder skills have a nonempty "from". folders.py ignores MCP keys.
+  if [[ $fleet =~ \"from\":\"[^\"] ]]; then
     # An update has only the saved Blood sources and the paths this system keeps in the store.
     if [[ ${1:-.} -ef /run/current-system/agos/config && -f /run/current-system/agos/folders ]]; then
       folders=$(</run/current-system/agos/folders)

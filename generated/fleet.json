@@ -63,6 +63,17 @@
         "env": [],
         "path": [],
         "projects": []
+      },
+      "agents": {
+        "instructions": "",
+        "skills": [],
+        "commands": [],
+        "subagents": [],
+        "mcp": [],
+        "claude": {},
+        "codex": {},
+        "codex_rules": "",
+        "opencode": {}
       }
     }
   }
