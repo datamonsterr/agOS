@@ -1,13 +1,104 @@
 namespace compose
 
-/// Interactive shell startup lines (aliases and start lines) for one shell.
-priv fn shell_rc(s: fleet.Shell, kind: fleet.ShellKind) -> str { "" }
+priv fn word(value: str, kind: fleet.ShellKind) -> str {
+    if kind is .Fish {
+        let raw = value.replace("\\", "\\\\").replace("'", "\\'")
+        return "'$raw'"
+    }
+    std.os.shell_quote(value)
+}
 
-/// Non-interactive environment and PATH setup for one shell.
-priv fn shell_env(s: fleet.Shell, kind: fleet.ShellKind) -> str { "" }
+/// Only interactive shells source this, before the user's own startup file.
+priv fn shell_rc(s: fleet.Shell, kind: fleet.ShellKind) -> str {
+    let text = ""
+    let between = if kind is .Fish { " " } else { "=" }
+    for a in s.aliases { text.push("alias ${a.name}$between${word(a.command, kind)}\n") }
+    for line in s.start { if line.shell == kind { text.push("${line.text}\n") } }
+    text
+}
 
-/// Environment file for systemd --user (environment.d).
-priv fn env_d(s: fleet.Shell) -> str { "" }
+priv fn expand_home(value: str, home: str) -> str {
+    if value.starts_with("~/") { "$home${value[1..]}" } else { value.clone() }
+}
 
-/// Trusted project directory list for direnv, with every entry ending in "/".
-priv fn direnv_whitelist(s: fleet.Shell, home: str) -> str { "" }
+priv fn path_prefix(s: fleet.Shell) -> str {
+    std.text.join([expand_home(path, "/home/agent") for path in s.path], ":")
+}
+
+priv fn variables(s: fleet.Shell) -> Vec<fleet.EnvVar> {
+    let vars = s.env.clone()
+    if !s.projects.is_empty() {
+        vars.push(fleet.EnvVar { name: "DIRENV_CONFIG", value: "/run/current-system/home/shell/direnv" })
+        vars.push(fleet.EnvVar { name: "BASH_ENV", value: "/etc/agos/bash-env" })
+    }
+    vars
+}
+
+priv fn shell_env(s: fleet.Shell, kind: fleet.ShellKind) -> str {
+    let text = ""
+    for v in variables(s) {
+        let value = word(expand_home(v.value, "/home/agent"), kind)
+        if kind is .Fish { text.push("set -gx ${v.name} $value\n") }
+        else { text.push("export ${v.name}=$value\n") }
+    }
+    // A child shell usually inherits the prefix.
+    if !s.path.is_empty() {
+        let prefix = word(path_prefix(s), kind)
+        if kind is .Fish {
+            text.push("if test $prefix != \"$$PATH[1..${s.path.len()}]\"\n    set -gx PATH $prefix $$PATH\nend\n")
+        } else {
+            text.push("case $${PATH-}: in $prefix:*) ;; *) export PATH=$prefix:\"$$PATH\" ;; esac\n")
+        }
+    }
+    text
+}
+
+// environment.d expands $ after it reads double quotes. A newline inside quotes is literal.
+priv fn env_value(text: str) -> str { text.replace("\\", "\\\\").replace("\"", "\\\"").replace("$$", "$$$$") }
+
+priv fn env_d(s: fleet.Shell) -> str {
+    let text = ""
+    for v in variables(s) {
+        let value = env_value(expand_home(v.value, "/home/agent"))
+        text.push("${v.name}=\"$value\"\n")
+    }
+    if !s.path.is_empty() { text.push("PATH=\"${env_value(path_prefix(s))}:$$PATH\"\n") }
+    text
+}
+
+/// direnv compares prefixes as text. Its own tilde expansion would strip the last slash.
+priv fn direnv_whitelist(s: fleet.Shell, home: str) -> str {
+    if s.projects.is_empty() { return "" }
+    let paths = ["${std.path.normalize(expand_home(p, home))}/" for p in s.projects]
+    "[global]\ndisable_stdin = true\n[whitelist]\nprefix = ${std.json.encode(paths)}\n"
+}
+
+priv fn add_shell(mut t: Tree, s: fleet.Shell) {
+    for cmd in s.commands {
+        t.put("tools/bin/${cmd.name}", .File { bytes: std.bytes.of_str(cmd.text), run: true })
+        // Services have their own packages. Make just the profile commands visible to them.
+        t.put("commands/${cmd.name}", .Link { to: "../tools/bin/${cmd.name}" })
+    }
+    if !s.aliases.is_empty() || !s.start.is_empty() {
+        for kind in [fleet.ShellKind.Bash, fleet.ShellKind.Zsh, fleet.ShellKind.Fish] {
+            let rc = shell_rc(s, kind)
+            let name = match kind { .Bash => "bash", .Zsh => "zsh", .Fish => "fish" }
+            if !rc.is_empty() { t.put_text("home/shell/rc/$name", rc) }
+        }
+        // The parser checks each start text on its own, even if two together would parse.
+        if !s.start.is_empty() { t.put_text("home/shell/start.json", std.json.encode(s.start)) }
+    }
+    if !s.env.is_empty() || !s.path.is_empty() {
+        let box: Map<str, str> = Map.new()
+        for v in s.env { box.insert(v.name.clone(), expand_home(v.value, "/home/agent")) }
+        if !s.path.is_empty() { box.insert("PATH", path_prefix(s)) }
+        t.put_text("home/shell/box.json", std.json.encode(box))
+    } else if s.projects.is_empty() { return }
+    t.put_text("home/shell/env", shell_env(s, .Bash))
+    t.put_text("home/shell/env.fish", shell_env(s, .Fish))
+    t.put_text("home/shell/environment.conf", env_d(s))
+    if !s.projects.is_empty() {
+        t.put_text("home/shell/direnv/direnv.toml", direnv_whitelist(s, "/home/agent"))
+        t.put_text("home/shell/direnv/direnvrc", "source /run/current-system/tools/share/nix-direnv/direnvrc\n")
+    }
+}
