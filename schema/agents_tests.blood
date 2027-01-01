@@ -396,3 +396,65 @@ test "agents settings conflict with home.settings for the same file" {
     ]
     assert problems(m2) == [.HomeFileTwice { name: "box", path: ".config/opencode/opencode.json" }]
 }
+
+test "profile and prompt settings must be writable without replacing generated fields" {
+    let p = simple_prompt("reader")
+    let m = sample_agent_machine()
+    for bad in ["{\"tui\":{\"status_line\":null}}", "{\"model\":\"a\",\"model\":\"b\"}"] {
+        m.home.agents.codex = ajval(bad)?
+        assert !agents_problems(m).is_empty()
+    }
+    m.home.agents = empty_agents()
+    for bad in ["[]", "{\"name\":\"other\"}", "{\"description\":\"other\"}", "{\"developer_instructions\":\"other\"}"] {
+        p.codex = ajval(bad)?
+        m.home.agents.subagents = [p.clone()]
+        assert !agents_problems(m).is_empty()
+    }
+    p.codex = ajval("{}")?
+    p.claude = ajval("{\"description\":\"other\"}")?
+    m.home.agents.commands = [p.clone()]
+    m.home.agents.subagents = []
+    assert !agents_problems(m).is_empty()
+    p.claude = ajval("{}")?
+    p.opencode = ajval("42")?
+    m.home.agents.commands = [p.clone()]
+    assert !agents_problems(m).is_empty()
+}
+
+test "a program command or URL and valid header names are required" {
+    let m = sample_agent_machine()
+    for bad in ["", "X:Key", "X Key", "X\nKey"] {
+        m.home.agents.mcp = [url_mcp("web", [Key { name: bad.clone(), from: "KEY" }])]
+        assert !agents_problems(m).is_empty()
+    }
+    for kind in [McpKind.Program { command: "", args: [] }, McpKind.Url { url: "" }] {
+        m.home.agents.mcp = [Mcp { name: "empty", kind: kind.clone() }]
+        assert !agents_problems(m).is_empty()
+    }
+}
+
+test "a secret in a name, key source, prefix or prompt setting never reaches an error" {
+    let m = sample_agent_machine()
+    let suffix = "1234567890abcdefghij"
+    let s = "sk-$suffix"
+    let p = simple_prompt("check")
+    p.opencode = ajval("{\"$s\":\"x\"}")?
+    m.home.agents.commands = [p.clone()]
+    m.home.agents.subagents = [simple_prompt(s)]
+    m.home.agents.mcp = [
+        prog_mcp(s, []), prog_mcp("first", [Key { name: "K", from: s.clone() }]),
+        prog_mcp("second", [Key { name: "K", from: "V", before: "key\n$s" }]),
+    ]
+    let found = problems(m)
+    assert found.len() >= 5
+    for problem in found { assert !explain(problem).contains(s) }
+}
+
+test "agent merge paths and their temporary files cannot also be home files" {
+    let m = sample_agent_machine()
+    m.home.agents.claude = ajval("{\"model\":\"x\"}")?
+    for path in [".claude", ".claude/settings.json", ".claude/settings.json.agos-new"] {
+        m.home.files = [HomeFile { path: path.clone(), text: "{}", run: false }]
+        assert problems(m).any { p => p is .HomeFileTwice { .. } }
+    }
+}
