@@ -70,12 +70,13 @@ HostKey $bld_dir/host_ed25519
 PidFile $bld_dir/sshd.pid
 AuthorizedKeysFile $bld_dir/authorized_keys
 ForceCommand $bld_dir/force.sh
-UsePAM no
+UsePAM yes
 StrictModes no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PubkeyAuthentication yes
 PermitUserEnvironment no
+PerSourcePenalties no
 LogLevel VERBOSE
 EOF
 
