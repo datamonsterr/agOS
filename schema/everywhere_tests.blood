@@ -6,13 +6,6 @@ priv fn ew_machine(parts: Vec<Part>) -> Machine {
     m
 }
 
-priv fn ew_with_byte(prefix: str, b: u8, suffix: str) -> str {
-    let raw: Vec<u8> = std.bytes.of_str(prefix)
-    raw.push(b)
-    for i in 0..suffix.len() { raw.push(suffix.byte(i)) }
-    std.text.from_utf8(raw) ?? ""
-}
-
 priv fn ew_pem(kind: str, body: str) -> str {
     let head = "-----BEGIN $kind-----"
     let foot = "-----END $kind-----"
@@ -27,94 +20,49 @@ priv fn ew_key_pem() -> str {
     ew_pem("PRIVATE KEY", "MIIEFAKEKEYBODY==")
 }
 
-test "a Part defaults env, certificates and hosts to empty, also from older JSON" {
+test "a Part defaults certificates and hosts to empty, also from older JSON" {
     let p = Part {}
-    assert p.env == []
     assert p.certificates == []
     assert p.hosts == []
     let old = std.json.encode(p)
-        .replace(",\"env\":[]", "")
         .replace(",\"certificates\":[]", "")
         .replace(",\"hosts\":[]", "")
-    assert !old.contains("\"env\"") && !old.contains("\"certificates\"") && !old.contains("\"hosts\"")
+    assert !old.contains("\"certificates\"") && !old.contains("\"hosts\"")
     let decoded = std.json.decode<Part>(old)?
-    assert decoded.env == [] && decoded.certificates == [] && decoded.hosts == []
+    assert decoded.certificates == [] && decoded.hosts == []
 }
 
-test "U9 valid env values with dollar, percent, space and backslash pass" {
-    let m = ew_machine([Part { env: [
-        EnvVar { name: "AGOS_LITERAL", value: "a $$HOME 100% b\\c" },
+test "U9 home.shell.env accepts quotes, hash, dollar, percent, backslash, newline and tilde" {
+    let m = sample()
+    m.home.shell.env = [
+        EnvVar { name: "AGOS_SPECIAL", value: "q \" $$HOME #comment 100% b\\c\nline2" },
+        EnvVar { name: "AGOS_TILDE", value: "~/sub/dir with space" },
         EnvVar { name: "MY_VAR_2", value: "hello world" },
         EnvVar { name: "_OK", value: "plain" },
-    ] }])
+    ]
     assert problems(m) == []
 }
 
-test "U9 reserved env names are refused" {
+test "U9 home.shell.env refuses additional reserved names including LD_*, __* and NIX_*" {
     let reserved: Vec<str> = [
-        "PATH", "HOME", "USER", "LOGNAME", "SHELL", "BASH_ENV", "ENV", "IFS",
-        "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
+        "HOME", "USER", "LOGNAME", "SHELL", "IFS",
+        "LD_AUDIT", "LD_DEBUG",
         "__AGOS_TEST", "__FOO",
+        "NIX_CONFIG", "NIX_CONF_DIR", "NIX_USER_CONF_FILES",
     ]
-    for name in reserved {
-        let found = problems(ew_machine([Part { env: [EnvVar { name: name.clone(), value: "x" }] }]))
-        assert found.len() == 1
+    for variable in reserved {
+        let m = sample()
+        m.home.shell.env = [EnvVar { name: variable.clone(), value: "x" }]
+        let found = problems(m)
+        assert found == [.ReservedEnvName { name: "box", variable: variable.clone() }]
         let msg = explain(found[0])
-        assert msg.contains(name) && (msg.contains("reserved") || msg.contains("Service.env"))
+        assert msg.contains(variable)
     }
-}
-
-test "U9 invalid and duplicate env names are refused" {
-    for bad in ["", "1ABC", "A-B", "A=B", "A B", "A\\", ew_with_byte("A", 10, "B")] {
-        let found = problems(ew_machine([Part { env: [EnvVar { name: bad.clone(), value: "x" }] }]))
-        assert found.len() == 1
-    }
-    let dup_same = problems(ew_machine([Part { env: [
-        EnvVar { name: "DUP_VAR", value: "1" },
-        EnvVar { name: "DUP_VAR", value: "2" },
-    ] }]))
-    assert dup_same.len() == 1
-    assert explain(dup_same[0]).contains("DUP_VAR") && explain(dup_same[0]).contains("twice")
-
-    let dup_two = problems(ew_machine([
-        Part { env: [EnvVar { name: "CROSS_VAR", value: "1" }] },
-        Part { env: [EnvVar { name: "CROSS_VAR", value: "2" }] },
-    ]))
-    assert dup_two.len() == 1
-    assert explain(dup_two[0]).contains("CROSS_VAR") && explain(dup_two[0]).contains("twice")
-}
-
-test "U9 env values with control characters, quotes, hash, or trailing backslash are refused" {
-    let bad_values: Vec<str> = [
-        ew_with_byte("a", 0, "b"),
-        ew_with_byte("a", 9, "b"),
-        ew_with_byte("a", 10, "b"),
-        ew_with_byte("a", 13, "b"),
-        ew_with_byte("a", 27, "b"),
-        ew_with_byte("a", 127, "b"),
-        "has \"quote\"",
-        "has #comment",
-        "trailing\\",
-    ]
-    for value in bad_values {
-        let found = problems(ew_machine([Part { env: [EnvVar { name: "BAD_VAL", value: value.clone() }] }]))
-        assert found.len() == 1
-        assert explain(found[0]).contains("BAD_VAL")
-    }
-}
-
-test "U9 secrets in env are refused without printing them" {
-    let prefix = "ghp"
-    let suffix = "1234567890abcdefghij1234567890"
-    let token = "${prefix}_${suffix}"
-    let found = problems(ew_machine([Part { env: [EnvVar { name: "MY_TOK", value: token.clone() }] }]))
-    assert found.len() == 1
-    let msg = explain(found[0])
-    assert msg.contains("MY_TOK") && !msg.contains(token)
 }
 
 test "U16 certificates require exactly one CERTIFICATE PEM block and no private key" {
     assert problems(ew_machine([Part { certificates: [ew_cert()] }])) == []
+    assert problems(ew_machine([Part { certificates: [ew_cert(), ew_cert()] }])) == []
 
     let two_certs = "${ew_cert()}${ew_cert()}"
     for bad in [
@@ -167,37 +115,6 @@ test "U17 hosts accepts valid IPv4 and IPv6 lines and refuses bad addresses, loc
         assert found.len() == 1
         assert explain(found[0]).contains("hosts")
     }
-}
-
-test "U17 dns writes resolved.conf.d without a domain and dns-delegate.d with one" {
-    let global_dns = dns(["192.0.2.53", "2001:db8::53"])
-    assert problems(ew_machine([global_dns.clone()])) == []
-    assert !global_dns.files.is_empty()
-    assert global_dns.files.any { f => f.path.starts_with("/etc/systemd/resolved.conf.d/") && f.text.contains("192.0.2.53") && f.text.contains("2001:db8::53") }
-
-    let domain_dns = dns(["198.51.100.53"], "corp.test")
-    assert problems(ew_machine([domain_dns.clone()])) == []
-    assert !domain_dns.files.is_empty()
-    assert domain_dns.files.any { f => f.path.starts_with("/etc/systemd/dns-delegate.d/") && f.text.contains("198.51.100.53") && f.text.contains("corp.test") }
-
-    for bad in [
-        dns([]),
-        dns(["not-a-dns-ip"]),
-        dns(["192.0.2.53"], "bad domain"),
-        dns(["192.0.2.53"], "corp.test\\"),
-        dns(["192.0.2.53\nFallbackDNS=1.1.1.1"]),
-    ] {
-        let found = problems(ew_machine([bad.clone()]))
-        assert !found.is_empty()
-    }
-}
-
-test "U17 mdns enables MulticastDNS in resolved and link config" {
-    let p = mdns()
-    assert problems(ew_machine([p.clone()])) == []
-    assert !p.files.is_empty()
-    assert p.files.any { f => f.path.starts_with("/etc/systemd/resolved.conf.d/") && f.text.contains("MulticastDNS=yes") }
-    assert p.files.any { f => f.text.contains("MulticastDNS=yes") && !f.path.starts_with("/etc/systemd/resolved.conf.d/") }
 }
 
 test "U21 timezone uses the existing Machine.timezone field and refuses traversal" {

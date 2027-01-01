@@ -1,58 +1,24 @@
 namespace fleet
 
-/// Reasons that global environment, certificate, host, DNS, or time zone settings are refused,
-/// kept in this area's own enum and text.
+/// Reasons that certificate or hosts settings are refused, kept in this area's own enum and text.
 @derive(Eq, Show)
 pub enum EverywhereInvalid {
-    ReservedEnvName { name: str, variable: str }
-    BadEnvName { name: str, variable: str }
-    DuplicateEnvName { name: str, variable: str }
-    BadEnvValue { name: str, variable: str }
-    SecretInEnv { name: str, variable: str }
     BadCertificate { name: str, reason: str }
     SecretInCertificate { name: str }
     BadHostEntry { name: str, entry: str, reason: str }
-    BadDnsServer { name: str, server: str }
-    BadDnsDomain { name: str, domain: str }
 }
 
 pub fn EverywhereInvalid.explain(p: EverywhereInvalid) -> str {
     match p {
-        .ReservedEnvName { name, variable } =>
-            "machine \"$name\": env \"$variable\" is reserved because the system or shell uses it; use Service.env if a service needs it"
-        .BadEnvName { name, variable } =>
-            "machine \"$name\": env \"$variable\" is not a valid variable name"
-        .DuplicateEnvName { name, variable } =>
-            "machine \"$name\": env \"$variable\" is listed twice"
-        .BadEnvValue { name, variable } =>
-            "machine \"$name\": env \"$variable\" has a control character, quote, \"#\", or trailing \"\\\"; use Service.env for such values"
-        .SecretInEnv { name, variable } =>
-            "machine \"$name\": remove the private key or token from env \"$variable\". Everybody on the machine can read it"
         .BadCertificate { name, reason } =>
             "machine \"$name\": certificate refused: $reason"
         .SecretInCertificate { name } =>
             "machine \"$name\": remove the private key from certificates. Everybody on the machine can read the store"
         .BadHostEntry { name, entry, reason } =>
             "machine \"$name\": hosts entry \"$entry\" refused: $reason"
-        .BadDnsServer { name, server } =>
-            "machine \"$name\": DNS server \"$server\" is not a valid address"
-        .BadDnsDomain { name, domain } =>
-            "machine \"$name\": DNS domain \"$domain\" is not valid"
     }
 }
 
 pub fn EverywhereInvalid.to_invalid(p: EverywhereInvalid) -> Invalid {
     .Area { text: p.explain() }
-}
-
-/// DNS servers for all queries (resolved.conf.d) or for one domain (dns-delegate.d).
-pub fn dns(servers: Vec<str>, domain: str = "") -> Part {
-    let _ = servers
-    let _ = domain
-    Part {}
-}
-
-/// Enable multicast DNS (`.local`) on resolved and links, with UDP 5353 open.
-pub fn mdns() -> Part {
-    Part {}
 }
