@@ -259,6 +259,12 @@ if pid == 0:
     os.execvp(cmd[0], cmd)
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
 buf = b""
+
+def terminal_text():
+    txt = buf.decode("utf-8", "replace")
+    clean = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[=>]", " ", txt)
+    return " ".join(clean.split())
+
 end = time.time() + secs
 while time.time() < end:
     r, _, _ = select.select([fd], [], [], 0.1)
@@ -276,7 +282,7 @@ while time.time() < end:
             os.write(fd, b"\x1b[1;1R")
     if mode == "file" and os.path.exists(out_path):
         break
-    if mode == "text" and all(t.encode("utf-8") in buf for t in out_path.split("|")):
+    if mode == "text" and out_path in terminal_text():
         break
 try:
     os.kill(pid, 15)
@@ -288,9 +294,7 @@ except OSError:
     pass
 os.close(fd)
 if mode == "text":
-    txt = buf.decode("utf-8", "replace")
-    clean = re.sub(r"\x1b\[[0-9;?><=]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b\][^\x1b]*\x1b\\|\x1b[=>]", " ", txt)
-    print(" ".join(clean.split()))
+    print(terminal_text())
 PY
     chmod +x /tmp/agos-agents/model.py /tmp/agos-agents/mcp.py /tmp/agos-agents/pty_check.py
 SH

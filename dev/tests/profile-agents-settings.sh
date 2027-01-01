@@ -82,6 +82,7 @@ assert found, 'claude reader subagent request not seen'
 PY
 
     # Real 120x40 PTY for Claude Code status line (onboarding/trust pre-seeded in test harness only).
+    rm -f /tmp/agos-agents/claude-status.log
     printf '{\"hasCompletedOnboarding\":true,\"customApiKeyResponses\":{\"approved\":[\"fake\"],\"rejected\":[]},\"projects\":{\"/tmp/agos-agents/agos-status-dir\":{\"hasTrustDialogAccepted\":true}}}\n' >~/.claude.json
     printf '[]\n' >/tmp/agos-agents/calls.json
     env ANTHROPIC_BASE_URL=http://127.0.0.1:$model_port ANTHROPIC_API_KEY=fake \
@@ -120,9 +121,9 @@ PY
 
     # Real 120x40 PTY for Codex status line.
     printf '[projects.\"/tmp/agos-agents/agos-status-dir\"]\ntrust_level = \"trusted\"\n' >~/.codex/config.toml
-    cx_tty=\$(env OPENAI_API_KEY=fake python3 /tmp/agos-agents/pty_check.py text /tmp/agos-agents/agos-status-dir 12 'gpt-prof|agos-status-dir' codex)
-    grep -q 'gpt-prof' <<<\"\$cx_tty\" || { echo \"codex status line missing gpt-prof: \$cx_tty\"; exit 1; }
-    grep -q 'agos-status-dir' <<<\"\$cx_tty\" || { echo \"codex status line missing agos-status-dir: \$cx_tty\"; exit 1; }
+    footer='gpt-prof · /tmp/agos-agents/agos-status-dir'
+    cx_tty=\$(env OPENAI_API_KEY=fake python3 /tmp/agos-agents/pty_check.py text /tmp/agos-agents/agos-status-dir 12 \"\$footer\" codex -c check_for_update_on_startup=false)
+    grep -qF \"\$footer\" <<<\"\$cx_tty\" || { echo \"codex status line missing \$footer: \$cx_tty\"; exit 1; }
 
     # OpenCode: permissions in /etc/opencode/opencode.json; allowed runs, denied blocked, model has no fake/ prefix.
     opencode reload </dev/null >/dev/null 2>&1 || true
