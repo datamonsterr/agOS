@@ -12,7 +12,9 @@ key_dir=/run/agos-nix-pids
 system() { in_vm readlink /run/current-system; }
 
 remote_bash() { # [ARGS...] ; script on stdin runs from a temp file so no command can eat it
-  in_vm "f=\$(mktemp /tmp/agos-nix-test.XXXXXX) && cat >\"\$f\" && bash -euo pipefail \"\$f\" \"\$@\" </dev/null; r=\$?; rm -f \"\$f\"; exit \"\$r\"" -- "$@"
+  local qargs='' arg
+  for arg in "$@"; do printf -v qargs '%s %q' "$qargs" "$arg"; done
+  in_vm "f=\$(mktemp /tmp/agos-nix-test.XXXXXX); cat >\"\$f\"; r=0; bash -euo pipefail \"\$f\"$qargs </dev/null || r=\$?; rm -f \"\$f\"; exit \"\$r\""
 }
 
 write_nix_config() { # PACKAGES_BLOOD PARTS_BLOOD
@@ -20,8 +22,12 @@ write_nix_config() { # PACKAGES_BLOOD PARTS_BLOOD
   rm -rf "$try"
   mkdir "$try"
   cp -r workspace.blood config schema compose "$try"
-  sed -i "0,/packages: .*/s//packages: $pkgs/" "$try/config/machines.blood"
-  sed -i "0,/open_ports: .*/s//&, parts: [$parts]/" "$try/config/machines.blood"
+  PKGS=$pkgs PARTS=$parts awk '
+    !dp && /packages: / { sub(/packages: .*/, "packages: "); print $0 ENVIRON["PKGS"]; dp=1; next }
+    !do_ && /open_ports: / { print $0 ", parts: [" ENVIRON["PARTS"] "]"; do_=1; next }
+    { print }
+  ' "$try/config/machines.blood" >"$try/config/machines.blood.new"
+  mv "$try/config/machines.blood.new" "$try/config/machines.blood"
 }
 
 apply_nix() { # PACKAGES_BLOOD PARTS_BLOOD [VM_TIMEOUT_SECS]
@@ -327,9 +333,11 @@ disallowed_nix_settings_refused() {
 running_build_survives_change() {
   local old_daemon old_sock new_daemon new_sock out
   apply_nix '["hello", "git"]' 'Part { nix: "max-jobs = 2\n" }' || return
+  in_vm 'sudo systemctl start nix-daemon.service' </dev/null || return
   old_daemon=$(in_vm 'systemctl show -P MainPID nix-daemon.service' </dev/null) || return
   old_sock=$(in_vm 'systemctl show -P ActiveEnterTimestampMonotonic nix-daemon.socket' </dev/null) || return
-  [[ -n $old_daemon && $old_daemon != 0 && -n $old_sock && $old_sock != 0 ]] || return
+  [[ -n $old_daemon && $old_daemon != 0 ]] || { echo "nix-daemon.service MainPID is empty or 0: '$old_daemon'" >&2; return 1; }
+  [[ -n $old_sock && $old_sock != 0 ]] || { echo "nix-daemon.socket ActiveEnterTimestampMonotonic is empty or 0: '$old_sock'" >&2; return 1; }
 
   # Start a slow build in the background inside the VM.
   remote_bash <<'SH'

@@ -9,7 +9,9 @@ host_ip=192.0.2.10
 bld_dir=/run/agos-builder
 
 remote_bash() { # [ARGS...] ; script on stdin runs from a temp file so no command can eat it
-  in_vm "f=\$(mktemp /tmp/agos-bld-test.XXXXXX) && cat >\"\$f\" && bash -euo pipefail \"\$f\" \"\$@\" </dev/null; r=\$?; rm -f \"\$f\"; exit \"\$r\"" -- "$@"
+  local qargs='' arg
+  for arg in "$@"; do printf -v qargs '%s %q' "$qargs" "$arg"; done
+  in_vm "f=\$(mktemp /tmp/agos-bld-test.XXXXXX); cat >\"\$f\"; r=0; bash -euo pipefail \"\$f\"$qargs </dev/null || r=\$?; rm -f \"\$f\"; exit \"\$r\""
 }
 
 write_builder_config() { # PARTS_BLOOD
@@ -17,7 +19,11 @@ write_builder_config() { # PARTS_BLOOD
   rm -rf "$try"
   mkdir "$try"
   cp -r workspace.blood config schema compose "$try"
-  sed -i "0,/open_ports: .*/s//&, parts: [$parts]/" "$try/config/machines.blood"
+  PARTS=$parts awk '
+    !do_ && /open_ports: / { print $0 ", parts: [" ENVIRON["PARTS"] "]"; do_=1; next }
+    { print }
+  ' "$try/config/machines.blood" >"$try/config/machines.blood.new"
+  mv "$try/config/machines.blood.new" "$try/config/machines.blood"
 }
 
 apply_builder() { write_builder_config "$1" && apply "$try"; }
