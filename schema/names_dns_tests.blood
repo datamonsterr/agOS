@@ -1,0 +1,49 @@
+namespace fleet
+
+priv fn nd_machine(parts: Vec<Part>) -> Machine {
+    let m = sample()
+    m.parts = parts.clone()
+    m
+}
+
+test "U17 dns writes resolved.conf.d without a domain and dns-delegate.d with one" {
+    let global_dns = dns(["192.0.2.53", "2001:db8::53"])
+    assert problems(nd_machine([global_dns.clone()])) == []
+    assert !global_dns.files.is_empty()
+    assert global_dns.files.any { f =>
+        f.path.starts_with("/etc/systemd/resolved.conf.d/") &&
+        f.text.contains("192.0.2.53") &&
+        f.text.contains("2001:db8::53") &&
+        f.text.contains("Domains=~.")
+    }
+
+    let domain_dns = dns(["198.51.100.53"], "corp.test")
+    assert problems(nd_machine([domain_dns.clone()])) == []
+    assert !domain_dns.files.is_empty()
+    assert domain_dns.files.any { f =>
+        f.path.starts_with("/etc/systemd/dns-delegate.d/") &&
+        f.text.contains("198.51.100.53") &&
+        f.text.contains("corp.test")
+    }
+
+    for bad in [
+        dns([]),
+        dns(["not-a-dns-ip"]),
+        dns(["192.0.2.53"], "bad domain"),
+        dns(["192.0.2.53"], "corp.test\\"),
+        dns(["192.0.2.53\nFallbackDNS=1.1.1.1"]),
+    ] {
+        let found = problems(nd_machine([bad.clone()]))
+        assert !found.is_empty()
+        let msg = explain(found[0])
+        assert msg.contains("DNS")
+    }
+}
+
+test "U17 mdns enables MulticastDNS in resolved and link config" {
+    let p = mdns()
+    assert problems(nd_machine([p.clone()])) == []
+    assert !p.files.is_empty()
+    assert p.files.any { f => f.path.starts_with("/etc/systemd/resolved.conf.d/") && f.text.contains("MulticastDNS=yes") }
+    assert p.files.any { f => f.text.contains("MulticastDNS=yes") && !f.path.starts_with("/etc/systemd/resolved.conf.d/") }
+}

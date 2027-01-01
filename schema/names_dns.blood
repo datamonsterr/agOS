@@ -1,0 +1,33 @@
+namespace fleet
+
+/// Reasons that DNS server or domain settings are refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum NamesDnsInvalid {
+    BadDnsServer { name: str, server: str }
+    BadDnsDomain { name: str, domain: str }
+}
+
+pub fn NamesDnsInvalid.explain(p: NamesDnsInvalid) -> str {
+    match p {
+        .BadDnsServer { name, server } =>
+            "machine \"$name\": DNS server \"$server\" is not a valid address"
+        .BadDnsDomain { name, domain } =>
+            "machine \"$name\": DNS domain \"$domain\" is not valid"
+    }
+}
+
+pub fn NamesDnsInvalid.to_invalid(p: NamesDnsInvalid) -> Invalid {
+    .Area { text: p.explain() }
+}
+
+/// DNS servers for all queries (resolved.conf.d) or for one domain (dns-delegate.d).
+pub fn dns(servers: Vec<str>, domain: str = "") -> Part {
+    let _ = servers
+    let _ = domain
+    Part {}
+}
+
+/// Enable multicast DNS (`.local`) on resolved and links, with UDP 5353 open.
+pub fn mdns() -> Part {
+    Part {}
+}
