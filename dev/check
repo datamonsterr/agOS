@@ -36,7 +36,7 @@ eval_machine() { nix eval --raw "path:$PWD#nixosConfigurations.$1.config.system.
 
 what=${1:-all}
 wanted=()
-case $what in all | config) wanted+=(blood clang jq shellcheck) ;; esac
+case $what in all | config) wanted+=(blood clang jq python3 shellcheck) ;; esac
 case $what in all | nix) wanted+=(nix jq nixfmt actionlint zizmor pyflakes) ;; esac
 [[ $what != docs ]] || wanted+=(npm)
 for name in "${wanted[@]}"; do command -v "$name" >/dev/null || missing+=" $name"; done
@@ -83,6 +83,7 @@ if [[ $what != nix && $what != docs ]]; then
   start - goldfish setup/test-goldfish.sh
   start - alarm setup/test-alarm.sh
   start - slower-in-each-round-fails setup/test-compare.sh
+  start S1.5 each-worktree-has-its-own-port setup/test-port.sh
   # It runs this script on a broken copy.
   [[ -n ${AGOS_NO_NESTING:-} ]] || start S1.3 every-failure-at-once setup/test-refuse.sh
   mapfile -t scripts < <(grep -slE '^#!.*(sh|bash)$' dev/* setup/* nix/agos/*; ls dev/tests/*.*sh boxes/*.sh installer/over_ssh/*.sh nix/server.sh nix/tailscale.sh)

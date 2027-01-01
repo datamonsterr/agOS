@@ -1,0 +1,19 @@
+namespace compose
+
+/// Our own chain of the firewall, for "iptables-restore --noflush". That changes all of it at once and
+/// nothing else, 20 times faster than a reload of the firewall.
+pub fn port_rules(ports: Vec<u64>) -> str {
+    let out = "*filter\n:agos-ports - [0:0]\n"
+    for port in ports { out.push("-A agos-ports -p tcp --dport $port -j ACCEPT\n") }
+    out.push("COMMIT\n")
+    out
+}
+
+/// The base opens port 22, or no port. Only a different list needs a file of its own.
+priv fn add_ports(mut t: Tree, base: str, m: fleet.Machine) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ports: Vec<u64> = []
+    if m.ssh { ports.push(22) }
+    ports.append_cloned(m.all_ports())
+    let rules = port_rules(ports)
+    if std.sys.Fs.read("$base/agos/ports")? != std.bytes.of_str(rules) { t.put_text("agos/ports", rules) }
+}

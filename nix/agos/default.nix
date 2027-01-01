@@ -8,7 +8,6 @@
   busybox-sandbox-shell,
   coreutils,
   curl,
-  diffutils,
   findutils,
   gawk,
   gnugrep,
@@ -147,7 +146,6 @@ rec {
     runtimeInputs = [
       check
       coreutils
-      diffutils
       findutils
       gnugrep
       home
@@ -156,7 +154,7 @@ rec {
       systemd
       util-linux
     ];
-    text = builtins.readFile ./activate.sh;
+    text = builtins.readFile ./live.sh + builtins.readFile ./activate.sh;
   };
   update = writeShellApplication {
     name = "agos-update";

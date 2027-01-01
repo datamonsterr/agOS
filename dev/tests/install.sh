@@ -73,7 +73,7 @@ boot_disk() {
   fi
   setsid "${as[@]}" "$boot_test/qemu" -enable-kvm -cpu host -smp 2 -m 3072 -machine q35 -display none \
     -serial "file:$state/serial" -pidfile "$state/pid" "${efi[@]}" \
-    -drive "file=$image,format=raw,if=virtio" -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:$port-:22" \
+    -drive "file=$image,format=raw,if=virtio" -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:$first_port-:22" \
     8>&- </dev/null >"$state/qemu.log" 2>&1 &
   while ((SECONDS - start < 100)); do
     in_vm true 2>/dev/null && { timed "boot from $1 disk"; return; }
@@ -122,7 +122,12 @@ installed() {
     systemctl --user is-active default.target
     agos-check
     agos apply ~/agos/config | grep "live already"
-    sed -i "s/open_ports: \[\]/open_ports: [8181]/" ~/agos/config/machines.blood
+    sed -i "s|Asia/Ho_Chi_Minh|Etc/UTC|" ~/agos/config/machines.blood
+    agos apply ~/agos/config
+    test "$(readlink /etc/localtime)" = /etc/zoneinfo/Etc/UTC
+    agos undo
+    test "$(readlink /etc/localtime)" = /etc/zoneinfo/Asia/Ho_Chi_Minh
+    sed -i "s|Etc/UTC|Asia/Ho_Chi_Minh|;s/open_ports: \[\]/open_ports: [8181]/" ~/agos/config/machines.blood
     agos apply ~/agos/config
     sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT'
 }
@@ -236,7 +241,16 @@ rotate_key() {
       if sudo "$fw" -C agos-ports -p tcp --dport 22 -j ACCEPT; then exit 1; fi
     done
     agos-check
-    sed -i "s/ssh: false/ssh: true/;s|ssh_keys: .*|ssh_keys: [\"$key\"]|" machines.blood
+    sed -i "s/ssh: false/ssh: true/" machines.blood
+    agos apply
+    keys=/etc/ssh/authorized_keys.d/agent
+    old=$(cat "$keys")
+    test -n "$old"
+    sed -i "s|ssh_keys: .*|ssh_keys: [\"$key\"]|" machines.blood
+    agos apply
+    test "$(cat "$keys")" = "$key"
+    agos undo
+    test "$(cat "$keys")" = "$old"
     agos apply
     test "$(readlink /run/current-system/base)" = "$before"' <"$work/other.pub" || return
   if in_vm true; then echo "the old key still works"; return 1; fi
@@ -384,6 +398,8 @@ disk_tests() (
   if [[ $EUID == 0 ]]; then chown -R 1000 "$work"; fi
   extra_qemu="-drive file=$image,format=raw,if=none,id=target -device virtio-blk-pci,drive=target,serial=agos-target"
   up "$vm" "$key"
+  # The installed disk boots its own kernel. It has only QEMU's pid file, so login uses first_port.
+  local first_port=$port
   know "$tools"
   ssh-keygen -q -t ed25519 -C install-test -N '' -f "$work/test"
   jq -n --slurpfile groups installer/bundle.json --arg full "${AGOS_SERVERS:-}" --rawfile key "$work/test.pub" '{name:"desk", version:1, disk:"/dev/disk/by-id/virtio-agos-target",

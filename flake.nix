@@ -29,14 +29,10 @@
           ]
           ++ extra;
         };
-      # compose/ adds these. dev/vm has the same list, to know when it must build.
+      # compose adds these. Keep the empty lists that an older machine.json needs.
       notInBase =
         m:
-        (removeAttrs m [
-          "services"
-          "files"
-          "home"
-        ])
+        (removeAttrs m (lib.importJSON ./schema/live-settings.json))
         // {
           packages = [ ];
           open_ports = [ ];
@@ -70,7 +66,6 @@
             role = "Agent";
             state_version = "26.11";
             ssh_keys = [ ];
-            ssh = false;
             timezone = "UTC";
             watchdog_secs = 0;
             auto_update = false;

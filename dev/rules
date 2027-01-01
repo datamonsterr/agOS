@@ -53,7 +53,7 @@ done < <(grep -ohE '`(dev|setup|config|schema|compose|core|nix|boxes|generated|\
 # Each command needs its own row in the CLI reference. Accept both agos NAME and agos-NAME.
 commands=$(awk -F'`' '/^\| `/ { sub(/^sudo /, "", $2); sub(/^agos /, "agos-", $2); sub(/ .*/, "", $2); print $2 }' docs/src/content/docs/reference/cli.md)
 for script in dev/* nix/agos/*.sh; do
-  [[ -f $script && $script != nix/agos/agos.sh ]] || continue
+  [[ -f $script && $script != nix/agos/agos.sh && $script != nix/agos/live.sh ]] || continue
   command=$script
   if [[ $script == nix/agos/* ]]; then
     command=agos-${script##*/}

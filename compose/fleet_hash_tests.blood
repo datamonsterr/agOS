@@ -1,0 +1,15 @@
+namespace compose
+
+test "a config from before parts gives the same archive apart from agos/live" {
+    let m = machine(["ripgrep", "fd"])
+    m.files = [fleet.File { path: "/etc/app/app.conf", text: "hi" }]
+    m.open_ports = [8090]
+    provide { std.sys.MemFs } {
+        store()?
+        let t = tree(BASE, m, index(), [])?
+        let _ = t.leaves.remove("agos/live")
+        let hash = std.enc.hex_str(std.crypto.sha256(nar(t).view_of()))
+        // Archive produced by 88b41b3, before compose wrote agos/live.
+        assert hash == "79a0c4854ed77507fe46a099b05f2f89a39d3d583fb63db0c2db158acbcd73c6"
+    }
+}

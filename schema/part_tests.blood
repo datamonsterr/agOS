@@ -1,0 +1,150 @@
+namespace fleet
+
+priv fn has_all(text: str, wanted: Vec<str>) -> bool {
+    for w in wanted {
+        if !text.contains(w) { return false }
+    }
+    true
+}
+
+test "a machine without parts defaults to an empty list, also from older JSON" {
+    assert sample().parts == []
+    let old = std.json.encode(sample()).replace(",\"parts\":[]", "")
+    assert !old.contains("\"parts\"")
+    let decoded = std.json.decode<Machine>(old)?
+    assert decoded.parts == []
+}
+
+test "a package, service, file and port of a part are validated like those of the machine" {
+    let ok = sample()
+    ok.parts = [Part {
+        packages: ["ripgrep"]
+        services: [Service { name: "app", run: "rg x", when: .At { calendar: "daily" } }]
+        files: [File { path: "/etc/app/app.conf", text: "hi" }]
+        open_ports: [8090]
+    }]
+    assert problems(ok) == []
+
+    let bad_port = sample()
+    bad_port.parts = [Part { open_ports: [22, 65536] }]
+    let port_errs = problems(bad_port)
+    assert port_errs.len() == 2
+    assert explain(port_errs[0]).contains("port 22")
+    assert explain(port_errs[1]).contains("port 65536")
+
+    let bad_file = sample()
+    bad_file.parts = [Part { files: [File { path: "/var/x", text: "" }, File { path: "/etc/passwd", text: "" }] }]
+    let file_errs = problems(bad_file)
+    assert file_errs.len() == 2
+    assert explain(file_errs[0]).contains("/var/x")
+    assert explain(file_errs[1]).contains("/etc/passwd")
+
+    let bad_svc = sample()
+    bad_svc.parts = [Part { services: [
+        Service { name: "My App", run: "true" },
+        Service { name: "empty", run: " " },
+        Service { name: "badcal", run: "true", when: .At { calendar: "daily\nUnit=sshd" } },
+    ] }]
+    let svc_errs = problems(bad_svc)
+    assert svc_errs.len() == 3
+    assert explain(svc_errs[0]).contains("My App")
+    assert explain(svc_errs[1]).contains("empty")
+    assert explain(svc_errs[2]).contains("badcal")
+}
+
+test "two parts that want one port are refused and both are named with their place" {
+    let m = sample()
+    m.parts = [Part { open_ports: [8090] }, Part { open_ports: [8090] }]
+    let found = problems(m)
+    assert found.len() == 1
+    assert has_all(explain(found[0]), ["\"box\"", "8090", "parts[0]", "parts[1]"])
+}
+
+test "two parts that want one file or parent folder are refused and both are named with their place" {
+    let m = sample()
+    m.parts = [
+        Part { files: [File { path: "/etc/app/x.conf", text: "a" }] },
+        Part { files: [File { path: "/etc/app/x.conf", text: "b" }] },
+    ]
+    let found = problems(m)
+    assert found.len() == 1
+    assert has_all(explain(found[0]), ["\"box\"", "/etc/app/x.conf", "parts[0]", "parts[1]"])
+
+    let nested = sample()
+    nested.parts = [
+        Part { files: [File { path: "/etc/app", text: "a" }] },
+        Part { files: [File { path: "/etc/app/x.conf", text: "b" }] },
+    ]
+    let nfound = problems(nested)
+    assert nfound.len() == 1
+    assert has_all(explain(nfound[0]), ["\"box\"", "/etc/app", "parts[0]", "parts[1]"])
+}
+
+test "two parts that want one service are refused and both are named with their place" {
+    let m = sample()
+    m.parts = [
+        Part { services: [Service { name: "dup", run: "true" }] },
+        Part { services: [Service { name: "dup", run: "false" }] },
+    ]
+    let found = problems(m)
+    assert found.len() == 1
+    assert has_all(explain(found[0]), ["\"box\"", "dup", "parts[0]", "parts[1]"])
+}
+
+test "a part conflicting with the machine names both" {
+    let m = sample()
+    m.parts = [Part { open_ports: [8080] }]
+    let found = problems(m)
+    assert found.len() == 1
+    assert has_all(explain(found[0]), ["\"box\"", "8080", "machine", "parts[0]"])
+}
+
+test "the same package twice across machine and parts is fine" {
+    let m = sample()
+    m.packages = ["ripgrep"]
+    m.parts = [Part { packages: ["ripgrep"] }, Part { packages: ["ripgrep", "fd"] }]
+    assert problems(m) == []
+}
+
+test "an empty part changes nothing" {
+    let m = sample()
+    m.parts = [Part {}]
+    assert problems(m) == []
+}
+
+test "files and ports of a service keep the place of its part" {
+    let m = sample()
+    m.parts = [
+        Part { services: [web_page(8800, "ok")] },
+        Part {},
+        Part { open_ports: [8800], files: [File { path: "/etc/web-8800", text: "" }] },
+    ]
+    let found = problems(m)
+    assert found.len() == 2
+    assert has_all(explain(found[0]), ["port 8800", "parts[0]", "parts[2]"])
+    assert has_all(explain(found[1]), ["/etc/web-8800", "parts[0]", "parts[2]"])
+}
+
+test "a package in a part counts for the home profile too" {
+    let m = sample()
+    m.home.git.lfs = true
+    m.parts = [Part { packages: ["git-lfs"] }]
+    assert problems(m) == []
+    let joined = join_parts(m)
+    assert joined.parts == [] && join_parts(joined) == joined
+}
+
+test "join_parts returns a machine with all fields of its parts" {
+    let m = sample()
+    m.parts = [Part {
+        packages: ["ripgrep"]
+        services: [Service { name: "app", run: "rg x" }]
+        files: [File { path: "/etc/app/x.conf", text: "hi" }]
+        open_ports: [8090]
+    }]
+    let joined = join_parts(m)
+    assert joined.packages == ["ripgrep"]
+    assert joined.services == [Service { name: "app", run: "rg x" }]
+    assert joined.files == [File { path: "/etc/app/x.conf", text: "hi" }]
+    assert joined.open_ports == [8080, 8090]
+}

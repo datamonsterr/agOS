@@ -35,15 +35,6 @@ pub fn service_unit(s: fleet.Service, path: str, scripts: str) -> str {
 /// NAME.timer, for a service that runs at a time. Without the accuracy, systemd may start it a minute late.
 pub fn timer_unit(calendar: str) -> str { "[Timer]\nOnCalendar=${calendar.replace("%", "%%")}\nAccuracySec=1s\nPersistent=true\n" }
 
-/// Our own chain of the firewall, for "iptables-restore --noflush". That changes all of it at once and
-/// nothing else, 20 times faster than a reload of the firewall.
-pub fn port_rules(ports: Vec<u64>) -> str {
-    let out = "*filter\n:agos-ports - [0:0]\n"
-    for port in ports { out.push("-A agos-ports -p tcp --dport $port -j ACCEPT\n") }
-    out.push("COMMIT\n")
-    out
-}
-
 /// Adds the services of a machine. systemd reads the folder "units" of the system before its own folders,
 /// so nothing of the base is copied. "agos/services" is for agos-check: what runs, and its ports. Without
 /// services and ports there is no new file: Nix waits for the disk for each one.
@@ -96,10 +87,4 @@ priv fn add_services(mut t: Tree, base: str, m: fleet.Machine, index: Index) nee
     // The base always has sshd, and this turns it off. A closed port is not enough: Tailscale lets everything of
     // its network in, before our firewall.
     if !m.ssh { t.put("units/sshd.service", .Link { to: "/dev/null" }) }
-    // The base opens port 22, or no port. Only another answer than that needs a file.
-    let ports: Vec<u64> = []
-    if m.ssh { ports.push(22) }
-    ports.append_cloned(m.all_ports())
-    let rules = port_rules(ports)
-    if std.sys.Fs.read("$base/agos/ports")? != std.bytes.of_str(rules) { t.put_text("agos/ports", rules) }
 }

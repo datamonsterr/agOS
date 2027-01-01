@@ -155,9 +155,20 @@ test "a setting of the base system is refused, and not ignored" {
 test "every setting is either ours or one of the base" {
     // A new field in Machine must be handled here, or a change of it would be lost without a word.
     let fields = std.json.Value.parse(std.json.encode(machine([])))?
-    let ours = ["packages", "services", "files", "open_ports", "ssh", "home"]
-    assert base_settings(machine([]), false).len() + ours.len() == fields.len()
-    for name in ours { assert fields.get_view(name) is .Some(_) }
+    let settings = provide { std.sys.Host } {
+        std.sys.Fs.read_text("schema/live-settings.json") catch {
+            std.sys.IoError { kind: .NotFound, .. } => std.sys.Fs.read_text("../schema/live-settings.json")?
+            _ => ?
+        }
+    }
+    let names = std.json.decode<Vec<str>>(settings)?
+    for (name, _) in base_settings(machine([]), false) { names.push(name.clone()) }
+    let seen: Set<str> = Set.new()
+    for name in names {
+        assert fields.get_view(name) is .Some(_)
+        assert seen.insert(name.clone())
+    }
+    assert seen.len() == fields.len()
 }
 
 test "every line of the index is found, and nothing between them" {
@@ -292,13 +303,20 @@ test "ssh opens port 22 and runs sshd" {
         m.ssh = false
         let off = tree(BASE, m, index(), [])?
         assert text_of(off, "agos/ports")? == port_rules([])
+        assert live_line(off, "ports")? is .Some(_)
         assert leaf_of(off, "units/sshd.service")? == .Link { to: "/dev/null" }
+        m.parts = [fleet.Part { open_ports: [80] }]
+        assert text_of(tree(BASE, m, index(), [])?, "agos/ports")? == port_rules([80])
+        m.parts = []
         // A generic base has it closed.
         std.sys.write_text("$BASE/agos/ports", port_rules([]))?
-        assert leaf_of(tree(BASE, m, index(), [])?, "agos/ports")? == .Link { to: "$BASE/agos/ports" }
+        let closed = tree(BASE, m, index(), [])?
+        assert leaf_of(closed, "agos/ports")? == .Link { to: "$BASE/agos/ports" }
+        assert !closed.leaves.contains("agos/live")
         m.ssh = true
         let on = tree(BASE, m, index(), [])?
         assert text_of(on, "agos/ports")? == port_rules([22])
+        assert live_line(on, "ports")? is .Some(_)
         assert !on.leaves.contains("units/sshd.service")
     }
 }
