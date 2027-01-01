@@ -242,7 +242,8 @@ old_file() { setsid sleep 300 & echo $! >"$1/pid"; }
 new_file() { setsid sleep 300 & echo "$! 1" >"$1/process"; }
 no_time() { setsid sleep 300 & echo "$!" >"$1/process"; }
 same_environment() { QEMU_OPTS="-pidfile $1/pid" setsid sleep 300 & }
-named_like_it() { setsid bash -c 'exec -a "$0" sleep 300' "qemu -pidfile $1/pid" & echo $! >"$1/pid"; }
+# Not "sleep" with another name: where all of coreutils is one program, it looks at its name.
+named_like_it() { setsid bash -c 'exec -a "$0" bash -c "while :; do sleep 0.1; done"' "qemu -pidfile $1/pid" & echo $! >"$1/pid"; }
 foreign "the old file has the number of somebody else" old_file
 foreign "the file has the number of somebody else" new_file
 foreign "the file has no time" no_time
