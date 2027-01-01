@@ -1,0 +1,32 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# A change replaces the only SSH key. It stays when somebody logs in with the new one. dev/vm runs this.
+# shellcheck source=dev/tests/guard.sh
+. dev/tests/guard.sh
+builds=(dev-new-key dev-other-key)
+
+# With the real times.
+wrong_key() {
+  local before
+  trusted
+  before=$(system)
+  in_vm "sudo agos-activate ${built[0]}" || return
+  ! in_vm true || { echo "the old key still opens it"; return 1; }
+  comes_back 90 && as_before "$before" && went_back | tee -a /dev/stderr | grep "^${built[0]} went back to $before: none of the SSH keys"
+}
+new_key() {
+  trusted
+  in_vm "sudo AGOS_GUARD_WAIT=$short agos-activate ${built[0]}" || return
+  ! in_vm true || { echo "the old key still opens it"; return 1; }
+  install -m 600 "${built[1]}" "$state/key"
+  in_vm true || return
+  sleep $((short * 2 + 5))
+  stays "${built[0]}"
+}
+
+tests() {
+  apply . >/dev/null
+  know "${built[0]}"
+  expect S5.1 "the only SSH key is a wrong one: back in 90 s" wrong_key
+  expect S5.1 "a new key stays when somebody logs in with it" new_key
+  timed "replace the key"
+}

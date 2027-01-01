@@ -42,7 +42,14 @@ Undo leaves the source files alone. Remove your addition before applying the con
 
 After apply and undo, the change is on trial for five minutes. The machine looks every ten seconds whether somebody can log in over SSH. It asks the other machines of the config when `agent` can log in between them in both directions. Otherwise it tests itself with a login through its own firewall, its network card and its router. Internet and tailnet do not count.
 
-If a login fails for 30 seconds because of the machine, or for 65 seconds because the network is silent, the machine returns to the last system that passed its trial. It starts the services that ran before and restores the network. If the machine still refuses a login, it restarts. A router that is away for longer can take back a good change: apply it again.
+If a login fails for 30 seconds because of the machine, or for 65 seconds because the network is silent, the machine returns to the last system that passed its trial. It starts the services that ran before and restores the network. If the machine still refuses a login, it restarts.
+
+**When you replace the only SSH key, log in with the new one within 45 seconds.** Otherwise the machine cannot know that somebody has it, and undoes the change.
+
+Two things that it cannot do for you:
+
+- A change that breaks the access only after the five minutes is not undone.
+- A router that is away for more than about 45 seconds during the trial undoes a good change. Apply it again.
 
 Run `agos guard` to see what is on trial and why a change went back, and `agos guard accept` to end the trial. If the last change was an update, that release is skipped. To try it again, run `sudo rm /var/lib/agos/failed-release`.
 

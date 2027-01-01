@@ -96,6 +96,9 @@
         dev-next = (devVm { system.nixos.label = lib.mkForce "9.9.9"; }).toplevel;
         dev-release-key = dev.releaseKey;
         dev-lockout = (devVm { services.openssh.enable = lib.mkForce false; }).toplevel;
+        # Only another key opens this one.
+        dev-new-key = (devVm { users.users.agent.openssh.authorizedKeys.keys = lib.mkForce [ dev.otherPublicKey ]; }).toplevel;
+        dev-other-key = dev.otherKey;
         # Everything that the scripts in dev/ need.
         tools = pkgs.buildEnv {
           name = "agos-tools";

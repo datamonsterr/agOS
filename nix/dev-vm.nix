@@ -43,6 +43,9 @@ in
   environment.etc."agos/release.pub".source = "${releaseKey}/public";
   system.build.releaseKey = releaseKey;
   system.build.testKey = keys.snakeOilEd25519PrivateKey;
+  # For a change that replaces the key.
+  system.build.otherKey = keys.snakeOilPrivateKey;
+  system.build.otherPublicKey = keys.snakeOilPublicKey;
   # QEMU starts the kernel itself, and the disk has no place for GRUB. Its menu is still written.
   boot.loader.grub.device = lib.mkOverride 5 "nodev";
 }
