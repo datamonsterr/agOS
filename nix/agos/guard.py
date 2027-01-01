@@ -236,11 +236,6 @@ def switch_of(trial):
     return trial["since"], os.path.realpath(CURRENT), read(LIVE), at
 
 
-def was_restarted(trial):
-    """A restart that we only wanted, in this start of the machine, does not count."""
-    return trial["restarted"] not in ("", trial["boot"])
-
-
 def decide(trial, wrong, ours, sure, there, free, at, began, seen, due, whole, tried, repaired):
     """What to do now. Times are seconds since the start of the machine.
     wrong    why nobody can log in, or nothing. "ours": this machine refuses. "sure": more than one look says so
@@ -265,7 +260,8 @@ def decide(trial, wrong, ours, sure, there, free, at, began, seen, due, whole, t
     # From here on only the old system. An undo gets its time, unless it was cut off.
     if trial["by"] != "guard" and (there or not free) and lost_for < trial["ours"] - STEP:
         return "wait"
-    wants_restart = not was_restarted(trial) and lost_for >= trial["ours"] + 15 and (ours or not there or at - trial["since"] >= TRIAL)
+    # A restart that we only wanted, in this start of the machine, does not count.
+    wants_restart = trial["restarted"] in ("", trial["boot"]) and lost_for >= trial["ours"] + 15 and (ours or not there or at - trial["since"] >= TRIAL)
     if not there:
         return "restart" if wants_restart and tried else "go" if not tried or at - tried >= STEP else "wait"
     if repaired > seen and wants_restart:
@@ -365,10 +361,6 @@ def named_keys(system=""):
     return found
 
 
-def keys():
-    return sorted(named_keys())
-
-
 def fingerprint(key):
     """As sshd writes it into the journal."""
     with contextlib.suppress(ValueError, IndexError):
@@ -414,11 +406,6 @@ def router(card, address):
     together(*(lambda how=how, limit=limit: answers.append(run(how, "-c", "1", limit, "2", "-I", card, address).returncode)
                for how, limit in (("ping", "-W"), ("arping", "-w"))))
     return 0 in answers
-
-
-def reaches(address):
-    """This machine knows a way to that address."""
-    return bool(address) and run("ip", "route", "get", address).returncode in (0, 124)
 
 
 # "asked" comes first: then we know that it is there, also when the rest hangs.
@@ -471,7 +458,7 @@ def unmeasured(why):
 
 
 def look_now(before):
-    now = {"at": uptime(), "boot": read(BOOT), "system": os.path.realpath(CURRENT), "cards": cards(), "others": {}, "routers": [], "keys": keys(), "own": None,
+    now = {"at": uptime(), "boot": read(BOOT), "system": os.path.realpath(CURRENT), "cards": cards(), "others": {}, "routers": [], "keys": sorted(named_keys()), "own": None,
            # An older release does not know the folder of our key, and can only ask for one.
            "knows": str(RUN) in read("/etc/ssh/sshd_config")}
     routes = defaults()
@@ -484,27 +471,18 @@ def look_now(before):
     others = before["others"] if before else {name: [] for name in read(CURRENT / "agos/others").split()}
     ours = [address for _, _, address in targets]
 
-    def other(name, known):
-        now["others"][name] = ask(name, ours, known)
-
-    def gateway(route):
-        if router(*route):
-            now["routers"].append(route)
-
-    def card_login(card, family, address):
-        now["cards"][card]["logins"][family] = login(address)
-
     def client():
         """What the last login from outside says, see logins()."""
         came = [] if before else logins(None)[0]
         address = before["client"] if before else came[-1][2] if came else ""
-        now["client"] = address if reaches(address) else ""
+        now["client"] = address if address and run("ip", "route", "get", address).returncode in (0, 124) else ""
         if not before:
             now["keys"] = known_to_work(now["keys"], {key for _, key, _ in came}) or now["keys"]
 
     with outside([(card, address) for card, _, address in targets]) as why:
-        together(client, *(lambda r=r: gateway(r) for family in routes.values() for r in family if r[1]), *(lambda n=n, k=k: other(n, k) for n, k in others.items()),
-                 *([] if why else [lambda: now.update(own=login(HERE)), *(lambda t=t: card_login(*t) for t in targets)]))
+        together(client, *(lambda r=r: router(*r) and now["routers"].append(r) for family in routes.values() for r in family if r[1]),
+                 *(lambda n=n, k=k: now["others"].update({n: ask(n, ours, k)}) for n, k in others.items()),
+                 *([] if why else [lambda: now.update(own=login(HERE)), *(lambda c=c, f=f, a=a: now["cards"][c]["logins"].update({f: login(a)}) for c, f, a in targets)]))
         # Without its redirect, a login did not go through the card, and says nothing about it.
         redirected = run("tc", "filter", "show", "dev", SPACE, "ingress").stdout.split()
         for card, family, address in targets:
@@ -524,7 +502,7 @@ def guess():
     found, routes = cards(), defaults()
     for card in found.values():
         card["logins"] = dict.fromkeys(card["addresses"], 2) if card["up"] and card["carrier"] else {}
-    mine = keys()
+    mine = sorted(named_keys())
     return {"measured": True, "guessed": True, "own": 2, "cards": found, "others": {}, "client": "", "default": sorted(routes),
             "routers": [r for family in routes.values() for r in family if r[1] and router(*r)],
             "keys": known_to_work(mine, {key for _, key, _ in logins(None)[0]}) or mine}
