@@ -184,7 +184,7 @@ Each `SshHost { host, hostname, user, port, identity_file, identities_only, extr
 
 ### Coding agents
 
-`home.agents` shares instructions, skills, commands, subagents and MCP servers across Claude Code, Codex and OpenCode. Add the programs you use to `packages`. In this example, replace the test model `gpt-prof` with your model.
+`home.agents` shares instructions, skills, commands, subagents and MCP servers across Claude Code, Codex and OpenCode on the host. Boxes do not inherit this profile. Add the programs you use to `packages`. In this example, replace the test model `gpt-prof` with your model.
 
 ```blood
 let h = empty_home()
@@ -195,7 +195,7 @@ codex.push("model", .Str { value: "gpt-prof" })
 h.agents.codex = std.json.ObjectBuilder.finish(move codex)
 ```
 
-Put `SKILL.md` and its files in `skills/review` under the config folder, or give the whole file as `text` instead of `from`. Its frontmatter must have `name: review` and a description. Use `Prompt { name, description, text }` for `commands` and `subagents`. Each prompt also takes `claude`, `codex` and `opencode` objects for options such as tools. Invoke a Codex command explicitly with `$name`.
+Put `SKILL.md` and its files in `skills/review` under the config folder, or give the whole file as `text` instead of `from`. Its frontmatter must have `name: review` and a description. Use `Prompt { name, description, text }` for `commands` and `subagents`. Each prompt also takes `claude`, `codex` and `opencode` objects for options such as tools. When you invoke a Codex command with `$name`, `$ARGUMENTS` stays literal.
 
 Use unique names of 1–64 lowercase ASCII letters, digits and internal hyphens. Skills and commands share names. Subagents and servers each have their own list. The server `box` belongs to agOS.
 
@@ -203,11 +203,13 @@ Use unique names of 1–64 lowercase ASCII letters, digits and internal hyphens.
 | --- | --- |
 | `claude` | Claude Code manages `permissions`, `hooks` and `env` system-wide. Other settings merge into `~/.claude/settings.json`. |
 | `codex` | User and trusted project settings override `/etc/codex/config.toml`. Codex reads `~/.codex/AGENTS.md` alongside the shared instructions. A user's `developer_instructions` or a subagent's own instructions replace the shared ones. Use `codex_rules` for command rules. |
-| `opencode` | Permissions add to the system policy. Other settings merge into `~/.config/opencode/opencode.json`. |
+| `opencode` | Permissions add to the system policy. Use `shell` as the action for shell commands. Other settings merge into `~/.config/opencode/opencode.json`. A user's `~/.config/opencode/opencode.jsonc` overrides matching settings in that file. |
 
 Projects can override merged defaults such as the model. The [settings](#settings) rules for edits and undo apply. Keep each merged file out of other home entries.
 
 Each `Mcp { name, kind, keys }` in `mcp` takes `.Program { command, args }` or `.Url { url }`. A program also accepts plain variables in `env`. In Claude Code the tools are called `mcp__plugin_agos_SERVER__TOOL`.
+
+With any profile MCP server, Claude Code replaces `CLAUDE_CODE_PLUGIN_DIRS`, so add your own plugins with `--plugin-dir`. In `args` and `env`, Claude Code expands `${HOME}`, OpenCode expands `{env:HOME}` and `{file:...}`, and Codex keeps the text literal.
 
 For secrets use `Key { name: "Authorization", from: "MY_TOKEN", before: "Bearer " }`. The agent reads `MY_TOKEN` at startup. Use exactly `"Bearer "` for Authorization and no prefix for other HTTP headers. Program variables can have any prefix. Keep secrets out of the public config, including `shell.env`. `agos check` warns about variables missing from the agent's login shell. When keys change, run `opencode service stop` before starting OpenCode again. A reload keeps the old environment.
 
