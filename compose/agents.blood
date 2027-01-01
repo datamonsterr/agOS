@@ -1,5 +1,109 @@
 namespace compose
 
-/// Leaves under `home/` for Claude Code, Codex and OpenCode, from one source.
-/// Always includes `agents/codex/config.toml`: plain base keys, plain profile keys, then all tables.
-priv fn agent_leaves(h: fleet.Home, base_codex: str) -> Vec<(str, str, bool)> { [] }
+const AGENT_DIRS: Vec<str> = ["claude-code/.claude", "codex", "opencode"]
+const PLUGIN: str = "agents/agos"
+
+priv fn prompt_text(p: fleet.Prompt, extra: std.json.Value, subagent: bool) -> str {
+    let text = "---\nname: ${quote(p.name)}\ndescription: ${quote(p.description)}\n"
+    if subagent && extra.get_view("mode").is_none() { text.push("mode: subagent\n") }
+    if extra is .Object { keys, values } {
+        for i in 0..keys.len() {
+            text.push("${toml_key(keys.get(i))}: ${values.get(i).encode()}\n")
+        }
+    }
+    text.push("---\n${p.text}")
+    text
+}
+
+priv fn prompt_files(mut leaves: Vec<(str, str, bool)>, p: fleet.Prompt, command: bool) {
+    let kind = if command { "commands" } else { "agents" }
+    let path = "$kind/${p.name}.md"
+    leaves.push(("agents/claude-code/.claude/$path", prompt_text(p, p.claude, false), false))
+    leaves.push(("agents/opencode/$path", prompt_text(p, p.opencode, !command), false))
+    if command {
+        let dir = "agents/codex/skills/${p.name}"
+        leaves.push(("$dir/SKILL.md", prompt_text(p, p.codex, false), false))
+        leaves.push(("$dir/agents/openai.yaml", "policy:\n  allow_implicit_invocation: false\n", false))
+    } else {
+        let text = "name = ${quote(p.name)}\ndescription = ${quote(p.description)}\ndeveloper_instructions = ${quote(p.text)}\n"
+        toml_table(mut text, p.codex, "")
+        leaves.push(("agents/codex/agents/${p.name}.toml", text, false))
+    }
+}
+
+priv fn managed(a: fleet.Agents, claude: bool) -> std.json.Value {
+    let program = if claude { "claude" } else { "opencode" }
+    let table = if claude { a.claude.clone() } else { a.opencode.clone() }
+    let settings = std.json.object()
+    if table is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            if !fleet.managed_setting(program, key) || (key == "env" && !a.mcp.is_empty()) { continue }
+            settings.push(key, values.get(i))
+        }
+    }
+    if !claude && !a.instructions.is_empty() {
+        settings.push("instructions", .List { items: std.buf.one(.Str { value: "/etc/opencode/AGENTS.md" }) })
+    }
+    if !a.mcp.is_empty() {
+        if claude {
+            let env = std.json.object()
+            if table.get_view("env") is .Some(.Object { keys, values }) {
+                for i in 0..keys.len() { env.push(keys.get(i), values.get(i)) }
+            }
+            env.push("CLAUDE_CODE_PLUGIN_DIRS", .Str { value: "/run/current-system/home/$PLUGIN" })
+            settings.push("env", std.json.ObjectBuilder.finish(move env))
+        } else {
+            settings.push("mcp", servers(a.mcp, false))
+        }
+    }
+    std.json.ObjectBuilder.finish(move settings)
+}
+
+/// Leaves under home/ for Claude Code, Codex and OpenCode, from one source.
+priv fn agent_leaves(h: fleet.Home, base_codex: str) -> Vec<(str, str, bool)> {
+    let a = h.agents
+    let leaves: Vec<(str, str, bool)> = []
+    leaves.push(("agents/codex/config.toml", codex_config(a, base_codex), false))
+    if !a.codex_rules.is_empty() { leaves.push(("agents/codex/rules/profile.rules", a.codex_rules.clone(), false)) }
+    if !a.instructions.is_empty() {
+        leaves.push(("agents/claude-code/.claude/rules/profile.md", a.instructions.clone(), false))
+        leaves.push(("agents/opencode/AGENTS.md", a.instructions.clone(), false))
+    }
+    for skill in a.skills {
+        if skill.text.is_empty() { continue }
+        for dir in AGENT_DIRS {
+            leaves.push(("agents/$dir/skills/${skill.name}/SKILL.md", skill.text.clone(), false))
+        }
+    }
+    for p in a.commands { prompt_files(mut leaves, p, true) }
+    for p in a.subagents { prompt_files(mut leaves, p, false) }
+    let claude = managed(a, true)
+    let opencode = managed(a, false)
+    if claude.len() > 0 { leaves.push(("agents/claude-code/managed-settings.d/profile.json", claude.encode(), false)) }
+    if opencode.len() > 0 { leaves.push(("agents/opencode/opencode.json", opencode.encode(), false)) }
+    for s in a.user_settings() { leaves.push(("merge/${s.path}", s.value.encode(), false)) }
+    if !a.mcp.is_empty() {
+        leaves.push(("$PLUGIN/.claude-plugin/plugin.json", "{\"name\":\"agos\",\"version\":\"1.0.0\"}", false))
+        leaves.push(("$PLUGIN/.mcp.json", servers(a.mcp, true).encode(), false))
+        let names = ""
+        for server in a.mcp { for from in sources(server) { names.push("${server.name} $from\n") } }
+        if !names.is_empty() { leaves.push(("agents/mcp-keys", names, false)) }
+    }
+    leaves
+}
+
+priv fn codex_config(a: fleet.Agents, base: str) -> str {
+    // All top-level settings must precede [mcp_servers.box] and the profile's tables.
+    let at = base.find("\n[") ?? base.len()
+    let text = base[0..at].clone()
+    text.push("\n")
+    if !a.instructions.is_empty() { text.push("developer_instructions = ${quote(a.instructions)}\n") }
+    toml_table(mut text, a.codex, "")
+    text.push(base[at..])
+    for server in a.mcp {
+        text.push("\n[mcp_servers.${server.name}]\n")
+        toml_table(mut text, codex_server(server), "mcp_servers.${server.name}.")
+    }
+    text
+}
