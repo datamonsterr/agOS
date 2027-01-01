@@ -8,9 +8,12 @@ remote_bash() { # SCRIPT on stdin; runs from a temp file so commands cannot eat 
 
 broken_ports_stays_closed() {
   local out
+  # Give the old system a port to keep on rollback and to close on a failed start.
+  in_vm 'sed -i "s/open_ports: .*/open_ports: [8091]/" agos/config/machines.blood && agos apply agos/config' || return
   out=$(remote_bash 2>&1 <<'EOF'
 orig=$(readlink -f /run/current-system)
 bad=$(mktemp -d -p /run agos-fw-bad.XXXXXX)
+chmod 755 "$bad" # agos-check also runs programs as agent
 cleanup() {
   ln -sfn "$orig" /run/current-system.new && mv -Tf /run/current-system.new /run/current-system || true
   systemctl restart firewall.service || true
@@ -25,23 +28,31 @@ trap cleanup EXIT
 ip netns add out
 ip link add in0 type veth peer name out0 netns out
 ip addr add 192.0.2.1/24 dev in0
+ip addr add 2001:db8::1/64 dev in0 nodad
 ip link set in0 up
 ip -n out addr add 192.0.2.2/24 dev out0
+ip -n out addr add 2001:db8::2/64 dev out0 nodad
 ip -n out link set out0 up
 
-systemd-run --quiet --unit=agos-fw-test --property=User=agent "$(command -v python3)" -m http.server 8090 --directory /etc/agos
-curl -fsS --max-time 2 --retry 5 --retry-connrefused --retry-delay 0.2 http://127.0.0.1:8090/version >/dev/null ||
-  { echo "control: HTTP listener did not answer on localhost:8090"; exit 1; }
+systemd-run --quiet --unit=agos-fw-test --property=User=agent "$(command -v python3)" -m http.server 8090 --bind :: --directory /etc/agos
+for host in 127.0.0.1 '[::1]'; do
+  curl -fsS --max-time 2 --retry 5 --retry-connrefused --retry-delay 0.2 "http://$host:8090/version" >/dev/null ||
+    { echo "control: HTTP listener did not answer on $host:8090"; exit 1; }
+done
+only_ssh() {
+  local host rc
+  for host in 192.0.2.1 2001:db8::1; do
+    ip netns exec out timeout 3 bash -c 'exec 3<>/dev/tcp/$1/22; read -r line <&3; [[ $line == SSH-* ]]' bash "$host" ||
+      { echo "SSH did not answer on $host"; return 1; }
+    [[ $host != *:* ]] || host="[$host]"
+    rc=0
+    ip netns exec out curl -s --max-time 1 "http://$host:8090" >/dev/null || rc=$?
+    [[ $rc == 28 ]] || { echo "$host:8090 curl exit=$rc (expected 28)"; return 1; }
+  done
+}
+only_ssh
 
-# Control with the real agos/ports: SSH answers and 8090 is closed from outside.
-ip netns exec out timeout 3 bash -c 'exec 3<>/dev/tcp/192.0.2.1/22; read -r line <&3; [[ $line == SSH-* ]]' ||
-  { echo "control: SSH did not answer from netns out"; exit 1; }
-rc=0
-ip netns exec out curl -s --max-time 1 http://192.0.2.1:8090 >/dev/null || rc=$?
-[[ $rc == 28 ]] || { echo "control: port 8090 curl exit=$rc (expected 28)"; exit 1; }
-
-# Clone the running system links with a broken agos/ports. The valid rule before the broken one
-# proves a failed load does not open it either.
+# Clone the running system links with a separate agos/ports.
 for entry in "$orig"/*; do
   name=${entry##*/}
   [[ $name == agos ]] || ln -s "$entry" "$bad/$name"
@@ -51,13 +62,28 @@ for entry in "$orig/agos"/*; do
   name=${entry##*/}
   [[ $name == ports ]] || ln -s "$entry" "$bad/agos/$name"
 done
-cat >"$bad/agos/ports" <<'PORTS'
+write_ports() {
+  cat >"$bad/agos/ports" <<PORTS
 *filter
 :agos-ports - [0:0]
 -A agos-ports -p tcp --dport 8090 -j ACCEPT
--A agos-ports -m owner --uid-owner no-such-user -j ACCEPT
+-A agos-ports $1
 COMMIT
 PORTS
+}
+# The first restore succeeds. The second refuses the IPv4 address, so the first must be undone.
+write_ports '-s 192.0.2.2 -p tcp --dport 8090 -j ACCEPT'
+iptables-restore --test --noflush <"$bad/agos/ports"
+if agos-activate "$bad" >"$bad/log" 2>&1; then echo "broken switch succeeded"; exit 1; fi
+grep ip6tables-restore "$bad/log" || { cat "$bad/log"; exit 1; }
+[[ $(realpath /run/current-system) == "$orig" ]]
+for table in iptables ip6tables; do
+  "$table" -C agos-ports -p tcp --dport 8091 -j ACCEPT
+done
+only_ssh
+
+# The valid rule before the broken one must not open a port either.
+write_ports '-m owner --uid-owner no-such-user -j ACCEPT'
 ln -sfn "$bad" /run/current-system.new && mv -Tf /run/current-system.new /run/current-system
 grep -q no-such-user /run/current-system/agos/ports || { echo "setup: broken rule missing from agos/ports"; exit 1; }
 
@@ -78,32 +104,43 @@ else
   echo "FAIL: firewall.service start exit=$start_rc state=$fw_state"
   failed=1
 fi
-if iptables -C INPUT -j nixos-fw 2>/dev/null; then
-  echo "ok: iptables INPUT jumps to nixos-fw"
-else
-  echo "FAIL: iptables INPUT has no jump to nixos-fw (policy $(iptables -S INPUT | head -n 1))"
-  failed=1
-fi
-if ip6tables -C INPUT -j nixos-fw 2>/dev/null; then
-  echo "ok: ip6tables INPUT jumps to nixos-fw"
-else
-  echo "FAIL: ip6tables INPUT has no jump to nixos-fw (policy $(ip6tables -S INPUT | head -n 1))"
-  failed=1
-fi
-if ip netns exec out timeout 3 bash -c 'exec 3<>/dev/tcp/192.0.2.1/22; read -r line <&3; [[ $line == SSH-* ]]'; then
-  echo "ok: SSH answered from netns out"
-else
-  echo "FAIL: SSH did not answer from netns out"
-  failed=1
-fi
-rc=0
-ip netns exec out curl -s --max-time 1 http://192.0.2.1:8090 >/dev/null || rc=$?
-if [[ $rc == 28 ]]; then
-  echo "ok: port 8090 is closed from netns out (curl exit 28)"
-else
-  echo "FAIL: port 8090 is NOT closed from netns out (curl exit $rc, expected 28)"
-  failed=1
-fi
+check_closed() {
+  local table log
+  only_ssh || failed=1
+  log=$(journalctl -b -u firewall.service -o cat --no-pager)
+  if agos-check >"$bad/check" 2>&1; then echo "FAIL: agos-check passed"; failed=1; fi
+  for table in iptables ip6tables; do
+    "$table" -C INPUT -j nixos-fw || { echo "FAIL: $table INPUT has no jump to nixos-fw"; failed=1; }
+    "$table" -C nixos-fw -j agos-ports || { echo "FAIL: $table has no jump to agos-ports"; failed=1; }
+    [[ $("$table" -S agos-ports) != *" -j ACCEPT"* ]] || { echo "FAIL: $table kept open ports"; failed=1; }
+    grep -q "$table-restore.*$1" <<<"$log" || { echo "FAIL: no $table-restore error for $1 in the journal"; failed=1; }
+    grep -q "$table-restore" "$bad/check" || { echo "FAIL: agos-check missed $table-restore"; failed=1; }
+  done
+  grep -q '^FAIL .*firewall' "$bad/check" && grep -q 'agos/ports.*agos apply' "$bad/check" || { cat "$bad/check"; failed=1; }
+}
+check_closed no-such-user
+
+# If only IPv4 fails, IPv6 must still load its rules.
+write_ports '-s 2001:db8::2 -p tcp --dport 8090 -j ACCEPT'
+systemctl reload firewall.service
+[[ $(iptables -S agos-ports) != *" -j ACCEPT"* ]]
+ip netns exec out curl -fsS --max-time 2 'http://[2001:db8::1]:8090/version' >/dev/null
+
+# --test accepts this list. Only a real load finds the missing chain.
+write_ports '-j agos-missing'
+systemctl reload firewall.service
+check_closed agos-missing
+
+# This rule loads in an unattached chain but prevents the jump from INPUT.
+write_ports '-m owner --uid-owner 0 -j ACCEPT'
+systemctl reload firewall.service
+only_ssh
+
+# A complete transaction followed by a bad line must not expose the valid prefix.
+write_ports '-p tcp --dport 8091 -j ACCEPT'
+echo 'broken line' >>"$bad/agos/ports"
+systemctl reload firewall.service
+only_ssh
 ((failed == 0)) || exit 1
 echo agos-fw-checks-ok
 EOF
@@ -114,4 +151,6 @@ EOF
 
 tests() {
   expect - "a broken agos/ports leaves only SSH open when firewall starts" broken_ports_stays_closed
+  expect - "an undo closes the old port for both families" in_vm 'agos undo && agos-check &&
+    [[ $(sudo iptables -S agos-ports) == "-N agos-ports" && $(sudo ip6tables -S agos-ports) == "-N agos-ports" ]]'
 }

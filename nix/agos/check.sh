@@ -38,6 +38,19 @@ stays_awake() {
 }
 file_watchers() { [[ $(</proc/sys/fs/inotify/max_user_watches) -ge 524288 ]]; }
 tmp_on_disk() { findmnt -no FSTYPE -T /tmp | grep -vx tmpfs; }
+firewall_ports() {
+  local table failed=0
+  for table in iptables ip6tables; do
+    if ! "$table" -w -C INPUT -j nixos-fw || ! "$table" -w -C nixos-fw -j agos-ports; then
+      echo "$table is missing a firewall rule. See journalctl -u firewall and restart firewall.service."
+      failed=1
+    elif "$table" -w -C agos-ports -j RETURN 2>/dev/null; then
+      echo "$table-restore failed to load /run/current-system/agos/ports. See journalctl -u firewall, fix the open ports and run agos apply."
+      failed=1
+    fi
+  done
+  return "$failed"
+}
 no_failed_service() {
   # agos-activate names the services that failed before it: they say nothing about the new system.
   local failed
@@ -127,8 +140,8 @@ run() {
   wait $! || status=FAIL
   printf '%-4s %-5s %s (%d ms)\n' "$status" "$id" "$name" $(((${EPOCHREALTIME/./} - start) / 1000)) >"$out/$name.result"
 }
-started=9
-[[ ${1:-} != --all ]] || started=11
+started=10
+[[ ${1:-} != --all ]] || started=12
 run S4.1 ssh_refuses_passwords &
 run S4.1 sudo_without_password &
 run S4.2 tools_start &
@@ -136,6 +149,7 @@ run S4.2 foreign_program_starts &
 run S4.3 stays_awake &
 run S4.3 file_watchers &
 run S4.3 tmp_on_disk &
+run - firewall_ports &
 run - no_failed_service &
 run - services_run &
 [[ ${1:-} != --all ]] || run S4.5 container_without_root &

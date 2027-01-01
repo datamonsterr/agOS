@@ -52,6 +52,7 @@ rec {
       gnugrep
       gnused
       iproute2
+      iptables
       openssh
       systemd
       util-linux
