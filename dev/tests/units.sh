@@ -472,6 +472,7 @@ tests() {
   expect - "a drop-in changes MemoryMax of nix-daemon and removing it restores it (U2, partial)" nix_daemon_dropin
   expect - "a base service that cannot start with its drop-in comes back" broken_dropin_goes_back "ExecStartPre=/bin/sh -c 'exit 42'"
   expect - "a base service that loops after startup also comes back" broken_dropin_goes_back "RuntimeMaxSec=150ms"
+  expect - "hitting a service start limit also restores its socket" broken_dropin_goes_back "RuntimeMaxSec=150ms\\n[Unit]\\nStartLimitIntervalSec=30s\\nStartLimitBurst=2"
   expect U32 "a wrong directive name in more is refused before anything changes" wrong_directive_in_more_is_refused
   expect - "more sees a tool installed or removed by the same change" program_in_same_change
   expect - "only the unprivileged hook receives the service variables" hook_env_stays_with_user
