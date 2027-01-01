@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # S9.1: a slow job fails a pull request, an eval has a limit of its own, and no job is missing. Works on a small
-# repository with two VM tests. "gh" is replaced by a script that gives a made-up list, and "sleep" by nothing.
+# repository with two VM tests, and one that CI leaves out. "gh" is replaced by a script that gives a made-up list, and "sleep" by nothing.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir"/{bin,setup,dev/tests}
 cp "$here/ci-time.sh" "$dir/setup/"
-touch "$dir"/dev/tests/{home,parts}.sh
+touch "$dir"/dev/tests/{home,parts,remote}.sh
 # As the real one, it gives two objects with --paginate, and only the first without. "late" has the first answers, and
 # "before" the list of the attempt before, for who does not say which one. With "broken", it fails after the first answers.
 cat >"$dir/bin/gh" <<'GH'
@@ -41,7 +41,7 @@ run() { # NAME WANTED JOBS
   now=$("$dir/setup/ci-time.sh" 1 2>"$dir/log") || now=error
   if [[ $now == "$wanted" ]]; then echo "ok: $name"; else echo "wrong: $name. Wanted \"$wanted\", and it is \"$now\""; cat "$dir/log"; failed=1; fi
 }
-export GITHUB_RUN_ATTEMPT=2
+export GITHUB_RUN_ATTEMPT=2 PARTS='["home","parts"]'
 export JOBS='rules=success docs=skipped config=success nix=success vm=success'
 ci=("ci=" "docs=900=skipped")
 vms=("rules=10" "vm (parts)=230" "vm (home)=90" "config=50" "nix=40" "${ci[@]}")
@@ -63,10 +63,12 @@ touch "$dir/broken"
 run "an answer that broke off does not count" "ok   S9.1  a pull request takes 240 s, limit 240" "${vms[@]}"
 rm "$dir/broken"
 run "only the evals have 8 minutes" "FAIL S9.1  a pull request takes 241 s, limit 240" "${vms[@]}" "eval docs=231"
+for PARTS in '' '[]' null; do run "\"$PARTS\" names no VM test" error "${vms[@]}"; done
+PARTS='["home","parts"]'
 
 JOBS+=' eval=success'
 run "nobody says which evals ran" error "${vms[@]}" "eval (G6.rm)=150" "eval (G2.see)=150"
-export EVALS='G6.rm G2.see'
+export EVALS='["G6.rm","G2.see"]'
 run "an eval that measured again" "ok   S9.1  a pull request takes 240 s, limit 240, and its slowest eval 480 s, limit 480: eval (G6.rm)" "${vms[@]}" "eval (G6.rm)=470" "eval (G2.see)=150"
 run "an eval that is too slow" "FAIL S9.1  a pull request takes 240 s, limit 240, and its slowest eval 481 s, limit 480: eval (G6.rm)" "${vms[@]}" "eval (G2.see)=150" "eval (G6.rm)=471"
 run "a fast eval does not hide a slow job" "FAIL S9.1  a pull request takes 241 s, limit 240, and its slowest eval 160 s, limit 480: eval (G2.see)" "${vms[@]/nix=40/nix=231}" "eval (G6.rm)=140" "eval (G2.see)=150"
@@ -74,6 +76,8 @@ run "no eval is in the list" error "${vms[@]}"
 run "one eval is not in the list" error "${vms[@]}" "eval (G2.see)=120"
 run "an eval that nobody named has 4 minutes" "FAIL S9.1  a pull request takes 241 s, limit 240, and its slowest eval 160 s, limit 480: eval (G6.rm)" "${vms[@]}" "eval (G6.rm)=150" "eval (G2.see)=140" "eval (G9)=231"
 
+# No VM runs, so nobody must name one.
+unset PARTS EVALS
 JOBS='rules=success docs=success config=skipped nix=skipped vm=skipped'
 run "only the docs" "ok   S9.1  a pull request takes 40 s, limit 240" "rules=10" "docs=30" "nix=0=skipped" "vm=0=skipped" "ci="
 JOBS='rules=success docs=skipped config=skipped nix=skipped vm=skipped'

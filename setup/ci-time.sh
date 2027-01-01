@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 # S9.1: how long each job of a CI run took, with the job rules before it. It counts our work: waiting for a free
 # computer is not a reason to refuse a change.
-#   JOBS='rules=success docs=skipped ...' EVALS='GOAL ...' GITHUB_RUN_ATTEMPT=N setup/ci-time.sh RUN
+#   JOBS='rules=success docs=skipped ...' PARTS='["apps", ...]' EVALS='["GOAL", ...]' GITHUB_RUN_ATTEMPT=N setup/ci-time.sh RUN
+# PARTS and EVALS are the lists that the matrix of vm and eval come from.
 # An eval has its own limit: on a slow computer it starts new VMs and measures again before it refuses a change.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+matrix() { # JOB LIST
+  mapfile -t names < <(jq -r --arg job "$1" '.[] | "\($job) (\(.))"' <<<"$2")
+  ((${#names[@]} > 0)) || { echo "Nobody says which jobs $1 has" >&2; exit 1; }
+}
 must=() evals=()
 for job in $JOBS; do
   case $job in
     *=skipped) ;;
-    vm=*) for part in dev/tests/*.sh; do must+=("vm ($(basename "$part" .sh))"); done ;;
-    eval=*)
-      for goal in ${EVALS:-}; do evals+=("eval ($goal)"); done
-      ((${#evals[@]} > 0)) || { echo "EVALS must name the evals that ran" >&2; exit 1; }
-      ;;
+    vm=*) matrix vm "${PARTS:-}"; must+=("${names[@]}") ;;
+    eval=*) matrix eval "${EVALS:-}"; evals=("${names[@]}") ;;
     *) must+=("${job%%=*}") ;;
   esac
 done
