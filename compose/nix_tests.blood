@@ -67,7 +67,7 @@ test "nix settings in parts are written to /etc/nix/agos.conf and tracked in ago
         // Two parts combine into one agos.conf in part order.
         let both = machine([])
         both.parts = [
-            fleet.Part { nix: "max-jobs = 2\n" },
+            fleet.Part { nix: "max-jobs = 2" },
             fleet.Part { nix: "cores = 4\n" },
         ]
         assert agos_conf_text(tree(BASE, both, index(), [], Map.new())?)? == .Some("max-jobs = 2\ncores = 4\n")
@@ -137,6 +137,12 @@ test "an invalid store path in packages or service packages is refused" {
         nix_store()?
         for bad in [
             "/nix/store/short",
+            "/nix/store/00000000000000000000000000000009-.",
+            "/nix/store/00000000000000000000000000000009-..",
+            "/nix/store/00000000000000000000000000000009-.-dev",
+            "/nix/store/00000000000000000000000000000009-pkg.drv!out",
+            "/nix/store/00000000000000000000000000000009-a b",
+            "/nix/store/000000000000000000000000000000é9-pkg",
             "/nix/store/00000000000000000000000000000009-a/../b",
             "/nix/store/00000000000000000000000000000009-pkg.drv",
             "/nix/store/00000000000000000000000000000009-pkg/bin/tool",
@@ -172,4 +178,10 @@ test "build_on puts exact builders line in agos.conf, Match block in ssh_config.
         assert all.contains("ConnectTimeout 5")
         assert !all.contains("PRIVATE KEY")
     }
+}
+
+test "an explicit path is for substitution even when the base has a recipe with the same output" {
+    let m = machine(["ripgrep", FD])
+    assert package_paths(m, index(), true) == [RG, "store $FD"]
+    assert package_paths(m, index()) == [RG, FD]
 }
