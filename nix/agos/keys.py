@@ -42,10 +42,12 @@ def refresh(changed, wanted):
         with open("/run/agos-stopped", "a") as f:
             for invocation in stops:
                 print(invocation, file=f)
-    if start:
-        subprocess.run(["systemctl", "start", *start], check=True)
-    if restart:
-        subprocess.run(["systemctl", "try-restart", *restart], check=True)
+    # A failed job must not prevent the other users from getting their keys.
+    failed = False
+    for action, batch in (("try-restart", restart), ("start", start)):
+        if batch and subprocess.run(["systemctl", action, *batch]).returncode:
+            failed = True
+    return failed
 
 
 with open("/run/agos-activate.lock", "a") as lock:
@@ -63,10 +65,13 @@ with open("/run/agos-activate.lock", "a") as lock:
 
         # A second rename can arrive while systemctl is waiting for a stop.
         previous = {}
+        failed = False
         while True:
             current = ready(services)
             changes = {name: t for name, t in current.items() if previous.get(name) != t}
             if not changes:
                 break
-            refresh(changes, wanted)
+            failed |= refresh(changes, wanted)
             previous = current
+        if failed:
+            raise SystemExit(1)
