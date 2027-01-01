@@ -1,0 +1,208 @@
+namespace fleet
+
+priv fn nix_machine(parts: Vec<Part>) -> Machine {
+    let m = sample()
+    m.parts = parts.clone()
+    m
+}
+
+priv fn nix_with_byte(prefix: str, b: u8, suffix: str) -> str {
+    let raw: Vec<u8> = std.bytes.of_str(prefix)
+    raw.push(b)
+    for i in 0..suffix.len() { raw.push(suffix.byte(i)) }
+    std.text.from_utf8(raw) ?? ""
+}
+
+priv fn test_host_key() -> str {
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+}
+
+priv fn test_host_key_2() -> str {
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG1LzKlw11eVgBURdnsuIFmGwbzcf1k0yBNy6HE0stDx"
+}
+
+priv fn base_cache_key() -> str {
+    "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
+}
+
+priv fn good_pub_key() -> str {
+    "mine-1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+}
+
+priv fn builders_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("builders =") || line.starts_with("builders=") || line.starts_with("builders ") {
+            out.push(line.clone())
+        }
+    }
+    out
+}
+
+test "a Part without nix defaults to empty, also from older JSON" {
+    let p = Part {}
+    assert p.nix == ""
+    let old = std.json.encode(p).replace(",\"nix\":\"\"", "")
+    assert !old.contains("\"nix\"")
+    let decoded = std.json.decode<Part>(old)?
+    assert decoded == p
+}
+
+test "Builder defaults jobs to 1 and roundtrips through JSON" {
+    let b = Builder { host: "build-1.example.test", host_key: test_host_key() }
+    assert b.jobs == 1
+    let full = Builder { host: "build-2.example.test", host_key: test_host_key_2(), jobs: 4 }
+    assert std.json.decode<Builder>(std.json.encode(b))? == b
+    assert std.json.decode<Builder>(std.json.encode(full))? == full
+}
+
+test "NixInvalid reasons explain the machine and offending value" {
+    let cases: Vec<(NixInvalid, str)> = [
+        (.IncludeDirective { name: "box", place: "parts[0]", line: "!include other.conf" }, "include"),
+        (.DuplicateSetting { name: "box", key: "max-jobs" }, "max-jobs"),
+        (.BadPublicKey { name: "box", key: "mine-1:abc" }, "mine-1:abc"),
+        (.BadNixLine { name: "box", place: "parts[0]", line: "max-jobs = 1\\" }, "max-jobs"),
+        (.BadBuilderHost { name: "box", host: "bad host" }, "bad host"),
+        (.BadBuilderKey { name: "box", host: "b1" }, "ssh-ed25519"),
+        (.BadBuilderJobs { name: "box", host: "b1", jobs: 0 }, "0"),
+        (.SecretInNix { name: "box", field: "parts[0].nix" }, "private key or token"),
+    ]
+    for (reason, token) in cases {
+        let msg = reason.explain()
+        assert msg.contains("\"box\"") && msg.contains(token)
+        assert reason.to_invalid() == .Area { text: msg }
+    }
+}
+
+test "valid nix.conf lines and extra- duplicates pass" {
+    let ok = nix_machine([
+        Part { nix: "# a comment\n\nmax-jobs = 2\nextra-substituters = https://a.example.test/\nextra-trusted-public-keys = ${base_cache_key()} ${good_pub_key()}\n" },
+        Part { nix: "extra-substituters = https://b.example.test/\nextra-trusted-public-keys = other-1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n" },
+    ])
+    assert problems(ok) == []
+}
+
+test "include and !include directives are refused in nix" {
+    for bad in [
+        "include /etc/nix/other.conf\n",
+        "!include other.conf\n",
+        "  !include other.conf\n",
+        "include\t/tmp/x\n",
+    ] {
+        let found = problems(nix_machine([Part { nix: bad.clone() }]))
+        assert found.len() == 1
+        assert explain(found[0]).contains("include")
+    }
+}
+
+test "a non-extra setting twice in one part or across parts is refused" {
+    let same_part = problems(nix_machine([Part { nix: "max-jobs = 1\nmax-jobs = 2\n" }]))
+    assert same_part.len() == 1
+    assert explain(same_part[0]).contains("max-jobs") && explain(same_part[0]).contains("twice")
+
+    let spaced = problems(nix_machine([Part { nix: "cores=2\ncores = 4\n" }]))
+    assert spaced.len() == 1
+    assert explain(spaced[0]).contains("cores") && explain(spaced[0]).contains("twice")
+
+    let two_parts = problems(nix_machine([
+        Part { nix: "max-jobs = 1\n" },
+        Part { nix: "max-jobs = 3\n" },
+    ]))
+    assert two_parts.len() == 1
+    assert explain(two_parts[0]).contains("max-jobs") && explain(two_parts[0]).contains("twice")
+}
+
+test "a public key that is not NAME: followed by 44 base64 chars is refused" {
+    let bad_keys: Vec<str> = [
+        "garbage",
+        ":AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "mine-1:abc",
+        "mine-1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "mine-1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "mine-1:AAAA!AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "mine-1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "${good_pub_key()} mine-1:abc",
+    ]
+    for setting in ["trusted-public-keys", "extra-trusted-public-keys", "binary-cache-public-keys", "extra-binary-cache-public-keys"] {
+        for key in bad_keys {
+            let found = problems(nix_machine([Part { nix: "$setting = $key\n" }]))
+            assert found.len() == 1
+            let msg = explain(found[0])
+            assert msg.contains("public key") || msg.contains("base64") || msg.contains("44")
+        }
+    }
+}
+
+test "control characters and trailing backslashes are refused in nix lines" {
+    for bad in [
+        nix_with_byte("max-jobs = 1", 0, "\n"),
+        nix_with_byte("max-jobs = 1", 13, "\n"),
+        nix_with_byte("max-jobs = 1", 27, "\n"),
+        "max-jobs = 1\\\n",
+    ] {
+        let found = problems(nix_machine([Part { nix: bad.clone() }]))
+        assert found.len() == 1
+    }
+}
+
+test "private keys and tokens in nix are refused without printing them" {
+    let secret_text = "PRIVATE KEY-----"
+    let suffix = "1234567890abcdefghij"
+    let token = "ghp_$suffix"
+    for bad in ["access-tokens = github.com=$token\n", "# $secret_text\n"] {
+        let found = problems(nix_machine([Part { nix: bad.clone() }]))
+        assert found.len() == 1
+        let msg = explain(found[0])
+        assert msg.contains("private key or token") && !msg.contains(secret_text) && !msg.contains(token)
+    }
+}
+
+test "build_on returns an empty Part for no machines" {
+    assert build_on([]) == Part {}
+}
+
+test "build_on produces one builders line and ssh_config.d ConnectTimeout=5 for all machines" {
+    let k1 = test_host_key()
+    let k2 = test_host_key_2()
+    let p = build_on([
+        Builder { host: "b1.example.test", host_key: k1.clone(), jobs: 2 },
+        Builder { host: "b2.example.test", host_key: k2.clone(), jobs: 4 },
+    ])
+    let lines = builders_lines(p.nix)
+    assert lines.len() == 1
+    let line = lines[0]
+    let b64_1 = std.enc.base64_str(k1, .Standard)
+    let b64_2 = std.enc.base64_str(k2, .Standard)
+    assert line.contains(";")
+    assert line.contains("agent@b1.example.test") && line.contains("agent@b2.example.test")
+    assert line.contains("/etc/ssh/ssh_host_ed25519_key")
+    assert line.contains(b64_1) && line.contains(b64_2)
+    assert line.contains(" 2 ") && line.contains(" 4 ")
+    assert !p.nix.contains("PRIVATE KEY")
+
+    let ssh_files = p.files.filter { f => f.path.starts_with("/etc/ssh/ssh_config.d/") }
+    assert !ssh_files.is_empty()
+    let ssh_text = std.text.join([f.text.clone() for f in ssh_files], "\n")
+    assert ssh_text.contains("b1.example.test") && ssh_text.contains("b2.example.test")
+    assert ssh_text.contains("ConnectTimeout 5") || ssh_text.contains("ConnectTimeout=5")
+    assert !ssh_text.contains("PRIVATE KEY")
+
+    assert problems(nix_machine([p])) == []
+}
+
+test "build_on refuses invalid hosts, host keys, and zero jobs" {
+    let bad_builders: Vec<Builder> = [
+        Builder { host: "", host_key: test_host_key(), jobs: 1 },
+        Builder { host: "bad host", host_key: test_host_key(), jobs: 1 },
+        Builder { host: "b1\nb2", host_key: test_host_key(), jobs: 1 },
+        Builder { host: "b1\\", host_key: test_host_key(), jobs: 1 },
+        Builder { host: "b1", host_key: "not-a-key", jobs: 1 },
+        Builder { host: "b1", host_key: "ssh-rsa AAAA", jobs: 1 },
+        Builder { host: "b1", host_key: test_host_key(), jobs: 0 },
+    ]
+    for b in bad_builders {
+        let found = problems(nix_machine([build_on([b.clone()])]))
+        assert found.len() >= 1
+    }
+}

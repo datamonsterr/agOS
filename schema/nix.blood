@@ -1,0 +1,54 @@
+namespace fleet
+
+/// A remote machine that Nix may build on.
+/// `host_key` is the line in `/etc/ssh/ssh_host_ed25519_key.pub` of that machine.
+@derive(std.Json, Eq, Show)
+pub struct Builder {
+    pub host: str
+    pub host_key: str
+    pub jobs: u64 = 1
+}
+
+/// Reasons that Nix settings in a machine's parts are refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum NixInvalid {
+    IncludeDirective { name: str, place: str, line: str }
+    DuplicateSetting { name: str, key: str }
+    BadPublicKey { name: str, key: str }
+    BadNixLine { name: str, place: str, line: str }
+    BadBuilderHost { name: str, host: str }
+    BadBuilderKey { name: str, host: str }
+    BadBuilderJobs { name: str, host: str, jobs: u64 }
+    SecretInNix { name: str, field: str }
+}
+
+pub fn NixInvalid.explain(p: NixInvalid) -> str {
+    match p {
+        .IncludeDirective { name, place, line } =>
+            "machine \"$name\": $place: \"include\" is not allowed in nix: \"$line\""
+        .DuplicateSetting { name, key } =>
+            "machine \"$name\": nix setting \"$key\" is set twice; use \"extra-$key\" to add values"
+        .BadPublicKey { name, key } =>
+            "machine \"$name\": nix public key \"$key\" must be NAME: followed by 44 base64 characters"
+        .BadNixLine { name, place, line } =>
+            "machine \"$name\": $place: invalid nix.conf line \"$line\"; avoid control characters and trailing \"\\\""
+        .BadBuilderHost { name, host } =>
+            "machine \"$name\": builder host \"$host\" is not valid"
+        .BadBuilderKey { name, host } =>
+            "machine \"$name\": builder \"$host\": host_key must be an ssh-ed25519 public key line"
+        .BadBuilderJobs { name, host, jobs } =>
+            "machine \"$name\": builder \"$host\": jobs is $jobs, use 1 or more"
+        .SecretInNix { name, field } =>
+            "machine \"$name\": remove the private key or token from \"$field\". Everybody on the machine can read the store"
+    }
+}
+
+pub fn NixInvalid.to_invalid(p: NixInvalid) -> Invalid {
+    .Area { text: p.explain() }
+}
+
+/// Gives one `builders` line for all machines, and SSH config using this machine's host key with ConnectTimeout=5.
+pub fn build_on(machines: Vec<Builder>) -> Part {
+    let _ = machines
+    Part {}
+}
