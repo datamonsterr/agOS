@@ -382,6 +382,7 @@ user_manager_exit_and_stop() {
   [[ $(in_vm 'test -f /etc/agos-silent-bump && echo LIVE' </dev/null) == LIVE ]] || return
 
   # Without home services, an unrelated switch does not start or call the user manager.
+  apply_session "$(user_svc_body '' '')" || return
   in_vm 'systemctl --user exit || true; sleep 0.5' </dev/null || return
   apply_session "$(user_svc_body '' '')" "" 'File { path: "/etc/agos-no-svc-bump", text: "1\n" }' || return
   check_vm NO_USER_MGR_CALL '
