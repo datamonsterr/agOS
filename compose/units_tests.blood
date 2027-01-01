@@ -289,11 +289,13 @@ test "a Service with a base unit name or user-UID.slice and empty run creates zz
 
         let empty_base = machine([])
         empty_base.services = [fleet.Service { name: "nix-daemon", run: "" }]
-        assert !problems(BASE, empty_base, machine([]), index())?.is_empty()
+        assert fleet.problems(empty_base) == []
+        assert problems(BASE, empty_base, machine([]), index())? == [.NothingToRun { machine: "box", name: "nix-daemon" }]
 
         let empty_plain = machine([])
         empty_plain.services = [fleet.Service { name: "plain", run: "", more: "[Service]\nMemoryMax=1G\n" }]
-        assert !problems(BASE, empty_plain, machine([]), index())?.is_empty()
+        assert fleet.problems(empty_plain) == []
+        assert problems(BASE, empty_plain, machine([]), index())? == [.NothingToRun { machine: "box", name: "plain" }]
 
         let bad = machine([])
         bad.services = [fleet.Service { name: "nix-daemon", run: "sleep 1" }]
