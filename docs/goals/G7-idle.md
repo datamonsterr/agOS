@@ -5,9 +5,9 @@
 **Measured:** in a new VM that passed `agos-check`, 30 s after the last job of systemd ended. The median of 5 or more starts.
 
 - `memory`: total - free - buffers - cache - reclaimable slab + shared memory, from `/proc/meminfo`, in MiB.
-- `cpu`: the time that tasks, also those of the kernel, and interrupts took over the next 120 s, as a part of the time of all processors.
-  The scheduler counts it to the nanosecond in `/proc/schedstat`. Not the busy time of `/proc/stat`, because that counts whole ticks and a
-  service that wakes up in step with them looks many times bigger: a load of 0.25% was 1.3% there, and 0.03% between two ticks.
+- `cpu`: the part of the next 120 s in which the processors were not idle, over all processors. Linux measures when each one starts and stops to
+  be idle, so this is everything else: programs, the kernel and interrupts, each once. `/proc/stat` shows it in steps of 10 ms, which is 0.01% here.
+  Not the busy times beside it: those count whole ticks, and a service that wakes up in step with them looks many times bigger.
 
 ## Why these targets
 

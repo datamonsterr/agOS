@@ -44,6 +44,11 @@ short() { git hash-object --stdin | cut -c1-12; }
   # What measures and what must be reached. A review passes both together.
   fingerprint() { with_tree . 'git rev-parse "$tree":{eval,dev/eval,nix/eval.nix,docs/goals/goals.json} | short' "${ruler[@]}"; }
 }
+# G4 changes the system of its VM, and another goal must not measure that one.
+edits_last() { # GOAL...
+  printf '%s\n' "$@" | grep -v '^G4' || true
+  printf '%s\n' "$@" | grep '^G4' || true
+}
 ruler=(eval dev/eval nix/eval.nix docs/goals/goals.json)
 hash=$(eval_hash)
 
@@ -627,4 +632,5 @@ if [[ $# == 0 ]]; then
   ids=$(jq -er '.[].id' "$goals")
   mapfile -t all <<<"$ids"
 else all=("$@"); fi
+mapfile -t all < <(edits_last "${all[@]}")
 "$command" "${all[@]}"

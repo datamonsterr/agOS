@@ -60,6 +60,7 @@ pub fn wanted(goal: str, turns: Vec<(str, u64)>) -> Vec<Want> fails { Broken } {
 /// What the goal needs before its first round. Doing it again changes nothing.
 pub fn prepare(goal: str) needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Broken } {
     right_size(goal)?
+    let _ = sh_with(FIRST_SYSTEM, [goal.clone()], "/")?
     if goal == "G4" { return }
     if goal == "G7" {
         let _ = sh("agos-check", "/")?
@@ -80,6 +81,12 @@ pub fn prepare(goal: str) needs { std.sys.Clock, std.sys.Env, std.sys.Process, s
     let _ = timed("agos box rm", app()?)?
     no_box()?
 }
+
+/// Alone or after all others, a goal measures the same system: the one that the VM had before its first goal. G4
+/// changes it, so dev/eval measures that one last.
+const FIRST_SYSTEM: str = r#"now=$(realpath -e /run/current-system) || exit 1
+[[ -e ~/.agos-eval-system ]] || echo "$now" >~/.agos-eval-system
+[[ $1 == G4 || $now == "$(<~/.agos-eval-system)" ]] || { echo "this VM has another system than before its first goal: $now" >&2; exit 1; }"#
 
 /// The pages of the goals name this memory. A bigger or smaller VM gives other numbers, also after a new start.
 pub fn right_size(goal: str) needs { std.sys.Process } fails { Broken } {

@@ -119,6 +119,18 @@ want no "a later review refused it" comments OWNER "$pass" OWNER "$fail"
 want no "a later review refused it, without a commit" comments OWNER "$pass" OWNER "eval-review: fail $print"
 want yes "a later review passed it" comments OWNER "$fail" OWNER "$pass"
 
+# dev/eval is one of the files that were reviewed, so it cannot say itself that it is the same.
+want yes "both calculate one fingerprint" test "$(dev/merge fingerprint HEAD)" = "$print"
+git switch -q -c fix-eval/liar
+printf '#!/bin/sh\necho %s\n' "$print" >dev/eval
+git commit -q -a -m "an eval that says it is the reviewed one"
+git push -q origin fix-eval/liar
+write_comments OWNER "$pass" >comments
+liar() { PATH=$dir/bin:$PATH dev/merge && [[ -e merged ]]; }
+want no "a changed dev/eval keeps an old review" liar
+rm -f merged
+git switch -q fix-eval/G5
+
 # The whole way into main. The answers of GitHub can change while CI runs.
 merge() { rm -f merged; PATH=$dir/bin:$PATH dev/merge && [[ -e merged ]]; }
 write_comments OWNER "$pass" >comments
@@ -215,6 +227,23 @@ want no "more is left at the second look" looks "one:FAIL left:ok" "one:ok left:
 want no "no number" looks "broken"
 want no "no number at the second look" looks "one:FAIL" "broken"
 want no "the looks were too many, or without new starts of both VMs" test -e "$dir/wrong"
+
+# G4 changes the system of its VM. So it comes last, and every other goal looks that it has the first one.
+sed -n '/^edits_last() {/,/^}/p' "$repo/dev/eval" >"$dir/edits-last"
+edits_last() { bash -c 'source "$1"; shift; edits_last "$@" | paste -sd" "' x "$dir/edits-last" "$@"; }
+want yes "G4 is the last of all goals" test "$(edits_last G1 G4 G7 G8)" = "G1 G7 G8 G4"
+want yes "also one metric of it" test "$(edits_last G4.edit G5.ten)" = "G5.ten G4.edit"
+guest=$(<"$repo/eval/guest.blood") rest=
+rest=${guest#*'const FIRST_SYSTEM: str = r#"'}
+[[ $rest != "$guest" ]] || rest='exit 3"#'
+rest=${rest%%\"#*}
+echo "${rest//"/run/current-system"/"$dir/home/system"}" >"$dir/first-system"
+mkdir -p "$dir/home/a" "$dir/home/b"
+first_system() { ln -sfn "$2" "$dir/home/system" && HOME=$dir/home bash "$dir/first-system" "$1"; } # GOAL SYSTEM
+want yes "the first goal sees the first system" first_system G7 a
+want yes "the next one too" first_system G8 a
+want no "a goal after an edit" first_system G8 b
+want yes "only the edit may have another one" first_system G4 b
 
 # A version that does not start, or somebody who ends us, leaves no VM of the other one behind.
 mkdir -p "$dir/two/dev" "$dir/two/.agos/base/dev" "$dir/two/bin"
@@ -501,6 +530,15 @@ want no "a table without a number of the last goal" bash "$dir/table" G6 G5.one 
 # CI must hear of each job that it waits for.
 heard() { diff <(sed -n 's/^    needs: \[\(rules, .*\)\]$/\1/p' "$1" | tr -d , | xargs -n 1 | sort) <(grep -oE '[a-z]+=\$\{\{ needs\.[a-z]+\.result' "$1" | cut -d= -f1 | sort); }
 want yes "ci fails when any job fails" heard "$repo/.github/workflows/ci.yml"
+# Which metrics it compares is in eval/, where only a reviewed branch can change it.
+compared() { printf 'eval (%s)\n' "$@" | dev/changed evals; }
+read -ra in_ci <eval/in-ci || true
+want yes "ci compared every metric of the list" compared "${in_ci[@]}"
+want no "ci left one out" compared "${in_ci[@]:1}"
+want no "ci compared nothing" dev/changed evals </dev/null
+# shellcheck disable=SC2016
+want yes "the jobs come from the list" grep -qF 'goal: ${{ fromJSON(needs.rules.outputs.evals) }}' .github/workflows/ci.yml
+want yes "ci asks if all of them ran" grep -q '| dev/changed evals || failed=1$' .github/workflows/ci.yml
 
 # What a box leaves, with the same words of Bash that the eval runs in the VM.
 text=$(<eval/box.blood)
@@ -529,6 +567,26 @@ END
 processes() { bash -c 'eval "$(<"$1/OTHERS")"; awk -v me="$2" "$others" "$1/ps" | LC_ALL=C sort | paste -sd,' x "$dir/left" "$1"; }
 want yes "a process of a box counts, whatever its name is" test "$(processes 50)" = "process (sd-pam),process bash,process cat,process eval,process podman pause,process systemd,process tmux: server"
 want no "who looks is not there" bash -o pipefail -c 'eval "$(<"$1/OTHERS")"; awk -v me=99 "$others" "$1/ps"' x "$dir/left"
+# The whole search, with other tools. "find" does what $found says, and "broken" is the tool that fails.
+of_blood TRACE >"$dir/left/TRACE"
+mkdir "$dir/left/bin"
+printf '#!/bin/sh\nexec "$@"\n' >"$dir/left/bin/sudo"
+# shellcheck disable=SC2016
+printf '#!/bin/bash\n[[ ${broken:-} != "${0##*/}" ]] || { echo "$0: Permission denied" >&2; exit 1; }\n' | tee "$dir"/left/bin/{ps,lsns,ss,cat} >/dev/null
+echo 'exec /bin/cat "$@"' >>"$dir/left/bin/cat"
+# shellcheck disable=SC2016
+printf '#!/bin/bash\necho /tmp/one; eval "$found"\n' >"$dir/left/bin/find"
+chmod +x "$dir"/left/bin/*
+trace() { env PATH="$dir/left/bin:$PATH" "$@" bash -c 'set -o pipefail; kind=all; others="{}"; eval "$(</dev/stdin)"' <"$dir/left/TRACE" >"$dir/left/found" && grep -qx "file /tmp/one" "$dir/left/found"; }
+want yes "the search finds a file" trace found=
+want yes "a file goes away during the search" trace found='echo "find: /tmp/two: No such file or directory" >&2; exit 1'
+want no "the search may not look everywhere" trace found='echo "find: /tmp/two: Permission denied" >&2; exit 1'
+want no "that, and a file goes away too" trace found='echo "find: /a: No such file or directory" >&2; echo "find: /b: Input/output error" >&2; exit 1'
+want no "the search fails and says nothing" trace found='exit 1'
+# shellcheck disable=SC2016
+want no "the search is killed" trace found='echo "find: /a: No such file or directory" >&2; kill -9 $$'
+for tool in ps lsns ss cat; do want no "$tool fails during the search" trace found= broken="$tool"; done
+
 store=/home/agent/.local/share/agos-box run=/run/user/1000/agos-box
 before=$'file /etc/passwd\nprocess systemd'
 shared=$'process dbus-broker\nprocess podman pause\n'"file $store

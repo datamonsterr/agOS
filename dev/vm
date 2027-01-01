@@ -220,7 +220,7 @@ up() {
   fi
   local starting=$SECONDS
   while ((SECONDS - starting < 90)); do
-    in_vm true 2>/dev/null && { timed "boot"; [[ -z ${watches:-} ]] || watch; return; }
+    in_vm true 2>/dev/null && { timed "boot"; return; }
     running || ((SECONDS - starting < 20)) || break
     sleep 0.2
   done
@@ -281,26 +281,11 @@ live() {
 # The VM has our store, but its database knows only what it started with.
 know() { nix-store --query --requisites "$@" | xargs nix-store --dump-db | in_vm sudo nix-store --load-db; }
 
-# Only in tests, and never in the image: dev/eval measures how much a VM does that does nothing.
-watch() {
-  # shellcheck disable=SC2016
-  in_vm 'sudo sh -c "setsid bash -c \"\$1\" watch </dev/null >/dev/null 2>&1 &" sh "$(cat)"' <dev/tests/watch.bash >/dev/null 2>&1 8>&- &
-}
-# What did not answer since the last time that this was asked.
-told=0
-silent() {
-  local lines
-  mapfile -t lines < <(tr -d '\r' 2>/dev/null <"$state/console.log" | grep -a '^WATCH ')
-  # A new start empties the console.
-  ((told <= ${#lines[@]})) || told=0
-  printf '      %s\n' "${lines[@]:told}" | grep WATCH | tail -n 40 || true
-  told=${#lines[@]}
-}
 expect() { # ID NAME COMMAND...
   local name
   name=$(printf '%-5s %s' "$1" "$2")
   shift 2
-  if "$@" >"$state/out" 2>&1; then echo "ok   $name"; grep '^--    ' "$state/out" || true; else echo "FAIL $name"; sed 's/^/      /' "$state/out" | tail -n 30; silent; failed=1; fi
+  if "$@" >"$state/out" 2>&1; then echo "ok   $name"; grep '^--    ' "$state/out" || true; else echo "FAIL $name"; sed 's/^/      /' "$state/out" | tail -n 30; failed=1; fi
 }
 # "agos undo" in the VM, with a limit for its own time there.
 undo_within() { # SECONDS
@@ -379,7 +364,6 @@ finish() {
   local r=$?
   # Something broke between two tests. The ones after it did not run, and the ones before it are not enough.
   ((r == 0 || failed)) || echo "FAIL -     it stopped before the end"
-  ((r == 0)) || silent
   exec >&- 2>&-
   wait "$writer"
   # Without this line, dev/goals knows that the test still runs, or that somebody killed it.
@@ -390,7 +374,7 @@ trap finish EXIT
 
 if [[ ${1:-} == test ]]; then
   # The file has a function "tests", and a list "builds" of flake outputs. Their paths are in "built".
-  builds=() built=() watches=1
+  builds=() built=()
   # shellcheck source=dev/tests/machine.sh
   . "dev/tests/$2.sh"
   down

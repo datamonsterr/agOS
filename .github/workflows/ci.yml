@@ -25,6 +25,7 @@ jobs:
       code: ${{ steps.files.outputs.code }}
       docs: ${{ steps.files.outputs.docs }}
       parts: ${{ steps.files.outputs.parts }}
+      evals: ${{ steps.files.outputs.evals }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,6 +38,8 @@ jobs:
           # The remote installer boots two stock machines repeatedly. Run dev/vm test remote by name.
           parts=$(basename -as .sh dev/tests/*.sh | grep -vx remote | jq -Rnc '[inputs]')
           echo "parts=$parts" | tee -a "$GITHUB_OUTPUT"
+          evals=$(jq -Rc 'split(" ")' eval/in-ci)
+          echo "evals=$evals" | tee -a "$GITHUB_OUTPUT"
       - run: dev/rules
         env:
           BASE: origin/main
@@ -173,7 +176,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        goal: [G2.see, G2.shot, G5.one, G5.ten, G6.rm, G6.ten]
+        goal: ${{ fromJSON(needs.rules.outputs.evals) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -231,10 +234,14 @@ jobs:
           # A job that must run and was skipped is a failure too.
           # shellcheck disable=SC2086
           dev/changed jobs "$CODE" "$DOCS" $JOBS || failed=1
-          if [[ $CODE != false ]]; then dev/goals || failed=1; fi
+          if [[ $CODE != false ]]; then
+            dev/goals || failed=1
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "success").name' | dev/changed evals || failed=1
+          fi
           exit "$failed"
         env:
           JOBS: rules=${{ needs.rules.result }} docs=${{ needs.docs.result }} config=${{ needs.config.result }} nix=${{ needs.nix.result }} vm=${{ needs.vm.result }} eval=${{ needs.eval.result }}
+          EVALS: ${{ needs.rules.outputs.evals }}
           CODE: ${{ needs.rules.outputs.code }}
           DOCS: ${{ needs.rules.outputs.docs }}
           GH_TOKEN: ${{ github.token }}

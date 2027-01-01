@@ -4,8 +4,13 @@
 # A fix-eval/ branch also needs a comment of the skill eval-review for the evals and targets of this moment. It is
 # read before CI, and again right before the merge.
 #   dev/merge reviewed FINGERPRINT   only that question, for the comments that it reads
+#   dev/merge fingerprint COMMIT     of its evals and targets
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# The same as "dev/eval hash COMMIT". Calculated here, because dev/eval is one of these files: a changed one could say
+# what somebody else passed.
+fingerprint() { git rev-parse "$1":{eval,dev/eval,nix/eval.nix,docs/goals/goals.json} | git hash-object --stdin | cut -c1-12; }
 
 # Anybody can comment in a public repository, so only those who may write here count. Only the first line of a comment
 # is a verdict: further down, somebody quotes one. The last verdict wins. It names the commit that was reviewed, and
@@ -19,7 +24,7 @@ reviewed() { # FINGERPRINT
   if ! git cat-file -e "$commit^{commit}" 2>/dev/null; then
     { commit=$(api "commits/$commit" .sha) && git fetch --quiet origin "$commit"; } || { echo "The commit of the review does not exist: $verdict"; return 1; }
   fi
-  [[ $(dev/eval hash "$commit" 2>/dev/null) == "$1" ]] || { echo "The commit of the review has other evals or targets: $verdict"; return 1; }
+  [[ $(fingerprint "$commit" 2>/dev/null) == "$1" ]] || { echo "The commit of the review has other evals or targets: $verdict"; return 1; }
 }
 api() { gh api "repos/{owner}/{repo}/$1" --jq "$2" 2>/dev/null; }
 # May this branch change what it changes?
@@ -27,13 +32,10 @@ allowed() {
   local print
   BASE=origin/main dev/rules protected "$branch" || return
   [[ $branch == fix-eval/* ]] || return 0
-  { print=$(dev/eval hash HEAD) && gh pr view "$branch" --json comments | reviewed "$print"; } ||
+  { print=$(fingerprint HEAD) && gh pr view "$branch" --json comments | reviewed "$print"; } ||
     { echo "This changes the evals, and nobody has passed it. Use the skill eval-review. It ends with a comment, and its first line is: eval-review: pass $print commit=$(git rev-parse --short HEAD)"; return 1; }
 }
-if [[ ${1:-} == reviewed ]]; then
-  reviewed "$2"
-  exit
-fi
+case ${1:-} in reviewed | fingerprint) "$@"; exit ;; esac
 mail=$(git config user.email)
 # Without this address, GitHub writes the private one of the account into the commit.
 [[ $mail == *@users.noreply.github.com ]] || { echo "Set user.email to the noreply address of GitHub first"; exit 1; }

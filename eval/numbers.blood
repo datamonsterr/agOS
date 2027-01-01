@@ -86,10 +86,12 @@ pub fn judge(pairs: Vec<Pair>, none_allowed: bool) -> Verdict requires pairs.len
         let new = percentile([p.new for p in pairs], 100)
         return Verdict { percent: if new > old { 100 } else { 0 }, wins, all: pairs.len(), worse: new > old }
     }
-    // In thousandths, rounded down like there. pairs_of lets no 0 through.
-    let ratios = [(p.new * 1000.0 / p.old).to_u64().to_f64() for p in pairs]
-    let middle = percentile(ratios, 50).to_u64()
-    Verdict { percent: (middle / 10).to_i64() - 100, wins, all: pairs.len(), worse: middle > 1100 }
+    // pairs_of lets no 0 through.
+    let middle = percentile([p.new / p.old for p in pairs], 50)
+    // Not rounded for the decision, and up for people: what is refused never shows 10 %.
+    let percent = (middle * 100.0).to_u64()
+    if middle > percent.to_f64() / 100.0 { percent += 1 }
+    Verdict { percent: percent.to_i64() - 100, wins, all: pairs.len(), worse: middle > 1.1 }
 }
 
 /// Is the number that the goal is about worse by more than this many percent? Each turn can win, and the worst boxes

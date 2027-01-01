@@ -3,8 +3,15 @@
 # docs=true when the site did. A change of the docs starts no build of the system.
 #   dev/changed [REF]    compared with this version (origin/main)
 #   dev/changed jobs CODE DOCS JOB=RESULT...    has CI done what these answers ask for, and nothing more?
+#   dev/changed evals    the same for eval/in-ci, from the names of the jobs that it reads
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+if [[ ${1:-} == evals ]]; then
+  # Only a reviewed branch changes the list, and any branch can change what CI starts.
+  missing=$(comm -23 <(xargs -n 1 <eval/in-ci | sort) <(sed -n 's/^eval (\(.*\))$/\1/p' | sort) | paste -sd' ')
+  [[ -z $missing ]] || { echo "FAIL -     CI must compare this with main, and did not: $missing"; exit 1; }
+  exit
+fi
 if [[ ${1:-} == jobs ]]; then
   code=$2 docs=$3 failed=0
   shift 3

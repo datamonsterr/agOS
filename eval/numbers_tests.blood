@@ -44,6 +44,8 @@ priv fn pairs(new: Vec<f64>) -> Vec<Pair> { [Pair { old: 100.0, new: n } for n i
 test "the middle ratio decides, as in dev/compare" {
     assert judge(pairs([109.0, 90.0, 300.0]), false) == Verdict { percent: 9, wins: 1, all: 3, worse: false }
     assert judge(pairs([111.0, 90.0, 300.0]), false).worse
+    assert judge(pairs([110.0]), false) == Verdict { percent: 10, wins: 0, all: 1, worse: false }
+    assert judge(pairs([110.05]), false) == Verdict { percent: 11, wins: 0, all: 1, worse: true }
     assert judge(pairs([88.0, 88.0]), false) == Verdict { percent: -12, wins: 2, all: 2, worse: false }
 }
 

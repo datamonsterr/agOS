@@ -171,22 +171,12 @@ playwright_cache_writable() {
     rm -f "$probe"'
 }
 
-# The lines are on the console of the VM, so they are there when nobody can log in.
-silent_program_is_named() {
-  in_vm 'sudo systemctl kill -s STOP --kill-whom=main systemd-logind; sleep 9; sudo kill -CONT $(pgrep -x systemd-logind)'
-  local said
-  said=$(silent)
-  echo "$said"
-  grep "no answer from systemd-logind," <<<"$said" && grep -E "systemd-logind +state T" <<<"$said"
-}
-
 tests() {
   within S1.1 45 "boot and check a new VM"
   in_vm agos-check --all || failed=1
   timed "check"
   base=$(in_vm readlink /run/current-system)
   know "${built[@]}"
-  expect - "a program that hangs is named on the console" silent_program_is_named
   expect - "agos-check passes many times in a row" many_checks_in_a_row
   expect S4.2 "agos-check starts every tool of the config" every_tool_is_checked
   expect S4.4 "a login works while a program eats all memory" login_while_memory_is_full

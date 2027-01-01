@@ -106,6 +106,12 @@ priv fn picked(site: Site, click: u64) -> str needs { std.sys.Process } fails { 
         echo "the page said nothing of a click" >&2; exit 1"#, ["$click"], site.cwd)?
 }
 
+/// An old picture is fast, and no number.
+pub fn time_if_new(ms: f64, seen: u64, picked: str) -> f64 fails { Broken } {
+    if hex(seen) != picked { fail Broken { text: "the picture does not show the last click" } }
+    ms
+}
+
 /// G2: five clicks or five pictures in one session, in a new box.
 pub fn act_and_see(key: str) -> Vec<f64> needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { Broken } {
     let site = serve(app()?)?
@@ -125,9 +131,9 @@ pub fn act_and_see(key: str) -> Vec<f64> needs { std.sys.Clock, std.sys.Env, std
             pause(300)
             let start = std.perf.now_ns()
             let answer = t.use("screenshot", "{}")?
-            out.push(since(start))
+            let ms = since(start)
             let p = picture_in(answer)?
-            if hex(p.colour(b.x, b.y)?) != colour { fail Broken { text: "the picture does not show the last click" } }
+            out.push(time_if_new(ms, p.colour(b.x, b.y)?, colour)?)
         }
     }
     t.end()

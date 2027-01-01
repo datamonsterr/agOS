@@ -1,39 +1,35 @@
 namespace eval
 
 @derive(Copy)
-priv struct Clocks { up: u64, tasks: u64, interrupts: u64, processors: u64 }
+priv struct Clocks { idle: u64, processors: u64 }
 
-/// What `busy_percent` reads. The times of /proc/stat count whole ticks: a program that wakes up just with them
-/// looks much bigger, and one between them like nothing. The scheduler counts each nanosecond of each task, also
-/// of the kernel. Our kernel does the same for interrupts, and only /proc/stat has those.
-const CLOCKS: str = "cut -d' ' -f1 /proc/uptime && grep '^cpu ' /proc/stat && grep '^cpu' /proc/schedstat"
+/// What `busy_percent` reads. Linux only guesses the busy times there: who runs at a tick gets all of it, so a program
+/// that wakes up just with the ticks looks much bigger, and one between them like nothing. But it measures how long a
+/// processor did nothing ("idle" and "iowait"), from the moment when its last task ended until the next one or an
+/// interrupt. The rest is work, of tasks that still run too, and nothing counts twice.
+const CLOCKS: str = "grep '^cpu' /proc/stat"
 
-/// How much of the time of all processors went to tasks and interrupts, between two times that CLOCKS ran.
-pub fn busy_percent(before: str, after: str) -> f64 fails { Broken } {
+/// How much of the time of all processors was work, between two times that CLOCKS ran. In 120 s it is exact to
+/// 0.01 %: both times come in hundredths of a second, and the two looks are a few milliseconds more or less apart.
+pub fn busy_percent(before: str, after: str, ms: f64) -> f64 fails { Broken } {
     let a = clocks_of(before)?
     let b = clocks_of(after)?
-    if b.up <= a.up || b.tasks < a.tasks || b.interrupts < a.interrupts || b.processors != a.processors {
-        fail Broken { text: "the clocks of the processors went back or stand still" }
+    let all = ms / 10.0 * a.processors.to_f64()
+    let idle = b.idle.to_f64() - a.idle.to_f64()
+    if b.processors != a.processors || idle <= 0.0 || idle > all {
+        fail Broken { text: "the processors were idle for $idle of $all hundredths of a second" }
     }
-    let busy = (b.tasks - a.tasks).to_f64() / 1e9 + (b.interrupts - a.interrupts).to_f64() / 100.0
-    100.0 * busy / ((b.up - a.up).to_f64() / 100.0 * a.processors.to_f64())
+    100.0 * (all - idle) / all
 }
 
 priv fn clocks_of(said: str) -> Clocks fails { Broken } {
-    let c = Clocks { up: 0, tasks: 0, interrupts: 0, processors: 0 }
+    let c = Clocks { idle: 0, processors: 0 }
     for line in said.trim().lines() {
-        let words = [w.clone() for w in line.split(" ") if w.len() > 0]
-        if words.len() == 1 {
-            // Seconds with two digits after the point.
-            c.up = number_of(words[0].replace(".", ""))?
-        } else if words.len() >= 9 && words[0] == "cpu" {
-            c.interrupts = number_of(words[6])? + number_of(words[7])?
-        } else if words.len() == 10 {
-            c.tasks += number_of(words[7])?
-            c.processors += 1
-        } else { fail Broken { text: "the clocks of this kernel are new to this eval: $line" } }
+        let words = line.split_whitespace()
+        if words.len() < 6 { fail Broken { text: "the clocks of this kernel are new to this eval: $line" } }
+        if words[0] == "cpu" { c.idle = number_of(words[4])? + number_of(words[5])? } else { c.processors += 1 }
     }
-    if c.up == 0 || c.processors == 0 { fail Broken { text: "this kernel does not say how long tasks ran" } }
+    if c.idle == 0 || c.processors == 0 { fail Broken { text: "this kernel does not say how long it did nothing" } }
     c
 }
 
@@ -68,10 +64,12 @@ pub fn idle() -> Vec<Raw> needs { std.sys.Clock, std.sys.Process } fails { Broke
     let _ = sh(NO_JOBS, "/")?
     pause(30_000)
     let memory = used_memory(sh("cat /proc/meminfo", "/")?)?
+    let start = std.sys.Clock.now()
     let before = sh(CLOCKS, "/")?
     // 30 s gave 0.06, 0.17 and 0.22 % in three starts.
     pause(120_000)
-    let cpu = busy_percent(before, sh(CLOCKS, "/")?)?
+    let ms = (std.sys.Clock.now() - start).to_f64() / 1_000_000.0
+    let cpu = busy_percent(before, sh(CLOCKS, "/")?, ms)?
     // Somebody who logs in takes memory and time.
     let _ = sh("pgrep -f '[s]shd-session: agent'; [[ $? == 1 ]]", "/") catch { _ => fail Broken { text: "somebody logged in while the VM had to be idle" } }
     [raw("G7", "memory", [memory]), raw("G7", "cpu", [cpu])]
