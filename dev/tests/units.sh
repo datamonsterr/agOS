@@ -253,6 +253,8 @@ once_and_missed_timer_across_restart() {
   config_units "$steady, $once, $missed, $nomiss" || return
   in_vm '! sudo test -e /var/lib/missed/ran && ! sudo test -e /var/lib/nomiss/ran' || { echo "timer ran before halt"; return 1; }
 
+  # halt cuts the power. Keep the first boot's evidence and the timer stamp on disk.
+  in_vm '[[ $(sudo wc -l < /var/lib/once/times) == 1 ]] && sudo sync -f /var/lib/once/times' || return
   halt
   while (($(date -u +%s) < target + 2)); do sleep 0.5; done
   up "$(<"$state/vm")" && make_outside || return
