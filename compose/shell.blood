@@ -113,11 +113,11 @@ priv fn add_shell(mut t: Tree, s: fleet.Shell) {
         if !s.path.is_empty() { box.insert("PATH", path_prefix(s)) }
         t.put_text("home/shell/box.json", std.json.encode(box))
     } else if s.projects.is_empty() { return }
-    // A child inherits the profile and any changes a project made after it.
+    // An agent can keep a project loaded across a switch to a new profile.
     let env = env_d(s)
     let id = nix_hash(env)
-    let once = "[ \"$${__AGOS_ENV-}\" != $id ] || return 0\nexport __AGOS_ENV=$id\n"
-    let once_fish = "test \"$$__AGOS_ENV\" != $id; or return 0\nset -gx __AGOS_ENV $id\n"
+    let once = "[ \"$${__AGOS_ENV-}\" != $id ] && [ -z \"$${DIRENV_DIFF+x}\" ] || return 0\nexport __AGOS_ENV=$id\n"
+    let once_fish = "test \"$$__AGOS_ENV\" != $id; and not set -q DIRENV_DIFF; or return 0\nset -gx __AGOS_ENV $id\n"
     t.put_text("home/shell/env", "$once${shell_env(s, .Bash)}")
     t.put_text("home/shell/env.fish", "$once_fish${shell_env(s, .Fish)}")
     t.put_text("home/shell/environment.conf", env)
