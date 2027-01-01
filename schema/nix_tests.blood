@@ -21,12 +21,56 @@ priv fn test_host_key_2() -> str {
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG1LzKlw11eVgBURdnsuIFmGwbzcf1k0yBNy6HE0stDx"
 }
 
+priv fn test_host_key_with_comment() -> str {
+    "${test_host_key()} root@builder-1"
+}
+
 priv fn base_cache_key() -> str {
     "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
 }
 
 priv fn good_pub_key() -> str {
     "mine-1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+}
+
+priv fn other_pub_key_same_name() -> str {
+    "mine-1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
+}
+
+priv fn required_ssh_options() -> Vec<str> {
+    [
+        "StrictHostKeyChecking yes",
+        "GlobalKnownHostsFile /dev/null",
+        "IdentitiesOnly yes",
+        "IdentityAgent none",
+        "ForwardAgent no",
+        "ClearAllForwardings yes",
+        "ProxyCommand none",
+        "ControlPath none",
+        "ConnectTimeout 5",
+        "ServerAliveInterval 5",
+        "ServerAliveCountMax 3",
+    ]
+}
+
+priv fn ssh_match_block(text: str, host: str) -> str {
+    let header = "Match host $host localuser root"
+    let out = ""
+    let inside = false
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line == header {
+            inside = true
+            continue
+        }
+        if inside && (line.starts_with("Match ") || line.starts_with("Host ")) {
+            break
+        }
+        if inside && !line.is_empty() {
+            out.push("$line\n")
+        }
+    }
+    out
 }
 
 priv fn builders_lines(text: str) -> Vec<str> {
@@ -78,7 +122,7 @@ test "NixInvalid reasons explain the machine and offending value" {
 test "valid nix.conf lines and extra- duplicates pass" {
     let ok = nix_machine([
         Part { nix: "# a comment\n\nmax-jobs = 2\nextra-substituters = https://a.example.test/\nextra-trusted-public-keys = ${base_cache_key()} ${good_pub_key()}\n" },
-        Part { nix: "extra-substituters = https://b.example.test/\nextra-trusted-public-keys = other-1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n" },
+        Part { nix: "extra-substituters = https://b.example.test/?priority=41\nextra-trusted-public-keys = other-1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n" },
     ])
     assert problems(ok) == []
 }
@@ -129,8 +173,112 @@ test "a public key that is not NAME: followed by 44 base64 chars is refused" {
             let found = problems(nix_machine([Part { nix: "$setting = $key\n" }]))
             assert found.len() == 1
             let msg = explain(found[0])
-            assert msg.contains("public key") || msg.contains("base64") || msg.contains("44")
+            assert msg.contains("must be NAME:")
         }
+    }
+}
+
+test "two public keys with the same name are refused" {
+    let same_line = problems(nix_machine([Part { nix: "extra-trusted-public-keys = ${good_pub_key()} ${other_pub_key_same_name()}\n" }]))
+    assert same_line.len() == 1
+    assert explain(same_line[0]).contains("mine-1")
+
+    let two_parts = problems(nix_machine([
+        Part { nix: "extra-trusted-public-keys = ${good_pub_key()}\n" },
+        Part { nix: "extra-trusted-public-keys = ${other_pub_key_same_name()}\n" },
+    ]))
+    assert two_parts.len() == 1
+    assert explain(two_parts[0]).contains("mine-1")
+
+    let exact_dup = problems(nix_machine([Part { nix: "extra-trusted-public-keys = ${good_pub_key()} ${good_pub_key()}\n" }]))
+    assert exact_dup.len() == 1
+    assert explain(exact_dup[0]).contains("mine-1")
+}
+
+test "plugin-files, access-tokens, and netrc-file are refused without printing secrets" {
+    let pat = "1234567890abcdef"
+    let p_gh = "ghp_"
+    let token = "${p_gh}1234567890abcdefghij"
+    for bad in [
+        "plugin-files = /tmp/evil.so\n",
+        "extra-plugin-files = /tmp/evil.so\n",
+        "plugin-files=/tmp/evil.so\n",
+    ] {
+        let found = problems(nix_machine([Part { nix: bad.clone() }]))
+        assert found.len() == 1
+        assert explain(found[0]).contains("plugin-files")
+    }
+    for (bad, secret_val) in [
+        ("access-tokens = gitlab.example.com=PAT:$pat\n", pat.clone()),
+        ("extra-access-tokens = github.com=$token\n", token.clone()),
+    ] {
+        let found = problems(nix_machine([Part { nix: bad.clone() }]))
+        assert found.len() == 1
+        let msg = explain(found[0])
+        assert msg.contains("access-tokens") && !msg.contains(secret_val)
+    }
+    let netrc = problems(nix_machine([Part { nix: "netrc-file = /etc/nix/netrc\n" }]))
+    assert netrc.len() == 1
+    assert explain(netrc[0]).contains("netrc-file")
+}
+
+test "cache URLs with @ or options other than priority above 40 are refused" {
+    let pw = "s3cr3tpassw0rd"
+    for setting in ["substituters", "extra-substituters"] {
+        for url in [
+            "http://127.0.0.1:18940?trusted=1",
+            "http://127.0.0.1:18940?trusted=true",
+            "http://127.0.0.1:18940?want-mass-query=true",
+            "http://127.0.0.1:18940?priority=50&trusted=1",
+            "http://127.0.0.1:18940?priority=40",
+            "http://127.0.0.1:18940?priority=1",
+            "http://127.0.0.1:18940?priority=0",
+            "http://127.0.0.1:18940?priority=abc",
+            "https://user:$pw@cache.example.test/",
+            "http://user@cache.example.test/",
+        ] {
+            let found = problems(nix_machine([Part { nix: "$setting = $url\n" }]))
+            assert found.len() == 1
+            let msg = explain(found[0])
+            assert !msg.contains(pw)
+        }
+        assert problems(nix_machine([Part { nix: "$setting = https://cache.example.test/?priority=50\n" }])) == []
+    }
+}
+
+test "files at agos.conf or machines and NIX_CONFIG on nix-daemon are refused" {
+    for path in ["/etc/nix/agos.conf", "/etc/nix/machines"] {
+        let found = problems(nix_machine([Part { files: [File { path: path.clone(), text: "max-jobs = 1\n" }] }]))
+        assert found.len() == 1
+        assert explain(found[0]).contains(path)
+    }
+    let daemon_env = problems(nix_machine([
+        Part { services: [Service { name: "nix-daemon", run: "", env: [EnvVar { name: "NIX_CONFIG", value: "sandbox = false" }] }] },
+    ]))
+    assert daemon_env.len() == 1
+    assert explain(daemon_env[0]).contains("NIX_CONFIG")
+}
+
+test "ssh_keys allows only the exact nix-daemon restrict prefix" {
+    let k = test_host_key()
+    let allowed = "restrict,command=\"/run/current-system/sw/bin/nix-daemon --stdio\" $k"
+    let m_ok = sample()
+    m_ok.ssh_keys = [allowed]
+    assert problems(m_ok) == []
+
+    for bad in [
+        "command=\"/bin/sh\" $k",
+        "restrict,command=\"/bin/sh\" $k",
+        "command=\"/run/current-system/sw/bin/nix-daemon --stdio\" $k",
+        "restrict,permitopen=\"127.0.0.1:22\",command=\"/run/current-system/sw/bin/nix-daemon --stdio\" $k",
+        "restrict $k",
+        "from=\"192.0.2.1\",restrict,command=\"/run/current-system/sw/bin/nix-daemon --stdio\" $k",
+        "no-pty $k",
+    ] {
+        let m_bad = sample()
+        m_bad.ssh_keys = [bad.clone()]
+        let found = problems(m_bad)
+        assert found.len() == 1
     }
 }
 
@@ -162,33 +310,59 @@ test "build_on returns an empty Part for no machines" {
     assert build_on([]) == Part {}
 }
 
-test "build_on produces one builders line and ssh_config.d ConnectTimeout=5 for all machines" {
+test "build_on produces one exact builders line and locked ssh_config.d Match blocks" {
     let k1 = test_host_key()
     let k2 = test_host_key_2()
     let p = build_on([
-        Builder { host: "b1.example.test", host_key: k1.clone(), jobs: 2 },
+        Builder { host: "b1.example.test", host_key: test_host_key_with_comment(), jobs: 2 },
         Builder { host: "b2.example.test", host_key: k2.clone(), jobs: 4 },
     ])
     let lines = builders_lines(p.nix)
     assert lines.len() == 1
-    let line = lines[0]
     let b64_1 = std.enc.base64_str(k1, .Standard)
     let b64_2 = std.enc.base64_str(k2, .Standard)
-    assert line.contains(";")
-    assert line.contains("agent@b1.example.test") && line.contains("agent@b2.example.test")
-    assert line.contains("/etc/ssh/ssh_host_ed25519_key")
-    assert line.contains(b64_1) && line.contains(b64_2)
-    assert line.contains(" 2 ") && line.contains(" 4 ")
+    let want = "builders = ssh-ng://agent@b1.example.test x86_64-linux /etc/ssh/ssh_host_ed25519_key 2 1 - - $b64_1 ; ssh-ng://agent@b2.example.test x86_64-linux /etc/ssh/ssh_host_ed25519_key 4 1 - - $b64_2"
+    assert lines[0] == want
     assert !p.nix.contains("PRIVATE KEY")
 
     let ssh_files = p.files.filter { f => f.path.starts_with("/etc/ssh/ssh_config.d/") }
     assert !ssh_files.is_empty()
     let ssh_text = std.text.join([f.text.clone() for f in ssh_files], "\n")
-    assert ssh_text.contains("b1.example.test") && ssh_text.contains("b2.example.test")
-    assert ssh_text.contains("ConnectTimeout 5") || ssh_text.contains("ConnectTimeout=5")
+    for host in ["b1.example.test", "b2.example.test"] {
+        let block = ssh_match_block(ssh_text, host)
+        assert !block.is_empty()
+        for opt in required_ssh_options() {
+            assert block.contains("$opt\n")
+        }
+    }
     assert !ssh_text.contains("PRIVATE KEY")
 
     assert problems(nix_machine([p])) == []
+}
+
+test "build_on accepts IPv4, plain hostnames, and IPv6 addresses" {
+    for host in ["b1.example.test", "192.0.2.20", "build-1", "2001:db8::1"] {
+        assert problems(nix_machine([build_on([Builder { host: host.clone(), host_key: test_host_key(), jobs: 1 }])])) == []
+    }
+}
+
+test "two build_on calls, build_on with manual builders, and bad builders lines are refused" {
+    let b1 = Builder { host: "b1.example.test", host_key: test_host_key(), jobs: 1 }
+    let b2 = Builder { host: "b2.example.test", host_key: test_host_key_2(), jobs: 1 }
+    let b64_2 = std.enc.base64_str(test_host_key_2(), .Standard)
+    assert !problems(nix_machine([build_on([b1.clone()]), build_on([b2.clone()])])).is_empty()
+    assert !problems(nix_machine([
+        build_on([b1]),
+        Part { nix: "builders = ssh-ng://agent@b2.example.test x86_64-linux /etc/ssh/ssh_host_ed25519_key 1 1 - - $b64_2\n" },
+    ])).is_empty()
+    for bad in [
+        "builders = @/home/agent/machines\n",
+        "builders = ssh-ng://agent@b1.example.test x86_64-linux\n",
+        "builders = ssh-ng://agent@b1.example.test x86_64-linux /etc/ssh/ssh_host_ed25519_key 1 1 - -\n",
+    ] {
+        let found = problems(nix_machine([Part { nix: bad.clone() }]))
+        assert found.len() >= 1
+    }
 }
 
 test "build_on refuses invalid hosts, host keys, and zero jobs" {
@@ -197,6 +371,15 @@ test "build_on refuses invalid hosts, host keys, and zero jobs" {
         Builder { host: "bad host", host_key: test_host_key(), jobs: 1 },
         Builder { host: "b1\nb2", host_key: test_host_key(), jobs: 1 },
         Builder { host: "b1\\", host_key: test_host_key(), jobs: 1 },
+        Builder { host: "b1;ssh-ng://evil", host_key: test_host_key(), jobs: 1 },
+        Builder { host: "b1?remote-program=x", host_key: test_host_key(), jobs: 1 },
+        Builder { host: "root@b1", host_key: test_host_key(), jobs: 1 },
+        Builder { host: "*", host_key: test_host_key(), jobs: 1 },
+        Builder { host: "-oProxyCommand=x", host_key: test_host_key(), jobs: 1 },
+        Builder { host: "b1#x", host_key: test_host_key(), jobs: 1 },
+        Builder { host: "b1,b2", host_key: test_host_key(), jobs: 1 },
+        Builder { host: "::1", host_key: test_host_key(), jobs: 1 },
+        Builder { host: ".b1", host_key: test_host_key(), jobs: 1 },
         Builder { host: "b1", host_key: "not-a-key", jobs: 1 },
         Builder { host: "b1", host_key: "ssh-rsa AAAA", jobs: 1 },
         Builder { host: "b1", host_key: test_host_key(), jobs: 0 },
