@@ -344,10 +344,34 @@ pub fn agents_problems(m: Machine) -> Vec<AgentsInvalid> {
     let _ = c.sensitive("codex_rules", secret(a.codex_rules))
     for skill in a.skills {
         if !c.named("skill", skill.name) || c.sensitive("skills", secret(skill.text) || secret(skill.from)) { continue }
+        if skill.archive is .Some(arch) {
+            if !skill.text.is_empty() {
+                c.found.push(.BadAgentSetting { text: PluginInvalid.BadSkillArchiveSource { name: m.name.clone(), skill: skill.name.clone() }.explain() })
+            } else if !valid_rel_from(skill.from) {
+                c.found.push(.BadAgentSetting { text: PluginInvalid.BadSkillArchiveSource { name: m.name.clone(), skill: skill.name.clone() }.explain() })
+            }
+            let errs: Vec<Invalid> = []
+            check_archive(mut errs, m.name, "agents.skills.${skill.name}", arch)
+            for e in errs { c.found.push(.BadAgentSetting { text: explain(e) }) }
+            continue
+        }
         if skill.text.is_empty() == skill.from.is_empty() {
             c.found.push(.BadSkillSource { name: m.name.clone(), skill: skill.name.clone() })
         } else if !skill.text.is_empty() && !skill.matches(skill.text) {
             c.found.push(.BadSkillFrontmatter { name: m.name.clone(), skill: skill.name.clone() })
+        }
+    }
+    for p in a.plugins {
+        if !c.named("plugin", p.name) { continue }
+        if secret(p.from) {
+            c.found.push(.BadAgentSetting { text: PluginInvalid.SecretInPlugin { name: m.name.clone(), plugin: p.name.clone(), path: "from" }.explain() })
+        } else if !valid_rel_from(p.from) {
+            c.found.push(.BadAgentSetting { text: PluginInvalid.BadPluginSource { name: m.name.clone(), plugin: p.name.clone(), from: p.from.clone() }.explain() })
+        }
+        if p.archive is .Some(arch) {
+            let errs: Vec<Invalid> = []
+            check_archive(mut errs, m.name, "agents.plugins.${p.name}", arch)
+            for e in errs { c.found.push(.BadAgentSetting { text: explain(e) }) }
         }
     }
     for p in a.commands { c.prompt("command", p) }

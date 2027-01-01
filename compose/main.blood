@@ -40,6 +40,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             for path in config.folders.values_view() { std.sys.Stdio.write_out("$path\n")? }
             return 0
         }
+        let (loaded_plugs, _) = load_plugins(all[at], config.folders)?
+        for lp in loaded_plugs {
+            for w in lp.warnings { std.sys.Stdio.eprintln("agos apply: warning: $w") }
+        }
         let new = system(base, all[at], index, config.source, config.folders)?
         std.sys.Fs.write(args[2], std.bytes.Bytes.into_vec(move new.archive))?
         std.sys.Stdio.write_out("${new.path}\n")?

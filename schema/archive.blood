@@ -9,10 +9,7 @@ pub struct Archive {
 
 /// GitHub archive at a fixed 40-hex-digit commit SHA, never a branch or tag.
 pub fn github(repo: str, rev: str, hash: str) -> Archive {
-    let _ = repo
-    let _ = rev
-    let _ = hash
-    Archive { url: "", hash: "" }
+    Archive { url: "https://github.com/$repo/archive/$rev.tar.gz", hash: hash.clone() }
 }
 
 /// Reasons that an archive is refused, kept in this area's own enum and text.
@@ -39,4 +36,61 @@ pub fn ArchiveInvalid.explain(a: ArchiveInvalid) -> str {
 
 pub fn ArchiveInvalid.to_invalid(a: ArchiveInvalid) -> Invalid {
     .Area { text: a.explain() }
+}
+
+priv fn is_hex40(s: str) -> bool {
+    if s.len() != 40 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn valid_repo_part(s: str) -> bool {
+    !s.is_empty() && only_has(s, "._-")
+}
+
+priv fn check_github_url(mut found: Vec<Invalid>, name: str, place: str, url: str) {
+    let prefix = "https://github.com/"
+    if !url.starts_with(prefix) { return }
+    let rest = url[prefix.len()..]
+    let at = rest.find("/archive/") catch { NotFound => return }
+    let repo = rest[0..at].clone()
+    let parts = repo.split("/")
+    if parts.len() != 2 || !valid_repo_part(parts[0]) || !valid_repo_part(parts[1]) {
+        found.push(ArchiveInvalid.BadArchiveUrl { name: name.clone(), place: place.clone(), url: url.clone() }.to_invalid())
+        return
+    }
+    let tail = rest[at + "/archive/".len()..]
+    let rev = if tail.ends_with(".tar.gz") { tail[0..tail.len() - 7] }
+        else if tail.ends_with(".zip") { tail[0..tail.len() - 4] }
+        else { tail }
+    if !is_hex40(rev) {
+        found.push(ArchiveInvalid.BadGithubRev { name: name.clone(), place: place.clone(), rev: rev.clone() }.to_invalid())
+    }
+}
+
+pub fn check_archive(mut found: Vec<Invalid>, name: str, place: str, archive: Archive) {
+    if secret(archive.url) || secret(archive.hash) {
+        found.push(ArchiveInvalid.SecretInArchive { name: name.clone(), place: place.clone() }.to_invalid())
+        return
+    }
+    if !no_controls(archive.hash) || archive.hash.ends_with("\\") {
+        found.push(ArchiveInvalid.BadArchiveHash { name: name.clone(), place: place.clone() }.to_invalid())
+    }
+    let http = archive.url.starts_with("http://") || archive.url.starts_with("https://")
+    let host_start = if archive.url.starts_with("https://") { 8 } else { 7 }
+    let bad_url = !http || archive.url.len() <= host_start || !no_controls(archive.url) || archive.url.ends_with("\\") ||
+        archive.url[host_start..].contains("@") || archive.url.contains(" ")
+    if bad_url {
+        found.push(ArchiveInvalid.BadArchiveUrl { name: name.clone(), place: place.clone(), url: archive.url.clone() }.to_invalid())
+        return
+    }
+    check_github_url(mut found, name, place, archive.url)
+}
+
+pub fn valid_rel_from(from: str) -> bool {
+    from.is_empty() || is_home_path(from) && !from.ends_with("\\")
 }

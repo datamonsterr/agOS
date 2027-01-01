@@ -56,11 +56,25 @@ def check(path, root):
 config = Path(sys.argv[1]).resolve(strict=True)
 fleet = json.load(sys.stdin, parse_int=str, parse_float=str)
 names = set()
+archives = []
 for machine in fleet["machines"]:
     if machine["name"] == sys.argv[2]:
         home = machine["home"]
-        names.update(f["from"] for f in home["folders"])
-        names.update(s["from"] for s in home["agents"]["skills"] if s["from"])
+        for f in home["folders"]:
+            if f.get("archive"):
+                archives.append((f["path"], f["archive"]["url"], f["archive"]["hash"]))
+            else:
+                names.add(f["from"])
+        for s in home["agents"]["skills"]:
+            if s.get("archive"):
+                archives.append((s["name"], s["archive"]["url"], s["archive"]["hash"]))
+            elif s["from"]:
+                names.add(s["from"])
+        for p in home["agents"].get("plugins", []):
+            if p.get("archive"):
+                archives.append((p["name"], p["archive"]["url"], p["archive"]["hash"]))
+            elif p["from"]:
+                names.add(p["from"])
 folders = {}
 for name in sorted(names):
     try:
@@ -78,4 +92,65 @@ for name in sorted(names):
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as e:
         # Compose reports each missing name together with other problems in the config.
         print(f"agos apply: {name}: {e}", file=sys.stderr)
+
+known_folders = {}
+try:
+    with open("/run/current-system/agos/folders", encoding="utf-8") as f:
+        known_folders = json.load(f)
+except (OSError, ValueError):
+    pass
+
+# Also reuse store paths recorded in previous valid system links when offline.
+hash_errors = []
+fetched = {}
+nix_env = {**os.environ, "NIX_CONFIG": "connect-timeout = 5\nstalled-download-timeout = 5\ndownload-attempts = 2"}
+for label, url, want_hash in archives:
+    if not url or not (url.startswith("http://") or url.startswith("https://")) or secret(os.fsencode(url)):
+        continue
+    if url in fetched:
+        real_hash, store_path = fetched[url]
+    else:
+        cached = known_folders.get(url)
+        if cached and subprocess.run(["nix-store", "--check-validity", cached],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            raw_h = subprocess.check_output(["nix-store", "--query", "--hash", cached], text=True).strip()
+            real_hash = raw_h if raw_h.startswith("sha256-") else subprocess.check_output(
+                ["nix-hash", "--type", "sha256", "--to-sri", raw_h.split(":", 1)[-1]], text=True
+            ).strip()
+            store_path = cached
+        else:
+            try:
+                out = subprocess.check_output(
+                    ["nix-prefetch-url", "--unpack", "--print-path", url],
+                    env=nix_env, text=True, stderr=subprocess.PIPE, timeout=25,
+                ).splitlines()
+                if len(out) < 2:
+                    raise RuntimeError("nix-prefetch-url gave no store path")
+                b32, store_path = out[0].strip(), out[-1].strip()
+                real_hash = subprocess.check_output(
+                    ["nix-hash", "--type", "sha256", "--to-sri", b32],
+                    text=True,
+                ).strip()
+            except subprocess.TimeoutExpired:
+                print(f"agos apply: timed out downloading {label} ({url})", file=sys.stderr)
+                sys.exit(3)
+            except (OSError, RuntimeError, subprocess.CalledProcessError) as e:
+                print(f"agos apply: could not download {label} ({url}): {e}", file=sys.stderr)
+                sys.exit(3)
+            if os.path.isdir(store_path):
+                try:
+                    check(Path(store_path), Path(store_path))
+                except (OSError, ValueError) as e:
+                    print(f"agos apply: {label}: {e}", file=sys.stderr)
+                    sys.exit(1)
+        fetched[url] = (real_hash, store_path)
+    if real_hash is not None and real_hash != want_hash:
+        hash_errors.append(f'agos apply: archive "{label}" ({url}): wrong or empty hash; right hash is {real_hash}')
+    else:
+        folders[url] = store_path
+
+if hash_errors:
+    for err in hash_errors:
+        print(err, file=sys.stderr)
+    sys.exit(1)
 print(json.dumps(folders))

@@ -31,40 +31,56 @@ priv fn prompt_files(mut leaves: Vec<(str, str)>, p: fleet.Prompt, command: bool
     }
 }
 
-priv fn managed(a: fleet.Agents, claude: bool) -> std.json.Value {
+priv fn managed(a: fleet.Agents, claude: bool, plugins: Vec<LoadedPlugin> = []) -> std.json.Value {
     let program = if claude { "claude" } else { "opencode" }
     let table = if claude { a.claude.clone() } else { a.opencode.clone() }
     let settings = std.json.object()
+    let has_claude_plugins = claude && plugins.any { p => has_agent(p.agents, .Claude) }
+    let has_oc_mcp = !claude && plugins.any { p => has_agent(p.agents, .OpenCode) && !p.mcp.is_empty() }
     if table is .Object { keys, values } {
         for i in 0..keys.len() {
             let key = keys.get(i)
-            if !fleet.managed_setting(program, key) || (key == "env" && !a.mcp.is_empty()) { continue }
+            if !fleet.managed_setting(program, key) || (key == "env" && (!a.mcp.is_empty() || has_claude_plugins)) { continue }
             settings.push(key, values.get(i))
         }
     }
     if !claude && !a.instructions.is_empty() {
         settings.push("instructions", .List { items: std.buf.one(.Str { value: "/etc/opencode/AGENTS.md" }) })
     }
-    if !a.mcp.is_empty() {
-        if claude {
-            let env = std.json.object()
-            if table.get_view("env") is .Some(.Object { keys, values }) {
-                for i in 0..keys.len() { env.push(keys.get(i), values.get(i)) }
-            }
-            env.push("CLAUDE_CODE_PLUGIN_DIRS", .Str { value: "/run/current-system/home/$PLUGIN" })
-            settings.push("env", std.json.ObjectBuilder.finish(move env))
-        } else {
-            settings.push("mcp", servers(a.mcp, false))
+    if claude && (!a.mcp.is_empty() || has_claude_plugins) {
+        let env = std.json.object()
+        if table.get_view("env") is .Some(.Object { keys, values }) {
+            for i in 0..keys.len() { env.push(keys.get(i), values.get(i)) }
         }
+        let dirs: Vec<str> = []
+        if !a.mcp.is_empty() { dirs.push("/run/current-system/home/$PLUGIN") }
+        for p in plugins {
+            if has_agent(p.agents, .Claude) { dirs.push("/run/current-system/home/agents/claude-code/plugins/${p.name}") }
+        }
+        env.push("CLAUDE_CODE_PLUGIN_DIRS", .Str { value: std.text.join(dirs, ":") })
+        settings.push("env", std.json.ObjectBuilder.finish(move env))
+    } else if !claude && (!a.mcp.is_empty() || has_oc_mcp) {
+        let mcp_val = servers(a.mcp, false)
+        let merged = std.json.object()
+        if mcp_val.get_view("servers") is .Some(.Object { keys, values }) {
+            for i in 0..keys.len() { merged.push(keys.get(i), values.get(i)) }
+        }
+        for p in plugins {
+            if !has_agent(p.agents, .OpenCode) { continue }
+            for s in p.mcp { merged.push(s.name, plugin_mcp_oc(s, p.root)) }
+        }
+        let wrap = std.json.object()
+        wrap.push("servers", std.json.ObjectBuilder.finish(move merged))
+        settings.push("mcp", std.json.ObjectBuilder.finish(move wrap))
     }
     std.json.ObjectBuilder.finish(move settings)
 }
 
 /// Leaves under home/ for Claude Code, Codex and OpenCode, from one source.
-priv fn agent_leaves(h: fleet.Home, base_codex: str) -> Vec<(str, str)> {
+priv fn agent_leaves(h: fleet.Home, base_codex: str, plugins: Vec<LoadedPlugin> = []) -> Vec<(str, str)> {
     let a = h.agents
     let leaves: Vec<(str, str)> = []
-    leaves.push(("agents/codex/config.toml", codex_config(a, base_codex)))
+    leaves.push(("agents/codex/config.toml", codex_config(a, base_codex, plugins)))
     if !a.codex_rules.is_empty() { leaves.push(("agents/codex/rules/profile.rules", a.codex_rules.clone())) }
     if !a.instructions.is_empty() {
         leaves.push(("agents/claude-code/.claude/rules/profile.md", a.instructions.clone()))
@@ -78,8 +94,38 @@ priv fn agent_leaves(h: fleet.Home, base_codex: str) -> Vec<(str, str)> {
     }
     for p in a.commands { prompt_files(mut leaves, p, true) }
     for p in a.subagents { prompt_files(mut leaves, p, false) }
-    let claude = managed(a, true)
-    let opencode = managed(a, false)
+    for lp in plugins {
+        let cx = has_agent(lp.agents, .Codex)
+        let oc = has_agent(lp.agents, .OpenCode)
+        for s in lp.skills {
+            if !s.has_fm { continue }
+            if cx { leaves.push(("agents/codex/skills/${s.name}/SKILL.md", s.text.clone())) }
+            if oc { leaves.push(("agents/opencode/skills/${s.name}/SKILL.md", s.text.clone())) }
+        }
+        for c in lp.commands {
+            let prompt = fleet.Prompt { name: c.name.clone(), description: c.description.clone(), text: c.text.clone() }
+            if cx {
+                let dir = "agents/codex/skills/${c.name}"
+                leaves.push(("$dir/SKILL.md", prompt_text(prompt, prompt.codex, false)))
+                leaves.push(("$dir/agents/openai.yaml", "policy:\n  allow_implicit_invocation: false\n"))
+            }
+            if oc {
+                leaves.push(("agents/opencode/commands/${c.name}.md", prompt_text(prompt, prompt.opencode, false)))
+            }
+        }
+        for ag in lp.subagents {
+            let prompt = fleet.Prompt { name: ag.name.clone(), description: ag.description.clone(), text: ag.text.clone() }
+            if cx {
+                let text = "name = ${quote(ag.name)}\ndescription = ${quote(ag.description)}\ndeveloper_instructions = ${quote(ag.text)}\n"
+                leaves.push(("agents/codex/agents/${ag.name}.toml", text))
+            }
+            if oc {
+                leaves.push(("agents/opencode/agents/${ag.name}.md", prompt_text(prompt, prompt.opencode, true)))
+            }
+        }
+    }
+    let claude = managed(a, true, plugins)
+    let opencode = managed(a, false, plugins)
     if claude.len() > 0 { leaves.push(("agents/claude-code/managed-settings.d/profile.json", claude.encode())) }
     if opencode.len() > 0 { leaves.push(("agents/opencode/opencode.json", opencode.encode())) }
     if !a.mcp.is_empty() {
@@ -92,7 +138,7 @@ priv fn agent_leaves(h: fleet.Home, base_codex: str) -> Vec<(str, str)> {
     leaves
 }
 
-priv fn codex_config(a: fleet.Agents, base: str) -> str {
+priv fn codex_config(a: fleet.Agents, base: str, plugins: Vec<LoadedPlugin> = []) -> str {
     // All top-level settings must precede [mcp_servers.box] and the profile's tables.
     let at = base.find("\n[") ?? base.len()
     let text = base[0..at].clone()
@@ -103,6 +149,26 @@ priv fn codex_config(a: fleet.Agents, base: str) -> str {
     for server in a.mcp {
         text.push("\n[mcp_servers.${server.name}]\n")
         toml_table(mut text, codex_server(server), "mcp_servers.${server.name}.")
+    }
+    let hooks_by_event: Map<str, Vec<str>> = Map.new()
+    for lp in plugins {
+        if !has_agent(lp.agents, .Codex) { continue }
+        for server in lp.mcp {
+            text.push("\n[mcp_servers.${server.name}]\n")
+            toml_table(mut text, plugin_mcp_codex(server, lp.root), "mcp_servers.${server.name}.")
+        }
+        for hk in lp.hooks {
+            let cmd = "CLAUDE_PLUGIN_ROOT=${std.os.shell_quote(lp.root)} ${hk.command}"
+            let list = hooks_by_event.remove(hk.event) ?? []
+            list.push("{hooks = [{type = \"command\", command = ${quote(cmd)}}]}")
+            hooks_by_event.insert(hk.event.clone(), list)
+        }
+    }
+    if hooks_by_event.len() > 0 {
+        text.push("\n[hooks]\n")
+        hooks_by_event.for_each { ev, items =>
+            text.push("$ev = [${std.text.join(items, ", ")}]\n")
+        }
     }
     text
 }
@@ -126,16 +192,15 @@ priv fn skill_paths(mut paths: Vec<str>, at: str, from: str) needs { std.sys.Fs 
 }
 
 // Check and install the same links. The plugin and key list are private to the system tree.
-priv fn agent_links(mut links: Map<str, str>, a: fleet.Agents, leaves: Vec<(str, str)>, folders: Map<str, str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn agent_links(mut links: Map<str, str>, a: fleet.Agents, leaves: Vec<(str, str)>, folders: Map<str, str>, has_plugins: bool = false) needs { std.sys.Fs } fails { std.sys.IoError } {
     for (path, _) in leaves {
-        if path.starts_with("$PLUGIN/") || path == "agents/mcp-keys" { continue }
-        if path == "agents/codex/config.toml" && a.instructions.is_empty() && a.mcp.is_empty() && a.codex.len() == 0 { continue }
+        if path.starts_with("$PLUGIN/") || path == "agents/mcp-keys" || path.starts_with("agents/claude-code/plugins/") { continue }
+        if path == "agents/codex/config.toml" && a.instructions.is_empty() && a.mcp.is_empty() && a.codex.len() == 0 && !has_plugins { continue }
         links.insert(path["agents/".len()..].clone(), "/run/current-system/home/$path")
     }
     for skill in a.skills {
-        if skill.from.is_empty() { continue }
-        let .Some(folder) = folders.get_view(skill.from) else { continue }
-        let from = folder.to_owned()
+        if skill.from.is_empty() && skill.archive.is_none() { continue }
+        let .Some(from) = resolve_from(folders, skill.from, skill.archive) else { continue }
         if !is_dir(from)? { continue }
         let paths: Vec<str> = []
         skill_paths(mut paths, "skills/${skill.name}", from)?
@@ -160,21 +225,26 @@ priv fn copy_agents(mut files: Vec<fleet.File>, mut links: Map<str, str>, a: fle
         files.push(fleet.File { path: "/etc/$at", text: text.clone(), mode: "0444" })
     }
     for skill in a.skills {
-        if skill.from.is_empty() { continue }
+        if skill.from.is_empty() && skill.archive.is_none() { continue }
         let at = "codex/skills/${skill.name}/SKILL.md"
         if links.remove(at).is_none() { continue }
-        let .Some(from) = folders.get_view(skill.from) else { assert false; return }
+        let .Some(from) = resolve_from(folders, skill.from, skill.archive) else { assert false; return }
         files.push(fleet.File { path: "/etc/$at", text: std.sys.Fs.read_text("$from/SKILL.md")?, mode: "0444" })
     }
 }
 
-priv fn add_agents(mut t: Tree, a: fleet.Agents, leaves: Vec<(str, str)>, folders: Map<str, str>) {
+priv fn add_agents(mut t: Tree, a: fleet.Agents, leaves: Vec<(str, str)>, folders: Map<str, str>, plugins: Vec<LoadedPlugin> = []) {
     for (path, text) in leaves { t.put_text("home/$path", text) }
     for skill in a.skills {
-        if skill.from.is_empty() { continue }
-        let .Some(path) = folders.get_view(skill.from) else { assert false; return }
+        if skill.from.is_empty() && skill.archive.is_none() { continue }
+        let .Some(path) = resolve_from(folders, skill.from, skill.archive) else { assert false; return }
         for dir in AGENT_DIRS {
-            t.put("home/agents/$dir/skills/${skill.name}", .Link { to: path.to_owned() })
+            t.put("home/agents/$dir/skills/${skill.name}", .Link { to: path.clone() })
+        }
+    }
+    for p in plugins {
+        if has_agent(p.agents, .Claude) {
+            t.put("home/agents/claude-code/plugins/${p.name}", .Link { to: p.root.clone() })
         }
     }
 }
