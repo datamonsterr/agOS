@@ -1010,7 +1010,7 @@ def stays(firmware):
         sign_in()
         said = Command("--erase", SERIAL[firmware], "--config", new_config(firmware), log=name).end(3000, "agOS answers, but it has not confirmed itself")
         assert "broken" in said, said
-        assert ssh("agent", "type -P tailscale jq; test -e /.agos-remote/tailnet && echo tailnet").split() == ["tailnet"], "the config has the program itself"
+        assert ssh("agent", "type -P tailscale jq; sudo test -e /.agos-remote/tailnet && echo tailnet").split() == ["tailnet"], "the config has the program itself"
         ssh("agent", "echo made in agOS >~/new-work && sync")
         starts = lambda: machine.console.read_text(errors="replace").count(STARTED)  # noqa: E731
         before = starts()
