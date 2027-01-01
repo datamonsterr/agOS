@@ -1,0 +1,24 @@
+namespace fleet
+
+/// Reasons that certificate or hosts settings are refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum EverywhereInvalid {
+    BadCertificate { name: str, reason: str }
+    SecretInCertificate { name: str }
+    BadHostEntry { name: str, entry: str, reason: str }
+}
+
+pub fn EverywhereInvalid.explain(p: EverywhereInvalid) -> str {
+    match p {
+        .BadCertificate { name, reason } =>
+            "machine \"$name\": certificate refused: $reason"
+        .SecretInCertificate { name } =>
+            "machine \"$name\": remove the private key from certificates. Everybody on the machine can read the store"
+        .BadHostEntry { name, entry, reason } =>
+            "machine \"$name\": hosts entry \"$entry\" refused: $reason"
+    }
+}
+
+pub fn EverywhereInvalid.to_invalid(p: EverywhereInvalid) -> Invalid {
+    .Area { text: p.explain() }
+}

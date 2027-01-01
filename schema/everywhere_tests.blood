@@ -1,5 +1,37 @@
 namespace fleet
 
+priv fn ew_machine(parts: Vec<Part>) -> Machine {
+    let m = sample()
+    m.parts = parts.clone()
+    m
+}
+
+priv fn ew_pem(kind: str, body: str) -> str {
+    let head = "-----BEGIN $kind-----"
+    let foot = "-----END $kind-----"
+    "$head\n$body\n$foot\n"
+}
+
+priv fn ew_cert() -> str {
+    ew_pem("CERTIFICATE", "MIIBFAKECERTBODY==")
+}
+
+priv fn ew_key_pem() -> str {
+    ew_pem("PRIVATE KEY", "MIIEFAKEKEYBODY==")
+}
+
+test "a Part defaults certificates and hosts to empty, also from older JSON" {
+    let p = Part {}
+    assert p.certificates == []
+    assert p.hosts == []
+    let old = std.json.encode(p)
+        .replace(",\"certificates\":[]", "")
+        .replace(",\"hosts\":[]", "")
+    assert !old.contains("\"certificates\"") && !old.contains("\"hosts\"")
+    let decoded = std.json.decode<Part>(old)?
+    assert decoded.certificates == [] && decoded.hosts == []
+}
+
 test "U9 home.shell.env accepts quotes, hash, dollar, percent, backslash, newline and tilde" {
     let m = sample()
     m.home.shell.env = [
@@ -38,6 +70,62 @@ test "U9 home.shell.env refuses additional reserved names including LD_*, __*, A
     }
     let stripped_msg = explain(.ReservedEnvName { name: "box", variable: "REMOTE_ADDR" })
     assert stripped_msg.contains("systemd")
+}
+
+test "U16 certificates require exactly one CERTIFICATE PEM block and no private key" {
+    assert problems(ew_machine([Part { certificates: [ew_cert()] }])) == []
+    assert problems(ew_machine([Part { certificates: [ew_cert(), ew_cert()] }])) == []
+
+    let two_certs = "${ew_cert()}${ew_cert()}"
+    for bad in [
+        "",
+        "not a certificate\n",
+        two_certs,
+        "-----BEGIN CERTIFICATE-----\nMISSINGEND\n",
+        ew_pem("CERTIFICATE REQUEST", "MIIBFAKECSR=="),
+    ] {
+        let found = problems(ew_machine([Part { certificates: [bad.clone()] }]))
+        assert found.len() == 1
+        assert explain(found[0]).contains("certificate")
+    }
+
+    let key = ew_key_pem()
+    let key_found = problems(ew_machine([Part { certificates: [key.clone()] }]))
+    assert key_found.len() == 1
+    let msg = explain(key_found[0])
+    assert msg.contains("private key") && !msg.contains("MIIEFAKEKEYBODY")
+
+    let mixed = "${ew_cert()}${key}"
+    let mixed_found = problems(ew_machine([Part { certificates: [mixed] }]))
+    assert mixed_found.len() >= 1
+    assert !explain(mixed_found[0]).contains("MIIEFAKEKEYBODY")
+}
+
+test "hosts accepts valid IPv4 and IPv6 lines and refuses bad addresses, localhost and machine name" {
+    let ok = ew_machine([Part { hosts: [
+        "127.0.0.1 shop.test",
+        "192.0.2.10 app.internal",
+        "198.51.100.20 api.internal api-alt.internal",
+        "2001:db8::10 v6.internal",
+    ] }])
+    assert problems(ok) == []
+
+    let bad_entries: Vec<str> = [
+        "",
+        "192.0.2.10",
+        "not-an-ip app.internal",
+        "999.0.2.1 app.internal",
+        "192.0.2.10 localhost",
+        "192.0.2.10 sub.localhost",
+        "192.0.2.10 box",
+        "192.0.2.10 good.internal bad\nline",
+        "192.0.2.10 good.internal\\",
+    ]
+    for entry in bad_entries {
+        let found = problems(ew_machine([Part { hosts: [entry.clone()] }]))
+        assert found.len() == 1
+        assert explain(found[0]).contains("hosts")
+    }
 }
 
 test "U21 timezone uses the existing Machine.timezone field and refuses traversal" {

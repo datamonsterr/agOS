@@ -2,8 +2,16 @@ namespace compose
 
 const EW_BASE: str = "/nix/store/0000000000000000000000000000003b-ew-base"
 const EW_ETC: str = "/nix/store/0000000000000000000000000000003c-ew-etc/etc"
+const EW_CACERT: str = "/nix/store/0000000000000000000000000000003d-cacert"
+const EW_FONT_PKG: str = "/nix/store/0000000000000000000000000000003e-fontpkg"
 const EW_LOCALES: str = "/nix/store/0000000000000000000000000000003f-glibc-locales"
 const EW_RG: str = "/nix/store/00000000000000000000000000000040-rg"
+
+priv fn ew_pem_cert() -> str {
+    let head = "-----BEGIN CERTIFICATE-----"
+    let foot = "-----END CERTIFICATE-----"
+    "$head\nMIIBFAKEBASECERT==\n$foot\n"
+}
 
 priv fn ew_machine_with(
     parts: Vec<fleet.Part>,
@@ -34,7 +42,7 @@ priv fn ew_machine_with(
 
 priv fn ew_index() -> Index {
     Index {
-        text: "glibcLocales\t$EW_LOCALES\t\nripgrep\t$EW_RG\trg\n"
+        text: "fontpkg\t$EW_FONT_PKG\t\nglibcLocales\t$EW_LOCALES\t\nripgrep\t$EW_RG\trg\n"
     }
 }
 
@@ -67,8 +75,13 @@ priv fn ew_store() needs { std.sys.Fs } fails { std.sys.IoError } {
         "$EW_BASE/agos",
         "$EW_ETC/sudoers.d",
         "$EW_ETC/systemd/system.conf.d",
+        "$EW_ETC/ssl/certs",
+        "$EW_ETC/pki/tls/certs",
+        "$EW_ETC/fonts/conf.d",
         "$EW_ETC/zoneinfo/Europe",
         "$EW_ETC/zoneinfo/Asia",
+        "$EW_CACERT/etc/ssl/certs",
+        "$EW_FONT_PKG/share/fonts/truetype",
         "$EW_LOCALES/lib/locale",
         "$EW_RG/bin",
     ] {
@@ -79,10 +92,18 @@ priv fn ew_store() needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.write_text("$EW_BASE/init", "program")?
     std.sys.write_text("$EW_BASE/agos/ports4", tcp_rules([22]))?
     std.sys.write_text("$EW_BASE/agos/ports6", tcp_rules([22]))?
+    std.sys.write_text("$EW_ETC/hosts", "127.0.0.1 localhost base-host.local\n::1 localhost\n")?
+    std.sys.write_text("$EW_ETC/fonts/fonts.conf", "<fontconfig/>\n")?
+    std.sys.write_text("$EW_ETC/fonts/conf.d/10-base.conf", "<fontconfig/>\n")?
     std.sys.write_text("$EW_ETC/zoneinfo/UTC", "TZif2fakeutc")?
     std.sys.write_text("$EW_ETC/zoneinfo/Europe/Berlin", "TZif2fakeberlin")?
     std.sys.write_text("$EW_ETC/zoneinfo/Asia/Tokyo", "TZif2faketokyo")?
     std.sys.write_text("$EW_ETC/zoneinfo/NotAZone", "plain text\n")?
+    std.sys.write_text("$EW_CACERT/etc/ssl/certs/ca-bundle.crt", ew_pem_cert())?
+    std.sys.Fs.symlink("$EW_CACERT/etc/ssl/certs/ca-bundle.crt", "$EW_ETC/ssl/certs/ca-certificates.crt")?
+    std.sys.Fs.symlink("$EW_CACERT/etc/ssl/certs/ca-bundle.crt", "$EW_ETC/ssl/certs/ca-bundle.crt")?
+    std.sys.Fs.symlink("$EW_CACERT/etc/ssl/certs/ca-bundle.crt", "$EW_ETC/pki/tls/certs/ca-bundle.crt")?
+    std.sys.write_text("$EW_FONT_PKG/share/fonts/truetype/Test.ttf", "ttf")?
     std.sys.write_text("$EW_LOCALES/lib/locale/locale-archive", "locales")?
     std.sys.write_text("$EW_RG/bin/rg", "rg")?
 }
@@ -168,6 +189,71 @@ test "U9 home.shell.env writes system.conf.d/50-agos-env.conf and sudoers.d env_
     }
 }
 
+test "U16 certificates writes one deduplicated bundle at three paths, env in system.conf.d/sudoers.d and config wins" {
+    provide { std.sys.MemFs } {
+        ew_store()?
+        let t_none = tree(EW_BASE, ew_machine_with([]), ew_index(), [], Map.new())?
+        assert !t_none.leaves.contains("files/chromium/policies/managed/agos-certificates.json")
+        if t_none.leaves.contains("files/systemd/system.conf.d/50-agos-env.conf") {
+            assert !text_of(t_none, "files/systemd/system.conf.d/50-agos-env.conf")?.contains("NODE_EXTRA_CA_CERTS")
+        }
+
+        let head = "-----BEGIN CERTIFICATE-----"
+        let foot = "-----END CERTIFICATE-----"
+        let extra = "$head\nMIIBFAKEEXTRACERT==\n$foot\n"
+        let t = tree(EW_BASE, ew_machine_with([fleet.Part { certificates: [extra.clone(), extra.clone()] }]), ew_index(), [], Map.new())?
+        let b1 = text_of(t, "files/ssl/certs/ca-certificates.crt")?
+        let b2 = text_of(t, "files/ssl/certs/ca-bundle.crt")?
+        let b3 = text_of(t, "files/pki/tls/certs/ca-bundle.crt")?
+        assert b1.contains("MIIBFAKEBASECERT==") && b1.contains("MIIBFAKEEXTRACERT==")
+        assert b1 == b2 && b2 == b3
+        // Same certificate given twice is written only once.
+        let first = b1.find("MIIBFAKEEXTRACERT==")?
+        assert (b1.find_from("MIIBFAKEEXTRACERT==", first + 1) catch { NotFound => 0 }) == 0
+
+        let sys_dropin = text_of(t, "files/systemd/system.conf.d/50-agos-env.conf")?
+        assert sys_dropin.contains("NODE_EXTRA_CA_CERTS=") && sys_dropin.contains("SSL_CERT_FILE=") && sys_dropin.contains("REQUESTS_CA_BUNDLE=")
+        let sudoers = ew_sudoers_text(t)
+        assert sudoers.contains("NODE_EXTRA_CA_CERTS") && sudoers.contains("SSL_CERT_FILE") && sudoers.contains("REQUESTS_CA_BUNDLE")
+        let policy = text_of(t, "files/chromium/policies/managed/agos-certificates.json")?
+        assert policy.contains("CACertificates") && policy.contains("MIIBFAKEEXTRACERT==")
+
+        // Config value in home.shell.env wins over the automatic value from U16.
+        let t_override = tree(
+            EW_BASE,
+            ew_machine_with(
+                [fleet.Part { certificates: [extra] }],
+                [],
+                "UTC",
+                [fleet.EnvVar { name: "NODE_EXTRA_CA_CERTS", value: "/custom/ca.pem" }],
+            ),
+            ew_index(),
+            [],
+            Map.new(),
+        )?
+        let override_dropin = text_of(t_override, "files/systemd/system.conf.d/50-agos-env.conf")?
+        assert override_dropin.contains("NODE_EXTRA_CA_CERTS=/custom/ca.pem")
+        let ca_first = override_dropin.find("NODE_EXTRA_CA_CERTS=")?
+        assert (override_dropin.find_from("NODE_EXTRA_CA_CERTS=", ca_first + 1) catch { NotFound => 0 }) == 0
+    }
+}
+
+test "hosts appends IPv4 and IPv6 after base and refuses base host names" {
+    provide { std.sys.MemFs } {
+        ew_store()?
+        let t_hosts = tree(EW_BASE, ew_machine_with([fleet.Part {
+            hosts: ["192.0.2.10 app.internal", "2001:db8::10 v6.internal"]
+        }]), ew_index(), [], Map.new())?
+        let hosts = text_of(t_hosts, "files/hosts")?
+        assert hosts.find("127.0.0.1 localhost")? < hosts.find("192.0.2.10 app.internal")?
+        assert hosts.contains("2001:db8::10 v6.internal")
+
+        let base_conflict = ew_machine_with([fleet.Part { hosts: ["192.0.2.99 base-host.local"] }])
+        let found = problems(EW_BASE, base_conflict, ew_machine_with([]), ew_index(), Map.new())?
+        assert !found.is_empty()
+    }
+}
+
 test "U21 UTC writes no localtime override, non-UTC links directly, bad zone is refused, and non-base locale adds glibcLocales" {
     provide { std.sys.MemFs } {
         ew_store()?
@@ -213,5 +299,35 @@ test "U21 UTC writes no localtime override, non-UTC links directly, bad zone is 
         assert loc_dropin.contains("LOCALE_ARCHIVE=/custom/locale-archive")
         let loc_first = loc_dropin.find("LOCALE_ARCHIVE=")?
         assert (loc_dropin.find_from("LOCALE_ARCHIVE=", loc_first + 1) catch { NotFound => 0 }) == 0
+    }
+}
+
+test "U34 font packages write store paths in etc/fonts/conf.d and never /run/current-system" {
+    provide { std.sys.MemFs } {
+        ew_store()?
+        let m = ew_machine_with([fleet.Part {
+            packages: ["fontpkg"]
+            files: [
+                fleet.File { path: "/etc/fonts/conf.d/40-low.conf", text: "<fontconfig/>\n" },
+                fleet.File { path: "/etc/fonts/conf.d/50-agos-sans.conf", text: "<fontconfig/>\n" },
+                fleet.File { path: "/etc/fonts/conf.d/99-high.conf", text: "<fontconfig/>\n" },
+            ]
+        }])
+        assert problems(EW_BASE, m, ew_machine_with([]), ew_index(), Map.new())? == []
+        let t = tree(EW_BASE, m, ew_index(), [], Map.new())?
+        let font_conf = ""
+        let count: u64 = 0
+        t.leaves.for_each { path, _ =>
+            if path.starts_with("files/fonts/conf.d/") &&
+               path != "files/fonts/conf.d/40-low.conf" &&
+               path != "files/fonts/conf.d/50-agos-sans.conf" &&
+               path != "files/fonts/conf.d/99-high.conf" {
+                font_conf.push(text_of(t, path) ?? "")
+                count += 1
+            }
+        }
+        assert count == 1
+        assert font_conf.contains("<dir>$EW_FONT_PKG/share/fonts")
+        assert !font_conf.contains("/run/current-system")
     }
 }
