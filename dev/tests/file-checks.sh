@@ -125,6 +125,8 @@ fake_base=$(nix store add "$work/base")
 mkdir "$work/sys"
 tar -C "$now" -c . | tar -C "$work/sys" -x
 ln -sfn "$fake_base" "$work/sys/base"
+# The copied activate script would point /run/current-system back at the original.
+sed -i 's|^systemConfig=.*|systemConfig=${0%/*}|' "$work/sys/activate"
 if [[ -f $work/sys/bin/switch-to-configuration && ! -L $work/sys/bin/switch-to-configuration ]]; then
   sed -i -E 's/^(export )?(OUT|TOPLEVEL)=.*/\1\2=$(dirname "$(dirname "$(realpath "$0")")")/' "$work/sys/bin/switch-to-configuration"
 fi
