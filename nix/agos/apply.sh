@@ -49,7 +49,8 @@ realise() { # NAME OF THE ROOT, PATHS...
   (($#)) || return 0
   for path in "$@"; do
     recipe=$from/agos/downloads/${path##*/}
-    # Only this process may run a recipe. What was live and is gone now ends the apply, and the next one gets it.
+    # Only this process may run a recipe. What was live and is gone now ends the apply. The next one gets it when another
+    # system is live by then, as after an undo. In a damaged store nothing here repairs it.
     [[ $root != own ]] || path=$(readlink -e "$recipe")
     inputs+=("$path")
   done

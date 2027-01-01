@@ -146,11 +146,14 @@ systemctl() {
   return "$status"
 }
 BASH
+# An undo leaves the files of a service, so the one of the test before is still there.
+rm -f /var/lib/probe/started
 status=0
 BASH_ENV="$gate/hold" gate=$gate target=$1 agos-activate "$1" </dev/null || status=$?
 [[ ! -e $gate/gone ]] || echo "setup-etc took /etc/systemd/system away while systemd could read it"
-[[ $status == 0 && -e $gate/used && -e $gate/done && -e $gate/reloaded && ! -e $gate/gone && -e /var/lib/probe/started ]]
-agos undo </dev/null
+[[ $status == 0 && -e $gate/used && -e $gate/done && -e $gate/reloaded && ! -e $gate/gone && -e /var/lib/probe/started ]] || status=1
+[[ ! /run/current-system -ef $1 ]] || agos undo </dev/null
+exit "$status"
 SH
 }
 
