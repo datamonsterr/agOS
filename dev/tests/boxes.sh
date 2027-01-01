@@ -137,6 +137,8 @@ machine_changes() {
   # command deletes it.
   as_agent "$marks"'[[ $(realpath /run/current-system) != '"$old"' ]]
     sudo nix-env -p /nix/var/nix/profiles/system --delete-generations old
+    # During the trial of a change, the old system stays too.
+    agos guard accept
     if nix-store --delete '"$old"'; then echo "the cleanup deleted the system of the box"; exit 1; fi
     still_there; agos box run -- rg --version
     agos box rm; nix-store --delete '"$old"

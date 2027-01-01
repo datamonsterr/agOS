@@ -44,6 +44,6 @@ After apply and undo, the change is on trial for five minutes. The machine looks
 
 If a login fails for 30 seconds because of the machine, or for 65 seconds because the network is silent, the machine returns to the last system that passed its trial. It starts the services that ran before and restores the network. If the machine still refuses a login, it restarts. A router that is away for longer can take back a good change: apply it again.
 
-Run `agos guard` to see what is on trial and why a change went back. If the last change was an update, that release is skipped. To try it again, run `sudo rm /var/lib/agos/failed-release`.
+Run `agos guard` to see what is on trial and why a change went back, and `agos guard accept` to end the trial. If the last change was an update, that release is skipped. To try it again, run `sudo rm /var/lib/agos/failed-release`.
 
 The machine undoes its own changes to the network and to the `INPUT` chain. Rules in nftables or other chains only go away with a restart.

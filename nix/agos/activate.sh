@@ -137,9 +137,9 @@ if [[ $what == --back ]]; then
   exit 0
 fi
 # It sees when nobody can log in any more, also when this program is gone by then.
-guard() { AGOS_ACTIVATE=$0 agos-guard begin "$1" || say "this change has no trial, because agos-guard failed"; }
-guard "$new"
+guard() { AGOS_ACTIVATE=$0 agos-guard begin "$1" || AGOS_ACTIVATE=$0 agos-guard begin "$1" || say "this change has no trial, because agos-guard failed"; }
 if [[ $what == --undo ]]; then
+  guard "$new"
   if { [[ $new == "$default" ]] || keep "$new" --switch-generation "$before"; } >>"$log" 2>&1 && switch "$new" >>"$log" 2>&1; then
     report_home
     say "back on $new"
@@ -150,6 +150,9 @@ if [[ $what == --undo ]]; then
   exit 1
 fi
 
+# With the next checks, because it only looks too. The switch waits for it.
+guard "$new" &
+guarded=$!
 known=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1)
 if ! firewall=$(agos-check --firewall); then
   say "firewall before the switch: $firewall"
@@ -171,6 +174,7 @@ try() {
   [[ -z $undone ]] || nix-env --profile "$profile" --delete-generations $undone || return
   keep "$new" --set "$new"
 }
+wait "$guarded" || true
 if try >>"$log" 2>&1; then
   report_home
   say "now on $new"

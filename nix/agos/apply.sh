@@ -12,10 +12,12 @@ if [[ ${1:-} == --evaluated ]]; then
   fleet=$(cat)
   intact=${2:-}
 else
-  # Who can log in now? To ask takes as long as to read the config. See guard.py.
-  sudo=()
-  [[ $EUID == 0 ]] || sudo=(sudo -n)
-  "${sudo[@]}" agos-guard look </dev/null >/dev/null 2>&1 &
+  # Who can log in now? To ask takes as long as to read the config. During a trial, guard.py knows it already.
+  if [[ ! -e /var/lib/agos/trial.json ]]; then
+    sudo=()
+    [[ $EUID == 0 ]] || sudo=(sudo -n)
+    "${sudo[@]}" agos-guard look </dev/null >/dev/null 2>&1 &
+  fi
   fleet=$(agos-evaluate --with-source "${1:-.}")
 fi
 # Not earlier. The caller evaluates, because "blood check" has compiled most of it already, in their cache.

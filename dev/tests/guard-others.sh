@@ -1,6 +1,6 @@
 # shellcheck shell=bash disable=SC2034,SC2154
-# The other machines of a config decide whether somebody can log in, and a good change stays when the router, the
-# internet or another machine is away. dev/vm runs this.
+# The other machines of a config decide whether somebody can log in, and a good change stays when the internet
+# or another machine is away. dev/vm runs this.
 # shellcheck source=dev/tests/guard.sh
 . dev/tests/guard.sh
 builds=()
@@ -8,6 +8,7 @@ builds=()
 # A second machine: a network of its own with its own SSH server, and the key that agents have on both.
 second_machine() {
   in_vm 'bash -se' <<'SH'
+mkdir -p -m 700 .ssh
 ssh-keygen -q -t ed25519 -N "" -f .ssh/id_ed25519
 cat .ssh/id_ed25519.pub >>.ssh/authorized_keys
 printf 'Host second\n  HostName 192.0.2.2\n' >.ssh/config
@@ -21,8 +22,8 @@ ip -n second addr add 192.0.2.2/24 dev out0
 ip -n second link set out0 up
 systemd-run --quiet --unit=second -p KillMode=control-group ip netns exec second "$(readlink "/proc/$(systemctl show -P MainPID sshd)/exe")" -D -e -f /etc/ssh/sshd_config
 ROOT
-for _ in $(seq 50); do ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new second true 2>/dev/null && break; sleep 0.2; done
-ssh -o BatchMode=yes second 'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new agent@192.0.2.1 echo both ways'
+for _ in $(seq 50); do ssh -n -o BatchMode=yes -o StrictHostKeyChecking=accept-new second true 2>/dev/null && break; sleep 0.2; done
+ssh -n -o BatchMode=yes second 'ssh -n -o BatchMode=yes -o StrictHostKeyChecking=accept-new agent@192.0.2.1 echo both ways'
 SH
 }
 # The same machine once more in the config, with another name.
@@ -34,13 +35,14 @@ with_second() { # SERVICES
 # This computer must stay away meanwhile: a login from it would show that somebody can log in.
 second_cannot_log_in() {
   local before
+  trusted
   before=$(system)
   with_second "$(root wall "sleep 5; iptables -I INPUT -i in0 -p tcp --dport 22 -j DROP")"
   applied "$short"
   in_vm 'cat >look' <<'SH'
 last=$SECONDS lost=
 while ((SECONDS < 150)); do
-  if ssh -o BatchMode=yes -o ConnectTimeout=2 second ssh -o BatchMode=yes -o ConnectTimeout=2 agent@192.0.2.1 true; then
+  if ssh -n -o BatchMode=yes -o ConnectTimeout=2 second ssh -o BatchMode=yes -o ConnectTimeout=2 agent@192.0.2.1 true; then
     [[ -z $lost ]] || { echo $((SECONDS - last)); exit; }
     last=$SECONDS
   else lost=1; fi
@@ -55,6 +57,7 @@ SH
 }
 second_is_off() {
   local now
+  trusted
   with_second "$(root good "true")"
   applied "$short"
   now=$(system)

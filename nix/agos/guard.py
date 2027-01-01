@@ -1,5 +1,6 @@
 """Takes a change back when nobody can log in any more.
   agos-guard               what is on trial, and why the last change went back
+  agos-guard accept        ends the trial: the system that runs is the new way back
   agos-guard look          finds out who can log in now. "agos apply" runs it while it reads the config
   agos-guard begin SYSTEM  before a switch: from now on, SYSTEM is on trial
   agos-guard restore       after going back: starts what ran before, and puts the network back
@@ -84,9 +85,9 @@ def lock(name, wait=True):
         try:
             fcntl.flock(file, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         except BlockingIOError:
-            yield False
+            yield None
             return
-        yield True
+        yield file
 
 
 # The trial. Each of these needs lock("state").
@@ -117,7 +118,17 @@ def end():
 @contextlib.contextmanager
 def outside():
     """A network of its own on this machine, and a key that opens only from there, runs only "echo", and is in memory
-    until the end of this. A login from there goes through the firewall, as one from another machine does."""
+    until the end of this. A login from there goes through the firewall, as one from another machine does. One program
+    at a time has it. Nobody may wait for it with lock("state"): who has it needs that one to end."""
+    with lock("outside"):
+        try:
+            open_outside()
+            yield
+        finally:
+            close()
+
+
+def open_outside():
     close()
     for command in (["netns", "add", SPACE], ["link", "add", SPACE, "type", "veth", "peer", "name", "out", "netns", SPACE],
                     ["addr", "add", f"{HERE}/30", "dev", SPACE], ["link", "set", SPACE, "up"],
@@ -126,10 +137,6 @@ def outside():
     (RUN / "keys").mkdir(mode=0o755, exist_ok=True)
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", SPACE, "-f", str(RUN / "key"))
     (RUN / "keys/agent").write_text(f'restrict,from="{THERE}",command="echo {SPACE}" {read(RUN / "key.pub")}\n')
-    try:
-        yield
-    finally:
-        close()
 
 
 def close():
@@ -371,12 +378,19 @@ def begin(new):
     if somebody_else_decides():
         return
     new = os.path.realpath(new)
-    with lock("look"), lock("state"):
-        trial, now, current = load(), uptime(), os.path.realpath(CURRENT)
+    with lock("look"):
+        current, ways = os.path.realpath(CURRENT), json.loads(read(RUN / "ways.json") or "{}")
+        old = ways.get("system") != current or ways.get("boot") != read(BOOT) or uptime() - ways["at"] > 60
+        # A trial that ends at this moment leaves none.
+        if old and not STATE.exists():
+            ways, old = look(), False
+    with lock("state"):
+        trial, now = load(), uptime()
+        if not trial and old:
+            ways = None
         if not trial:
-            ways = json.loads(read(RUN / "ways.json") or "{}")
-            if ways.get("system") != current or ways.get("boot") != read(BOOT) or now - ways["at"] > 60:
-                ways = look()
+            if not ways:
+                raise SystemExit("the trial before this one ended at this moment")
             if not ways["login"] and not ways["others"]:
                 say("nobody can log in here now, so this change has no trial")
                 return
@@ -502,6 +516,13 @@ def stood(at, here):
     return False
 
 
+def nap(seconds):
+    """Until the trial ends, at most."""
+    until = uptime() + seconds
+    while uptime() < until and STATE.exists():
+        time.sleep(0.2)
+
+
 def watch_trial(cursor):
     last, tried = uptime(), False
     while True:
@@ -518,7 +539,7 @@ def watch_trial(cursor):
                 if stood(at, here):
                     say("the trial is over: somebody can log in")
                     return
-            time.sleep(min(10, trial["ours"] / 3))
+            nap(min(10, trial["ours"] / 3))
             continue
         why, ours = wrong
         back = trial.get("back")
@@ -536,21 +557,22 @@ def watch_trial(cursor):
         elif not back and at - last >= (trial["ours"] if ours else trial["network"]) - STEP:
             go_back(why)
         else:
-            time.sleep(2)
+            nap(2)
 
 
 def watch():
     with lock("watch", wait=False) as mine:
-        if not mine:
-            return
-        with lock("state"):
-            trial = load()
-            if not trial:
-                return
-            if trial["boot"] != read(BOOT):
-                started_again(trial)
-        with outside():
-            watch_trial(logged_in(None)[1])
+        while mine:
+            with lock("state"):
+                trial = load()
+                if not trial:
+                    # Before the other lock: who begins a trial now sees that nobody watches, and starts a new one.
+                    fcntl.flock(mine, fcntl.LOCK_UN)
+                    return
+                if trial["boot"] != read(BOOT):
+                    started_again(trial)
+            with outside():
+                watch_trial(logged_in(None)[1])
 
 
 def status():
@@ -581,12 +603,15 @@ def main():
             trial = load()
         if trial:
             restore(trial["before"])
+    elif what == ["accept"]:
+        with lock("state"):
+            end()
     elif what == ["watch"]:
         watch()
     elif not what:
         status()
     else:
-        sys.exit("usage: agos-guard [look | begin SYSTEM | restore | watch]")
+        sys.exit("usage: agos-guard [accept | look | begin SYSTEM | restore | watch]")
 
 
 main()

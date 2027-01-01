@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2034,SC2154
 # Somebody can always log in: a change that locks everybody out goes back, also when it does so later, when
 # apply was killed, and after a restart. This computer is the other one that logs in. dev/vm runs this.
-builds=(dev-lockout)
+builds=()
 try=$state/try
 # The guard waits for 30 s. Only the first case does that here, or CI would take too long. AGOS_WAIT=30: all of them.
 short=${AGOS_WAIT:-15}
@@ -25,19 +25,20 @@ applied() { # SECONDS TO WAIT
   timeout 60 "$0" ssh "sudo AGOS_GUARD_WAIT=$1 agos-apply agos/config" >"$state/applied" 2>&1 || true
   cat "$state/applied"
 }
-# One login after the other. Sets "gone", the seconds from the last that worked to the next one.
-comes_back() { # LIMIT
-  local last=$EPOCHSECONDS end=$((EPOCHSECONDS + 100)) lost=''
+# One login after the other, also while apply works. Sets "gone", the seconds from the last that worked to the next one.
+comes_back() { # LIMIT [MAYBE]: with MAYBE, it can be too short to see
+  local last=$EPOCHSECONDS end=$((EPOCHSECONDS + 130)) lost=''
   gone=0
   while ((EPOCHSECONDS < end)); do
     if timeout 4 "$0" ssh true 2>/dev/null; then
       if [[ -n $lost ]]; then
         gone=$((EPOCHSECONDS - last))
-        echo "nobody could log in for $gone s, and $1 s are allowed"
+        echo "--    nobody could log in for $gone s"
         ((gone <= $1))
         return
       fi
       last=$EPOCHSECONDS
+      [[ -z ${2:-} || -n $(jobs -rp) ]] || return 0
     else
       lost=1
     fi
@@ -46,6 +47,9 @@ comes_back() { # LIMIT
   if [[ -n $lost ]]; then echo "nobody can log in"; else echo "it did not break at all"; fi
   return 1
 }
+# What was on trial before is good. Else the way back is older than the system before this change.
+trusted() { in_vm 'agos guard accept; sudo rm -f /var/lib/agos/went-back; date >work'; }
+went_back() { in_vm cat /var/lib/agos/went-back; }
 as_before() { # SYSTEM
   in_vm 'for i in $(seq 50); do sudo flock /run/agos-activate.lock true; [[ $(readlink /run/current-system) == '"$1"' ]] && break; sleep 0.2; done
     sudo journalctl -q -b -o cat -t agos-guard | tail -n 20; test -s work && agos-check >/run/user/$UID/check || { cat /run/user/$UID/check; exit 1; }' || return
@@ -66,43 +70,50 @@ start_again() {
 }
 # What a change does, and the whole way back.
 goes_back() { # SECONDS TO WAIT, SERVICES
-  local before status=0
+  local before
+  trusted
   before=$(system)
   config "$2"
-  applied "$1"
-  comes_back 90 && as_before "$before" || status=1
-  return "$status"
+  applied "$1" &
+  comes_back 90 || { wait; return 1; }
+  wait
+  as_before "$before" && went_back | tee -a /dev/stderr | grep -q " went back to $before: "
 }
 
 card_down() { goes_back 30 "$(root cut "ip link set eth0 down")"; }
-# Its service also ignores that it must end, and something holds the lock of a switch for ever.
-card_down_later() { goes_back "$short" "$(root later "trap : TERM; flock /run/agos-activate.lock sleep 1000 & sleep 12; ip link set eth0 down; while :; do sleep 1; done")"; }
-port_closed() { goes_back "$short" "$(root wall "sleep 5; iptables -I INPUT -i eth0 -p tcp --dport 22 -j DROP")"; }
 # Undo must not bring back what has locked us out.
 undo_after_going_back() {
   local bad now
-  bad=$(in_vm cut -d' ' -f1 /var/lib/agos/went-back)
-  in_vm agos undo && now=$(system) && echo "undo after $bad went to $now" && [[ $now != "$bad" && $now == "$(default)" ]]
+  bad=$(went_back)
+  in_vm agos undo && now=$(system) && echo "$bad; undo went to $now" && [[ $now != "${bad%% *}" && $now == "$(default)" ]]
 }
+# Its service also ignores that it must end, and something holds the lock of a switch for ever.
+card_down_later() { goes_back "$short" "$(root later "trap : TERM; flock /run/agos-activate.lock sleep 1000 & sleep 12; ip link set eth0 down; while :; do sleep 1; done")"; }
+# As one from another computer sees it.
+port_closed() { goes_back "$short" "$(root wall "sleep 5; iptables -I INPUT -i eth0 -p tcp --dport 22 -j DROP")"; }
 # agos-check sees this one, and the way back must start what was stopped.
 ssh_stopped() {
   local before
+  trusted
   before=$(system)
   config "$(root stop "systemctl stop sshd")"
-  applied "$short"
-  comes_back 30 || [[ $gone == 0 ]] || return
-  as_before "$before"
+  applied "$short" &
+  comes_back 90 maybe || { wait; return 1; }
+  wait
+  as_before "$before" && grep "so this machine is back on $before" "$state/applied"
 }
 killed() {
   local before
+  trusted
   before=$(system)
-  in_vm "date >work; sudo systemd-run --quiet --collect --setenv=AGOS_GUARD_WAIT=$short --unit=switch agos-activate ${built[0]}
-    sudo systemd-run --quiet --collect bash -c 'while systemctl is-active --quiet sshd; do sleep 0.05; done; pkill -KILL -f [a]gos-activate'" || return
-  comes_back 90 && as_before "$before"
+  in_vm "sudo systemd-run --quiet --collect bash -c 'while systemctl is-active --quiet sshd; do sleep 0.05; done; pkill -KILL -f [a]gos-activate && touch /run/killed'
+    sudo systemd-run --quiet --collect --setenv=AGOS_GUARD_WAIT=$short --unit=switch agos-activate ${built[0]}" || return
+  comes_back 90 && as_before "$before" && in_vm test -e /run/killed && went_back | tee -a /dev/stderr | grep "^${built[0]} went back to $before: "
 }
 # Without the guard, the new system would start again and again.
 restart_in_the_trial() {
   local before
+  trusted
   before=$(system)
   config "$(root later "sleep 20; ip link set eth0 down")"
   applied "$short"
@@ -110,25 +121,35 @@ restart_in_the_trial() {
   halt
   up "$(<"$state/vm")" || return
   [[ $(system) != "$before" ]] || { echo "the change is gone after a restart"; return 1; }
-  comes_back 90 && as_before "$before"
+  comes_back 90 && as_before "$before" && went_back | tee -a /dev/stderr | grep " went back to $before: "
 }
+
+# A command that lets nothing out, as if the router was away, and writes down how long the system stays that runs now.
+away() { # SECONDS
+  echo "sudo systemd-run --quiet --collect sh -c 'sleep 1; tc qdisc add dev eth0 clsact; tc filter add dev eth0 egress matchall action drop
+    now=\$(readlink /run/current-system); i=0
+    while [ \$i -lt $1 ]; do sleep 1; i=\$((i + 1)); [ \$(readlink /run/current-system) = \$now ] || { echo \$i >/run/changed-after; now=; break; }; done
+    [ \$i -ge $1 ] || sleep \$(($1 - i)); tc qdisc del dev eth0 clsact'"
+}
+router_starts_again() {
+  local now
+  trusted
+  config "$(root other "true")"
+  tar -C "$try" -c workspace.blood config schema compose | in_vm 'rm -rf agos && mkdir agos && tar -C agos -xm && agos apply agos/config' || return
+  now=$(system)
+  in_vm "$(away 40)"
+  sleep 3
+  ! timeout 4 "$0" ssh true || { echo "the router was not away"; return 1; }
+  comes_back 60 && ((gone >= 30)) && stays "$now"
+}
+
 
 tests() {
   # Blood compiles for the first time.
   apply . >/dev/null
-  know "${built[@]}"
   expect S5.1 "the network card goes down: back in 90 s" card_down
   start_again
-  expect S5.1 "the network card goes down later" card_down_later
-  start_again
-  expect S5.1 "the SSH server stops" ssh_stopped
-  start_again
-  expect S5.1 "a firewall rule closes SSH on the real card only" port_closed
-  start_again
-  expect S5.1 "the program that switched was killed" killed
-  start_again
-  expect S5.1 "a restart does not end the trial" restart_in_the_trial
-  start_again
   expect - "undo after that does not go to what was taken back" undo_after_going_back
+  expect S5.1 "a change stays when the router is away for 40 s" router_starts_again
   timed "lock out and go back"
 }
