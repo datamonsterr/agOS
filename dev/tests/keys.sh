@@ -373,6 +373,33 @@ SH
   done
 }
 
+key_during_watcher_exit() {
+  # Move the last file after the watcher's final scan, while the path is still disarmed.
+  in_vm 'sudo bash -s' <<'SH'
+set -euo pipefail
+dir=/run/systemd/system/agos-keys.service.d
+tmp=$(mktemp -d -p /run)
+mkdir "$dir"
+trap 'rm -rf "$dir" "$tmp"; systemctl daemon-reload' EXIT
+cat >"$dir/late-key.conf" <<UNIT
+[Service]
+ExecStartPost=/bin/sh -c 'if test -f $tmp/last; then mv $tmp/last /run/agos/keys/demo.key; fi'
+UNIT
+systemctl daemon-reload
+umask 077
+printf %s harbor-lantern-last >"$tmp/last"
+printf %s harbor-lantern-first >"$tmp/first"
+mv "$tmp/first" /run/agos/keys/demo.key
+for ((i = 0; i < 50; i++)); do
+  if [[ ! -e $tmp/last && $(</var/lib/keysvc/seen) == harbor-lantern-last ]]; then exit 0; fi
+  sleep 0.1
+done
+[[ $(</run/agos/keys/demo.key) == harbor-lantern-last ]] || { echo "the final rename did not run"; exit 1; }
+echo "the last key was missed when the watcher exited"
+exit 1
+SH
+}
+
 failed_start_does_not_block_rotation() {
   local broken='Service {
     name: "bad-start", run: "exit 1", keys: ["demo.key"],
@@ -566,6 +593,7 @@ tests() {
   expect - "a key delivered after the start was skipped and before agos check keeps the change" key_arrives_before_check
   expect - "a new value or the same value changes the PID of who uses it and of nobody else" new_value_restarts_only_users_of_that_key
   expect - "two new values within 0.1 s and across restart gaps leave the last one running" two_rapid_values_keep_the_last
+  expect - "the last key arrives after the final scan while the watcher is exiting" key_during_watcher_exit
   expect - "when one service fails to start the other still gets the new key" failed_start_does_not_block_rotation
   expect - "a key restart of a service that exits 1 on TERM does not call on_fail" key_update_with_trap_term_skips_on_fail
   expect - "a key arriving during a switch waits for the lock shared" key_arrives_during_switch_waits_for_shared_lock
