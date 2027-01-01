@@ -30,6 +30,9 @@ refuse "port 22" 's/open_ports: \[\]/open_ports: [22]/' 'machine "vm": port 22'
 # Two broken things in one run
 mkdir "$work/two"
 tar -C "$repo" -c --exclude=./.git --exclude=./.agos --exclude=./docs/node_modules --exclude=./docs/dist . | tar -C "$work/two" -x
+# The tests themselves run beside this one already. Here only the two broken things count, and that both are reported.
+for test in "$work"/two/setup/test-*.sh; do printf '#!/bin/sh\nexit 0\n' >"$test"; done
+for test in "$work"/two/installer/test_*.py; do : >"$test"; done
 echo '[]' >"$work/two/generated/fleet.json"
 echo 'exit $unquoted' >>"$work/two/setup/blood.sh"
 AGOS_NO_NESTING=1 "$work/two/dev/check" config >"$work/out" 2>&1 && { echo "FAIL two failures: the check passed" >&2; exit 1; }
