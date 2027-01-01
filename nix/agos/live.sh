@@ -43,7 +43,7 @@ live_folders() { # check|apply|back NEW OLD...
   shift 2
   for folder in "${!changes[@]}"; do
     case $folder in
-      ports | etc | modules | sysctl | tmpfiles | udev | dbus | sshd) ;;
+      ports | etc | modules | sysctl | tmpfiles | udev | dbus | sshd | nix) ;;
       *) echo "unknown live step $folder" >&2; return 1 ;;
     esac
   done

@@ -82,6 +82,7 @@ rec {
       evaluate
       coreutils
       findutils
+      gnused
       nix
       python3
       util-linux

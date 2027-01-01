@@ -155,6 +155,7 @@ in
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
     ln -s ${config.system.build.agosPorts} $out/agos/ports4
     ln -s ${config.system.build.agosPorts} $out/agos/ports6
+    ln -s ${./agos/nix.py} $out/agos/nix.py
     ln -s ${pkgs.writeShellScript "agos-setup-etc" setupEtc} $out/agos/setup-etc
     find -L ${config.system.build.modulesClosure}/lib/modules -name '*.ko*' -printf '%f\n' \
       | sed 's/\.ko.*//;s/-/_/g' | sort -u >$out/agos/initrd-modules
@@ -250,6 +251,8 @@ in
   # profile's outbound SSH config here keeps ~/.ssh/config unmanaged and writable for user
   # overrides (which OpenSSH reads first and applies before /etc/ssh/ssh_config).
   programs.ssh.extraConfig = ''
+    Include /etc/ssh/ssh_config.d/00-agos-build.conf
+    Include /etc/ssh/ssh_config.d/*.conf
     Include /run/current-system/home/ssh/config
     Host *
       GlobalKnownHostsFile /etc/ssh/ssh_known_hosts /run/current-system/home/ssh/known_hosts
@@ -427,6 +430,7 @@ in
   security.sudo.wheelNeedsPassword = false;
   # A test machine may have no key and no password.
   users.allowNoPasswordLogin = machine.role == "Test";
+  nix.extraOptions = "!include agos.conf";
   nix.settings = {
     experimental-features = [
       "nix-command"

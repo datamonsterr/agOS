@@ -2,6 +2,7 @@
 # it was. Takes the folder of the config, or uses the one that you are in.
 #   agos apply [FOLDER]
 #   agos apply --base SYSTEM [FOLDER]    also changes to another base system
+unset NIX_CONFIG NIX_CONF_DIR NIX_USER_CONF_FILES
 base=
 if [[ ${1:-} == --base ]]; then
   base=$(realpath "$2")
@@ -43,6 +44,36 @@ work=$(mktemp -d -p /run agos-apply.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 
 compose() { "$from/agos/compose" "$from" "$(</proc/sys/kernel/hostname)" "$@" <<<"$fleet" || return 1; }
+show_nix() {
+  local status=0
+  "$from/sw/bin/nix" config show --json >"$1" 2>"$work/errors" || status=$?
+  [[ ! -s $work/errors ]] || sed -i "/^warning: you don't have Internet access; disabling some network-dependent features$/d" "$work/errors"
+  if ((status != 0)) || [[ -s $work/errors ]]; then
+    cat "$work/errors" >&2
+    echo "agos apply: cannot use the Nix settings, nothing changed" >&2
+    return 1
+  fi
+}
+# get_packages runs outside the lock. Read the two immutable systems, never the live /etc/nix.
+check_nix() {
+  local caches
+  NIX_CONF_DIR=$from/etc/nix
+  [[ -s $work/proposed ]] || return 0
+  if [[ $now/base -ef $from && -f $now/files/nix/agos.conf && $(<"$now/files/nix/agos.conf") == "$(<"$work/proposed")" ]]; then
+    NIX_CONF_DIR=$now/etc/nix
+    return 0
+  fi
+  # Some defaults depend on NIX_CONF_DIR, so use the same directory for both readings.
+  NIX_CONF_DIR=$work
+  ln -sfn "$from/etc/nix/nix.conf" "$work/nix.conf"
+  [[ ! -e $work/agos.conf ]] || rm "$work/agos.conf"
+  show_nix "$work/base.json"
+  mv "$work/proposed" "$work/agos.conf"
+  show_nix "$work/proposed.json"
+  python3 -IS "$from/agos/nix.py" "$work/base.json" "$work/proposed.json" >"$work/caches"
+  mapfile -t caches <"$work/caches"
+  download+=(--option substituters "${caches[0]}" --option trusted-public-keys "${caches[1]}")
+}
 # What the cache may not have, such as Claude Code, has a recipe here: a download from its maker.
 realise() { # NAME OF THE ROOT, PATHS...
   local root=$1 path recipe missing inputs=() options=()
@@ -55,10 +86,10 @@ realise() { # NAME OF THE ROOT, PATHS...
     [[ $root != own ]] || path=$(readlink -e "$recipe")
     inputs+=("$path")
   done
-  # No cache has these, and who asks one has a thread for it when Nix forks, see below.
-  [[ $root != own ]] || options=(--option substitute false)
+  # A download from its maker counts as a build, even on a machine that sends every build elsewhere.
+  [[ $root != own ]] || options=(--option substitute false --option max-jobs 1 --option builders '')
   # Keep Nix's exit code. A failed build or a wrong hash gets 100 or more.
-  nix-store --add-root "$work/$root" --realise "${inputs[@]}" "${options[@]}" >/dev/null || {
+  nix-store --add-root "$work/$root" --realise "${inputs[@]}" "${download[@]}" "${options[@]}" >/dev/null || {
     [[ $? == 1 ]] || exit 1
     missing=$(nix-store --check-validity --print-invalid "$@") || exit 1
     [[ -n $missing ]] || exit 1
@@ -137,15 +168,20 @@ PY
 # Downloads what the machine does not have yet, and keeps it from a cleanup until the end.
 get_packages() {
   local path paths=() others=() own=() recipes=() tools_out tool
+  local -x NIX_CONF_DIR XDG_CONFIG_HOME=$work XDG_CONFIG_DIRS=$work
+  local download=(--option connect-timeout 5 --option stalled-download-timeout 5 --option download-attempts 2)
   now=$(realpath /run/current-system)
   from=${base:-$(readlink "$now/base" || echo "$now")}
-  compose >"$work/packages"
+  compose --prepare "$work/proposed" >"$work/packages"
   # An older base system does not know this field, and would go on.
   [[ $fleet != '{"problems":['* ]] || { echo "agos apply: the config is wrong, see agos evaluate" >&2; exit 1; }
+  check_nix
   mapfile -t paths <"$work/packages"
   for path in "${paths[@]}"; do
     # What is live needs no download, and no second process.
-    if [[ ! -e $from/agos/downloads/${path##*/} ]] || is_live "$path"; then
+    if [[ $path == "store "* ]]; then
+      others+=("${path#store }")
+    elif [[ ! -e $from/agos/downloads/${path##*/} ]] || is_live "$path"; then
       others+=("$path")
     else
       own+=("$path")

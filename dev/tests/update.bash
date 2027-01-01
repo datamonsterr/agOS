@@ -18,5 +18,5 @@ send() {
 update() {
   in_vm '{ python3 -m http.server 8099 --bind 127.0.0.1 --directory ~/web >/dev/null 2>&1 & }
     for _ in $(seq 50); do curl -fsS -o /dev/null http://127.0.0.1:8099/ 2>/dev/null && break; sleep 0.1; done
-    sudo AGOS_RELEASES=http://127.0.0.1:8099 NIX_CONFIG="'"${1:-}"'" agos-update; r=$?; kill %1; exit $r' 2>&1
+    sudo AGOS_RELEASES=http://127.0.0.1:8099 agos-update; r=$?; kill %1; exit $r' 2>&1
 }

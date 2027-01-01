@@ -16,9 +16,9 @@ sidebar: { order: 2 }
 | `state_version` | NixOS release at first installation. Keep it fixed |
 | `timezone` | A name from `/etc/zoneinfo`, such as `Asia/Ho_Chi_Minh`. Defaults to `UTC` |
 | `ssh` | Open TCP port 22 for keys. Defaults to true. When off, no SSH server runs |
-| `ssh_keys` | Public key strings. The shape check requires an `ssh-`, `ecdsa-` or `sk-` prefix, a space followed by `AAAA` and at least 80 bytes |
+| `ssh_keys` | Public key strings. The shape check requires an `ssh-`, `ecdsa-` or `sk-` prefix, a space followed by `AAAA` and at least 80 bytes. See [remote builds](#remote-builds) for the one allowed command prefix |
 | `open_ports` | TCP ports open to every network. Use `ssh` for port 22. See [Ports](#ports) |
-| `packages` | Indexed package names from the first column of `agos search WORD` |
+| `packages` | Names from `agos search WORD` or full [Nix output paths](#nix-settings-and-caches) |
 | `services` | List of `Service`, see below. Empty when left out |
 | `files` | List of files in `/etc`, with optional `mode`, `owner` and `group`. Empty when left out |
 | `watchdog_secs` | 0 disables the watchdog. Otherwise at least 10 |
@@ -85,6 +85,27 @@ Set `more: "[Service]\nIPAddressDeny=192.0.2.0/24\n"` on a service to block that
 ```blood
 Service { name: "user-1000.slice", run: "", more: "[Slice]\nIPAddressDeny=any\n" }
 ```
+
+## Nix settings and caches
+
+Add lines of `nix.conf` to a part. For example, limit local builds to two at once.
+
+```blood
+Part { nix: "max-jobs = 2\n" }
+```
+
+Use `extra-substituters` for the cache URL and `extra-trusted-public-keys` for its public key (`NAME:` followed by 44 base64 characters). Keep the base entries and use a distinct key name. Leave credentials out. Every cache except `https://cache.nixos.org/` requires a priority above 40, such as `?priority=50`, so Nix asks the official cache first. No other URL option is allowed. A trusted key can sign **any** path, including one the official cache serves.
+
+Machine and service `packages` also accept a whole `/nix/store/HASH-NAME` output path. agOS downloads missing outputs and never builds a derivation from a path. A valid path already on the machine needs no signature.
+
+`agos apply` checks the proposed settings before downloading, then writes `/etc/nix/agos.conf` and restarts the active daemon. Running builds continue. Use `agos undo` to restore the previous settings. You can change build capacity and platforms, caches, builders, time and connection limits, free space thresholds, `keep-outputs`, `keep-derivations` and `log-lines`. The checks catch mistakes. A config can still run code as root.
+
+### Remote builds
+
+1. On the build machine, add the requesting machine's `/etc/ssh/ssh_host_ed25519_key.pub` to `ssh_keys`. Prefix the line with `restrict,command="/run/current-system/sw/bin/nix-daemon --stdio" ` including the space. Never authorize the bare key.
+2. On the requesting machine, add one `build_on([Builder { host: "b1", host_key: key }])` to `parts`. Set `key` to the build machine's verified public host key line from that same path. Use a hostname or IPv4 address. The optional `jobs` defaults to 1. List all builders in that one call.
+
+Share a builder only among machines that trust one another. The restricted login permits only Nix, but a trusted Nix user effectively has root access. Other users there can read build inputs, and your machine accepts the results without a signature.
 
 ## Home profiles
 

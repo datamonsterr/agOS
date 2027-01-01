@@ -8,6 +8,7 @@ pub struct Part {
     pub files: Vec<File> = []
     pub open_ports: Vec<u64> = []
     pub ports: Vec<Port> = []
+    pub nix: str = ""
 }
 
 /// Reasons that a machine's parts are refused, kept in this area's own enum and text.

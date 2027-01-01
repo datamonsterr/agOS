@@ -1,0 +1,93 @@
+namespace fleet
+
+/// A remote machine that Nix may build on.
+/// `host_key` is the line in `/etc/ssh/ssh_host_ed25519_key.pub` of that machine.
+@derive(std.Json, Eq, Show)
+pub struct Builder {
+    pub host: str
+    pub host_key: str
+    pub jobs: u64 = 1
+}
+
+/// Reasons that Nix settings in a machine's parts are refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum NixInvalid {
+    IncludeDirective { name: str, place: str, line: str }
+    DuplicateSetting { name: str, key: str }
+    BadPublicKey { name: str, key: str }
+    BadNixLine { name: str, place: str, line: str }
+    RefusedSetting { name: str, key: str, reason: str }
+    BadBuilderHost { name: str, host: str }
+    BadBuilderKey { name: str, host: str }
+    BadBuilderJobs { name: str, host: str, jobs: u64 }
+    SecretInNix { name: str, field: str }
+}
+
+pub fn NixInvalid.explain(p: NixInvalid) -> str {
+    match p {
+        .IncludeDirective { name, place, line } =>
+            "machine \"$name\": $place: \"include\" is not allowed in nix: \"$line\""
+        .DuplicateSetting { name, key } =>
+            "machine \"$name\": nix setting \"$key\" is set twice; use \"extra-$key\" to add values"
+        .BadPublicKey { name, key } =>
+            "machine \"$name\": nix public key \"$key\" must be NAME: followed by 44 base64 characters"
+        .BadNixLine { name, place, line } =>
+            "machine \"$name\": $place: invalid nix.conf line$line. Use NAME = VALUE without control characters or a trailing backslash"
+        .RefusedSetting { name, key, reason } => "machine \"$name\": nix setting \"$key\": $reason"
+        .BadBuilderHost { name, host } =>
+            "machine \"$name\": builder host \"$host\" is not valid"
+        .BadBuilderKey { name, host } =>
+            "machine \"$name\": builder \"$host\": host_key must be an ssh-ed25519 public key line"
+        .BadBuilderJobs { name, host, jobs } =>
+            "machine \"$name\": builder \"$host\": jobs is $jobs, use 1 or more"
+        .SecretInNix { name, field } =>
+            "machine \"$name\": remove the private key or token from \"$field\". Everybody on the machine can read the store"
+    }
+}
+
+pub fn NixInvalid.to_invalid(p: NixInvalid) -> Invalid {
+    .Area { text: p.explain() }
+}
+
+const BUILDER_URL: str = "ssh-ng://agent@"
+const BUILDER_KEY: str = "/etc/ssh/ssh_host_ed25519_key"
+
+priv fn builder_ssh(hosts: Vec<str>) -> File {
+    let text = ""
+    for host in hosts {
+        text.push("Match host $host localuser root\n")
+        text.push("  StrictHostKeyChecking yes\n  GlobalKnownHostsFile /dev/null\n")
+        text.push("  IdentitiesOnly yes\n  IdentityAgent none\n  ForwardAgent no\n  ClearAllForwardings yes\n")
+        text.push("  ProxyCommand none\n  ControlPath none\n")
+        text.push("  ConnectTimeout 5\n  ServerAliveInterval 5\n  ServerAliveCountMax 3\n")
+    }
+    File { path: "/etc/ssh/ssh_config.d/00-agos-build.conf", text }
+}
+
+// Nix wants just the type and key. Leave the field empty for an invalid key so validation can report it.
+priv fn builder_key(line: str) -> str {
+    if !no_controls(line) { return "" }
+    let fields = std.text.split_whitespace(line)
+    if fields.len() < 2 || fields[0] != "ssh-ed25519" || fields[1].len() != 68 { return "" }
+    // SSH prefixes the algorithm and the 32 key bytes with their lengths.
+    let packet = std.enc.base64_decode_vec(fields[1], .Standard) ?? []
+    let prefix: Vec<u8> = [0, 0, 0, 11]
+    prefix.append_cloned(std.bytes.of_str(fields[0]))
+    prefix.append_cloned([0, 0, 0, 32])
+    if packet.len() != prefix.len() + 32 || std.bytes.common_prefix_len(packet, prefix) != prefix.len() { return "" }
+    "ssh-ed25519 ${fields[1]}"
+}
+
+/// Nix logs in as the other agent with this machine's host key.
+pub fn build_on(machines: Vec<Builder>) -> Part {
+    if machines.is_empty() { return Part {} }
+    let entries: Vec<str> = []
+    for b in machines {
+        let key = std.enc.base64_str(builder_key(b.host_key), .Standard)
+        entries.push("$BUILDER_URL${b.host} x86_64-linux $BUILDER_KEY ${b.jobs} 1 - - $key")
+    }
+    Part {
+        nix: "builders = ${std.text.join(entries, " ; ")}\n"
+        files: [builder_ssh([b.host.clone() for b in machines])]
+    }
+}

@@ -127,6 +127,13 @@ priv fn check_service(machine: str, s: Service, mut found: Vec<Invalid>) {
             found.push(ServiceInvalid.BadUnitText { name: machine.clone(), service: s.name.clone(), field: field.clone() }.to_invalid())
         }
     }
+    if s.name == "nix-daemon" {
+        for var in ["NIX_CONFIG", "NIX_CONF_DIR", "NIX_USER_CONF_FILES"] {
+            if s.more.contains(var) || s.env.any({ v => v.name == var }) {
+                found.push(.Area { text: "machine \"$machine\": leave $var out of nix-daemon. Use Part.nix" })
+            }
+        }
+    }
     check_env(machine, s, mut found)
     check_keys(machine, s, mut found)
     check_more(machine, s, mut found)

@@ -6,6 +6,7 @@ priv fn live_folder(path: str, rules: Map<str, str>) -> str {
     if path.starts_with("files/tmpfiles.d/") { return "tmpfiles" }
     if path.starts_with("files/udev/rules.d/") || (path.starts_with("etc/udev/rules.d/") && rules.contains_str(path[4..])) { return "udev" }
     if path.starts_with("files/dbus-1/system.d/") || path.starts_with("tools/share/dbus-1/") { return "dbus" }
+    if path == "files/nix/agos.conf" { return "nix" }
     if path == "files/ssh/sshd_config" { return "sshd" }
     ""
 }
