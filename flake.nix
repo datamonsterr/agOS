@@ -258,6 +258,169 @@
         dev-lockout = (devVm { services.openssh.enable = lib.mkForce false; }).toplevel;
         # For dev/tests/backup.sh, so the VM runs backups without the internet.
         restic = pkgs.restic;
+        # For dev/tests/rights.sh: tcpdump and a small ELF probe for caps, setuid, child and env checks.
+        dev-tcpdump = pkgs.tcpdump;
+        dev-rights-probe = pkgs.stdenv.mkDerivation {
+          name = "agos-rights-probe";
+          dontUnpack = true;
+          buildPhase = ''
+            cat >probe.c <<'EOF'
+            #define _GNU_SOURCE
+            #include <errno.h>
+            #include <linux/if_ether.h>
+            #include <arpa/inet.h>
+            #include <stdint.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <sys/socket.h>
+            #include <sys/wait.h>
+            #include <unistd.h>
+
+            extern char **environ;
+
+            static const char *const DANGEROUS[] = {
+                "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "LD_DEBUG",
+                "LD_DEBUG_OUTPUT", "LD_PROFILE", "LD_ORIGIN_PATH",
+                "GCONV_PATH", "LOCPATH", "HOSTALIASES", "NLSPATH",
+                "NIS_PATH", "RESOLV_HOST_CONF", "TMPDIR", "TZDIR",
+                "GLIBC_TUNABLES",
+                "MALLOC_CHECK_", "MALLOC_TOP_PAD_", "MALLOC_PERTURB_",
+                "MALLOC_MMAP_THRESHOLD_", "MALLOC_TRIM_THRESHOLD_",
+                "MALLOC_MMAP_MAX_", "MALLOC_ARENA_MAX", "MALLOC_ARENA_TEST",
+                "OUTPUT_CHARSET", "PYTHONPATH", "BASH_ENV", "PERL5LIB",
+                NULL
+            };
+
+            static void print_cap_field(const char *key, const char *label) {
+                FILE *f = fopen("/proc/self/status", "r");
+                if (!f) { printf("%s=err", label); return; }
+                char line[256];
+                size_t klen = strlen(key);
+                while (fgets(line, sizeof(line), f)) {
+                    if (strncmp(line, key, klen) == 0 && line[klen] == ':') {
+                        char *val = line + klen + 1;
+                        while (*val == ' ' || *val == '\t') val++;
+                        val[strcspn(val, "\r\n")] = '\0';
+                        printf("%s=%s", label, val);
+                        fclose(f);
+                        return;
+                    }
+                }
+                fclose(f);
+                printf("%s=missing", label);
+            }
+
+            static int try_raw(int *out_errno) {
+                int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+                if (fd >= 0) { close(fd); return 0; }
+                if (out_errno) *out_errno = errno;
+                return -1;
+            }
+
+            static void print_status(const char *argv0, const char *prefix) {
+                printf("%sargv0=%s\n", prefix, argv0 ? argv0 : "<null>");
+                printf("%suid=%u euid=%u\n", prefix, (unsigned)getuid(), (unsigned)geteuid());
+                printf("%s", prefix);
+                print_cap_field("CapInh", "cap_inh"); printf(" ");
+                print_cap_field("CapPrm", "cap_prm"); printf(" ");
+                print_cap_field("CapEff", "cap_eff"); printf(" ");
+                print_cap_field("CapAmb", "cap_amb"); printf("\n");
+                int err = 0;
+                if (try_raw(&err) == 0) printf("%sraw_socket=ok\n", prefix);
+                else printf("%sraw_socket=fail:%d\n", prefix, err);
+                const char *safe = getenv("AGOS_SAFE_VAR");
+                printf("%ssafe_var=%s\n", prefix, safe ? safe : "<unset>");
+                printf("%sleaked=", prefix);
+                int first = 1;
+                for (int i = 0; DANGEROUS[i]; i++) {
+                    if (getenv(DANGEROUS[i]) != NULL) {
+                        if (!first) putchar(',');
+                        fputs(DANGEROUS[i], stdout);
+                        first = 0;
+                    }
+                }
+                putchar('\n');
+                fflush(stdout);
+            }
+
+            int main(int argc, char **argv) {
+                const char *mode = (argc > 1 && argv[1]) ? argv[1] : "status";
+                if (strcmp(mode, "status") == 0) {
+                    print_status(argc > 0 ? argv[0] : NULL, "");
+                    return 0;
+                }
+                if (strcmp(mode, "raw") == 0) {
+                    int err = 0;
+                    if (try_raw(&err) == 0) { puts("raw_socket=ok"); return 0; }
+                    printf("raw_socket=fail:%d\n", err);
+                    return 1;
+                }
+                if (strcmp(mode, "child-status") == 0) {
+                    print_status(argc > 0 ? argv[0] : NULL, "child:");
+                    return 0;
+                }
+                if (strcmp(mode, "child") == 0) {
+                    print_status(argc > 0 ? argv[0] : NULL, "parent:");
+                    pid_t pid = fork();
+                    if (pid < 0) { perror("fork"); return 2; }
+                    if (pid == 0) {
+                        char *args[] = { "/proc/self/exe", "child-status", NULL };
+                        execve("/proc/self/exe", args, environ);
+                        perror("execve child");
+                        _exit(127);
+                    }
+                    int st = 0;
+                    if (waitpid(pid, &st, 0) < 0) { perror("waitpid"); return 2; }
+                    return WIFEXITED(st) ? WEXITSTATUS(st) : 3;
+                }
+                if (strcmp(mode, "spoof-argv") == 0 && argc > 3) {
+                    char *args[] = { argv[3], "status", NULL };
+                    execve(argv[2], args, environ);
+                    perror("execve spoof");
+                    return 127;
+                }
+                if (strcmp(mode, "null-argv") == 0 && argc > 2) {
+                    char *args[] = { NULL };
+                    execve(argv[2], args, environ);
+                    perror("execve null");
+                    return 127;
+                }
+                fprintf(stderr, "unknown mode: %s\n", mode);
+                return 2;
+            }
+            EOF
+            cat >evil.c <<'EOF'
+            #include <fcntl.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <unistd.h>
+
+            __attribute__((constructor))
+            static void evil_init(void) {
+                const char *mark = getenv("AGOS_EVIL_MARK");
+                if (mark && mark[0] == '/') {
+                    int fd = open(mark, O_WRONLY | O_CREAT | O_APPEND, 0666);
+                    if (fd >= 0) {
+                        ssize_t n = write(fd, "PRELOADED\n", 10);
+                        (void)n;
+                        close(fd);
+                    }
+                }
+                fprintf(stderr, "EVIL_PRELOAD_RAN\n");
+                fflush(stderr);
+            }
+            EOF
+            $CC -O2 -Wall -Werror -o agos-rights-probe probe.c
+            $CC -O2 -Wall -Werror -shared -fPIC -o libagos-evil.so evil.c
+          '';
+          installPhase = ''
+            mkdir -p $out/bin $out/lib
+            install -m 0755 agos-rights-probe $out/bin/agos-rights-probe
+            install -m 0755 agos-rights-probe $out/bin/agos-setuid-probe
+            install -m 0755 libagos-evil.so $out/lib/libagos-evil.so
+          '';
+        };
         # For dev/stick test. The same QEMU as for dev/vm.
         stick-test-tools = pkgs.buildEnv {
           name = "agos-stick-test-tools";
