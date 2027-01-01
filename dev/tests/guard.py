@@ -1138,6 +1138,8 @@ def who_can_log_in():
         ("the router gives no IPv6 any more", ways({"a": card(2, 2)}), ways({"a": card(2)}), fine),
         ("IPv4 is gone", ways({"a": card(2, 2)}), ways({"a": card(six=2)}), silent),
         ("a card without a cable does not answer for another", ways({"a": card(2), "b": card(2, carrier=False)}), ways({"a": card(0), "b": card(2, carrier=False)}), wrong),
+        ("a second card gets its cable in the trial, and does not answer for the first", ways({"a": card(2), "b": card(2, carrier=False)}), ways({"a": card(0), "b": card(2)}), wrong),
+        ("a second card gets its cable in the trial, and refuses", ways({"a": card(2), "b": card(2, carrier=False)}), ways({"a": card(2), "b": card(0)}), fine),
         ("one of two cards loses its cable", ways({"a": card(2), "b": card(2)}), ways({"a": card(2, carrier=False), "b": card(2)}), fine),
         ("one of two cards refuses", ways({"a": card(2), "b": card(2)}), ways({"a": card(0), "b": card(2)}), wrong),
         ("no cable any more", ways({"a": card(2)}), ways({"a": card(2, carrier=False)}), silent),
