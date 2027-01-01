@@ -189,29 +189,38 @@ two_hosts_and_tags_keep_copies() {
   ids=$(in_vm "sudo /etc/backup/share snapshots --json | jq -r '.[].id'") || return
   if ! grep -qxF -- "$other_host_id" <<<"$ids"; then echo "other host snapshot $other_host_id was deleted"; return 1; fi
   if ! grep -qxF -- "$other_tag_id" <<<"$ids"; then echo "other tag snapshot $other_tag_id was deleted"; return 1; fi
+  [[ $(wc -l <<<"$ids") == 3 ]] || { echo "--keep-last 1 should leave one local copy and both other copies"; return 1; }
   drop_ext4_mount /mnt/agos-bkp-share /run/agos-bkp-share.img || return
 }
 
 # --- exit 3 (missing source path) counts as failed, and the copy stays
 
 exit_three_counts_as_failed_and_keeps_copy() {
-  local part cnt
-  in_vm "sudo install -d -m 0755 /srv/bkp-e3 && echo present | sudo tee /srv/bkp-e3/ok.txt >/dev/null && sudo rm -rf /srv/bkp-e3-missing" || return
+  local part first
+  in_vm "sudo install -d -m 0755 /srv/bkp-e3 /srv/bkp-e3-missing && echo first | sudo tee /srv/bkp-e3/ok.txt >/dev/null" || return
   make_ext4_mount /mnt/agos-bkp-e3 32 /run/agos-bkp-e3.img || return
-  part=$(backup_part e3 '["/srv/bkp-e3", "/srv/bkp-e3-missing"]' "/mnt/agos-bkp-e3")
+  part=$(backup_part e3 '["/srv/bkp-e3", "/srv/bkp-e3-missing"]' "/mnt/agos-bkp-e3" daily "" "" "--keep-last 2")
   config_backup "$part" || return
   put_key backup-e3 "RESTIC_PASSWORD=$bkp_pass"$'\n' || return
+  run_backup_unit e3 || { unit_journal e3; return 1; }
+  first=$(in_vm "sudo /etc/backup/e3 snapshots --json | jq -er '.[0].id'") || return
+  in_vm "sudo rmdir /srv/bkp-e3-missing && echo present | sudo tee /srv/bkp-e3/ok.txt >/dev/null" || return
   if run_backup_unit e3 >/dev/null 2>&1; then
     echo "backup-e3 succeeded despite missing source path (expected exit 3 failure)"
     return 1
   fi
-  cnt=$(in_vm "sudo /etc/backup/e3 snapshots --json | jq 'length'") || return
-  if [[ -z $cnt ]] || ((cnt < 1)); then
-    echo "exit 3 copy was not kept (snapshots=$cnt)"
-    return 1
-  fi
+  in_vm "systemctl show -P ExecMainStatus backup-e3.service | grep -qx 3" || { unit_journal e3; return 1; }
+  check_repo_snapshots_count e3 2 || return
   check_restored_file e3 /srv/bkp-e3/ok.txt "present" || return
   check_failed_and_agos_check e3 || return
+  # A partial copy must not take one of the two places reserved for finished copies.
+  in_vm "sudo mkdir /srv/bkp-e3-missing && echo last | sudo tee /srv/bkp-e3/ok.txt >/dev/null" || return
+  run_backup_unit e3 || { unit_journal e3; return 1; }
+  check_restored_file e3 /srv/bkp-e3/ok.txt "last" || return
+  in_vm "sudo /etc/backup/e3 snapshots --json | jq -r '.[].id' | grep -Fxq '$first'" || {
+    echo "the incomplete copy displaced a good one under --keep-last 2"
+    return 1
+  }
   drop_ext4_mount /mnt/agos-bkp-e3 /run/agos-bkp-e3.img || return
 }
 
