@@ -158,7 +158,7 @@ Alias and command names use ASCII letters, digits, `_`, `.`, `+` and `-`. Never 
 | User service | Next start. Restart the service to pick up changes now |
 | Running shell, agent or box | Keeps its environment. Start a new session, agent or box to get the changes |
 
-`projects` trusts every `.envrc` in the named folders and below. Choose folders whose code you trust. Start with `/` or `~/` and avoid `..`, the root and the home folder itself. An empty list turns this off. Interactive shells load on entry and unload on exit. Elsewhere, review the file before running `direnv allow`. A project's `use flake` runs Nix through nix-direnv.
+`projects` trusts every `.envrc` in the named folders and below. Choose folders whose code you trust. Start with `/` or `~/` and avoid `..`, the home folder and its parents. An empty list turns this off. Interactive shells load on entry and unload on exit. Elsewhere, review the file before running `direnv allow`. A project's `use flake` runs Nix through nix-direnv.
 
 Bash commands, scripts and Claude Code's Bash tool load the project of their starting directory. To run a command after changing directories, use `cd ~/dev/project && bash -c 'make'`.
 

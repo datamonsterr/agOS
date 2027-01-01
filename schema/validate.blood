@@ -289,7 +289,7 @@ pub fn explain(problem: Invalid) -> str {
         }
         .NoDirenv { name, package } => "machine \"$name\": shell.projects uses direnv, so add \"$package\" to packages"
         .NulInShell { name, kind } => "machine \"$name\": remove the NUL byte from shell.$kind"
-        .BadProjectFolder { name, folder } => "machine \"$name\": start shell project \"$folder\" with \"~/\" or \"/\". Choose a folder other than the root or home folder. Remove any \"..\" parts and control characters"
+        .BadProjectFolder { name, folder } => "machine \"$name\": start shell project \"$folder\" with \"~/\" or \"/\". Avoid the home folder and its parents. Remove any \"..\" parts and control characters"
         .BadAliasName { name, alias } => "machine \"$name\": shell alias \"$alias\": use A-Z, a-z, 0-9, _, ., +, -, and do not start with \"-\" or \".\""
         .BadCommandName { name, command } => "machine \"$name\": shell command \"$command\": use A-Z, a-z, 0-9, _, ., +, -, and do not start with \"-\" or \".\""
         .ReservedCommandName { name, command } => "machine \"$name\": shell command \"$command\": names \"agos\" and \"agos-*\" are reserved for agOS"

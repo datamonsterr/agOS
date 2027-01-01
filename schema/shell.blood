@@ -11,7 +11,7 @@ priv fn shell_folder(path: str) -> bool {
 priv fn project(path: str) -> bool {
     if !shell_folder(path) || path.split("/").contains("..") { return false }
     let folder = std.path.normalize(path)
-    folder != "/" && folder != "~" && folder != "/home/agent"
+    folder != "/" && folder != "~" && folder != "/home" && folder != "/home/agent"
 }
 
 priv fn shell_text(mut found: Vec<Invalid>, name: str, kind: str, text: str) {
