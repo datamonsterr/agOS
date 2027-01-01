@@ -45,7 +45,8 @@ pub fn backup(
     at: str = "daily",
     before: str = "",
     host_key: str = "",
-    keep: str = "--keep-daily 7 --keep-weekly 5 --keep-monthly 12"
+    keep: str = "--keep-daily 7 --keep-weekly 5 --keep-monthly 12",
+    on_fail: str = ""
 ) -> Part {
     Part {}
 }

@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034,SC2154
-# Shared helpers for dev/tests/backup.sh and dev/tests/backup-silent.sh.
+# Shared helpers for dev/tests/backup.sh.
 builds=(restic)
 try=$state/try
 peer_ns=bkp-peer
@@ -76,10 +76,11 @@ ip -n $peer_ns link set peer0 up
 ip -n $peer_ns link set lo up
 
 ssh-keygen -q -t ed25519 -N '' -f $peer_dir/host_ed25519
+ssh-keygen -q -t ed25519 -N '' -f $peer_dir/other_host_ed25519
 ssh-keygen -q -t ed25519 -N '' -f $peer_dir/client_ed25519
 cp $peer_dir/client_ed25519.pub $peer_dir/auth/authorized_keys
 chown -R agent:users $peer_dir/auth $peer_dir/repo
-chmod 0600 $peer_dir/auth/authorized_keys $peer_dir/host_ed25519 $peer_dir/client_ed25519
+chmod 0600 $peer_dir/auth/authorized_keys $peer_dir/host_ed25519 $peer_dir/other_host_ed25519 $peer_dir/client_ed25519
 
 sshd_bin=\$(readlink -f "\$(command -v sshd)")
 sftp_server=\${sshd_bin%/bin/sshd}/libexec/sftp-server
@@ -111,6 +112,10 @@ SH
 
 peer_host_key() {
   in_vm "sudo awk '{print \"$peer_ip \" \$1 \" \" \$2}' $peer_dir/host_ed25519.pub"
+}
+
+wrong_peer_host_key() {
+  in_vm "sudo awk '{print \"$peer_ip \" \$1 \" \" \$2}' $peer_dir/other_host_ed25519.pub"
 }
 
 make_ext4_mount() { # PATH SIZE_MB IMAGE_PATH
@@ -147,6 +152,14 @@ meta=$(stat -c '%U %G %a' "$path")
 [[ $meta == "root root 755" ]] || { echo "wrapper $path meta is '$meta' (want 'root root 755')"; exit 1; }
 grep -qF -- "$to" "$path" || { echo "wrapper $path does not mention target $to"; exit 1; }
 grep -qF -- "/run/agos/keys/backup-$name" "$path" || { echo "wrapper $path does not reference /run/agos/keys/backup-$name"; exit 1; }
+grep -qF -- "/run/current-system/tools/bin/restic" "$path" || { echo "wrapper $path does not use /run/current-system/tools/bin/restic"; exit 1; }
+rc=0
+grep -qE '^[[:space:]]*(source|\.)[[:space:]]' "$path" || rc=$?
+case $rc in
+  1) ;;
+  0) echo "wrapper $path must read the key file as data, not source it"; exit 1 ;;
+  *) echo "grep failed with rc=$rc checking source in $path"; exit 1 ;;
+esac
 if [[ -n $secret ]]; then
   rc=0
   grep -qF -- "$secret" "$path" || rc=$?
@@ -164,13 +177,17 @@ run_backup_unit() { # NAME -> exit status of systemctl start backup-NAME.service
   in_vm "sudo systemctl reset-failed 'backup-$1.service' 2>/dev/null || true; sudo systemctl start 'backup-$1.service'"
 }
 
-unit_journal() { # NAME
-  in_vm "sudo journalctl -b -u 'backup-$1.service' -u 'agos-failed@backup-$1.service' -o cat --no-pager -n 40"
+unit_journal() { # NAME [SINCE_EPOCH]
+  local since=${2:-}
+  if [[ -n $since ]]; then
+    in_vm "sudo journalctl -b --since '@$since' -u 'backup-$1.service' -u 'agos-failed@backup-$1.service' -o cat --no-pager -n 80"
+  else
+    in_vm "sudo journalctl -b -u 'backup-$1.service' -u 'agos-failed@backup-$1.service' -o cat --no-pager -n 80"
+  fi
 }
 
 check_restored_file() { # NAME INCLUDE_PATH EXPECTED_FILE_CONTENT
-  local name=$1 include=$2 want=$3
-  local got
+  local name=$1 include=$2 want=$3 got
   [[ -n $want ]] || { echo "expected content for $name:$include is empty"; return 1; }
   got=$(in_vm "bash -se -- '$name' '$include'" <<'SH'
 set -euo pipefail
@@ -178,10 +195,45 @@ name=$1 include=$2
 out=$(mktemp -d)
 trap 'sudo rm -rf "$out"' EXIT
 sudo /etc/backup/"$name" restore latest --include "$include" --target "$out" >/dev/null
-cat "$out$include"
+sudo cat "$out$include"
 SH
   ) || { echo "restore failed for $name:$include"; return 1; }
   [[ $got == "$want" ]] || { echo "restored $include mismatch: got '$got' (want '$want')"; return 1; }
+}
+
+check_restored_dir() { # NAME SRC_DIR
+  local name=$1 src=$2
+  in_vm "bash -se -- '$name' '$src'" <<'SH'
+set -euo pipefail
+name=$1 src=$2
+out=$(mktemp -d)
+trap 'sudo rm -rf "$out"' EXIT
+sudo /etc/backup/"$name" restore latest --include "$src" --target "$out" >/dev/null
+sudo diff -ru "$src" "$out$src"
+echo "dir-diff-ok"
+SH
+}
+
+check_restored_sqlite_dump() { # NAME DUMP_PATH EXPECTED_ROW
+  local name=$1 dump=$2 want=$3 got
+  [[ -n $want ]] || { echo "expected row for $name:$dump is empty"; return 1; }
+  got=$(in_vm "bash -se -- '$name' '$dump'" <<'SH'
+set -euo pipefail
+name=$1 dump=$2
+out=$(mktemp -d)
+trap 'sudo rm -rf "$out"' EXIT
+sudo /etc/backup/"$name" restore latest --include "$dump" --target "$out" >/dev/null
+sudo python3 - "$out$dump" "$out/restored.db" <<'PY'
+import sqlite3, sys
+sql = open(sys.argv[1]).read()
+c = sqlite3.connect(sys.argv[2])
+c.executescript(sql)
+rows = [r[0] for r in c.execute("SELECT v FROM items").fetchall()]
+print("\n".join(rows))
+PY
+SH
+  ) || { echo "sqlite restore failed for $name:$dump"; return 1; }
+  [[ $got == "$want" ]] || { echo "restored sqlite row mismatch: got '$got' (want '$want')"; return 1; }
 }
 
 check_repo_snapshots_count() { # NAME WANT_AT_LEAST
@@ -196,19 +248,22 @@ check_repo_snapshots_count() { # NAME WANT_AT_LEAST
   fi
 }
 
-check_small_delta() { # NAME DATA_FILE REPO_DIR
-  local name=$1 data_file=$2 repo_dir=$3 s1 s2 orig delta
+check_small_delta() { # NAME DATA_DIR CHANGED_FILE REPO_DIR
+  local name=$1 data_dir=$2 changed=$3 repo_dir=$4 s1 s2 total delta marker
+  marker="delta-ok-$((6 * 7))"
   s1=$(in_vm "sudo du -sb '$repo_dir' | cut -f1") || return
-  in_vm "echo 'small-delta-line' | sudo tee -a '$data_file' >/dev/null" || return
+  in_vm "printf '%s' '$marker' | sudo tee '$changed' >/dev/null" || return
   run_backup_unit "$name" || { echo "second backup failed for small delta"; unit_journal "$name"; return 1; }
   s2=$(in_vm "sudo du -sb '$repo_dir' | cut -f1") || return
-  orig=$(in_vm "sudo stat -c %s '$data_file'") || return
+  total=$(in_vm "sudo du -sb '$data_dir' | cut -f1") || return
   delta=$((s2 - s1))
-  echo "--    small delta: orig=${orig}B s1=${s1}B s2=${s2}B delta=${delta}B"
-  if [[ -z $s1 || -z $s2 || -z $orig ]] || ((delta < 0 || delta * 10 >= orig)); then
-    echo "small change copied too much: delta=${delta}B for orig=${orig}B"
+  echo "--    small delta: total=${total}B s1=${s1}B s2=${s2}B delta=${delta}B"
+  if [[ -z $s1 || -z $s2 || -z $total ]] || ((delta <= 0 || delta * 10 >= total)); then
+    echo "small change must grow repo by >0 and <10% of ${total}B, got delta=${delta}B"
     return 1
   fi
+  check_repo_snapshots_count "$name" 2 || return
+  check_restored_file "$name" "$changed" "$marker" || return
 }
 
 check_failed_and_agos_check() { # NAME
@@ -226,33 +281,44 @@ check_failed_and_agos_check() { # NAME
 }
 
 check_unmounted_disk_refused() { # NAME MNT_DIR
-  local name=$1 mnt=$2 log
+  local name=$1 mnt=$2 log jlog since
   in_vm "systemctl cat 'backup-$name.service' >/dev/null" || { echo "backup-$name.service does not exist"; return 1; }
   in_vm "sudo bash -c 'mountpoint -q \"$mnt\" && { echo \"$mnt is mounted\"; exit 1; } || true; rm -rf \"$mnt\" && mkdir -p \"$mnt\"'" || return
+  since=$(in_vm date +%s) || return
   if run_backup_unit "$name" >/dev/null 2>&1; then
     echo "backup-$name succeeded even though $mnt is not mounted"
     return 1
   fi
   log=$(in_vm "sudo find '$mnt' -mindepth 1 -print") || return
   [[ -z $log ]] || { echo "backup-$name wrote to unmounted $mnt: $log"; return 1; }
+  in_vm "sudo test ! -e '/var/lib/backup-$name/made'" || { echo "made marker created when $mnt was not mounted"; return 1; }
+  jlog=$(unit_journal "$name" "$since") || return
+  if ! grep -qiF -- "is not mounted" <<<"$jlog"; then
+    echo "unmounted disk journal did not say 'is not mounted':"
+    echo "$jlog"
+    return 1
+  fi
   check_failed_and_agos_check "$name" || return
 }
 
-check_wrong_password_fails() { # NAME WRONG_PASS
-  local name=$1 wrong=$2 jlog
+check_wrong_password_fails() { # NAME WRONG_PASS FAIL_FILE
+  local name=$1 wrong=$2 fail_file=$3 jlog since
   in_vm "systemctl cat 'backup-$name.service' >/dev/null" || { echo "backup-$name.service does not exist"; return 1; }
+  in_vm "sudo rm -f '$fail_file'" || return
   clear_on_fail_limit "$name" || return
   put_key "backup-$name" "RESTIC_PASSWORD=$wrong"$'\n' || return
+  since=$(in_vm date +%s) || return
   if run_backup_unit "$name" >/dev/null 2>&1; then
     echo "backup-$name succeeded with wrong password"
     return 1
   fi
-  jlog=$(unit_journal "$name") || return
+  jlog=$(unit_journal "$name" "$since") || return
   if ! grep -qiE 'wrong password|incorrect password|exit.*12' <<<"$jlog"; then
     echo "wrong password journal did not report password failure:"
     echo "$jlog"
     return 1
   fi
+  in_vm "for ((i = 0; i < 50; i++)); do sudo test -e '$fail_file' && exit 0; sleep 0.1; done; echo 'on_fail did not write $fail_file'; exit 1" || return
   check_failed_and_agos_check "$name" || return
 }
 
@@ -268,127 +334,161 @@ check_no_marker_keeps_repo() { # NAME EXPECTED_OLD_ID
 }
 
 check_missing_repo_with_marker() { # NAME REPO_DIR
-  local name=$1 repo=$2 jlog
+  local name=$1 repo=$2 jlog since left
   in_vm "systemctl cat 'backup-$name.service' >/dev/null" || { echo "backup-$name.service does not exist"; return 1; }
   in_vm "sudo test -e '/var/lib/backup-$name/made'" || {
     echo "missing marker /var/lib/backup-$name/made"
     return 1
   }
-  in_vm "sudo rm -rf '$repo' && sudo mkdir -p '$repo'" || return
+  in_vm "sudo find '$repo' -mindepth 1 -delete" || return
+  since=$(in_vm date +%s) || return
   if run_backup_unit "$name" >/dev/null 2>&1; then
     echo "backup-$name recreated a gone repository even though marker exists"
     return 1
   fi
-  jlog=$(unit_journal "$name") || return
+  jlog=$(unit_journal "$name" "$since") || return
   if ! grep -qF -- "the repository is gone" <<<"$jlog"; then
     echo "missing repo with marker did not say 'the repository is gone':"
     echo "$jlog"
     return 1
   fi
+  left=$(in_vm "sudo find '$repo' -mindepth 1 -print") || return
+  [[ -z $left ]] || { echo "gone repo was modified after error: $left"; return 1; }
 }
 
-check_silent_server_ends() { # NAME
-  local name=$1 start end elapsed rc=0
-  start=$(in_vm date +%s) || return
-  # Freeze only children of the peer sshd (via its pidfile) so our VM SSH session is untouched.
-  in_vm "sudo bash -se -- '$name'" <<SH || rc=$?
+check_silent_after_login() { # NAME
+  local name=$1
+  in_vm "sudo bash -se -- '$name'" <<SH
 set -euo pipefail
 name=\$1
-peer_pid=\$(cat $peer_dir/sshd.pid)
+[[ -f /etc/backup/\$name ]] || { echo "missing wrapper /etc/backup/\$name"; exit 1; }
+sed -i 's/ServerAliveInterval=30/ServerAliveInterval=2/g' "/etc/backup/\$name"
+systemctl reset-failed "backup-\$name.service" 2>/dev/null || true
+resume_all() {
+  local p
+  for p in \$(ip netns pids $peer_ns 2>/dev/null || true); do
+    kill -CONT "\$p" 2>/dev/null || true
+  done
+}
+trap resume_all EXIT
 (
   for ((i = 0; i < 200; i++)); do
-    child=\$(pgrep -P "\$peer_pid" | head -n 1 || true)
-    if [[ -n \$child ]]; then
-      kill -STOP "\$child" 2>/dev/null || true
+    found=0
+    for p in \$(ip netns pids $peer_ns 2>/dev/null || true); do
+      cmd=\$(tr '\0' ' ' <"/proc/\$p/cmdline" 2>/dev/null || true)
+      if [[ \$cmd == *sftp-server* ]]; then found=1; break; fi
+    done
+    if ((found == 1)); then
+      for p in \$(ip netns pids $peer_ns 2>/dev/null || true); do
+        kill -STOP "\$p" 2>/dev/null || true
+      done
       exit 0
     fi
-    sleep 0.05
+    sleep 0.02
   done
-  echo "never saw peer sshd child to silence" >&2
+  echo "never saw sftp-server in $peer_ns" >&2
   exit 2
 ) &
 freezer=\$!
-trap 'pkill -CONT -P "\$peer_pid" 2>/dev/null || true' EXIT
 start_s=\$(date +%s)
 rc=0
-timeout 170 systemctl start "backup-\$name.service" || rc=\$?
+timeout 35 systemctl start "backup-\$name.service" || rc=\$?
 end_s=\$(date +%s)
 wait "\$freezer" || exit 2
-echo "elapsed=\$((end_s - start_s)) rc=\$rc"
-((rc != 0 && rc != 124))
+elapsed=\$((end_s - start_s))
+echo "--    silent after login ended in \${elapsed}s (rc=\$rc)"
+((rc != 0 && rc != 124 && elapsed >= 5)) || {
+  echo "expected silent-after-login failure via keepalive (elapsed=\${elapsed}s rc=\$rc)"
+  exit 1
+}
 SH
-  end=$(in_vm date +%s) || return
-  elapsed=$((end - start))
-  echo "--    silent server ended in ${elapsed}s (rc=$rc)"
-  ((rc == 0 && elapsed >= 100 && elapsed <= 165)) || {
-    echo "expected silent server to fail via keepalive (100..165s), got elapsed=${elapsed}s rc=$rc"
-    unit_journal "$name"
-    return 1
-  }
 }
 
-check_sigkill_and_recover() { # NAME PHASE(backup|prune) REPO_DIR
-  local name=$1 phase=$2 repo=$3
-  in_vm "sudo bash -se -- '$name' '$phase' '$repo'" <<'SH'
+check_silent_before_connect() { # NAME
+  local name=$1
+  in_vm "sudo bash -se -- '$name'" <<SH
 set -euo pipefail
-name=$1 phase=$2 repo=$3
-systemctl reset-failed "backup-$name.service" 2>/dev/null || true
-find_restic_in_phase() {
-  local p exe cmd
-  for p in /proc/[0-9]*; do
-    [[ -r $p/cmdline ]] || continue
-    exe=$(readlink -f "$p/exe" 2>/dev/null || true)
-    [[ $exe == */restic ]] || continue
-    cmd=$(tr '\0' ' ' <"$p/cmdline" 2>/dev/null || true)
-    if [[ $phase == backup && $cmd == *" backup "* ]]; then
-      echo "${p#/proc/}"
-      return 0
-    elif [[ $phase == prune && $cmd == *" forget "* && $cmd == *"--prune"* ]]; then
-      echo "${p#/proc/}"
-      return 0
-    fi
-  done
-  return 1
+name=\$1
+[[ -f /etc/backup/\$name ]] || { echo "missing wrapper /etc/backup/\$name"; exit 1; }
+sed -i 's/ConnectTimeout=30/ConnectTimeout=2/g' "/etc/backup/\$name"
+systemctl reset-failed "backup-\$name.service" 2>/dev/null || true
+ip netns exec $peer_ns iptables -I INPUT -p tcp --dport 22 -j DROP
+trap 'ip netns exec $peer_ns iptables -D INPUT -p tcp --dport 22 -j DROP 2>/dev/null || true' EXIT
+start_s=\$(date +%s)
+rc=0
+timeout 20 systemctl start "backup-\$name.service" || rc=\$?
+end_s=\$(date +%s)
+elapsed=\$((end_s - start_s))
+echo "--    silent before connect ended in \${elapsed}s (rc=\$rc)"
+((rc != 0 && rc != 124 && elapsed >= 1)) || {
+  echo "expected silent-before-connect failure via ConnectTimeout (elapsed=\${elapsed}s rc=\$rc)"
+  exit 1
 }
+SH
+}
+
+check_sigkill_and_recover() { # NAME PHASE(backup|prune) REPO_DIR CHECK_FILE CHECK_HASH
+  local name=$1 phase=$2 repo=$3 file=$4 want_sha=$5
+  in_vm "sudo bash -se -- '$name' '$phase' '$repo' '$file' '$want_sha'" <<'SH'
+set -euo pipefail
+name=$1 phase=$2 repo=$3 file=$4 want_sha=$5
+systemctl reset-failed "backup-$name.service" 2>/dev/null || true
+if [[ $phase == backup ]]; then
+  pat='restic.* backup '
+else
+  pat='restic.* forget .*--prune'
+fi
 systemctl start --no-block "backup-$name.service"
 killed=0
+shopt -s nullglob
 for ((i = 0; i < 400; i++)); do
-  if pid=$(find_restic_in_phase); then
-    if [[ -n $(find "$repo/locks" -mindepth 1 -maxdepth 1 2>/dev/null || true) ]]; then
-      kill -KILL "$pid" 2>/dev/null || true
-      killed=1
-      break
-    fi
+  pid=$(pgrep -f "$pat" | head -n 1 || true)
+  if [[ -n $pid ]]; then
+    for ((j = 0; j < 200; j++)); do
+      real_locks=0
+      for lf in "$repo"/locks/*; do
+        [[ $lf == *-tmp-* ]] || real_locks=1
+      done
+      if ((real_locks == 1)); then
+        kill -KILL "$pid" 2>/dev/null || true
+        killed=1
+        break 2
+      fi
+    done
   fi
-  sleep 0.02
+  sleep 0.01
 done
-((killed == 1)) || { echo "did not catch restic in phase $phase with a lock"; exit 1; }
+((killed == 1)) || { echo "did not catch restic in phase $phase with a non-tmp lock"; exit 1; }
 for ((i = 0; i < 50; i++)); do
   state=$(systemctl show -P ActiveState "backup-$name.service")
   [[ $state != activating && $state != deactivating ]] && break
   sleep 0.1
 done
-locks=$(find "$repo/locks" -mindepth 1 -maxdepth 1 | wc -l)
-((locks >= 1)) || { echo "expected stale lock left after SIGKILL in $phase"; exit 1; }
+locks=0
+for lf in "$repo"/locks/*; do
+  [[ $lf == *-tmp-* ]] || locks=$((locks + 1))
+done
+((locks >= 1)) || { echo "expected stale non-tmp lock left after SIGKILL in $phase"; exit 1; }
 systemctl reset-failed "backup-$name.service" 2>/dev/null || true
 systemctl start "backup-$name.service"
-left=$(find "$repo/locks" -mindepth 1 -maxdepth 1 | wc -l)
-((left == 0)) || { echo "stale lock still present after recovery run: $left"; exit 1; }
+left=0
+for lf in "$repo"/locks/*; do
+  [[ $lf == *-tmp-* ]] || left=$((left + 1))
+done
+((left == 0)) || { echo "stale non-tmp lock still present after recovery run: $left"; exit 1; }
+/etc/backup/"$name" check >/dev/null
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+/etc/backup/"$name" restore latest --include "$file" --target "$out" >/dev/null
+got_sha=$(sha256sum "$out$file" | awk '{print $1}')
+[[ $got_sha == "$want_sha" ]] || { echo "restored $file sha mismatch after SIGKILL($phase): $got_sha != $want_sha"; exit 1; }
 echo "sigkill-recovered-$phase"
 SH
 }
 
-check_on_fail_ran() { # NAME
-  local name=$1 ts
-  ts=$(in_vm "systemctl show -P ExecMainStartTimestampMonotonic 'agos-failed@backup-$name.service'") || return
-  [[ -n $ts && $ts != 0 ]] || {
-    echo "on_fail unit agos-failed@backup-$name.service did not run (ExecMainStartTimestampMonotonic=${ts:-empty})"
-    return 1
-  }
-}
-
-check_full_disk_recovers() { # NAME MNT_DIR
-  local name=$1 mnt=$2
+check_full_disk_recovers() { # NAME MNT_DIR DATA_FILE WANT_SHA
+  local name=$1 mnt=$2 data_file=$3 want_sha=$4 since jlog
+  since=$(in_vm date +%s) || return
   in_vm "sudo bash -se -- '$name' '$mnt'" <<'SH'
 set -euo pipefail
 name=$1 mnt=$2
@@ -397,5 +497,20 @@ avail=$(df -BM --output=avail "$mnt" | tail -n 1 | tr -dc '0-9')
 systemctl reset-failed "backup-$name.service" 2>/dev/null || true
 systemctl start "backup-$name.service"
 echo "full-disk-recovered"
+SH
+  jlog=$(unit_journal "$name" "$since") || return
+  if ! grep -qiF -- "no space left" <<<"$jlog"; then
+    echo "full-disk recovery journal did not mention 'no space left':"
+    echo "$jlog"
+    return 1
+  fi
+  in_vm "bash -se -- '$name' '$data_file' '$want_sha'" <<'SH'
+set -euo pipefail
+name=$1 file=$2 want=$3
+out=$(mktemp -d)
+trap 'sudo rm -rf "$out"' EXIT
+sudo /etc/backup/"$name" restore latest --include "$file" --target "$out" >/dev/null
+got=$(sudo sha256sum "$out$file" | awk '{print $1}')
+[[ $got == "$want" ]] || { echo "latest after full-disk recovery does not match new 3 MiB file"; exit 1; }
 SH
 }

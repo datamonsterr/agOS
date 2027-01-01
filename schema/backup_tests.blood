@@ -42,36 +42,40 @@ priv fn all_part_text(p: Part) -> str {
     out
 }
 
-test "BackupInvalid reasons explain the machine and backup name" {
+test "BackupInvalid reasons explain the backup name and convert with the machine name" {
     let cases: Vec<(BackupInvalid, str)> = [
-        (.BadName { name: "box", backup: "-bad" }, "-bad"),
-        (.NoFolders { name: "box", backup: "db" }, "folder"),
-        (.BadFolder { name: "box", backup: "db", path: "rel/path" }, "rel/path"),
-        (.BadTarget { name: "box", backup: "db", to: "" }, "target"),
-        (.MissingHostKey { name: "box", backup: "db" }, "host_key"),
-        (.BadHostKey { name: "box", backup: "db" }, "host_key"),
-        (.BadKeep { name: "box", backup: "db" }, "keep"),
-        (.BadBefore { name: "box", backup: "db" }, "before"),
+        (.BadName { backup: "-bad" }, "-bad"),
+        (.NoFolders { backup: "db" }, "folder"),
+        (.BadFolder { backup: "db", path: "rel/path" }, "rel/path"),
+        (.BadTarget { backup: "db", to: "mnt/backups" }, "mnt/backups"),
+        (.MissingHostKey { backup: "db" }, "host_key"),
+        (.BadHostKey { backup: "db" }, "host_key"),
+        (.BadKeep { backup: "db" }, "keep"),
     ]
     for (reason, token) in cases {
         let msg = reason.explain()
-        assert msg.contains("\"box\"") && msg.contains(token)
-        assert reason.to_invalid() == .Area { text: msg }
+        assert !msg.contains("\"box\"") && msg.contains(token)
+        assert reason.to_invalid("box") == .Area { text: "machine \"box\": $msg" }
     }
 }
 
-test "local backup builds a root timer service, one key, and a 0755 wrapper file" {
+test "local backup builds a root timer service, restic in Part.packages, one key, and a 0755 wrapper file" {
     let p = backup("data", ["/var/lib/app"], "/mnt/backups")
     assert problems(backup_machine([p.clone()])) == []
+    assert p.packages.contains("restic")
 
     let s = backup_service(p)?
     assert s.name == "backup-data"
     assert s.user is .Root
     assert s.when == .At { calendar: "daily" }
-    assert s.packages.contains("restic")
+    assert !s.packages.contains("restic")
     assert s.keys == ["backup-data"]
     assert s.run.contains("/etc/backup/data")
-    assert !s.on_fail.is_empty()
+    assert s.run.contains("/run/current-system/tools/bin")
+    assert s.on_fail.is_empty()
+
+    let with_hook = backup("data", ["/var/lib/app"], "/mnt/backups", "daily", "", "", "--keep-daily 7", "cat >/run/data-fail")
+    assert backup_service(with_hook)?.on_fail == "cat >/run/data-fail"
 
     let f = backup_file(p, "/etc/backup/data")?
     assert f.mode == "0755"
@@ -79,7 +83,9 @@ test "local backup builds a root timer service, one key, and a 0755 wrapper file
     assert f.group == "root"
     assert f.text.contains("/mnt/backups")
     assert f.text.contains("/run/agos/keys/backup-data")
+    assert f.text.contains("/run/current-system/tools/bin/restic")
     assert !f.text.contains("backup-data-ssh")
+    assert !f.text.contains("\nsource ") && !f.text.contains("\n. ")
     assert !secret(f.text)
 
     let all = all_part_text(p)
@@ -89,9 +95,11 @@ test "local backup builds a root timer service, one key, and a 0755 wrapper file
     assert all.contains("unlock") && !all.contains("--remove-all")
     assert all.contains("/var/lib/backup-data/made")
     assert all.contains("the repository is gone")
+    assert all.contains("no space left")
+    assert all.contains("is not mounted")
 }
 
-test "sftp backup adds the ssh key, known_hosts line, and silent-server timeouts" {
+test "sftp backup adds the ssh key, known_hosts line, ConnectTimeout=30, and silent-server timeouts" {
     let hk = "backup.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
     let p = backup(
         "offsite",
@@ -113,9 +121,13 @@ test "sftp backup adds the ssh key, known_hosts line, and silent-server timeouts
     assert f.mode == "0755"
     assert f.text.contains("/run/agos/keys/backup-offsite")
     assert f.text.contains("/run/agos/keys/backup-offsite-ssh")
+    assert f.text.contains("/run/current-system/tools/bin/restic")
     assert f.text.contains("BatchMode=yes")
+    assert f.text.contains("ConnectTimeout=30")
     assert f.text.contains("ServerAliveInterval=30")
     assert f.text.contains("ServerAliveCountMax=4")
+    assert f.text.contains("StrictHostKeyChecking=yes")
+    assert !f.text.contains("StrictHostKeyChecking=no")
     assert !secret(f.text)
 
     let all = all_part_text(p)
@@ -135,7 +147,7 @@ test "s3 backup uses only the single environment key" {
     assert !f.text.contains("backup-bucket-ssh")
 }
 
-test "a 19-character backup name is accepted and longer or invalid names are refused" {
+test "a 19-character backup name is accepted and longer or invalid names return BadName" {
     let max_name = "a234567890123456789"
     assert max_name.len() == 19
     let ok = backup(max_name, ["/var/data"], "/mnt/backups")
@@ -153,47 +165,66 @@ test "a 19-character backup name is accepted and longer or invalid names are ref
         "a b",
     ] {
         let p = backup(bad, ["/var/data"], "/mnt/backups")
-        let errs = problems(backup_machine([p]))
-        assert !errs.is_empty()
+        assert problems(backup_machine([p])) == [
+            BackupInvalid.BadName { backup: bad.clone() }.to_invalid("box")
+        ]
     }
 }
 
-test "invalid calendar, duplicate backup, and bad paths or records are refused" {
+test "invalid calendar, duplicate backup, and bad paths or records return their exact reasons" {
     let bad_cal = backup("db", ["/var/data"], "/mnt/backups", "daily\nUnit=sshd")
-    assert !problems(backup_machine([bad_cal])).is_empty()
+    assert problems(backup_machine([bad_cal])) == [
+        .BadCalendar { name: "box", service: "backup-db", calendar: "daily\nUnit=sshd" }
+    ]
 
     let first = backup("db", ["/var/data"], "/mnt/backups")
     let second = backup("db", ["/var/other"], "/mnt/backups")
-    assert !problems(backup_machine([first, second])).is_empty()
+    let dup = problems(backup_machine([first, second]))
+    assert dup.contains(PartInvalid.DuplicateService { name: "box", service: "backup-db", first: "parts[0]", second: "parts[1]" }.to_invalid())
+    assert dup.contains(PartInvalid.DuplicateFile { name: "box", path: "/etc/backup/db", first: "parts[0]", second: "parts[1]" }.to_invalid())
 
     let empty_folders = backup("db", [], "/mnt/backups")
-    assert !problems(backup_machine([empty_folders])).is_empty()
+    assert problems(backup_machine([empty_folders])) == [
+        BackupInvalid.NoFolders { backup: "db" }.to_invalid("box")
+    ]
 
     for bad_folder in ["rel/path", "", ctl_str("/var/", 10, "a"), "/var/a\\"] {
         let p = backup("db", [bad_folder.clone()], "/mnt/backups")
-        assert !problems(backup_machine([p])).is_empty()
+        assert problems(backup_machine([p])) == [
+            BackupInvalid.BadFolder { backup: "db", path: bad_folder.clone() }.to_invalid("box")
+        ]
     }
 
-    for bad_to in ["", ctl_str("/mnt/", 10, "b"), "/mnt/b\\"] {
+    for bad_to in ["", "mnt/backups", ctl_str("/mnt/", 10, "b"), "/mnt/b\\"] {
         let p = backup("db", ["/var/data"], bad_to)
-        assert !problems(backup_machine([p])).is_empty()
+        assert problems(backup_machine([p])) == [
+            BackupInvalid.BadTarget { backup: "db", to: bad_to.clone() }.to_invalid("box")
+        ]
     }
 
     let missing_hk = backup("db", ["/var/data"], "sftp:u@h:/repo")
-    assert !problems(backup_machine([missing_hk])).is_empty()
+    assert problems(backup_machine([missing_hk])) == [
+        BackupInvalid.MissingHostKey { backup: "db" }.to_invalid("box")
+    ]
 
     for bad_hk in ["host ssh-ed25519 AAAA\nother", "host ssh-ed25519 AAAA\\"] {
         let p = backup("db", ["/var/data"], "sftp:u@h:/repo", "daily", "", bad_hk)
-        assert !problems(backup_machine([p])).is_empty()
+        assert problems(backup_machine([p])) == [
+            BackupInvalid.BadHostKey { backup: "db" }.to_invalid("box")
+        ]
     }
 
     for bad_keep in ["--keep-daily 1\n--prune", "--keep-daily 1\\"] {
         let p = backup("db", ["/var/data"], "/mnt/backups", "daily", "", "", bad_keep)
-        assert !problems(backup_machine([p])).is_empty()
+        assert problems(backup_machine([p])) == [
+            BackupInvalid.BadKeep { backup: "db" }.to_invalid("box")
+        ]
     }
 
     for bad_before in [ctl_str("echo ", 0, "x"), ctl_str("echo ", 13, "x")] {
         let p = backup("db", ["/var/data"], "/mnt/backups", "daily", bad_before)
-        assert !problems(backup_machine([p])).is_empty()
+        assert problems(backup_machine([p])) == [
+            ServiceInvalid.BadUnitText { name: "box", service: "backup-db", field: "run" }.to_invalid()
+        ]
     }
 }
