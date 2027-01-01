@@ -799,8 +799,19 @@ class Live(unittest.TestCase):
                 (folder / name).write_text(name)
 
         with mock.patch.multiple(live, run=run, TOP=str(self.folder)), mock.patch.object(live.os, "chown"):
-            live.get_server("/system", "goat2")
+            live.get_server("/system", "goat2", live.server_folder("goat2"))
         self.assertEqual(os.listdir(self.folder / "var/lib/goat2"), ["files-1"])
+
+    def test_agent_gets_into_the_folder_of_its_server(self):
+        """The old Linux has no /var/lib in the folder that looks like the installer, and this program makes its files for root only."""
+        before = os.umask(0o077)
+        self.addCleanup(os.umask, before)
+        with mock.patch.object(live, "TOP", str(self.folder)), mock.patch.object(live.os, "chown") as chown:
+            folder = live.server_folder("goat2")
+        self.assertEqual(folder, f"{self.folder}/var/lib/goat2")
+        chown.assert_called_once_with(folder, *live.AGENT)
+        for path in ("var", "var/lib"):
+            self.assertEqual((self.folder / path).stat().st_mode & 0o777, 0o755, path)
 
     def test_it_says_that_it_leaves_for_agos(self):
         """Until the restart it still answers. Who asks then must not read that the installer is back."""

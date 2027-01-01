@@ -337,7 +337,7 @@ def download():
         wanted.append(os.path.realpath(recipe) if os.path.exists(recipe) else path)
     # All at once: the machine may be away while they come.
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        each = [pool.submit(get_server, system, name) for name in servers]
+        each = [pool.submit(get_server, system, name, server_folder(name)) for name in servers]
         if wanted:
             each.append(pool.submit(again, lambda: run("xargs", "nix-store", "--realise", input="\n".join(wanted))))
         said = time.monotonic()
@@ -351,12 +351,21 @@ def download():
             one.result()
 
 
-def get_server(system, name):
-    """nix/server.sh tries again by itself, and says how it is in this folder."""
-    # As on agOS, which takes what is there.
+def server_folder(name):
+    """Where agOS has it too, because nix/server.sh takes what is there."""
     folder = f"{TOP}/var/lib/{name}"
+    # On the old Linux nothing of this is there, and our umask would keep agent out.
+    for parent in (f"{TOP}/var", f"{TOP}/var/lib"):
+        if not os.path.isdir(parent):
+            os.mkdir(parent)
+            os.chmod(parent, 0o755)
     os.makedirs(folder, exist_ok=True)
     os.chown(folder, *AGENT)
+    return folder
+
+
+def get_server(system, name, folder):
+    """nix/server.sh tries again by itself, and says how it is in this folder."""
     run("setpriv", "--reuid=1000", "--regid=100", "--clear-groups", "env", "HOME=/home/agent", f"STATE_DIRECTORY={folder}",
         "timeout", "3600", "bash", f"{system}/etc/agos/server", name, "--only-get")  # fmt: skip
     for left in os.listdir(folder):
