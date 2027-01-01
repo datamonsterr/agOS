@@ -1,17 +1,13 @@
-# The steps of the folders in compose/live.blood. A missing file of ours leaves the empty rules of the base.
-# shellcheck disable=SC2329
-live_ports() {
-  agos-load-ports "$1/agos/ports"
-}
-
-# After a cut, either system's settings may still be live. Run each changed step just once.
-live_folders() { # NEW OLD...
-  local new=$1 from folder hash failed=0
-  local -A next=() previous=() changed=()
+# After a cut any of these systems can have left changes, including the last default.
+declare -A changes=()
+live_diff() { # NEW OLD...
+  local new=$1 from folder hash
+  local -A next=() previous=()
+  changes=()
   shift
   # Before agos/live an open port left a regular file instead of the link to the empty rules.
   for from in "$new" "$@"; do
-    [[ -e $from/agos/live || -L $from/agos/ports ]] || changed[ports]=1
+    [[ -e $from/agos/live || -L $from/agos/ports ]] || changes[ports]=1
   done
   if [[ -e $new/agos/live ]]; then
     while read -r folder hash; do next[$folder]=$hash; done <"$new/agos/live"
@@ -22,11 +18,35 @@ live_folders() { # NEW OLD...
       while read -r folder hash; do previous[$folder]=$hash; done <"$from/agos/live"
     fi
     for folder in "${!next[@]}" "${!previous[@]}"; do
-      [[ ${next[$folder]-} == "${previous[$folder]-}" ]] || changed[$folder]=1
+      [[ ${next[$folder]-} == "${previous[$folder]-}" ]] || changes[$folder]=1
     done
+    [[ $from/etc -ef $new/etc ]] && continue
+    # Older releases with files have no list. Let setup-etc compare those.
+    [[ -e $from/agos/etc && -e $new/agos/etc &&
+       $(<"$from/agos/etc") == "$(<"$new/agos/etc")" ]] || changes[etc]=1
   done
-  for folder in "${!changed[@]}"; do
-    "live_$folder" "$new" || failed=1
+}
+
+# setup-etc.pl also reports failed writes with a warning and a zero exit status.
+write_etc() {
+  local output status=0
+  output=$(timeout "$@" 2>&1) || status=$?
+  [[ -z $output ]] || echo "$output"
+  ((status == 0)) && [[ $output != *'could not'* && $output != *'may fail'* ]]
+}
+
+live_folders() { # check|apply|back NEW OLD...
+  local mode=$1 new=$2 folder steps=()
+  shift 2
+  for folder in "${!changes[@]}"; do
+    case $folder in
+      ports | etc | modules | sysctl | tmpfiles | udev | dbus | sshd) ;;
+      *) echo "unknown live step $folder" >&2; return 1 ;;
+    esac
   done
-  return "$failed"
+  if [[ $mode == check && -n ${changes[etc]-} && -e $new/agos/etc ]]; then steps+=(etc); fi
+  for folder in modules sysctl tmpfiles udev dbus sshd; do
+    [[ -z ${changes[$folder]-} ]] || steps+=("$folder")
+  done
+  ((${#steps[@]} == 0)) || python3 -IS "$LIVE_FILES" "$mode" "${steps[*]}" "$new" "$@"
 }

@@ -44,12 +44,6 @@ same_base() {
 live=/run/agos-live
 [[ -e $live ]] || realpath /run/booted-system >"$live"
 shopt -s nullglob globstar dotglob
-# The links in /etc follow /run/current-system. Only a new or missing name needs setup-etc.
-same_files() {
-  local file old_files=("$1"/files/**/*) new_files=("$2"/files/**/*)
-  ((${#old_files[@]} == ${#new_files[@]})) || return 1
-  for file in "${old_files[@]}"; do [[ -e $2/files/${file#"$1/files/"} ]] || return 1; done
-}
 same_text() {
   [[ -f $1/$3 && -f $2/$3 && $(<"$1/$3") == "$(<"$2/$3")" ]]
 }
@@ -89,7 +83,11 @@ remember_stops() {
 declare -A base_state=() running_base=()
 deferred=()
 report_deferred() {
+  local line
   ((${#deferred[@]} == 0)) || say "changes to ${deferred[*]} take effect after a restart"
+  while IFS= read -r line; do
+    [[ $line != 'agos-files: '* ]] || say "${line#agos-files: }"
+  done <"$log"
 }
 # Compare with Bash alone. A change of the tools comes here too, and 45 processes made it 10% slower.
 switch() {
@@ -98,6 +96,8 @@ switch() {
   local environment='' env_file=home/shell/environment.conf
   for path in "$new"/units/*.wants/*; do wanted[${path##*/}]=1; done
   mapfile -t systems <"$live"
+  live_diff "$new" "${systems[@]}" "$default"
+  [[ -z ${changes[etc]-} ]] || etc=
   if [[ -d $new/home/merge || -e ~agent/.local/state/agos/settings ]]; then home=1; fi
   if [[ -d $new/home/shell/rc && ! -e ~agent/.bashrc && ! -L ~agent/.bashrc ]]; then home=1; fi
   for from in "${systems[@]}"; do
@@ -119,7 +119,6 @@ switch() {
     if [[ -f $from/$env_file || -f $new/$env_file ]] && { [[ -z $base ]] || ! same_text "$from" "$new" "$env_file"; }; then
       environment=1
     fi
-    [[ $from/etc -ef $new/etc ]] || same_files "$from" "$new" || etc=
     # A cut may have left links of any of these systems. Compare names, never the files in the user's home.
     if [[ -d $from/home/merge ]]; then home=1; fi
     if [[ -e $from/agos/home || -e $new/agos/home ]]; then
@@ -166,16 +165,16 @@ switch() {
     # Only what we made can differ, so NixOS has nothing to look for.
     ln -sfn "$new" /run/current-system.new && mv -T /run/current-system.new /run/current-system || failed=1
   else
-    timeout 60 "$new/bin/switch-to-configuration" test || failed=1
+    write_etc 60 "$new/bin/switch-to-configuration" test || failed=1
     etc=same
   fi
   ((failed == 0)) || [[ -n $back ]] || return 1
   # The units and port rules do not need the new /etc links. Wait for all three before starting services.
-  [[ -n $etc ]] || { "$new/agos/setup-etc" "$new/etc" & jobs+=($!); }
+  [[ -n $etc ]] || { write_etc 10 "$new/agos/setup-etc" "$new/etc" & jobs+=($!); }
   # A pending automatic restart can use the reloaded command immediately.
   # When its home links change, wait for the linker before reloading.
   [[ -n $units || -n $home ]] || { systemctl daemon-reload & jobs+=($!); }
-  live_folders "$new" "${systems[@]}" || failed=1
+  [[ -z ${changes[ports]-} ]] || agos-load-ports "$new/agos/ports" || failed=1
   for job in "${jobs[@]}"; do wait "$job" || failed=1; done
   # Both activations above and an older base can leave /etc/static on a single generation.
   [[ -n $base && -n $etc && /etc/static -ef /run/current-system/etc ]] || ln -sfnT /run/current-system/etc /etc/static || failed=1
@@ -196,6 +195,13 @@ switch() {
   ((failed == 0)) || [[ -n $back ]] || return 1
   [[ -z $environment ]] || reload_environment || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
+  # A device or the bus can start a service immediately. Load its unit first.
+  live_folders "${back:-apply}" "$new" "${systems[@]}" "$default" || failed=1
+  ((failed == 0)) || [[ -n $back ]] || return 1
+  if [[ -n ${changes[sshd]-} ]]; then
+    running_base[sshd.service]=1
+    unset 'dropins[sshd.service]' # already restarted with the new settings
+  fi
   local policy source recover=() retry=()
   for unit in "${!dropins[@]}"; do
     # NixOS writes these policies in the unit or in overrides.conf, including for aliases.
@@ -298,6 +304,7 @@ if [[ -e $default/agos && ( $old == "$new" ||
   old=$default
 fi
 ran+=("$default")
+live_diff "$new" "${ran[@]}"
 # Check the candidate units together while reading the old system's state.
 verify=() verifier=
 if [[ $what != --undo ]]; then
@@ -327,6 +334,7 @@ fi
 # tell us whether a service was already broken: its unit must match every system that ran.
 known='' stopped=()
 while read -r unit _ state _; do
+  [[ $unit != sshd.service || -z ${changes[sshd]-} ]] || continue
   if [[ -e $new/units/$unit ]]; then
     for from in "${ran[@]}"; do same_text "$from" "$new" "units/$unit" || continue 2; done
     [[ $state == activating ]] || stopped+=("$unit")
@@ -357,6 +365,7 @@ if [[ -n $verifier ]] && { ! wait "$verifier" || [[ -s $log ]]; }; then
   cat "$log" >&2
   exit 1
 fi
+live_folders check "$new" "${ran[@]}" || { say "cannot load the new files"; exit 1; }
 # The new system brings its own check, because it knows its own tools.
 try() {
   local undone

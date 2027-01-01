@@ -1,0 +1,326 @@
+"""Check changed files before activation, or apply them after /etc and the units are in place."""
+import grp
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shlex
+import subprocess
+import sys
+
+
+mode, steps, target, *systems = sys.argv[1:]
+new = Path(target)
+old = list(dict.fromkeys(map(Path, systems)))
+checking = mode == "check"
+back = mode == "back"
+
+
+def say(message):
+    print(f"agos-files: {message}", file=sys.stderr)
+
+
+def run(*args, files=()):
+    result = subprocess.run(
+        ["timeout", "--kill-after=1", "10", *args], stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+    )
+    # Some checkers warn about a line and still report success.
+    warnings = [line for line in result.stdout.splitlines()
+                if " style: " not in line and any(str(path) in line for path in files)]
+    if result.returncode or warnings:
+        reason = result.stdout.strip() or f"exit {result.returncode}"
+        raise ValueError(f"{args[0]}: {reason}")
+    return result.stdout
+
+
+def lines(path):
+    try:
+        return path.read_text().splitlines()
+    except FileNotFoundError:
+        return []
+
+
+def etc():
+    for entry in lines(new / "agos/etc"):
+        if " -> " in entry or " " not in entry:
+            continue
+        path, _, owner, group, _ = entry.split()
+        try:
+            pwd.getpwnam(owner)
+            grp.getgrnam(group)
+        except KeyError as error:
+            raise ValueError(f"/etc/{path}: {error}") from error
+
+
+# Save the first value, even through a reboot or a cut halfway through restoring it.
+before = Path("/var/lib/agos/before")
+saved = {}
+
+
+def save():
+    before.parent.mkdir(mode=0o700, exist_ok=True)
+    temp = before.with_suffix(".new")
+    with temp.open("w") as out:
+        for key, value in saved.items():
+            print(json.dumps([key, value]), file=out)
+        out.flush()
+        os.fsync(out.fileno())
+    temp.replace(before)
+    directory = os.open(before.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def remember(path):
+    if str(path) in saved:
+        return
+    if not path.stat().st_mode & 0o444:
+        raise ValueError(f"{path}: cannot read the previous value")
+    value = path.read_text().removesuffix("\n")
+    if not checking:
+        selected = re.search(r"\[([^\]]+)\]", value) if path.is_relative_to("/sys") else None
+        saved[str(path)] = selected[1] if selected else value
+
+
+def restore(prefix, wanted):
+    for key in list(saved):
+        if not key.startswith(prefix) or Path(key) in wanted:
+            continue
+        try:
+            Path(key).write_text(saved[key] + "\n")
+        except OSError as error:
+            say(f"cannot restore {key}: {error}")
+        del saved[key]
+        save()
+
+
+def records(files):
+    for path in files:
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith(("#", ";")):
+                yield line
+
+
+def module_name(name):
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", name):
+        raise ValueError(f"invalid kernel module name {name!r}")
+    return name.replace("-", "_")
+
+
+def requested(system):
+    return {module_name(name) for name in records((system / "files/modules-load.d").glob("*.conf"))}
+
+
+def settings(system):
+    options = {}
+    blocked = set()
+    for line in records(sorted((system / "files/modprobe.d").glob("*.conf"))):
+        kind, *words = line.split()
+        if kind in ("options", "blacklist", "install") and not words:
+            raise ValueError(f"{kind} needs a module name")
+        if kind == "options":
+            options.setdefault(module_name(words[0]), []).extend(words[1:])
+        elif kind in ("blacklist", "install"):
+            blocked.add(module_name(words[0]))
+    return options, blocked
+
+
+def loaded(name):
+    return Path("/sys/module", name).is_dir()
+
+
+def check_modules(load, options, blocked):
+    early = set(lines(new / "agos/initrd-modules"))
+    directory = new / "etc/modprobe.d"
+    configs = list(directory.glob("*.conf"))
+    forbidden = set()
+    for line in records(configs):
+        words = line.split()
+        if words[0] in ("blacklist", "install") and len(words) > 1:
+            forbidden.add(words[1].replace("-", "_"))
+    for name in load | options.keys() | blocked:
+        if name in early and (name in options or name in blocked):
+            raise ValueError(f"{name} loads in the initrd, too early to change it")
+        if name in load and name in forbidden:
+            raise ValueError(f"{name} is blocked in {directory}")
+        directory_arg = "/dev/null" if name in blocked else directory
+        plan = run("modprobe", "-C", directory_arg, "-n", "-v", name, files=configs)
+        if any(line.startswith("install ") for line in plan.splitlines()):
+            raise ValueError(f"{name} has an install command")
+        if name in options:
+            if run("modinfo", "-n", name).strip() == "(builtin)":
+                raise ValueError(f"{name} is built in, too early for module options")
+            params = {line.partition(":")[0] for line in run("modinfo", "-p", name).splitlines()}
+            for item in options[name]:
+                if item.partition("=")[0].replace("-", "_") not in params:
+                    raise ValueError(f"{name}: unknown option {item}")
+
+
+def modules():
+    load = requested(new)
+    options, blocked = settings(new)
+    if checking:
+        check_modules(load, options, blocked)
+        return
+    previous = [settings(system) for system in old]
+    for name in options.keys() | blocked:
+        if loaded(name) and any(opts.get(name) != options.get(name) or (name in denied) != (name in blocked)
+                                for opts, denied in previous):
+            say(f"changes to {name} take effect after a restart")
+    for name in sorted(load):
+        if not loaded(name) and run("modinfo", "-n", name).strip() != "(builtin)":
+            saved[f"module:{name}"] = None
+            save()
+            run("modprobe", name)
+    for key in list(saved):
+        if not key.startswith("module:"):
+            continue
+        name = key.removeprefix("module:")
+        if name in load or name in blocked:
+            continue
+        if loaded(name):
+            try:
+                # rmmod leaves dependencies alone and refuses a module still in use.
+                run("rmmod", name)
+            except ValueError as error:
+                say(f"{error}. {name} will go away after a restart")
+        del saved[key]
+        save()
+    run("udevadm", "control", "--reload")
+
+
+def sysctls(system):
+    result = {}
+    for line in records(sorted((system / "files/sysctl.d").glob("*.conf"))):
+        key, _, value = line.partition("=")
+        optional = key.startswith("-")
+        key = key.removeprefix("-").strip()
+        # sysctl.d uses the first separator to decide whether to swap dots and slashes.
+        if "." in key.partition("/")[0]:
+            key = key.translate(str.maketrans("./", "/."))
+        result[Path("/proc/sys", key)] = (value.strip(), optional)
+    return result
+
+
+def sysctl():
+    wanted = sysctls(new)
+    previous = [sysctls(system) for system in old]
+    changed = {key for entries in previous for key in wanted.keys() | entries.keys()
+               if wanted.get(key) != entries.get(key)}
+    for path in wanted:
+        try:
+            remember(path)
+        except FileNotFoundError:
+            if wanted[path][1] or (checking and any(requested(new) - requested(s) for s in old)):
+                continue
+            raise
+    if checking:
+        return
+    save()
+    if changed:
+        run(os.environ["SYSTEMD_SYSCTL"], "--strict",
+            *(f"--prefix=/{key.relative_to('/proc/sys')}" for key in sorted(changed)))
+    restore("/proc/sys/", wanted)
+
+
+def tmpfiles():
+    files = sorted((new / "files/tmpfiles.d").glob("*.conf"))
+    writes = set()
+    for line in records(files):
+        words = shlex.split(line)
+        if len(words) < 2:
+            continue  # systemd-tmpfiles gives the line number
+        kind, name = words[:2]
+        path = Path(name)
+        if kind.startswith("d") and path.exists() and not path.is_dir():
+            raise ValueError(f"{path}: expected a directory")
+        if kind.startswith("w") and name.startswith("/sys/"):
+            remember(path)
+            writes.add(path)
+    if checking:
+        if files:
+            run("systemd-tmpfiles", "--dry-run", "--create", *files, files=files)
+        return
+    save()
+    if files:
+        run("systemd-tmpfiles", "--create", *files, files=files)
+    restore("/sys/", writes)
+
+
+def verify_rules(files, packaged):
+    if not files:
+        return
+    flags = ["--resolve-names=late"] if packaged else []
+    run("udevadm", "verify", "--no-style", "--no-summary", *flags, *files, files=files)
+    # verify accepts both MODE="rw" and a program that udevd cannot execute.
+    assignment = re.compile(r'(?:^|,)\s*(MODE|RUN(?:\{program\})?|IMPORT\{program\}|PROGRAM)\s*[+:!-]?={1,2}\s*"(.*?)"')
+    for line in records(files):
+        for field, value in assignment.findall(line):
+            if field == "MODE":
+                if not re.fullmatch("[0-7]{3,4}", value):
+                    raise ValueError(f"invalid udev mode {value!r}")
+                continue
+            if not value.strip():
+                continue
+            program = value.split(maxsplit=1)[0]
+            if program.startswith("/run/current-system/"):
+                path = new / program.removeprefix("/run/current-system/")
+            else:
+                path = Path(os.environ["UDEV_LIB"], program)
+            if not path.is_file() or not os.access(path, os.X_OK):
+                raise ValueError(f"udev cannot run {path}")
+
+
+def udev():
+    if checking:
+        verify_rules(sorted((new / "files/udev/rules.d").glob("*.rules")), False)
+        verify_rules([new / "etc" / line.partition(" -> ")[0] for line in lines(new / "agos/etc")
+                      if line.startswith("udev/rules.d/") and " -> " in line], True)
+        return
+    run("udevadm", "control", "--reload")
+    wait = [] if back else ["--settle"]
+    run("udevadm", "trigger", *wait, "--action=add", "--subsystem-nomatch=block", "--subsystem-nomatch=net")
+    run("udevadm", "trigger", *wait, "--action=change", "--subsystem-match=block", "--subsystem-match=net")
+    say("devices without a matching rule can keep their rights until reconnected or restarted")
+
+
+def dbus():
+    if not checking:
+        run("busctl", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus", "ReloadConfig")
+
+
+def sshd():
+    if not checking:
+        run("systemctl", "restart", "sshd.service")
+        return
+    config = new / "etc/ssh/sshd_config"
+    output = run(os.environ["SSHD"], "-T", "-f", config, "-C", "user=agent,host=localhost,addr=127.0.0.1",
+                 files=[config])
+    keys = output.splitlines()
+    if ("port 22" not in keys or "pubkeyauthentication yes" not in keys
+            or not any(line.startswith("authorizedkeysfile ") and "/etc/ssh/authorized_keys.d/%u" in line.split()
+                       for line in keys)
+            or any(line.startswith(("allowusers ", "denyusers ", "allowgroups ", "denygroups ")) for line in keys)):
+        raise ValueError(f"{config}: keep port 22 and public key login with authorized_keys.d/%u, "
+                         "without allow or deny lists for users or groups")
+
+
+actions = {step.__name__: step for step in (etc, modules, sysctl, tmpfiles, udev, dbus, sshd)}
+failed = False
+if not checking and set(steps.split()).intersection(("modules", "sysctl", "tmpfiles")):
+    saved = dict(json.loads(line) for line in lines(before))
+for name in steps.split():
+    try:
+        actions[name]()
+    except (OSError, ValueError) as error:
+        say(f"{name}: {error}")
+        failed = True
+        if not back:
+            break
+sys.exit(int(failed))
