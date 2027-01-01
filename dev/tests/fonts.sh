@@ -11,10 +11,12 @@ ew_default_sans_conf='<?xml version="1.0"?>
 <fontconfig>
   <alias>
     <family>sans-serif</family>
-    <prefer><family>DejaVu Serif</family></prefer>
+    <prefer><family>Liberation Sans</family></prefer>
   </alias>
 </fontconfig>
 '
+ew_default_before=""
+ew_pdf_after=""
 
 # Render a minimal HTML page to PDF inside a fresh box and inspect pdffonts.
 font_pdf_fonts() { # BOX_NAME
@@ -36,12 +38,9 @@ agos box run --name $box -- sh -c '
 SH
 }
 
-u34_fonts_in_box() {
-  local out default_before default_after emoji_out conf_out
+u34_missing_before() {
+  local out
   know "${built[@]}" || return
-  trap 'ew_rm_box fontbox; trap - RETURN' RETURN
-
-  # Before change: font family is NOT in pdffonts output from a box.
   out=$(font_pdf_fonts fontbox) || { printf '%s\n' "$out"; return 1; }
   if ! grep -Fxq "FONT_PDF_DONE" <<<"$out"; then
     echo "font_pdf_fonts did not finish before change:"
@@ -53,19 +52,28 @@ u34_fonts_in_box() {
     printf '%s\n' "$out"
     return 1
   fi
+  ew_default_before=$(in_vm 'fc-match -f "%{family}\n" sans-serif' </dev/null 2>&1) || { echo "fc-match failed: $ew_default_before"; return 1; }
+}
 
-  default_before=$(in_vm 'fc-match -f "%{family}\n" sans-serif' </dev/null 2>&1) || { echo "fc-match failed: $default_before"; return 1; }
+font_pdf_after() {
+  if [[ -z $ew_pdf_after ]]; then
+    ew_pdf_after=$(font_pdf_fonts fontbox) || return 1
+  fi
+  printf '%s\n' "$ew_pdf_after"
+}
 
-  # Add the font package and override the default sans-serif family via /etc/fonts/conf.d.
+u34_family_in_box() {
+  local out conf_out lib_path=${built[1]}
+  ew_pdf_after=""
   config_ew "Part {
     packages: [\"$ew_font_pkg\"]
-    files: [File { path: \"/etc/fonts/conf.d/99-agos-sans.conf\", text: $(blood_str "$ew_default_sans_conf") }]
+    files: [File { path: \"/etc/fonts/conf.d/50-agos-sans.conf\", text: $(blood_str "$ew_default_sans_conf") }]
   }" || return
 
-  # Generated fontconfig dir entry must use store paths, never /run/current-system.
-  conf_out=$(in_vm 'grep -rn "<dir>" /etc/fonts/conf.d/ || true' </dev/null) || return
-  if ! grep -q "/nix/store/.*share/fonts" <<<"$conf_out"; then
-    echo "missing store path <dir> in /etc/fonts/conf.d/:"
+  # Use grep -Rn so symlinks under /etc/fonts/conf.d/ are followed; require exact Liberation store path.
+  conf_out=$(in_vm 'grep -Rn "<dir>" /etc/fonts/conf.d/ || true' </dev/null) || return
+  if ! grep -Fq "<dir>${lib_path}/share/fonts" <<<"$conf_out"; then
+    echo "missing <dir>${lib_path}/share/fonts in /etc/fonts/conf.d/:"
     printf '%s\n' "$conf_out"
     return 1
   fi
@@ -75,30 +83,58 @@ u34_fonts_in_box() {
     return 1
   fi
 
-  # In a new box, pdffonts now lists Liberation.
-  out=$(font_pdf_fonts fontbox) || { printf '%s\n' "$out"; return 1; }
-  if ! grep -Fxq "FONT_PDF_DONE" <<<"$out" || ! grep -qi "Liberation" <<<"$out"; then
-    echo "expected Liberation in pdffonts output from box after change:"
+  out=$(font_pdf_after) || { printf '%s\n' "$out"; return 1; }
+  if ! grep -Fxq "FONT_PDF_DONE" <<<"$out" || ! grep -qiE "Liberation[- ]?Serif" <<<"$out"; then
+    echo "expected Liberation Serif in pdffonts output from box after change:"
     printf '%s\n' "$out"
     return 1
   fi
+}
 
-  # Default sans-serif changed to DejaVu Serif.
+u34_default_sans() {
+  local default_after out
   default_after=$(in_vm 'fc-match -f "%{family}\n" sans-serif' </dev/null 2>&1) || { echo "fc-match after failed: $default_after"; return 1; }
-  if [[ $default_after == "$default_before" ]] || ! grep -qi "DejaVu Serif" <<<"$default_after"; then
-    echo "expected sans-serif default to switch from '$default_before' to DejaVu Serif, got '$default_after'"
+  if [[ $default_after == "$ew_default_before" ]] || ! grep -qi "Liberation Sans" <<<"$default_after"; then
+    echo "expected sans-serif default to switch from '$ew_default_before' to Liberation Sans, got '$default_after'"
     return 1
   fi
 
-  # Noto Color Emoji is still present for emoji glyphs.
+  out=$(font_pdf_after) || { printf '%s\n' "$out"; return 1; }
+  if ! grep -Fxq "FONT_PDF_DONE" <<<"$out"; then
+    echo "font_pdf_fonts did not finish:"
+    printf '%s\n' "$out"
+    return 1
+  fi
+  if ! grep -qiE "Liberation[- ]?Sans" <<<"$out"; then
+    echo "expected Liberation Sans in pdffonts output for sans-serif line:"
+    printf '%s\n' "$out"
+    return 1
+  fi
+  if grep -qiE "DejaVu[- ]?Sans" <<<"$out"; then
+    echo "expected DejaVu Sans to be replaced by Liberation Sans in PDF:"
+    printf '%s\n' "$out"
+    return 1
+  fi
+}
+
+u34_emoji() {
+  local emoji_out out
   emoji_out=$(in_vm 'agos box run --name fontbox -- fc-match -f "%{family}\n" ":charset=1f600" </dev/null' </dev/null 2>&1) || { echo "emoji fc-match failed: $emoji_out"; return 1; }
   if ! grep -qi "Noto Color Emoji" <<<"$emoji_out"; then
     echo "expected Noto Color Emoji for U+1F600 in box, got:"
     printf '%s\n' "$emoji_out"
     return 1
   fi
+  out=$(font_pdf_after) || { printf '%s\n' "$out"; return 1; }
+  if ! grep -Fxq "FONT_PDF_DONE" <<<"$out" || ! grep -qiE "NotoColorEmoji|Noto Color Emoji" <<<"$out"; then
+    echo "expected Noto Color Emoji in pdffonts output from box:"
+    printf '%s\n' "$out"
+    return 1
+  fi
+}
 
-  # After undo, Liberation is gone again in a new box.
+u34_undo() {
+  local out
   undo_within 1 || return
   out=$(font_pdf_fonts fontbox) || { printf '%s\n' "$out"; return 1; }
   if ! grep -Fxq "FONT_PDF_DONE" <<<"$out" || grep -qi "Liberation" <<<"$out"; then
@@ -109,5 +145,12 @@ u34_fonts_in_box() {
 }
 
 tests() {
-  expect U34 "a font package appears in pdffonts inside a box, default sans-serif changes, and Noto Color Emoji stays" u34_fonts_in_box
+  local u34_start=$failed
+  trap 'ew_rm_box fontbox; trap - RETURN' RETURN
+  expect - "the family is missing before" u34_missing_before
+  expect - "the family in a PDF from a box" u34_family_in_box
+  expect - "the default for sans-serif" u34_default_sans
+  expect - "an emoji" u34_emoji
+  expect - "undo" u34_undo
+  expect U34 "a font package appears in pdffonts inside a box, default sans-serif changes to Liberation Sans, Noto Color Emoji stays, and undo removes it" id_ok "$u34_start"
 }

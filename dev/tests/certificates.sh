@@ -1,8 +1,10 @@
 # shellcheck shell=bash disable=SC2034,SC2154
 # Certificates trusted everywhere, inside and outside a box (U16).
-builds=(dev-openssl)
+builds=(dev-openssl dev-python-requests)
 # shellcheck source=dev/tests/everywhere.bash
 . dev/tests/everywhere.bash
+
+tls_port=""
 
 # Generate a self-signed CA cert and key on the host using built dev-openssl,
 # copy them to /tmp/ew-tls on the VM, and start an HTTPS server that returns
@@ -32,8 +34,7 @@ CNF
   tar -C "$certs" -c ca.crt ca.key | in_vm 'rm -rf /tmp/ew-tls && mkdir -p /tmp/ew-tls && tar -C /tmp/ew-tls -xm' || return 1
   rm -rf "$certs"
 
-  in_vm 'bash -se' <<'SH'
-set -euo pipefail
+  remote_bash <<'SH'
 mkdir -p /tmp/ew-tls/repo.git/info /tmp/ew-tls/www
 printf 'TLS_OK_%d\n' "$((6 * 7))" >/tmp/ew-tls/www/ok
 
@@ -42,7 +43,7 @@ git -C /tmp/ew-tls/repo.git config http.receivepack false
 git -C /tmp/ew-tls/repo.git update-server-info
 
 cat >/tmp/ew-tls/server.py <<'PY'
-import http.server, os, ssl, sys
+import http.server, os, ssl
 
 os.chdir("/tmp/ew-tls")
 class H(http.server.SimpleHTTPRequestHandler):
@@ -80,17 +81,47 @@ tls_server_stop() {
   in_vm 'systemctl --user stop ew-tls-server.service >/dev/null 2>&1 || true; systemctl --user reset-failed ew-tls-server.service >/dev/null 2>&1 || true; rm -rf /tmp/ew-tls' </dev/null || true
 }
 
-# Check all 5 clients (curl, git, python, node, chromium) against the HTTPS test server.
-# MODE is "trust" or "refuse"; WHERE is "host" or "box".
-tls_check_client() { # MODE WHERE TLS_PORT CLIENT
-  local mode=$1 where=$2 tls_port=$3 client=$4 host=127.0.0.1 cmd out rc=0
+cert_probe_service() { # TLS_PORT
+  local p=$1 py_req=${built[1]}/bin/python3 cmd
+  cmd=$(blood_str "sh -c '
+out=/var/lib/ew-cert-probe/out
+: >\"\$out\"
+for item in \
+  \"curl:curl -fsS --max-time 5 https://127.0.0.1:$p/ok\" \
+  \"python:python3 -c '\''import urllib.request; print(urllib.request.urlopen(\"https://127.0.0.1:$p/ok\", timeout=5).read().decode().strip())'\''\" \
+  \"requests:$py_req -c '\''import requests; print(requests.get(\"https://127.0.0.1:$p/ok\", timeout=5).text.strip())'\''\" \
+  \"node:node -e '\''fetch(\"https://127.0.0.1:$p/ok\").then(r=>r.text()).then(t=>console.log(t.trim())).catch(e=>{console.error(e);process.exit(1)})'\''\"; do
+  name=\${item%%:*}
+  c=\${item#*:}
+  if res=\$(eval \"\$c\" 2>&1); then
+    printf \"%s=OK:%s\\n\" \"\$name\" \"\$(printf \"%s\" \"\$res\" | tr \"\\n\" \" \")\" >>\"\$out\"
+  else
+    printf \"%s=ERR:%s\\n\" \"\$name\" \"\$(printf \"%s\" \"\$res\" | tr \"\\n\" \" \")\" >>\"\$out\"
+  fi
+done
+echo CERT_PROBE_DONE >>\"\$out\"
+'")
+  cat <<EOF
+Service {
+  name: "ew-cert-probe"
+  when: .OnDemand
+  packages: ["curl", "python3", "nodejs"]
+  run: $cmd
+}
+EOF
+}
+
+tls_check_client() { # MODE WHERE CLIENT
+  local mode=$1 where=$2 client=$3 host=127.0.0.1 cmd out rc=0 py_req=${built[1]}/bin/python3
   [[ $where == host ]] || host=host.containers.internal
   local url="https://$host:$tls_port/ok"
   local git_url="https://$host:$tls_port/repo.git"
   case $client in
     curl) cmd="curl -fsS --max-time 5 $url" ;;
+    sudo-curl) cmd="sudo curl -fsS --max-time 5 $url" ;;
     git) cmd="git ls-remote $git_url" ;;
     python) cmd="python3 -c 'import urllib.request; print(urllib.request.urlopen(\"$url\", timeout=5).read().decode().strip())'" ;;
+    requests) cmd="$py_req -c 'import requests; print(requests.get(\"$url\", timeout=5).text.strip())'" ;;
     node) cmd="node -e 'fetch(\"$url\").then(r=>r.text()).then(t=>console.log(t.trim())).catch(e=>{console.error(e);process.exit(1)})'" ;;
     chromium)
       if [[ $where == host ]]; then
@@ -136,73 +167,156 @@ tls_check_client() { # MODE WHERE TLS_PORT CLIENT
   fi
 }
 
-tls_check_all() { # MODE TLS_PORT
-  local mode=$1 tls_port=$2 where client
-  ew_rm_box tlsbox || return 1
-  for where in host box; do
-    for client in curl git python node chromium; do
-      tls_check_client "$mode" "$where" "$tls_port" "$client" || return 1
-    done
+tls_check_service() { # MODE
+  local mode=$1 out name
+  out=$(in_vm 'sudo rm -f /var/lib/ew-cert-probe/out && sudo systemctl start ew-cert-probe.service && for _ in $(seq 1 50); do if sudo grep -Fxq CERT_PROBE_DONE /var/lib/ew-cert-probe/out 2>/dev/null; then break; fi; sleep 0.1; done && sudo cat /var/lib/ew-cert-probe/out' </dev/null 2>&1) || { echo "ew-cert-probe failed: $out"; return 1; }
+  if ! grep -Fxq "CERT_PROBE_DONE" <<<"$out"; then
+    echo "ew-cert-probe did not finish:"
+    printf '%s\n' "$out"
+    return 1
+  fi
+  for name in curl python requests node; do
+    if [[ $mode == trust ]]; then
+      if ! grep -q "^${name}=OK:.*TLS_OK_42" <<<"$out"; then
+        echo "FAIL(service/$name): expected trust:"
+        printf '%s\n' "$out"
+        return 1
+      fi
+    else
+      if ! grep -qiE "^${name}=ERR:.*(cert|ssl|tls|unable to verify|self[- ]signed|trust|authority|unknown issuer)" <<<"$out"; then
+        echo "FAIL(service/$name): expected certificate refusal:"
+        printf '%s\n' "$out"
+        return 1
+      fi
+    fi
   done
 }
 
-u16_certificates_everywhere() {
-  local start_out tls_port ca_pem cert_blood damaged_pem before
-  start_out=$(tls_server_start) || { printf '%s\n' "$start_out"; return 1; }
-  if ! grep -Fxq "TLS_READY" <<<"$start_out"; then
-    echo "TLS server failed to report TLS_READY:"
-    printf '%s\n' "$start_out"
-    return 1
-  fi
-  tls_port=$(sed -n 's/^TLS_PORT=//p' <<<"$start_out")
-  [[ $tls_port =~ ^[0-9]+$ ]] || { echo "invalid TLS port '$tls_port'"; printf '%s\n' "$start_out"; return 1; }
-  trap 'tls_server_stop; ew_rm_box tlsbox; trap - RETURN' RETURN
+u16_refused_before() {
+  local client
+  know "${built[1]}" || return
+  config_ew "Part { open_ports: [$tls_port], services: [$(cert_probe_service "$tls_port")] }" || return
+  ew_rm_box tlsbox || return
+  for client in curl sudo-curl git python requests node chromium; do
+    tls_check_client refuse host "$client" || return
+  done
+  tls_check_service refuse || return
+  for client in curl git python requests node chromium; do
+    tls_check_client refuse box "$client" || return
+  done
+}
 
-  # Open the server port so the rootless box can reach host.containers.internal:$tls_port.
-  config_ew "Part { open_ports: [$tls_port] }" || return
-
-  # Before adding the certificate: every client inside and outside a box refuses the server.
-  tls_check_all refuse "$tls_port" || return
-
-  # Add the CA certificate.
+u16_trusted_outside() {
+  local ca_pem cert_blood client
   ca_pem=$(in_vm cat /tmp/ew-tls/ca.crt </dev/null) || return
   cert_blood=$(blood_str "$ca_pem")
-  config_ew "Part { open_ports: [$tls_port], certificates: [$cert_blood] }" || return
+  config_ew "Part { open_ports: [$tls_port], certificates: [$cert_blood], services: [$(cert_probe_service "$tls_port")] }" || return
 
-  # Check env vars and chromium policy exist.
-  in_vm 'bash -se' <<'SH' || return
-set -euo pipefail
-test -f /etc/chromium/policies/managed/agos-certificates.json
-grep -q CACertificates /etc/chromium/policies/managed/agos-certificates.json
-grep -q NODE_EXTRA_CA_CERTS /etc/set-environment
-grep -q SSL_CERT_FILE /etc/set-environment
-grep -q REQUESTS_CA_BUNDLE /etc/set-environment
-echo CERTS_WIRED
+  remote_bash <<'SH' || return
+if [[ ! -f /etc/chromium/policies/managed/agos-certificates.json ]]; then
+  echo "missing /etc/chromium/policies/managed/agos-certificates.json"
+  exit 1
+fi
+if ! grep -q CACertificates /etc/chromium/policies/managed/agos-certificates.json; then
+  echo "agos-certificates.json missing CACertificates key"
+  exit 1
+fi
 SH
 
-  # With the certificate: every client inside and outside a box trusts the server.
-  tls_check_all trust "$tls_port" || return
+  for client in curl sudo-curl git python requests node chromium; do
+    tls_check_client trust host "$client" || return
+  done
+  tls_check_service trust || return
+}
 
-  # A damaged certificate is refused before switching and nothing changes.
+u16_trusted_in_box() {
+  local client
+  ew_rm_box tlsbox || return
+  for client in curl git python requests node chromium; do
+    tls_check_client trust box "$client" || return
+  done
+}
+
+u16_damaged_refused() {
+  local before damaged_pem bad_b64_pem key_pem key_blood key_body
   before=$(system) || return
   [[ -n $before ]] || return
+
   damaged_pem=$(blood_str $'-----BEGIN CERTIFICATE-----\nNOT_VALID_BASE64!!!\n-----END CERTIFICATE-----\n')
   if config_ew "Part { open_ports: [$tls_port], certificates: [$damaged_pem] }" >"$state/refused" 2>&1; then
-    echo "damaged certificate should have been refused"
+    echo "damaged PEM should have been refused"
     return 1
   fi
-  if grep -q 'so this machine is back on' "$state/refused"; then
-    echo "damaged certificate rolled back instead of refusing before switch:"
+  if ! grep -qi 'certificate' "$state/refused" || grep -q 'so this machine is back on' "$state/refused"; then
+    echo "unexpected refusal for damaged PEM:"
     cat "$state/refused"
     return 1
   fi
-  [[ $(system) == "$before" ]] || { echo "system changed after damaged certificate"; return 1; }
 
-  # After undo: every client inside and outside a new box refuses the server again.
+  # Valid base64 that is NOT a valid certificate: exercises the openssl crl2pkcs7 check before switching.
+  bad_b64_pem=$(printf 'not a real DER X509 certificate payload 0123456789' | base64 -w0)
+  bad_b64_pem=$(blood_str $'-----BEGIN CERTIFICATE-----\n'"$bad_b64_pem"$'\n-----END CERTIFICATE-----\n')
+  if config_ew "Part { open_ports: [$tls_port], certificates: [$bad_b64_pem] }" >"$state/refused" 2>&1; then
+    echo "non-certificate base64 block should have been refused by openssl"
+    return 1
+  fi
+  if ! grep -qiE 'certificate|pkcs7|openssl|unable|invalid|error' "$state/refused" || grep -q 'so this machine is back on' "$state/refused"; then
+    echo "unexpected refusal for non-certificate base64 block:"
+    cat "$state/refused"
+    return 1
+  fi
+
+  # Private key is refused without printing its body.
+  key_pem=$(in_vm cat /tmp/ew-tls/ca.key </dev/null) || return
+  key_body=$(sed -n '2p' <<<"$key_pem")
+  key_blood=$(blood_str "$key_pem")
+  if config_ew "Part { open_ports: [$tls_port], certificates: [$key_blood] }" >"$state/refused" 2>&1; then
+    echo "private key in certificates should have been refused"
+    return 1
+  fi
+  if ! grep -qi 'private key' "$state/refused" || grep -q 'so this machine is back on' "$state/refused"; then
+    echo "unexpected refusal for private key:"
+    cat "$state/refused"
+    return 1
+  fi
+  if [[ -n $key_body ]] && grep -qF "$key_body" "$state/refused"; then
+    echo "private key body was leaked in refusal message"
+    return 1
+  fi
+
+  [[ $(system) == "$before" ]] || { echo "system changed after refused certificates"; return 1; }
+}
+
+u16_undo() {
+  local client
   undo_within 1 || return
-  tls_check_all refuse "$tls_port" || return
+  ew_rm_box tlsbox || return
+  for client in curl sudo-curl git python requests node chromium; do
+    tls_check_client refuse host "$client" || return
+  done
+  tls_check_service refuse || return
+  for client in curl git python requests node chromium; do
+    tls_check_client refuse box "$client" || return
+  done
 }
 
 tests() {
-  expect U16 "curl, git, Python, Node and Chromium trust the cert in and out of a box, refuse before and after undo, and refuse damaged certs" u16_certificates_everywhere
+  local start_out u16_start=$failed
+  start_out=$(tls_server_start) || { echo "FAIL -     TLS server did not start"; printf '%s\n' "$start_out"; failed=1; return; }
+  if ! grep -Fxq "TLS_READY" <<<"$start_out"; then
+    echo "FAIL -     TLS server failed to report TLS_READY"
+    printf '%s\n' "$start_out"
+    failed=1
+    return
+  fi
+  tls_port=$(sed -n 's/^TLS_PORT=//p' <<<"$start_out")
+  [[ $tls_port =~ ^[0-9]+$ ]] || { echo "FAIL -     invalid TLS port '$tls_port'"; failed=1; return; }
+  trap 'tls_server_stop; ew_rm_box tlsbox; trap - RETURN' RETURN
+
+  expect - "refused before" u16_refused_before
+  expect - "trusted outside, with sudo and a service" u16_trusted_outside
+  expect - "trusted in a box" u16_trusted_in_box
+  expect - "damaged is refused" u16_damaged_refused
+  expect - "undo" u16_undo
+  expect U16 "curl, sudo curl, git, Python urllib/requests, Node and Chromium trust the cert in and out of a box, refuse before and after undo, and refuse damaged certs" id_ok "$u16_start"
 }
