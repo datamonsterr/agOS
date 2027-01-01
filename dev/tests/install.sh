@@ -106,9 +106,10 @@ installed() {
     test -n "$first"
     # After "exit" it logs in again: nobody has a password.
     sudo loginctl terminate-session "$first"
-    for _ in {1..20}; do [[ -z $(console) || $(console) == "$first" ]] || break; sleep 0.5; done
-    echo "console session $first, then $(console)"
-    [[ -n $(console) && $(console) != "$first" ]]
+    # Ask once for each round: the old session can end between two questions.
+    for _ in {1..20}; do next=$(console); [[ -z $next || $next == "$first" ]] || break; sleep 0.5; done
+    echo "console session $first, then $next"
+    [[ -n $next && $next != "$first" ]]
     test -z "$(find ~/agos ! -user agent -print -quit)"
     systemctl is-active systemd-timesyncd
     systemctl is-active iwd
