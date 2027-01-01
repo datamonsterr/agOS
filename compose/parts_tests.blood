@@ -47,12 +47,12 @@ test "compose checks packages, services and files inside parts" {
         m.parts = [fleet.Part {
             packages: ["ripgrap"]
             services: [fleet.Service { name: "sshd", run: "x" }]
-            files: [fleet.File { path: "/etc/hosts", text: "" }]
+            files: [fleet.File { path: "/etc/hosts/local", text: "" }]
         }]
         assert problems(BASE, m, machine([]), index(), Map.new())? == [
             .UnknownPackage { machine: "box", name: "ripgrap", closest: ["ripgrep"] },
             .ServiceOfBase { machine: "box", name: "sshd" },
-            .FileOfBase { machine: "box", path: "/etc/hosts", base: "/etc/hosts" },
+            .FileOfBase { machine: "box", path: "/etc/hosts/local", base: "/etc/hosts" },
         ]
     }
 }
