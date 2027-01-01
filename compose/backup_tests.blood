@@ -3,7 +3,7 @@ namespace compose
 const RESTIC: str = "/nix/store/00000000000000000000000000000009-restic"
 
 priv fn backup_index() -> Index {
-    Index { text: "restic\t$RESTIC\trestic\n${index().text}" }
+    Index { text: "fd\t$FD\tfd\npython3\t$FD $RG\t\nrestic\t$RESTIC\trestic\nripgrep\t$RG\trg\n" }
 }
 
 priv fn backup_store() needs { std.sys.Fs } fails { std.sys.IoError } {
