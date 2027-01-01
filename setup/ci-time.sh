@@ -6,9 +6,14 @@
 # An eval has its own limit: on a slow computer it starts new VMs and measures again before it refuses a change.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# With -s, jq reads to the end before it prints, so a broken list gives no names.
 matrix() { # JOB LIST
-  mapfile -t names < <(jq -r --arg job "$1" '.[] | "\($job) (\(.))"' <<<"$2")
-  ((${#names[@]} > 0)) || { echo "Nobody says which jobs $1 has" >&2; exit 1; }
+  local found
+  if ! found=$(jq -rs --arg job "$1" 'if length == 1 and (.[0] | type) == "array" then .[0][] | "\($job) (\(.))" else error("no list") end' <<<"$2") || [[ -z $found ]]; then
+    echo "Nobody says which jobs $1 has" >&2
+    exit 1
+  fi
+  mapfile -t names <<<"$found"
 }
 must=() evals=()
 for job in $JOBS; do

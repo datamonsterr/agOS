@@ -59,11 +59,12 @@ rm "$dir/late"
 list "rules=10" "vm (parts)=30" "vm (home)=90" "config=50" "nix=40" "${ci[@]}" >"$dir/before"
 run "the list of the attempt before does not count" "ok   S9.1  a pull request takes 240 s, limit 240" "${vms[@]}"
 rm "$dir/before"
+list "rules=10" "vm (parts)=30" "vm (home)=90" "config=50" "nix=40" "${ci[@]}" >"$dir/late"
 touch "$dir/broken"
 run "an answer that broke off does not count" "ok   S9.1  a pull request takes 240 s, limit 240" "${vms[@]}"
-rm "$dir/broken"
+rm "$dir/broken" "$dir/late"
 run "only the evals have 8 minutes" "FAIL S9.1  a pull request takes 241 s, limit 240" "${vms[@]}" "eval docs=231"
-for PARTS in '' '[]' null; do run "\"$PARTS\" names no VM test" error "${vms[@]}"; done
+for PARTS in '' '[]' null '["home","parts"] bad' '{"x": "home", "y": "parts"}'; do run "\"$PARTS\" names no VM test" error "${vms[@]}"; done
 PARTS='["home","parts"]'
 
 JOBS+=' eval=success'

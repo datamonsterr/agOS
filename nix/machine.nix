@@ -63,11 +63,18 @@ let
   loadPorts = "-${lib.getExe agos.loadPorts} /run/current-system/agos/ports";
   # What NixOS does for /etc in each activation, for the folder in $1. It does not follow a link there, and
   # would find nothing and delete /etc/sudoers and the SSH keys.
-  setupEtc =
-    lib.replaceStrings
-      [ "${config.system.build.etc}/etc" "${setupEtcScript}" ]
-      [ "\"$(realpath \"$1\")\"" "${liveSetupEtcScript}" ]
-      config.system.build.etcActivationCommands;
+  setupEtc = replace "${setupEtcScript}" "${liveSetupEtcScript}" (
+    replace "${config.system.build.etc}/etc" "\"$(realpath \"$1\")\"" upstreamSetupEtc
+  );
+  upstreamSetupEtc = config.system.build.etcActivationCommands;
+  # A new nixpkgs can change the text, and then nothing would be replaced. With the overlay, NixOS has no such script.
+  replace =
+    from: to: text:
+    let
+      new = lib.replaceStrings [ from ] [ to ] text;
+      lost = new == text && !config.system.etc.overlay.enable;
+    in
+    lib.throwIf lost "nix/machine.nix: NixOS no longer has this text: ${from}" new;
   # Use the files of the NixOS module, with one link per file even in the base.
   # An undo must never try to replace a folder holding a hand-written rule with a link.
   entries = target: {
@@ -78,7 +85,7 @@ let
   # NixOS deletes a link to a folder before it makes the new one. Here systemd reads its units at the same time.
   # Without /etc/systemd/system it loses D-Bus, and nobody can log in. Rename replaces such a link in one step.
   liveSetupEtcScript = builtins.toFile "setup-etc.pl" (
-    lib.replaceStrings [ "-l $_ && -d $target" ] [ "-l $_ && -d $target && ! -l $target" ] (
+    replace "-l $_ && -d $target" "-l $_ && -d $target && ! -l $target" (
       builtins.readFile setupEtcScript
     )
   );
