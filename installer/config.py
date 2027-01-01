@@ -76,7 +76,7 @@ pub fn machines() -> Vec<Machine> {{
         open_ports: []
         packages: [{tools}]
         services: [{", ".join(services)}]{files}
-        watchdog_secs: 0
+        watchdog_secs: 25
         auto_update: false
         agent_memory_percent: 80
     }}]

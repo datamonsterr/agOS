@@ -139,6 +139,7 @@ switch() {
   local new=$1 back=${2:-} from path unit state listed systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0 silent=
   local -A gone=() wanted=() restart=() changed=() dropins=()
   local environment='' env_file=home/shell/environment.conf
+  local watchdog='' watchdog_file=etc/systemd/system.conf.d/60-agos-watchdog.conf
   for path in "$new"/units/*.wants/*; do wanted[${path##*/}]=1; done
   mapfile -t systems <"$live"
   live_diff "$new" "${systems[@]}" "$default"
@@ -171,6 +172,7 @@ switch() {
       fi
     done
     same_base "$from" "$new" || base=
+    [[ ! -e $from/$watchdog_file && ! -e $new/$watchdog_file ]] || same_text "$from" "$new" "$watchdog_file" || watchdog=1
     if [[ -f $from/$env_file || -f $new/$env_file ]] && { [[ -z $base ]] || ! same_text "$from" "$new" "$env_file"; }; then
       environment=1
     fi
@@ -248,6 +250,12 @@ switch() {
   # Both activations above and an older base can leave /etc/static on a single generation.
   [[ -n $base && -n $etc && /etc/static -ef /run/current-system/etc ]] || ln -sfnT /run/current-system/etc /etc/static || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
+  if [[ -n $watchdog ]]; then
+    # systemd reads it only in a reload, and /etc has it now. Somebody chose a new time, so "off" is over.
+    rm -f /run/systemd/system.conf.d/90-agos-watchdog.conf /var/lib/agos/watchdog/{off,count}
+    limited systemctl daemon-reload || failed=1
+    ((failed == 0)) || [[ -n $back ]] || return 1
+  fi
   # Services can read their settings from the home folder as soon as they start.
   home_errors=
   if [[ -n $home ]]; then

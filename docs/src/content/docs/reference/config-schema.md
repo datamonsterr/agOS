@@ -21,7 +21,7 @@ sidebar: { order: 2 }
 | `packages` | Indexed package names from the first column of `agos search WORD` |
 | `services` | List of `Service`, see below. Empty when left out |
 | `files` | List of files in `/etc`, with optional `mode`, `owner` and `group`. Empty when left out |
-| `watchdog_secs` | 0 disables the watchdog. Otherwise at least 10 |
+| `watchdog_secs` | Restart after a hang of this many seconds, with the watchdog of the hardware. 0 turns it off. Otherwise at least 10. Use 25: some hardware waits twice as long. After three starts in a row that end in their first 5 minutes without a clean stop, it turns itself off. `agos watchdog on` turns it on again |
 | `auto_update` | Boolean controlling the update timer |
 | `agent_memory_percent` | Integer from 10 through 95 inclusive |
 | `home` | A `Home` from `schema/home.blood` with Git, SSH and coding agent defaults for the machine and files, settings, folders and shell preferences for `agent`. Defaults to `empty_home()` |

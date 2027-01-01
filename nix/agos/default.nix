@@ -207,6 +207,15 @@ rec {
     };
     text = builtins.readFile ./live.sh + builtins.readFile ./activate.sh;
   };
+  watchdog = writeShellApplication {
+    name = "agos-watchdog";
+    runtimeInputs = [
+      coreutils
+      gnused
+      systemd
+    ];
+    text = builtins.readFile ./watchdog.sh;
+  };
   update = writeShellApplication {
     name = "agos-update";
     runtimeInputs = [

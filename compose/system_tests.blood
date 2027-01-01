@@ -162,9 +162,20 @@ test "a config needs the paths of its packages, and no others" {
 
 test "a setting of the base system is refused, and not ignored" {
     let m = machine([])
-    m.watchdog_secs = 30
+    m.agent_memory_percent = 50
     provide { std.sys.MemFs } {
-        assert problems(BASE, m, machine([]), index(), Map.new())? == [.NeedsNewBase { machine: "box", setting: "watchdog_secs" }]
+        assert problems(BASE, m, machine([]), index(), Map.new())? == [.NeedsNewBase { machine: "box", setting: "agent_memory_percent" }]
+    }
+}
+
+test "S5.5 the time of the watchdog is a file of the config, and 0 has none" {
+    let conf = "files/systemd/system.conf.d/60-agos-watchdog.conf"
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        assert !tree(BASE, m, index(), [], Map.new())?.leaves.contains(conf)
+        m.watchdog_secs = 25
+        assert text_of(tree(BASE, m, index(), [], Map.new())?, conf)? == "[Manager]\nRuntimeWatchdogSec=25s\nRebootWatchdogSec=2min\n"
     }
 }
 

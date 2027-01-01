@@ -278,6 +278,7 @@ wait
 [[ ${1:-} != --all ]] || run S4.4 runaway_program_dies
 
 failed=0
+[[ ! -e /var/lib/agos/watchdog/off ]] || echo "Warning: the watchdog is off, because the machine restarted too often. A hang does not end by itself. Turn it on with: agos watchdog on"
 [[ ! -s $out/agent-warnings ]] || cat "$out/agent-warnings"
 for result in "$out"/*.result; do
   read -r line <"$result"
