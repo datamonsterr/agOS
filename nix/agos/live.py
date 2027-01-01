@@ -338,6 +338,8 @@ def dbus():
 
 def sshd():
     if not checking:
+        # A recent start can block both this restart and the one on the way back.
+        run("systemctl", "reset-failed", "sshd.service")
         run("systemctl", "restart", "sshd.service")
         return
     config = new / "etc/ssh/sshd_config"
