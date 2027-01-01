@@ -67,6 +67,87 @@ package_is_found() {
   in_vm 'agos search rg >found 2>more; cat found more; ! agos search no-such-package 2>/dev/null &&
     [[ $(head -n 1 found) =~ ^ripgrep\ +rg$ && $(wc -l <found) == 20 ]] && grep "and [0-9]* more" more && rm found more'
 }
+bin_bash_works() {
+  in_vm 'set -e; f=$(mktemp); trap "rm -f \"$f\"" EXIT
+    printf "#!/bin/bash\necho bash-ok\n" >"$f"
+    chmod +x "$f"
+    [[ $("$f") == bash-ok ]]'
+}
+nix_ld_libs_resolve() {
+  in_vm 'set -e
+    [[ -x $NIX_LD ]]
+    [[ :$NIX_LD_LIBRARY_PATH: == *:/run/opengl-driver/lib:* ]]
+    python3 - <<'\''PY'\''
+import os
+paths = [p for p in os.environ.get("NIX_LD_LIBRARY_PATH", "").split(":") if p]
+required = [
+    "libstdc++.so.6", "libz.so.1", "libssl.so.3", "libexpat.so.1",
+    "libsqlite3.so.0", "libxml2.so.16", "libglib-2.0.so.0", "libudev.so.1",
+    "libtinfo.so.6", "libncursesw.so.6",
+    "libnss3.so", "libnspr4.so", "libgbm.so.1", "libEGL.so.1",
+    "libGL.so.1", "libasound.so.2", "libcups.so.2",
+    "libxkbcommon.so.0", "libX11.so.6",
+]
+missing = [lib for lib in required if not any(os.path.exists(os.path.join(p, lib)) for p in paths)]
+assert not missing, f"missing from NIX_LD_LIBRARY_PATH: {missing}"
+PY'
+}
+foreign_native_libs_load() {
+  # Patch a tiny C binary to use /lib64/ld-linux-x86-64.so.2 (nix-ld) with no rpath
+  # so dlopen resolves libraries solely through NIX_LD_LIBRARY_PATH, like wheels/addons.
+  in_vm 'set -e; d=$(mktemp -d); trap "rm -rf \"$d\"" EXIT
+    cat >"$d/probe.c" <<'\''C'\''
+#include <dlfcn.h>
+#include <stdio.h>
+int main(void) {
+  const char *libs[] = {
+    "libsqlite3.so.0", "libexpat.so.1", "libglib-2.0.so.0",
+    "libtinfo.so.6", "libncursesw.so.6", "libnss3.so", "libX11.so.6"
+  };
+  for (int i = 0; i < 7; i++) {
+    if (!dlopen(libs[i], RTLD_NOW)) {
+      fprintf(stderr, "dlopen %s: %s\n", libs[i], dlerror());
+      return 1;
+    }
+  }
+  puts("native-libs-ok");
+  return 0;
+}
+C
+    gcc -Wl,--disable-new-dtags "$d/probe.c" -ldl -o "$d/probe"
+    python3 - "$d/probe" <<'\''PY'\''
+import struct, sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+e_phoff, = struct.unpack_from("<Q", data, 32)
+e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+new_interp = b"/lib64/ld-linux-x86-64.so.2\x00"
+patched = False
+for i in range(e_phnum):
+    off = e_phoff + i * e_phentsize
+    p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align = struct.unpack_from("<IIQQQQQQ", data, off)
+    if p_type == 3:  # PT_INTERP
+        assert len(new_interp) <= p_filesz, f"PT_INTERP too small: {p_filesz}"
+        data[p_offset:p_offset + p_filesz] = new_interp.ljust(p_filesz, b"\x00")
+        patched = True
+assert patched, "no PT_INTERP"
+open(path, "wb").write(data)
+PY
+    LD_LIBRARY_PATH= "$d/probe" | grep -qx native-libs-ok'
+}
+playwright_cache_writable() {
+  in_vm 'set -e
+    for mode in "" "-lc"; do
+      if [[ -z $mode ]]; then p=$(printenv PLAYWRIGHT_BROWSERS_PATH)
+      else p=$(bash -lc "printenv PLAYWRIGHT_BROWSERS_PATH")
+      fi
+      [[ -n $p && $p != /nix/store* && $p == "$HOME/.cache/ms-playwright" ]]
+    done
+    p=$(printenv PLAYWRIGHT_BROWSERS_PATH)
+    mkdir -p "$p"
+    probe=$(mktemp "$p/.probe.XXXXXX")
+    rm -f "$probe"'
+}
 
 tests() {
   within S1.1 45 "boot and check a new VM"
@@ -78,6 +159,10 @@ tests() {
   expect S4.2 "agos-check starts every tool of the config" every_tool_is_checked
   expect S4.4 "a login works while a program eats all memory" login_while_memory_is_full
   expect S4.8 "Claude Code and Codex run a command without a question" agents_never_ask
+  expect - "#!/bin/bash scripts execute directly on the host" bin_bash_works
+  expect - "NIX_LD_LIBRARY_PATH resolves core, wheel, and desktop libraries" nix_ld_libs_resolve
+  expect - "foreign binary loads native libraries via nix-ld" foreign_native_libs_load
+  expect - "PLAYWRIGHT_BROWSERS_PATH points to writable user cache" playwright_cache_writable
   expect S2.6 "the base system takes 1.8 GB or less" base_is_small
   expect - "agos search finds a package by its program" package_is_found
   # Parts of criteria that are not complete yet. dev/goals counts only an ID.

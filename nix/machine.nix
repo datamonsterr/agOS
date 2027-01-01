@@ -336,8 +336,37 @@ in
     skipDangerousModePermissionPrompt = true;
   };
 
-  # Programs that are not from nixpkgs, such as npm and pip downloads, find a loader.
-  programs.nix-ld.enable = true;
+  # Foreign scripts often use #!/bin/bash. A symlink costs nothing (unlike envfs).
+  system.activationScripts.binbash = lib.stringAfter [ "stdio" ] ''
+    mkdir -p /bin
+    chmod 0755 /bin
+    ln -sfn "${pkgs.bashInteractive}/bin/bash" /bin/.bash.tmp
+    mv /bin/.bash.tmp /bin/bash
+  '';
+
+  # Programs that are not from nixpkgs, such as npm, pip/uv, Playwright, and Android SDK downloads, find a loader
+  # and the libraries they expect. Reuse the box's desktop library links (unsafeDiscardReferences keeps chromium
+  # and mesa out of the base closure) plus core libraries already present in the base closure.
+  programs.nix-ld = {
+    enable = true;
+    libraries = with pkgs; [
+      expat
+      glib
+      ncurses
+      sqlite
+    ];
+  };
+  environment.sessionVariables = {
+    NIX_LD_LIBRARY_PATH = lib.mkForce (
+      lib.concatStringsSep ":" [
+        "${box.more}/lib"
+        "${box.desktop}/lib"
+        "/run/current-system/sw/share/nix-ld/lib"
+        "/run/opengl-driver/lib"
+      ]
+    );
+    PLAYWRIGHT_BROWSERS_PATH = "$HOME/.cache/ms-playwright";
+  };
   virtualisation.podman = {
     enable = true;
     dockerCompat = true;
