@@ -174,16 +174,21 @@ jobs:
       contents: read
       actions: read
       statuses: write
+    env:
+      # The VM tests of this run. Each of them must have its results.
+      PARTS: ${{ needs.rules.outputs.parts }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - if: ${{ needs.rules.outputs.code != 'false' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: results-*
-          path: .agos
-          merge-multiple: true
+        run: |
+          mkdir -p .agos
+          setup/results.sh "$GITHUB_RUN_ID" "$RUNNER_TEMP/results" || failed=1
+          cp -r "$RUNNER_TEMP"/results/*/. .agos
+          exit "${failed:-0}"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Every failure, and is SPEC.md true?
         if: ${{ !cancelled() }}
         run: |
