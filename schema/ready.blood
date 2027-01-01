@@ -36,3 +36,8 @@ priv fn server(name: str) -> Service {
 pub fn goat2() -> Service { server("goat2") }
 pub fn t3code() -> Service { server("t3code") }
 pub fn orca() -> Service { server("orca") }
+
+/// Secret Service on the user's session bus, backed by oo7-server.
+pub fn secret_service() -> Service {
+    Service { name: "", run: "" }
+}
