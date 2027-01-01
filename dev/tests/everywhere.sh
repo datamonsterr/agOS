@@ -12,10 +12,11 @@ ew_tilde_json='"/home/agent/sub/dir with space"'
 ew_shell_path='~/ew-only-shell-path'
 
 ew_services_blood() {
-  local keep_cmd reader_cmd override_cmd
+  local keep_cmd reader_cmd override_cmd after_cmd
   keep_cmd=$(blood_str "python3 -c 'import os, time; open(\"/var/lib/ew-keep/state\", \"w\").write(str(os.getpid()) + \" \" + os.environ.get(\"EW_PLAIN\", \"\") + \"\\n\"); time.sleep(3600)'")
   reader_cmd=$(blood_str "python3 -c 'import json, os; out = open(\"/var/lib/ew-reader/out\", \"w\"); [out.write(k + \"=\" + json.dumps(os.environ.get(k)) + \"\\n\") for k in (\"EW_PLAIN\", \"EW_SPECIAL\", \"EW_TILDE\")]; out.write(\"EW_PATH=\" + json.dumps(os.environ.get(\"PATH\", \"\")) + \"\\nEW_DONE\\n\"); out.close()'")
   override_cmd=$(blood_str "python3 -c 'import json, os, time; open(\"/var/lib/ew-override/out\", \"w\").write(\"EW_PLAIN=\" + json.dumps(os.environ.get(\"EW_PLAIN\")) + \"\\nEW_DONE\\n\"); time.sleep(3600)'")
+  after_cmd=$(blood_str "python3 -c 'import json, os, time; open(\"/var/lib/ew-after/out\", \"w\").write(\"EW_PLAIN=\" + json.dumps(os.environ.get(\"EW_PLAIN\")) + \"\\nEW_DONE\\n\"); time.sleep(3600)'")
   cat <<EOF
     Service {
       name: "ew-keep"
@@ -33,6 +34,12 @@ ew_services_blood() {
       packages: ["python3"]
       env: [EnvVar { name: "EW_PLAIN", value: "from-service" }]
       run: $override_cmd
+    },
+    Service {
+      name: "ew-after"
+      when: .OnDemand
+      packages: ["python3"]
+      run: $after_cmd
     }
 EOF
 }
@@ -171,6 +178,10 @@ u9_change_keeps_pids_and_names() {
   fi
 
   ew_check_table 'EW_PLAIN="plain-84"' "EW_SPECIAL=$ew_special_json" "EW_TILDE=$ew_tilde_json" || return
+
+  # Start ew-after now so it stays running with plain-84; undo back to plain-42 must name it.
+  svc_out=$(in_vm 'sudo rm -f /var/lib/ew-after/out && sudo systemctl start ew-after.service && for _ in $(seq 1 50); do if sudo grep -Fxq EW_DONE /var/lib/ew-after/out 2>/dev/null; then break; fi; sleep 0.1; done && sudo cat /var/lib/ew-after/out' </dev/null 2>&1) || { echo "ew-after failed: $svc_out"; return 1; }
+  ew_expect_env "service-after" "$svc_out" 'EW_PLAIN="plain-84"' || return
 }
 
 u9_refused_names() {
@@ -199,8 +210,18 @@ u9_refused_names() {
 u9_undo_six_places() {
   local undo_out
   undo_out=$(in_vm 'agos undo' </dev/null 2>&1) || { echo "undo failed: $undo_out"; return 1; }
+  if ! grep -q "ew-after" <<<"$undo_out"; then
+    echo "agos undo did not name ew-after (still running with plain-84):"
+    printf '%s\n' "$undo_out"
+    return 1
+  fi
   if grep -q "ew-keep" <<<"$undo_out"; then
     echo "agos undo named ew-keep even though its value already matches plain-42:"
+    printf '%s\n' "$undo_out"
+    return 1
+  fi
+  if grep -q "ew-override" <<<"$undo_out"; then
+    echo "agos undo named ew-override even though Service.env overrides EW_PLAIN:"
     printf '%s\n' "$undo_out"
     return 1
   fi
