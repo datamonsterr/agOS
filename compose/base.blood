@@ -54,7 +54,7 @@ priv fn check_base(base: str, m: fleet.Machine, built_for: fleet.Machine, folder
     let files = m.all_files()
     let agents: Map<str, str> = Map.new()
     if !files.is_empty() && m.home.agents != fleet.empty_agents() {
-        agent_links(mut agents, m.home.agents, agent_leaves(m.home, ""), files, folders)?
+        agent_links(mut agents, m.home.agents, agent_leaves(m.home, ""), folders)?
     }
     let paths = ["/etc/$at" for at in agents.keys_view()]
     for f in files {

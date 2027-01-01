@@ -126,7 +126,7 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
     let agents = if m.home.agents == fleet.empty_agents() { [] } else {
         agent_leaves(m.home, std.sys.Fs.read_text("$base/home/agents/codex/config.toml")?)
     }
-    agent_links(mut rules, m.home.agents, agents, files, folders)?
+    agent_links(mut rules, m.home.agents, agents, folders)?
     copy_agents(mut files, mut rules, m.home.agents, agents, folders)?
     // setup-etc links the zone directly, so a new one needs a step, as the rules do.
     if installed { rules.insert("localtime", "/etc/zoneinfo/${m.timezone}") }
