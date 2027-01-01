@@ -53,10 +53,12 @@ same_files() {
 same_unit() {
   [[ -f $1/units/$3 && -f $2/units/$3 && $(<"$1/units/$3") == "$(<"$2/units/$3")" ]]
 }
+# Keep these through a rollback. A failed restart can leave a formerly active service stopped.
+declare -A running_base=()
 # Compare with Bash alone. A change of the tools comes here too, and 45 processes made it 10% slower.
 switch() {
   local new=$1 back=${2:-} from path unit systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0
-  local -A gone=() wanted=() restart=() changed=()
+  local -A gone=() wanted=() restart=() changed=() dropins=()
   for path in "$new"/units/*.wants/*; do wanted[${path##*/}]=1; done
   mapfile -t systems <"$live"
   if [[ -d $new/home/merge || -e ~agent/.local/state/agos/settings ]]; then home=1; fi
@@ -81,7 +83,7 @@ switch() {
       same_unit "$from" "$new" "$unit/zz-agos.conf" && continue
       units=
       # Reload applies slice limits in place. Stopping a user slice would end its sessions.
-      [[ $unit != *.service.d ]] || changed[${unit%.d}]=1
+      [[ $unit != *.service.d ]] || dropins[${unit%.d}]=1
     done
     same_base "$from" "$new" || base=
     [[ $from/etc -ef $new/etc ]] || same_files "$from" "$new" || etc=
@@ -91,6 +93,17 @@ switch() {
       [[ ${#systems[@]} == 1 && -e $from/agos/home && -e $new/agos/home && $(<"$from/agos/home") == "$(<"$new/agos/home")" ]] || home=1
     fi
   done
+  # Wait for the start of each active base service. Leave an idle one to its trigger.
+  local state
+  for unit in "${!dropins[@]}"; do
+    if [[ -z ${running_base[$unit]-} ]]; then
+      state=$(systemctl show -P ActiveState "$unit") || { failed=1; continue; }
+      [[ $state == active || $state == reloading ]] || continue
+      running_base[$unit]=1
+    fi
+    restart[$unit]=1
+  done
+  ((failed == 0)) || [[ -n $back ]] || return 1
   # A socket cannot be replaced while the program still holds its old descriptor.
   for unit in "${!restart[@]}" "${!gone[@]}"; do
     [[ $unit == *.socket ]] || continue
@@ -141,6 +154,8 @@ switch() {
   # A oneshot job can take hours. Only wait for systemd to accept the restart.
   ((${#changed[@]} == 0)) || timeout 60 systemctl --no-block try-restart "${!changed[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
+  # The attempted start may have used up the base service's start limit.
+  if [[ -n $back ]] && ((${#running_base[@]})); then systemctl reset-failed "${!running_base[@]}" || failed=1; fi
   ((${#restart[@]} == 0)) || timeout 60 systemctl restart "${!restart[@]}" || failed=1
   # Someone stopped an unchanged service. Try it again, but its failure is not new.
   local start=()
@@ -227,7 +242,7 @@ fi
 try() {
   local undone
   switch "$new" &&
-    AGOS_KNOWN_FAILED=$known timeout 60 "$new/sw/bin/agos-check" || return
+    AGOS_KNOWN_FAILED=$known AGOS_RESTARTED_BASE="${!running_base[*]}" timeout 60 "$new/sw/bin/agos-check" || return
   # What an undo left is not "before" the next system.
   undone=$(generations | while read -r n; do ((n <= current)) || echo "$n"; done)
   # shellcheck disable=SC2086

@@ -100,8 +100,14 @@ service_runs() { # UNIT PORTS...
   return 1
 }
 services_run() {
-  local list=/run/current-system/agos/services unit ports pid pids=() failed=0
-  [[ -e $list ]] || return 0
+  local list=/run/current-system/agos/services unit ports pid pids=() base=() failed=0
+  # A base unit may have exited just after its start succeeded.
+  read -ra base <<<"${AGOS_RESTARTED_BASE:-}"
+  for unit in "${base[@]}"; do
+    service_runs "$unit" &
+    pids+=($!)
+  done
+  [[ -e $list ]] || list=/dev/null
   while read -r unit ports; do
     # As for no_failed_service
     ! grep -qxF "$unit" <<<"${AGOS_KNOWN_FAILED:-none}" || continue
