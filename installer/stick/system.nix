@@ -192,12 +192,19 @@ in
     };
   };
   # The label is on the whole disk and on its first partition. When the whole disk is mounted, Linux does
-  # not let us write on the partition for the settings. A CD has no partition, so there it is the disk.
+  # not let us read or write the partition for the settings. Only a CD has no partition, so there it is the
+  # disk.
   boot.initrd.services.udev.rules = ''
     SUBSYSTEM=="block", ENV{ID_FS_LABEL}=="${label}", ENV{DEVTYPE}=="partition", SYMLINK+="agos-install"
-    SUBSYSTEM=="block", ENV{ID_FS_LABEL}=="${label}", ENV{DEVTYPE}=="disk", TEST!="%S%p/%k1", SYMLINK+="agos-install"
+    SUBSYSTEM=="block", ENV{ID_FS_LABEL}=="${label}", KERNEL=="sr*", SYMLINK+="agos-install"
   '';
-  fileSystems."/iso".device = lib.mkOverride 40 "/dev/agos-install";
+  # All of it: NixOS overrides the whole entry, so a new device alone is dropped without a word.
+  fileSystems."/iso" = lib.mkOverride 40 {
+    device = "/dev/agos-install";
+    fsType = "iso9660";
+    neededForBoot = true;
+    noCheck = true;
+  };
 
   # For a screen that stays black, or shows garbage: the picture that the firmware has made. With BIOS,
   # only this mode of the graphics card gives one.

@@ -39,6 +39,12 @@ base_opens_ssh() {
     jq -e 'map_values([scan("--dport [0-9]+ -j ACCEPT")]) == {"agent": ["--dport 22 -j ACCEPT"], "agent-without-ssh": [],
       "test-without-ssh": ["--dport 22 -j ACCEPT"], "installer": []}' <<<"$ports"
 }
+# NixOS can override a whole entry, and then drops ours without a word.
+stick_mounts_its_partition() {
+  local device
+  device=$(nix eval --raw "path:$PWD#stick.live.config.fileSystems.\"/iso\".device") || return 1
+  [[ $device == /dev/agos-install ]] || { echo "installer/stick/system.nix: /iso of the stick is $device, and not /dev/agos-install"; return 1; }
+}
 eval_machine() { nix eval --raw "path:$PWD#nixosConfigurations.$1.config.system.build.toplevel.drvPath"; }
 
 # Many systems have sshd where only root looks.
@@ -106,6 +112,7 @@ fi
 if [[ $what != config && $what != docs ]]; then
   start - installer-bundle setup/test-bundle.sh
   start - stick-without-downloads nix build --quiet --no-link "path:$PWD#stick-closure-test"
+  start - stick-mounts-its-partition stick_mounts_its_partition
   start - nixfmt bash -c 'nixfmt --check flake.nix $(find nix boxes installer -name "*.nix")'
   start - actionlint actionlint .github/workflows/*.yml
   start - zizmor zizmor --offline --quiet .github
