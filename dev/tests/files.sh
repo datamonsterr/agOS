@@ -59,6 +59,15 @@ u4_replace_sshd_and_logrotate() {
   in_vm '! ss -Hlt "sport = :2222" | grep -q .'
 }
 
+file_in_the_way() {
+  local before
+  before=$(system) || return
+  in_vm 'sudo mkdir /etc/agos-blocked && echo mine | sudo tee /etc/agos-blocked/note' || return
+  ! config_files 'Part { files: [File { path: "/etc/agos-blocked", text: "new" }], services: [Service { name: "not-started", run: "touch started; exec sleep infinity" }] }' >"$state/refused" 2>&1 || return
+  grep -qE 'could not|may fail' "$state/refused" && [[ $(system) == "$before" ]] &&
+    in_vm 'grep -x mine /etc/agos-blocked/note && ! sudo test -e /var/lib/not-started/started'
+}
+
 u10_folder_age_and_undo() {
   local before
   in_vm 'sudo rm -rf /srv/agos-dir-test /srv/agos-dir-keep && ! test -e /srv/agos-dir-test' || return
@@ -66,11 +75,13 @@ u10_folder_age_and_undo() {
   in_vm '[[ $(stat -c "%U %a" /srv/agos-dir-test) == "agent 750" ]] &&
     [[ $(stat -c "%U %a" /srv/agos-dir-keep) == "agent 750" ]] &&
     touch /srv/agos-dir-test/old /srv/agos-dir-keep/old &&
-    sleep 3 &&
-    touch /srv/agos-dir-test/new' || return
+    sleep 3' || return
   # A switch only creates; it must not delete old files.
   config_files 'folder("/srv/agos-dir-test", "agent", "0750", "2s"), folder("/srv/agos-dir-keep", "agent", "0750"), Part { files: [File { path: "/etc/agos-file-test/tick", text: "1\n" }] }' || return
   in_vm 'test -e /srv/agos-dir-test/old &&
+    sudo flock -n /run/agos-activate.lock systemctl start systemd-tmpfiles-clean.service &&
+    test -e /srv/agos-dir-test/old &&
+    touch /srv/agos-dir-test/new &&
     sudo systemctl start systemd-tmpfiles-clean.service &&
     ! test -e /srv/agos-dir-test/old &&
     test -e /srv/agos-dir-test/new &&
@@ -141,6 +152,7 @@ survives_restart() {
 tests() {
   expect U4 "a file of the agent has mode, owner, group, text updates, 0644 default and refusals" u4_mode_owner_text_and_defaults
   expect U4 "replacing sshd_config adds a port, lock-outs are refused pre-switch, and logrotate becomes a link" u4_replace_sshd_and_logrotate
+  expect U4 "a directory with a local file blocks a replacement before the new service starts" file_in_the_way
   expect U10 "a folder has owner and mode, 2 s age deletes only old files, bad ages and paths are refused, undo keeps it" u10_folder_age_and_undo
   expect - "sshd_config replacement adds a port and refuses AllowUsers before switching (U2, partial)" u2_sshd_part
   expect - "live files, settings, modules, folders and rules survive a restart and undo restores sysctl" survives_restart
