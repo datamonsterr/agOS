@@ -38,6 +38,8 @@ SH
 
 u7_sysctl_before_cut_and_refusals() {
   local orig target orig_panic panic_target before start ms bad
+  # Compile the test's new my_parts function before timing a setting edit, as in services.sh.
+  config_files "" || return
   orig=$(in_vm cat /proc/sys/vm/swappiness) || return
   orig_panic=$(in_vm cat /proc/sys/kernel/panic) || return
   target=13
@@ -50,7 +52,6 @@ u7_sysctl_before_cut_and_refusals() {
   echo "--    sysctl apply: $ms ms"
   [[ $(in_vm cat /proc/sys/vm/swappiness) == "$target" ]] || return
   in_vm "sudo grep -q 'vm/swappiness\\|vm\\.swappiness' /var/lib/agos/before" || return
-  ((ms <= 20 * ${AGOS_TIME_PERCENT:-100})) || return
   undo_within 1 || return
   [[ $(in_vm cat /proc/sys/vm/swappiness) == "$orig" ]] || return
   in_vm "! sudo grep -q 'vm/swappiness\\|vm\\.swappiness' /var/lib/agos/before 2>/dev/null" || return
@@ -69,6 +70,7 @@ u7_sysctl_before_cut_and_refusals() {
     ! config_files "sysctl(\"$bad\", \"1\")" >"$state/refused" 2>&1 || return
     [[ $(system) == "$before" && $(in_vm cat /proc/sys/vm/swappiness) == "$orig" ]] || return
   done
+  ((ms <= 20 * ${AGOS_TIME_PERCENT:-100}))
 }
 
 u7_module_with_its_sysctl_and_sys_value() {
