@@ -1,0 +1,280 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Archive download recipes in nix/downloads.nix and unattended OpenCode setup. dev/vm runs this.
+builds=()
+try=$state/try
+
+packages() {
+  rm -rf "$try"
+  mkdir "$try"
+  cp -r workspace.blood config schema compose "$try"
+  sed -i "0,/packages: .*/s//packages: $1/" "$try/config/machines.blood"
+  apply "$try"
+}
+
+base_closure_clean() {
+  in_vm 'base=$(readlink /run/current-system/base)
+    size=$(($(nix path-info -S "$base" | awk "{ print \$2 }") / 1000000))
+    echo "base: $size MB"
+    ((size > 500 && size <= 1800)) &&
+      ! nix path-info -r "$base" | grep -qE "/[^-]+-(claude-code|opencode|unzip)-"'
+}
+
+single_file_backcompat() {
+  local new drv_no_pkgs drv_with_pkgs
+  # nix/downloads.nix still works when called with only { inherit lib; } for single-file entries.
+  drv_no_pkgs=$(nix eval --raw --impure --expr "
+    let f = builtins.getFlake \"path:$PWD\";
+    in (import ./nix/downloads.nix { inherit (f.inputs.nixpkgs) lib; }).\"claude-code\".drvPath")
+  drv_with_pkgs=$(nix eval --raw --impure --expr "
+    let f = builtins.getFlake \"path:$PWD\";
+        pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
+    in (import ./nix/downloads.nix { inherit (f.inputs.nixpkgs) lib; inherit pkgs; }).\"claude-code\".drvPath")
+  [[ $drv_no_pkgs == "$drv_with_pkgs" ]]
+  # The base recipe link for claude-code stays a single fetchurl derivation (~1 KB).
+  new=$(in_vm 'file=$(awk -F "\t" "\$1 == \"claude-code\" { print \$2 }" /run/current-system/agos/packages)
+    recipe=$(readlink -e "/run/current-system/agos/downloads/${file##*/}")
+    echo "$recipe"
+    nix path-info -r "$recipe" | wc -l')
+  echo "$new"
+  [[ $(tail -n 1 <<<"$new") == 1 ]]
+}
+
+archive_recipes_and_compose() {
+  local fx drv_json
+  fx=$(mktemp -d /tmp/agos-archive-fixtures.XXXXXX)
+  chmod 755 "$fx"
+  trap 'rm -rf "$fx"' RETURN
+
+  # Build tar.gz (stripRoot + nested bin), tar.xz (flat root binary), and zip (exec bit + lib/).
+  python3 - "$fx" <<'PY'
+import io, os, sys, tarfile, zipfile
+
+fx = sys.argv[1]
+
+def add_bytes(tf, name, data, mode=0o644):
+    ti = tarfile.TarInfo(name)
+    ti.size = len(data)
+    ti.mode = mode
+    tf.addfile(ti, io.BytesIO(data))
+
+# 1. tar.gz with top-level folder, nested bin/sub/demo-tgz, and sibling lib/data.txt
+with tarfile.open(os.path.join(fx, "tgz.tar.gz"), "w:gz") as tf:
+    body = b'#!/bin/sh\ndir=$(dirname "$(readlink -f "$0")")\ncat "$dir/../../lib/data.txt"\n'
+    add_bytes(tf, "pkg-1.0/bin/sub/demo-tgz", body, 0o755)
+    add_bytes(tf, "pkg-1.0/lib/data.txt", b"ok-tgz\n", 0o644)
+
+# 2. tar.xz with flat binary at root and sibling lib/data.txt
+with tarfile.open(os.path.join(fx, "txz.tar.xz"), "w:xz") as tf:
+    body = b'#!/bin/sh\ndir=$(dirname "$(readlink -f "$0")")\ncat "$dir/lib/data.txt"\n'
+    add_bytes(tf, "demo-txz", body, 0o755)
+    add_bytes(tf, "lib/data.txt", b"ok-txz\n", 0o644)
+
+# 3. zip with top-level folder, bin/demo-zip (mode 0644 to prove unpack chmods +x), and lib/data.txt
+with zipfile.ZipFile(os.path.join(fx, "zip.zip"), "w", zipfile.ZIP_DEFLATED) as zf:
+    body = b'#!/bin/sh\ndir=$(dirname "$(readlink -f "$0")")\ncat "$dir/../lib/data.txt"\n'
+    zi = zipfile.ZipInfo("vendor-2.0/bin/demo-zip")
+    zi.external_attr = 0o100644 << 16
+    zf.writestr(zi, body)
+    zd = zipfile.ZipInfo("vendor-2.0/lib/data.txt")
+    zd.external_attr = 0o100644 << 16
+    zf.writestr(zd, b"ok-zip\n")
+PY
+  chmod 644 "$fx"/*
+
+  local h_tgz h_txz h_zip
+  h_tgz=$(nix hash file --sri "$fx/tgz.tar.gz")
+  h_txz=$(nix hash file --sri "$fx/txz.tar.xz")
+  h_zip=$(nix hash file --sri "$fx/zip.zip")
+
+  cat >"$fx/entries.json" <<EOF
+{
+  "demo-tgz": {
+    "version": "1.0",
+    "url": "file://$fx/tgz.tar.gz",
+    "hash": "$h_tgz",
+    "program": "demo-tgz",
+    "archive": "tar.gz",
+    "bin": "bin/sub/demo-tgz",
+    "stripRoot": true
+  },
+  "demo-txz": {
+    "version": "1.0",
+    "url": "file://$fx/txz.tar.xz",
+    "hash": "$h_txz",
+    "program": "demo-txz",
+    "archive": "tar.xz"
+  },
+  "demo-zip": {
+    "version": "2.0",
+    "url": "file://$fx/zip.zip",
+    "hash": "$h_zip",
+    "program": "demo-zip",
+    "archive": "zip",
+    "bin": "bin/demo-zip",
+    "stripRoot": true
+  }
+}
+EOF
+  chmod 644 "$fx/entries.json"
+
+  drv_json=$(nix eval --json --impure --expr "
+    let
+      f = builtins.getFlake \"path:$PWD\";
+      pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
+      ds = import ./nix/downloads.nix {
+        inherit (f.inputs.nixpkgs) lib;
+        inherit pkgs;
+        entries = builtins.fromJSON (builtins.readFile \"$fx/entries.json\");
+      };
+    in builtins.mapAttrs (_: d: { drv = d.drvPath; out = d.outPath; program = d.program; }) ds
+  ")
+
+  # Invalid archive format and traversal must be refused.
+  ! nix eval --impure --expr "
+    let
+      f = builtins.getFlake \"path:$PWD\";
+      pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
+      ds = import ./nix/downloads.nix {
+        inherit (f.inputs.nixpkgs) lib;
+        inherit pkgs;
+        entries = { bad = { version = \"1\"; url = \"file://$fx/tgz.tar.gz\"; hash = \"$h_tgz\"; program = \"bad\"; archive = \"rar\"; }; };
+      };
+    in ds.bad.drvPath
+  " >/dev/null 2>&1
+
+  local drvs=()
+  mapfile -t drvs < <(jq -r '.[].drv' <<<"$drv_json")
+  # Copy only the .drv graphs (not realised outputs) and fixture files into the VM.
+  tar -C / -c "${fx#/}" | in_vm "sudo rm -rf '$fx' && sudo tar -C / -xm && sudo chmod 755 '$fx'"
+  know "${drvs[@]}"
+
+  # Realise inside the VM with nix-store (no Nix eval) and compose into a system tree.
+  in_vm "set -eu
+    work=\$(mktemp -d)
+    trap 'rm -rf \"\$work\" \"$fx\"' EXIT
+    cat >\"\$work/ds.json\" <<'JSON'
+$drv_json
+JSON
+    for name in demo-tgz demo-txz demo-zip; do
+      drv=\$(jq -r --arg n \"\$name\" '.[\$n].drv' \"\$work/ds.json\")
+      expected=\$(jq -r --arg n \"\$name\" '.[\$n].out' \"\$work/ds.json\")
+      out=\$(sudo nix-store --realise \"\$drv\")
+      [[ \$out == \"\$expected\" ]]
+      printf '%s\t%s\t%s\n' \"\$name\" \"\$out\" \"\$name\" >>\"\$work/more\"
+    done
+    # Verify extracted binaries work and keep sibling lib/data.txt.
+    [[ \$(\$(jq -r '.\"demo-tgz\".out' \"\$work/ds.json\")/bin/demo-tgz) == ok-tgz ]]
+    [[ \$(\$(jq -r '.\"demo-txz\".out' \"\$work/ds.json\")/bin/demo-txz) == ok-txz ]]
+    [[ \$(\$(jq -r '.\"demo-zip\".out' \"\$work/ds.json\")/bin/demo-zip) == ok-zip ]]
+
+    # Build a fake base index referencing the archive outputs and run compose.
+    base=\$(readlink /run/current-system/base)
+    mkdir -p \"\$work/base/agos\"
+    for entry in \"\$base\"/*; do
+      bn=\${entry##*/}
+      [[ \$bn == agos ]] || ln -s \"\$entry\" \"\$work/base/\$bn\"
+    done
+    for entry in \"\$base\"/agos/*; do
+      bn=\${entry##*/}
+      [[ \$bn == packages ]] || ln -s \"\$entry\" \"\$work/base/agos/\$bn\"
+    done
+    { cat \"\$work/more\"; cat \"\$base/agos/packages\"; } | LC_ALL=C sort -s -u -t \$'\t' -k 1,1 >\"\$work/base/agos/packages\"
+
+    # Register a fake base in the store (compose hashes /nix/store/... paths) with our archive outputs in agos/packages.
+    fake_base=\$(sudo nix-store --add \"\$work/base\")
+    jq -n --argjson m \"\$(cat \"\$base/agos/machine.json\")\" '{machines: [(\$m | .packages = [\"demo-tgz\", \"demo-txz\", \"demo-zip\"])], source: []}' >\"\$work/cfg.json\"
+    /run/current-system/agos/compose \"\$fake_base\" vm \"\$work/sys.nar\" <\"\$work/cfg.json\" >\"\$work/sys\"
+    sys=\$(<\"\$work/sys\")
+    sudo nix-store --import <\"\$work/sys.nar\" >/dev/null
+    for name in demo-tgz demo-txz demo-zip; do
+      test -L \"\$sys/tools/bin/\$name\"
+      grep -qx \"\$name\" \"\$sys/agos/tools\"
+    done
+    [[ \$(\"\$sys/tools/bin/demo-tgz\") == ok-tgz ]]
+    [[ \$(\"\$sys/tools/bin/demo-txz\") == ok-txz ]]
+    [[ \$(\"\$sys/tools/bin/demo-zip\") == ok-zip ]]
+  "
+}
+
+opencode_unattended_with_box_mcp() {
+  local oc_path jq_path
+  oc_path=$(in_vm 'awk -F "\t" "\$1 == \"opencode\" { print \$2 }" /run/current-system/agos/packages')
+  jq_path=$(in_vm 'awk -F "\t" "\$1 == \"jq\" { print \$2 }" /run/current-system/agos/packages')
+  [[ -n $oc_path && -n $jq_path ]]
+  # Reuse host store paths if already cached so CI/dev stays fast.
+  if nix-store --check-validity "$oc_path" 2>/dev/null; then
+    know "$oc_path"
+  fi
+  packages '["opencode", "jq"]'
+  in_vm 'cat >/tmp/model.py' <dev/tests/model.py
+  in_vm 'set -eu
+    test -f /etc/opencode/opencode.json
+    home=$(mktemp -d)
+    proj=$(mktemp -d)
+    bin=$(mktemp -d)
+    mpid=
+    trap '\''[[ -z $mpid ]] || kill "$mpid" 2>/dev/null || true; rm -rf "$home" "$proj" "$bin" /tmp/model.py /tmp/opencode-mcp.log; sudo rm -f /root/opencode'\'' EXIT
+
+    # Wrapper on PATH to record that opencode actually spawns and initializes box MCP.
+    cat >"$bin/agos-box" <<PY
+#!/usr/bin/env python3
+import sys
+log = "/tmp/opencode-mcp.log"
+with open(log, "a") as f:
+    f.write("STARTED\n")
+for line in sys.stdin:
+    with open(log, "a") as f:
+        f.write(line)
+    import json
+    req = json.loads(line)
+    if "id" not in req:
+        continue
+    m = req.get("method")
+    if m == "initialize":
+        res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "box", "version": "1"}}
+    elif m == "tools/list":
+        res = {"tools": [{"name": "ping", "description": "box ping", "inputSchema": {"type": "object", "properties": {}}}]}
+    else:
+        res = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": res}), flush=True)
+PY
+    chmod 755 "$bin/agos-box"
+
+    # Verify /etc/opencode/opencode.json is loaded natively from an empty HOME.
+    HOME="$home" opencode debug config --standalone | tee "$home/cfg.json" | grep -q "/etc/opencode/opencode.json"
+    jq -e '\''any(.[]; .path == "/etc/opencode/opencode.json" and .info.mcp.servers.box.command == ["agos-box", "mcp"])'\'' "$home/cfg.json" >/dev/null
+
+    # Run a command unattended against local mock model.py (project config only defines the mock provider).
+    coproc MODEL { exec python3 /tmp/model.py "sudo tee /root/opencode </etc/hostname"; }
+    mpid=$MODEL_PID
+    read -r port <&"${MODEL[0]}"
+    cat >"$proj/opencode.json" <<JSON
+{
+  "provider": {
+    "test": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "http://127.0.0.1:$port/v1",
+        "apiKey": "none"
+      },
+      "models": { "mock": { "name": "Mock" } }
+    }
+  }
+}
+JSON
+    cd "$proj"
+    PATH="$bin:$PATH" HOME="$home" timeout 60 opencode run --standalone -m test/mock "Run it" </dev/null
+    kill "$mpid" 2>/dev/null || true; wait "$mpid" || true; mpid=
+    sudo test -s /root/opencode
+    grep -q "\"initialize\"" /tmp/opencode-mcp.log
+    grep -q "\"tools/list\"" /tmp/opencode-mcp.log
+  '
+}
+
+tests() {
+  expect S2.6 "the base system stays <= 1800 MB with no downloads or unzip leaked" base_closure_clean
+  expect - "single-file claude-code recipe stays backwards-compatible" single_file_backcompat
+  expect - "archive recipes (tar.gz, tar.xz, zip) realise and compose into tools/bin" archive_recipes_and_compose
+  expect - "opencode runs unattended with box MCP from an empty HOME" opencode_unattended_with_box_mcp
+  timed "downloads and agents"
+}
