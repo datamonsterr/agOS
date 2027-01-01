@@ -1,5 +1,6 @@
-# shellcheck shell=bash disable=SC2154
+# shellcheck shell=bash disable=SC2034,SC2154
 # Fonts in a box and on the machine (U34).
+builds=(dev-poppler dev-liberation)
 # shellcheck source=dev/tests/everywhere.bash
 . dev/tests/everywhere.bash
 
@@ -17,23 +18,19 @@ ew_default_sans_conf='<?xml version="1.0"?>
 
 # Render a minimal HTML page to PDF inside a fresh box and inspect pdffonts.
 font_pdf_fonts() { # BOX_NAME
-  local box=$1
+  local box=$1 pdffonts_bin=${built[0]}/bin/pdffonts
   in_vm "bash -se" <<SH
 set -euo pipefail
 agos box rm --name $box >/dev/null 2>&1 || true
 agos box run --name $box -- sh -c '
-  cat >/tmp/font-test.html <<\"HTML\"
-<!doctype html>
-<html>
-<body>
-<p style=\"font-family: '\''$ew_font_family'\'', serif\">Font test text</p>
-<p style=\"font-family: sans-serif\">Default sans text</p>
-<p style=\"font-family: '\''Noto Color Emoji'\''\">&#x1F600;</p>
-</body>
-</html>
-HTML
+  printf "%s\n" \
+    "<!doctype html><html><body>" \
+    "<p style=\"font-family: '\''$ew_font_family'\'', serif\">Font test text</p>" \
+    "<p style=\"font-family: sans-serif\">Default sans text</p>" \
+    "<p style=\"font-family: '\''Noto Color Emoji'\''\">&#x1F600;</p>" \
+    "</body></html>" >/tmp/font-test.html
   AGOS_CDP_PORT=0 chromium --headless --disable-gpu --no-pdf-header-footer --print-to-pdf=/tmp/font-test.pdf file:///tmp/font-test.html >/dev/null 2>&1
-  pdffonts /tmp/font-test.pdf
+  $pdffonts_bin /tmp/font-test.pdf
   echo FONT_PDF_DONE
 ' </dev/null
 SH
@@ -41,6 +38,7 @@ SH
 
 u34_fonts_in_box() {
   local out default_before default_after emoji_out conf_out
+  know "${built[@]}" || return
   trap 'ew_rm_box fontbox; trap - RETURN' RETURN
 
   # Before change: font family is NOT in pdffonts output from a box.

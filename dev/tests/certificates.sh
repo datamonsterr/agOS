@@ -1,32 +1,41 @@
-# shellcheck shell=bash disable=SC2154
+# shellcheck shell=bash disable=SC2034,SC2154
 # Certificates trusted everywhere, inside and outside a box (U16).
+builds=(dev-openssl)
 # shellcheck source=dev/tests/everywhere.bash
 . dev/tests/everywhere.bash
 
-# Generate a self-signed CA cert and key in /tmp/ew-tls on the VM, and start an HTTPS server
-# that returns "TLS_OK_42" for /ok and serves a valid minimal dumb-HTTP git repo at /repo.git.
+# Generate a self-signed CA cert and key on the host using built dev-openssl,
+# copy them to /tmp/ew-tls on the VM, and start an HTTPS server that returns
+# "TLS_OK_42" for /ok and serves a valid minimal dumb-HTTP git repo at /repo.git.
 tls_server_start() {
-  in_vm 'bash -se' <<'SH'
-set -euo pipefail
-rm -rf /tmp/ew-tls
-mkdir -p /tmp/ew-tls/repo.git/info /tmp/ew-tls/www
-printf 'TLS_OK_%d\n' "$((6 * 7))" >/tmp/ew-tls/www/ok
-if ! command -v openssl >/dev/null 2>&1; then
-  echo "openssl is missing in VM" >&2
-  exit 2
-fi
-cat >/tmp/ew-tls/ext.cnf <<'CNF'
+  local openssl_bin=${built[0]}/bin/openssl
+  local certs=$state/tls
+  rm -rf "$certs"
+  mkdir -p "$certs"
+  cat >"$certs/ext.cnf" <<'CNF'
+[req]
+distinguished_name=dn
+[dn]
+[v3_req]
 basicConstraints=critical,CA:TRUE
 keyUsage=critical,keyCertSign,cRLSign,digitalSignature,keyEncipherment
 extendedKeyUsage=serverAuth
 subjectAltName=IP:127.0.0.1,DNS:localhost,DNS:host.containers.internal,DNS:ew-tls.test
 CNF
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
-  -subj "/CN=ew-tls.test" \
-  -keyout /tmp/ew-tls/ca.key \
-  -out /tmp/ew-tls/ca.crt \
-  -extensions v3_req -config <(printf '[req]\ndistinguished_name=dn\n[dn]\n[v3_req]\n'; cat /tmp/ew-tls/ext.cnf) \
-  >/dev/null 2>&1
+  "$openssl_bin" req -x509 -newkey rsa:2048 -nodes -days 1 \
+    -subj "/CN=ew-tls.test" \
+    -keyout "$certs/ca.key" \
+    -out "$certs/ca.crt" \
+    -extensions v3_req -config "$certs/ext.cnf" \
+    >/dev/null 2>&1 || return 1
+
+  tar -C "$certs" -c ca.crt ca.key | in_vm 'rm -rf /tmp/ew-tls && mkdir -p /tmp/ew-tls && tar -C /tmp/ew-tls -xm' || return 1
+  rm -rf "$certs"
+
+  in_vm 'bash -se' <<'SH'
+set -euo pipefail
+mkdir -p /tmp/ew-tls/repo.git/info /tmp/ew-tls/www
+printf 'TLS_OK_%d\n' "$((6 * 7))" >/tmp/ew-tls/www/ok
 
 git init --bare -q /tmp/ew-tls/repo.git
 git -C /tmp/ew-tls/repo.git config http.receivepack false
