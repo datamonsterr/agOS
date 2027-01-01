@@ -127,9 +127,27 @@ let
           throw "downloads.${name}: unsupported archive format '${archive}' (expected tar, tar.gz, tar.xz, or zip)"
         else
           let
-            src = import <nix/fetchurl.nix> {
+            # Avoid builtin:fetchurl inside multi-input archive recipes: Nix forks for builtin:fetchurl,
+            # which can deadlock with concurrent cache copies (Issue #51). Use curl + cacert from base.
+            src = derivation {
               name = "${name}-${d.version}-src";
-              inherit (d) url hash;
+              system = pkgs.stdenv.hostPlatform.system;
+              builder = "${pkgs.bash}/bin/sh";
+              args = [
+                "-euo"
+                "pipefail"
+                "-c"
+                ''
+                  exec "${pkgs.curl.bin}/bin/curl" --fail --location --silent --show-error --retry 3 \
+                    --proto '=https,http' --proto-redir '=https,http' --connect-timeout 30 -o "$out" -- "$url"
+                ''
+              ];
+              inherit (d) url;
+              outputHash = d.hash;
+              outputHashMode = "flat";
+              SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+              preferLocalBuild = true;
+              allowSubstitutes = false;
             };
           in
           derivation {

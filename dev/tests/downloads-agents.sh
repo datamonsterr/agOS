@@ -245,6 +245,32 @@ EOF
       entries = { bad = { version = \"1\"; url = \"http://127.0.0.1:$port/tgz.tar.gz\"; hash = \"$h_tgz\"; program = \"../bad\"; archive = \"tar.gz\"; }; };
     }).bad.drvPath" || return 1
 
+  # Regression check for Issue #51: archive recipes and their direct src FOD must not use builtin:fetchurl.
+  # (Transitive .drv build graphs of bash/curl/gcc contain nixpkgs source-tarball .drvs that are never realised.)
+  assert_no_builtin_fetchurl() {
+    local target=$1 bld sdrv src_drvs
+    bld=$(nix derivation show "$target" | jq -r '(.derivations // .)[] | .builder') || return 1
+    [[ $bld != "builtin:fetchurl" ]] || { echo "derivation uses builtin:fetchurl: $target"; return 1; }
+    src_drvs=$(nix derivation show "$target" | jq -r '(.derivations // .)[] | (.inputs.drvs // .inputDrvs) | keys[]') || return 1
+    for sdrv in $src_drvs; do
+      sdrv=/nix/store/${sdrv#/nix/store/}
+      bld=$(nix derivation show "$sdrv" | jq -r '(.derivations // .)[] | .builder') || return 1
+      [[ $bld != "builtin:fetchurl" ]] || { echo "direct inputDrv uses builtin:fetchurl: $sdrv"; return 1; }
+    done
+  }
+  local recipe_drv claude_drv
+  for recipe_drv in $(jq -r '.[].drv' <<<"$drv_json"); do
+    assert_no_builtin_fetchurl "$recipe_drv" || return 1
+  done
+  # Confirm the regression check actually catches a builtin:fetchurl derivation (claude-code).
+  claude_drv=$(nix eval --raw --impure --expr "
+    let f = builtins.getFlake \"path:$PWD\";
+    in (import ./nix/downloads.nix { inherit (f.inputs.nixpkgs) lib; }).\"claude-code\".drvPath") || return 1
+  ! assert_no_builtin_fetchurl "$claude_drv" >/dev/null 2>&1 || {
+    echo "assert_no_builtin_fetchurl failed to catch builtin:fetchurl on $claude_drv"
+    return 1
+  }
+
   # Build-time negative derivations.
   cat >"$archive_fx/bad.json" <<EOF
 {
@@ -252,7 +278,9 @@ EOF
   "isdir": { "version": "1", "url": "http://127.0.0.1:$port/txz.tar.xz", "hash": "$h_txz", "program": "d", "archive": "tar.xz", "bin": "lib" },
   "escape": { "version": "1", "url": "http://127.0.0.1:$port/escape.tar", "hash": "$h_esc", "program": "e", "archive": "tar", "bin": "bin/esc" },
   "tworoots": { "version": "1", "url": "http://127.0.0.1:$port/two.tar", "hash": "$h_two", "program": "r", "archive": "tar", "stripRoot": true },
-  "symroot": { "version": "1", "url": "http://127.0.0.1:$port/symroot.tar", "hash": "$h_sym", "program": "s", "archive": "tar", "stripRoot": true }
+  "symroot": { "version": "1", "url": "http://127.0.0.1:$port/symroot.tar", "hash": "$h_sym", "program": "s", "archive": "tar", "stripRoot": true },
+  "missing404": { "version": "1", "url": "http://127.0.0.1:$port/does-not-exist.tar", "hash": "$h_tar", "program": "m", "archive": "tar" },
+  "badhash": { "version": "1", "url": "http://127.0.0.1:$port/plain.tar", "hash": "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "program": "h", "archive": "tar" }
 }
 EOF
   bad_json=$(nix eval --json --impure --expr "
@@ -277,6 +305,8 @@ EOF
   expect_realise_error escape "escapes extraction root" "$(jq -r .escape <<<"$bad_json")" || return 1
   expect_realise_error tworoots "single top-level directory" "$(jq -r .tworoots <<<"$bad_json")" || return 1
   expect_realise_error symroot "single top-level directory" "$(jq -r .symroot <<<"$bad_json")" || return 1
+  expect_realise_error missing404 "404" "$(jq -r .missing404 <<<"$bad_json")" || return 1
+  expect_realise_error badhash "hash mismatch" "$(jq -r .badhash <<<"$bad_json")" || return 1
 
   # Realise inside the VM with nix-store (no Nix eval, no substituters) and compose into a system tree.
   in_vm "set -eu
