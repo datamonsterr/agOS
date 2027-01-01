@@ -21,6 +21,7 @@ RUNTIME = os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{UID}")
 os.environ["PATH"] = f"/run/wrappers/bin:@coreutils@:{os.environ.get('PATH', '')}:/run/current-system/tools/bin"
 LOCKS = f"{RUNTIME}/agos-box"
 BASE = os.path.expanduser("~/.local/share/agos-box")
+PROFILES = os.path.expanduser("~/.local/share/agos-box-profiles")
 LIVE = f"{BASE}/live"
 SKELETON = "@skeleton@"
 HOME = "/home/box"
@@ -110,6 +111,18 @@ def root_folder():
     return copy
 
 
+def check_profile(profile):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", profile):
+        raise Failed("a profile name has 1 to 32 letters, digits, _ or -")
+    return profile
+
+
+def active_profile(box):
+    with contextlib.suppress(OSError), open(f"{box.dir}/profile") as file:
+        return file.read().strip()
+    return ""
+
+
 class Box:
     def __init__(self, name, folder=None):
         self.name = name
@@ -146,15 +159,31 @@ class Box:
                 return False
         return True
 
-    def ensure(self, memory=None):
+    def ensure(self, memory=None, profile=None):
         """Starts it when it is not there. Says whether it did."""
+        if profile is not None:
+            check_profile(profile)
         prepare()
         with self.lock():
             new = not self.alive()
             if new:
-                self.start(memory or "2G")
-            elif memory:
-                systemctl("set-property", "--runtime", self.unit, f"MemoryMax={memory}")
+                try:
+                    self.start(memory or "2G", profile=profile)
+                except BaseException:
+                    if not os.path.exists(self.dir):
+                        with contextlib.suppress(FileNotFoundError):
+                            os.remove(f"{LOCKS}/{self.name}.lock")
+                    raise
+            else:
+                if profile is not None:
+                    current = active_profile(self)
+                    if current != profile:
+                        raise Failed(
+                            f"box {self.name} is running with profile {current or 'ephemeral'!r}, "
+                            f"not {profile!r}. Run 'agos box rm' first or use --name"
+                        )
+                if memory:
+                    systemctl("set-property", "--runtime", self.unit, f"MemoryMax={memory}")
             self.touch()
         return new
 
@@ -162,51 +191,74 @@ class Box:
         with contextlib.suppress(FileNotFoundError):  # somebody removed the box
             os.utime(f"{self.dir}/used")
 
-    def start(self, memory):
+    def start(self, memory, profile=None):
+        if profile is not None:
+            check_profile(profile)
+            with locked(f"{LOCKS}/profile_{profile}.lock"):
+                return self._start_unlocked(memory, profile=profile)
+        return self._start_unlocked(memory, profile=None)
+
+    def _start_unlocked(self, memory, profile=None):
+        if profile is not None:
+            for other in boxes():
+                if other.name != self.name and active_profile(other) == profile and other.alive():
+                    raise Failed(f"profile {profile!r} is already in use by box {other.name}")
         if os.path.exists(self.dir):  # it ended without us
             self.stop()
-        os.makedirs(f"{self.dir}/x")
-        os.makedirs(f"{self.dir}/nix")
-        open(f"{self.dir}/used", "w").close()
-        with open(f"{self.dir}/folder", "w") as file:
-            file.write(self.folder or "")
-        # The Nix daemon of the machine installs for the box, and deletes what no profile names. It finds
-        # the profiles of the box at the same path outside, until the box is gone.
-        same = ["/nix/var/nix/daemon-socket", f"{self.dir}/nix", *self.git_folders()]
-        mounts = ["/nix/store:/nix/store:ro", f"{self.dir}:/run/box", f"{self.dir}/x:/tmp/.X11-unix",
-                  *(f"{path}:{path}" for path in same)]
-        for cache in CACHES:
-            outside = os.path.expanduser(f"~/{cache}")
-            os.makedirs(outside, exist_ok=True)
-            mounts.append(f"{outside}:{HOME}/{cache}")
-        log = f"append:{self.dir}/log"
-        system = os.path.realpath("/run/current-system")
-        # A unit of its own, so it goes on when the program that started the agent ends. It counts as
-        # started when start.sh says so. All of the box is in its control group, also Podman's helpers.
-        started = quiet(
-            "@systemd@/systemd-run", "--user", "--quiet", "--collect", f"--unit={self.unit}", "--slice=agos-box.slice",
-            "--expand-environment=no", "--setenv=PATH", f"--description=Box for {self.folder or self.name}",
-            "-p", "Type=notify", "-p", "NotifyAccess=all", "-p", "Delegate=yes", "-p", "KillMode=mixed",
-            "-p", f"MemoryMax={memory}", "-p", "MemorySwapMax=1G", "-p", "TimeoutStartSec=20", "-p", "TimeoutStopSec=5",
-            "-p", f"StandardOutput={log}", "-p", f"StandardError={log}",
-            # Also after a failure: Podman keeps a mount of a box that did not start.
-            "-p", f"ExecStopPost={' '.join(PODMAN)} rm --force --ignore --time 0 {self.name}",
-            *PODMAN, "run", "--detach", "--replace", "--name", self.name, "--hostname", "box",
-            "--log-driver=passthrough", "--sdnotify=container", "--cgroups=split", "--init", "--shm-size=256m",
-            "--userns=keep-id:uid=1000,gid=100", "--env-file=@environment@",
-            *profile_environment(system),
-            # Nix keeps what the environment of a running program names. So an update and a cleanup of the
-            # machine do not delete the system that this box started from.
-            "--env", f"AGOS_SYSTEM={system}", "--env", f"NIX_STATE_HOME={self.dir}/nix",
-            *(arg for mount in mounts for arg in ("--volume", mount)),
-            "--rootfs", f"{root_folder()}:O", "/start")
-        if started.returncode != 0:
-            with contextlib.suppress(OSError), open(f"{self.dir}/log", errors="replace") as file:
-                started.stderr += "".join(line for line in file.readlines()[-20:] if line.strip() != self.name)
-            self.stop()
-            raise Failed(f"the box did not start:\n{started.stderr.strip()}")
-        with open(f"{self.dir}/group", "w") as file:
-            file.write(systemctl("show", "--value", "--property=ControlGroup", self.unit).stdout.strip())
+        try:
+            os.makedirs(f"{self.dir}/x")
+            os.makedirs(f"{self.dir}/nix")
+            open(f"{self.dir}/used", "w").close()
+            with open(f"{self.dir}/folder", "w") as file:
+                file.write(self.folder or "")
+            # The Nix daemon of the machine installs for the box, and deletes what no profile names. It finds
+            # the profiles of the box at the same path outside, until the box is gone.
+            same = ["/nix/var/nix/daemon-socket", f"{self.dir}/nix", *self.git_folders()]
+            mounts = ["/nix/store:/nix/store:ro", f"{self.dir}:/run/box", f"{self.dir}/x:/tmp/.X11-unix",
+                      *(f"{path}:{path}" for path in same)]
+            if profile is not None:
+                profile_dir = f"{PROFILES}/{profile}"
+                os.makedirs(profile_dir, mode=0o700, exist_ok=True)
+                for lock_file in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(f"{profile_dir}/{lock_file}")
+                with open(f"{self.dir}/profile", "w") as file:
+                    file.write(profile)
+                mounts.append(f"{profile_dir}:{HOME}/.config/chromium-box")
+            for cache in CACHES:
+                outside = os.path.expanduser(f"~/{cache}")
+                os.makedirs(outside, exist_ok=True)
+                mounts.append(f"{outside}:{HOME}/{cache}")
+            log = f"append:{self.dir}/log"
+            system = os.path.realpath("/run/current-system")
+            # A unit of its own, so it goes on when the program that started the agent ends. It counts as
+            # started when start.sh says so. All of the box is in its control group, also Podman's helpers.
+            started = quiet(
+                "@systemd@/systemd-run", "--user", "--quiet", "--collect", f"--unit={self.unit}", "--slice=agos-box.slice",
+                "--expand-environment=no", "--setenv=PATH", f"--description=Box for {self.folder or self.name}",
+                "-p", "Type=notify", "-p", "NotifyAccess=all", "-p", "Delegate=yes", "-p", "KillMode=mixed",
+                "-p", f"MemoryMax={memory}", "-p", "MemorySwapMax=1G", "-p", "TimeoutStartSec=20", "-p", "TimeoutStopSec=5",
+                "-p", f"StandardOutput={log}", "-p", f"StandardError={log}",
+                # Also after a failure: Podman keeps a mount of a box that did not start.
+                "-p", f"ExecStopPost={' '.join(PODMAN)} rm --force --ignore --time 0 {self.name}",
+                *PODMAN, "run", "--detach", "--replace", "--name", self.name, "--hostname", "box",
+                "--log-driver=passthrough", "--sdnotify=container", "--cgroups=split", "--init", "--shm-size=256m",
+                "--userns=keep-id:uid=1000,gid=100", "--env-file=@environment@",
+                *profile_environment(system),
+                # Nix keeps what the environment of a running program names. So an update and a cleanup of the
+                # machine do not delete the system that this box started from.
+                "--env", f"AGOS_SYSTEM={system}", "--env", f"NIX_STATE_HOME={self.dir}/nix",
+                *(arg for mount in mounts for arg in ("--volume", mount)),
+                "--rootfs", f"{root_folder()}:O", "/start")
+            if started.returncode != 0:
+                with contextlib.suppress(OSError), open(f"{self.dir}/log", errors="replace") as file:
+                    started.stderr += "".join(line for line in file.readlines()[-20:] if line.strip() != self.name)
+                raise Failed(f"the box did not start:\n{started.stderr.strip()}")
+            with open(f"{self.dir}/group", "w") as file:
+                file.write(systemctl("show", "--value", "--property=ControlGroup", self.unit).stdout.strip())
+        except BaseException:
+            self.end()
+            raise
 
     def git_folders(self):
         """What Git needs: the worktree, the .git of the main one if this is another, and who you are."""
@@ -223,9 +275,75 @@ class Box:
         outside = shared and not f"{shared}/".startswith(f"{self.folder}/")
         return [self.folder, *([shared] if outside else [])]
 
+    def _forward_units(self):
+        if not os.path.isdir(self.dir):
+            return []
+        units = []
+        for entry in os.listdir(self.dir):
+            if entry.startswith("fwd-") and entry.endswith(".port"):
+                port = entry[4:-5]
+                if port.isdigit():
+                    units.append(f"agos-box-fwd-{self.name}-{port}.service")
+            elif entry.startswith("fwds-") and entry.endswith(".port"):
+                rest = entry[5:-5]
+                port, sep, pid = rest.partition("-")
+                if sep and port.isdigit() and pid.isdigit():
+                    units.append(f"agos-box-fwds-{self.name}-{port}-{pid}.service")
+        return units
+
+    def _has_active_forward_connections(self):
+        """True if any socat forwarder for this box has a forked child (an open client/CDP connection)."""
+        pids = set()
+        for unit in self._forward_units():
+            raw = systemctl("show", "--value", "--property=MainPID", unit).stdout.strip()
+            if raw.isdigit() and int(raw) > 0:
+                pids.add(int(raw))
+        if not pids:
+            return False
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entry}/stat") as file:
+                    after = file.read().rsplit(")", 1)[1].split()
+                if len(after) >= 2 and int(after[1]) in pids:
+                    return True
+            except (OSError, IndexError, ValueError):
+                continue
+        return False
+
+    def _stop_forwards(self):
+        units = self._forward_units()
+        if units:
+            systemctl("stop", *units)
+
+    def _stop_persistent_browser(self):
+        """Gives Chromium a moment to flush cookies and storage on persistent profiles."""
+        if not active_profile(self) or not self.alive():
+            return
+        script = (
+            'pids=""; '
+            'for p in /proc/[0-9]*; do '
+            '  [ -r "$p/cmdline" ] || continue; '
+            '  case $(readlink "$p/exe" 2>/dev/null) in */chromium) ;; *) continue ;; esac; '
+            '  case $(tr "\\0" " " <"$p/cmdline") in *--type=*) continue ;; esac; '
+            '  pid=${p##*/}; pids="$pids $pid"; kill -TERM "$pid" 2>/dev/null || true; '
+            'done; '
+            '[ -n "$pids" ] || exit 0; '
+            'for _ in $(seq 30); do '
+            '  alive=0; '
+            '  for pid in $pids; do kill -0 "$pid" 2>/dev/null && { alive=1; break; }; done; '
+            '  [ "$alive" -eq 0 ] && break; '
+            '  sleep 0.1; '
+            'done'
+        )
+        quiet(*self.exec(), "sh", "-c", script)
+
     def stop(self):
         """Ends the box and deletes all of it. The caller has the lock."""
+        self._stop_persistent_browser()
         systemctl("stop", self.unit)
+        self._stop_forwards()
         if os.path.exists(f"{BASE}/storage"):
             quiet(*PODMAN, "rm", "--force", "--ignore", "--time", "0", self.name)
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -233,7 +351,8 @@ class Box:
     def end(self):
         """The same, and no start follows, so its lock goes too."""
         self.stop()
-        os.remove(f"{LOCKS}/{self.name}.lock")
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(f"{LOCKS}/{self.name}.lock")
 
     def remove(self):
         with self.lock():
@@ -248,7 +367,9 @@ class Box:
                 fcntl.flock(used, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return False
-            return time.time() - os.fstat(used.fileno()).st_mtime > IDLE
+            if time.time() - os.fstat(used.fileno()).st_mtime <= IDLE:
+                return False
+            return not self._has_active_forward_connections()
 
     @contextlib.contextmanager
     def in_use(self):

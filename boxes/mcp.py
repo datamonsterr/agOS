@@ -10,6 +10,7 @@ import json
 import sys
 
 from apps import add
+from forward import cdp, start_forward
 from screen import ACTIONS, Failed, parameters
 
 INTRODUCTION = """A box: a small Linux with a screen of its own, where you can try apps, servers and web pages.
@@ -28,7 +29,12 @@ def launch(box, command: str):
     return box.launch(["bash", "-c", command], command.split()[0] if command.split() else "launch")
 
 
-TOOLS = {"screenshot": screenshot, "launch": launch, "add": add, **ACTIONS}
+def forward(box, port: int, host_port: int = 0):
+    """Forward a TCP port of the box to 127.0.0.1 on the host. host_port 0 picks a free port."""
+    return start_forward(box, port, host_port=host_port if host_port else None)
+
+
+TOOLS = {"screenshot": screenshot, "launch": launch, "add": add, "cdp": cdp, "forward": forward, **ACTIONS}
 
 
 def describe(name, function):
@@ -42,7 +48,7 @@ def describe(name, function):
                             "properties": properties}}
 
 
-def serve(find_box):
+def serve(find_box, profile=None):
     """Answers JSON-RPC requests, one on each line."""
     had_box = False
 
@@ -51,7 +57,7 @@ def serve(find_box):
         if name not in TOOLS:
             raise Failed(f"there is no tool {name}")
         box = find_box()
-        new = box.ensure()
+        new = box.ensure(profile=profile)
         with box.in_use():
             result = TOOLS[name](box, **arguments)
         content = [result if isinstance(result, dict) else {"type": "text", "text": result or "ok"}]

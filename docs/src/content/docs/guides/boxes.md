@@ -56,7 +56,9 @@ agos box windows
 agos box shot
 ```
 
-Chromium keeps its profile inside the box. Use the screenshot to pick a point inside the browser. Replace `X Y` in `agos box click X Y` with its pixel coordinates to focus the window. Then navigate with the keyboard:
+Chromium keeps its profile inside the box and exposes the Chrome DevTools Protocol (CDP) on box loopback port `9222` with its sandbox enabled. Use `agos box cdp` to forward it to `127.0.0.1` on the host and print the JSON `url` and `webSocketDebuggerUrl` for Playwright or `chrome-devtools-mcp`. Pass `--profile NAME` to keep Chromium’s profile in `~/.local/share/agos-box-profiles/NAME` across box restarts; default boxes stay ephemeral.
+
+Use the screenshot to pick a point inside the browser. Replace `X Y` in `agos box click X Y` with its pixel coordinates to focus the window. Then navigate with the keyboard:
 
 ```sh
 agos box key ctrl+l
@@ -66,6 +68,17 @@ agos box shot
 ```
 
 Use `agos box move X Y` to hover, `agos box scroll X Y down 3` to scroll and `agos box drag X1 Y1 X2 Y2` to select text. Check a fresh screenshot after the page moves.
+
+## Forward a port
+
+```sh
+agos box run --detach -- python3 -m http.server 3000
+agos box forward 3000
+agos box forward --list
+agos box forward --stop 3000
+```
+
+Each forwarded port goes through a Unix socket inside the box’s `/run/box` directory, so two boxes running on port `3000` do not collide on the host: the second box automatically receives a free ephemeral port on `127.0.0.1`. Pass a second argument (`agos box forward 3000 3001`) to pick a specific host port, or `--stay` to run in the foreground. All forwards stop automatically when the box is removed or ends.
 
 ## Show a feature in a video
 
