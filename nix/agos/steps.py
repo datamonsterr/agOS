@@ -44,6 +44,8 @@ def run(mark, digest, tag, command):
             ])
             if result.returncode:
                 return False
+            # A cut can lose the new marker, but must not leave it ahead of the step's output.
+            os.sync()
             os.replace(pending.name, mark)
             return True
         finally:
