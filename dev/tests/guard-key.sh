@@ -20,7 +20,8 @@ wrong_key() {
   sshd_starts || return
   after=$(in_vm 'echo $(($(date +%s) - $(sudo journalctl -q -b -o short-unix -t agos-guard | grep "agos-activate: back on" | tail -n 1 | cut -d. -f1)))')
   echo "--    the first login came $after s after the way back"
-  in_vm 'sudo journalctl -q -b -o short-monotonic -u sshd | grep -i penalt | tail -n 5'
+  # Else this says nothing about the new start of sshd.
+  in_vm 'sudo journalctl -q -b -o short-monotonic -u sshd | grep -i "penalty:" | tail -n 5 | grep .' || { echo "sshd never refused who tried the old key"; return 1; }
   ((after <= 5)) && as_before "$before" && went_back | tee -a /dev/stderr | grep "^${built[2]} ${built[0]} went back to $before: no SSH key that is known to work"
 }
 new_key() {

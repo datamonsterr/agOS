@@ -1,5 +1,6 @@
 # What dev/vm adds to the "vm" machine. It never goes on a real machine.
 {
+  config,
   lib,
   pkgs,
   modulesPath,
@@ -55,9 +56,12 @@ in
   # QEMU gives everything from this computer one address. A few early tries during a start, and SSH would
   # refuse all of it for a while.
   services.openssh.settings.PerSourcePenalties = "no";
-  # A real machine does refuse. dev/tests/guard.sh asks for that here. sshd takes the first value that it reads, and
-  # this is above the settings.
-  services.openssh.extraConfig = "Include /var/lib/agos-test/sshd_config";
+  # A real machine does refuse. dev/tests/guard.sh asks for that in this file, and an option wins over the settings.
+  # Not with "Include": agos apply takes no such sshd_config.
+  systemd.services.sshd.serviceConfig = {
+    EnvironmentFile = "-/var/lib/agos-test/sshd";
+    ExecStart = lib.mkForce "${lib.getExe' config.services.openssh.package "sshd"} -D -f /etc/ssh/sshd_config $OPTIONS";
+  };
   users.users.agent.openssh.authorizedKeys.keys = [ keys.snakeOilEd25519PublicKey ];
   environment.etc."agos/release.pub".source = "${releaseKey}/public";
   system.build.releaseKey = releaseKey;

@@ -56,8 +56,8 @@ like_a_machine() {
   expect - "sshd refuses who fails too often" penalties
 }
 penalties() {
-  in_vm 'sudo mkdir -p /var/lib/agos-test && echo "PerSourcePenalties yes" | sudo tee /var/lib/agos-test/sshd_config && sudo systemctl restart sshd &&
-    sudo "$(readlink "/proc/$(systemctl show -P MainPID sshd)/exe")" -T | tee /dev/stderr | grep -q "^persourcepenalties .*authfail:"'
+  in_vm 'sudo mkdir -p /var/lib/agos-test && echo "OPTIONS=-o PerSourcePenalties=yes" | sudo tee /var/lib/agos-test/sshd && sudo systemctl restart sshd &&
+    ps -o args= -p "$(systemctl show -P MainPID sshd)" | tee /dev/stderr | grep -q "PerSourcePenalties=yes"'
 }
 # What was on trial before is good. Else the way back is older than the system before this change.
 trusted() { in_vm 'agos guard accept; sudo rm -f /nix/var/agos-guard/went-back; date >work'; }
