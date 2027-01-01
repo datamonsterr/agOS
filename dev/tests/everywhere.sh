@@ -61,7 +61,7 @@ u9_env_everywhere_and_undo() {
   ew_check_table 'EW_PLAIN="plain-42"' "EW_SPECIAL=$special_json" || return
 
   # Service.env wins over global env.
-  svc_out=$(in_vm 'sudo rm -f /var/lib/ew-override/out && sudo systemctl start ew-override.service && sudo cat /var/lib/ew-override/out' </dev/null 2>&1) || { echo "ew-override failed: $svc_out"; return 1; }
+  svc_out=$(in_vm 'sudo rm -f /var/lib/ew-override/out && sudo systemctl start ew-override.service && for _ in $(seq 1 50); do if sudo grep -Fxq EW_DONE /var/lib/ew-override/out 2>/dev/null; then break; fi; sleep 0.1; done && sudo cat /var/lib/ew-override/out' </dev/null 2>&1) || { echo "ew-override failed: $svc_out"; return 1; }
   ew_expect_env "service-override" "$svc_out" 'EW_PLAIN="from-service"' || return
 
   keep_pid_before=$(ew_main_pid ew-keep.service) || return

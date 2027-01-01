@@ -86,7 +86,7 @@ ew_check_table() { # EXPECT_ARGS... (each "KEY=JSON_VAL")
   ew_expect_env "sudo" "$out" "$@" || return 1
 
   # 4. service of the config (fresh start of OnDemand ew-reader)
-  out=$(in_vm "sudo rm -f /var/lib/ew-reader/out && sudo systemctl start ew-reader.service && sudo cat /var/lib/ew-reader/out" </dev/null 2>&1) || { echo "service failed: $out"; return 1; }
+  out=$(in_vm "sudo rm -f /var/lib/ew-reader/out && sudo systemctl start ew-reader.service && for _ in \$(seq 1 50); do if sudo grep -Fxq EW_DONE /var/lib/ew-reader/out 2>/dev/null; then break; fi; sleep 0.1; done && sudo cat /var/lib/ew-reader/out" </dev/null 2>&1) || { echo "service failed: $out"; return 1; }
   ew_expect_env "config-service" "$out" "$@" || return 1
 
   # 5. service of the user
