@@ -32,6 +32,13 @@ packages_are_ready() {
   grep -qx blood "$out/compiled" || { echo "The plan is not complete: $plan" | head -n 40; return 1; }
   if grep -vx blood "$out/compiled"; then echo "These packages are not in the official cache"; return 1; fi
 }
+# Before the first apply, somebody has to get in. And the base of the installer does not know yet whether anybody may.
+base_opens_ssh() {
+  local ports
+  ports=$(nix eval --json "path:$PWD#basePorts") && echo "$ports" &&
+    jq -e 'map_values([scan("--dport [0-9]+ -j ACCEPT")]) == {"agent": ["--dport 22 -j ACCEPT"], "agent-without-ssh": [],
+      "test-without-ssh": ["--dport 22 -j ACCEPT"], "installer": []}' <<<"$ports"
+}
 eval_machine() { nix eval --raw "path:$PWD#nixosConfigurations.$1.config.system.build.toplevel.drvPath"; }
 
 what=${1:-all}
@@ -105,6 +112,7 @@ if [[ $what != config && $what != docs ]]; then
   start - boot-menu-after-a-power-cut nix shell "path:$PWD#boot-tools" -c setup/test-boot.py
   start S2.1 core-same-as-upstream same_as_upstream
   start S2.2 packages-are-ready packages_are_ready
+  start - base-opens-ssh base_opens_ssh
   for name in $(jq -r '.[] | select(.role != "Test").name' generated/fleet.json); do start - "machine-$name" eval_machine "$name"; done
 fi
 wait

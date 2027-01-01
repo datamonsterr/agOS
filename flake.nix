@@ -78,9 +78,9 @@
             ./nix/installed.nix
             extra
           ]
-        ).config.system.build.toplevel;
-      uefi = installed "Uefi";
-      bios = installed { Bios.disk = "nodev"; };
+        ).config.system.build;
+      uefi = extra: (installed "Uefi" extra).toplevel;
+      bios = extra: (installed { Bios.disk = "nodev"; } extra).toplevel;
       agos-install-system = pkgs.callPackage ./installer/system.nix {
         uefi = uefi { };
         bios = bios { };
@@ -98,6 +98,20 @@
     in
     {
       nixosConfigurations = lib.mapAttrs (_: settings: ours settings [ ]) fleet;
+
+      # Which ports each base opens before the first apply, for dev/check.
+      basePorts =
+        let
+          ports = build: build.agosPorts.text;
+          with' =
+            role: ssh: ports (ours (notInBase (fleet.vm // { inherit role ssh; })) [ ]).config.system.build;
+        in
+        {
+          agent = with' "Agent" true;
+          agent-without-ssh = with' "Agent" false;
+          test-without-ssh = with' "Test" false;
+          installer = ports (installed "Uefi" { });
+        };
 
       # Two machines and the test VM, built from our core and from the NixOS that it came from. We changed the two
       # programs that write the boot menu (setup/test-boot.py says why), so both get them, and in the same order.

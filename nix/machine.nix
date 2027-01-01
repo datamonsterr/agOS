@@ -70,13 +70,14 @@ in
 {
   # This is the base system. "agos apply" adds the part that is in the config, see compose/.
   system.build.agosIndex = index;
+  system.build.agosPorts = portRules (lib.optionalString machine.ssh openSsh);
   system.systemBuilderCommands = ''
     mkdir $out/agos
     ln -s ${index} $out/agos/packages
     ln -s ${recipes} $out/agos/downloads
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
-    ln -s ${portRules (lib.optionalString machine.ssh openSsh)} $out/agos/ports
+    ln -s ${config.system.build.agosPorts} $out/agos/ports
     ln -s ${pkgs.writeShellScript "agos-setup-etc" setupEtc} $out/agos/setup-etc
   '';
   # Once activation has set current-system, the links in /etc can follow it through later switches.
