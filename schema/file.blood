@@ -27,7 +27,7 @@ pub fn sysctl(key: str, value: str) -> Part {
 
 /// A kernel module loaded now and at each start, with optional module options.
 pub fn module(name: str, options: str = "") -> Part {
-    let files = [File { path: "/etc/modules-load.d/90-agos-$name.conf", text: "$name\n" }]
+    let files: Vec<File> = [File { path: "/etc/modules-load.d/90-agos-$name.conf", text: "$name\n" }]
     if !options.is_empty() {
         files.push(File { path: "/etc/modprobe.d/90-agos-$name.conf", text: "options $name $options\n" })
     }
