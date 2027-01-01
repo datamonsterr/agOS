@@ -15,7 +15,7 @@ for word; do [[ $word == -* || $word == */* ]] || { [[ $name != systemctl && $na
 echo "$name" >>"$ROOT/ran"
 if [[ $name == "$BAD" && $HOW == slow ]]; then
   sleep 9
-elif [[ $name == "$BAD" ]]; then
+elif [[ $name == "$BAD" || $BAD == "every systemctl" && $name == systemctl* ]]; then
   [[ $HOW == fails ]] || exec sleep 60
   echo "$name does not work" >&2
   exit 1
@@ -34,6 +34,14 @@ case $name in
     if [[ -e $ROOT/boot/loader ]]; then exec python3 -IS "${ROOT%/*}/builder" "$ROOT" "${0%/bin/*}"; fi
     echo "linux /kernel init=$ROOT/nix/var/nix/profiles/system/init" >"$ROOT/boot/grub/grub.cfg" ;;
   "systemctl list-units") echo "bad.service loaded active running" ;;
+  "systemctl show")
+    case "$*" in
+      *ActiveState*two.service*) echo failed ;;
+      *ActiveState*) echo active ;;
+      *RefuseManualStop*) printf 'Type=simple\nRefuseManualStop=no\nRemainAfterExit=no\n' ;;
+      *TriggeredBy*) echo two.socket ;;
+      *Result*) echo service-start-limit-hit ;;
+    esac ;;
   "switch-to-configuration test") ln -sfn "${0%/bin/*}" "$ROOT/run/current-system" ;;
 esac
 STUB
@@ -82,6 +90,15 @@ machine() { # ROOT BASE [LOADER]
   done
   # The same links in the home folder, and the settings of a program that only the bad one changes.
   if [[ $2 == settings ]]; then echo links | tee "$root"/{good,bad}/agos/home >/dev/null; mkdir -p "$root/bad/home/merge"; fi
+  # The bad one changes four services of the base. One of them failed since, and took its socket with it. It also has a
+  # hook for a service that ends.
+  if [[ $2 == dropins ]]; then
+    for n in one two three four; do
+      for system in good bad; do mkdir -p "$root/$system/etc/systemd/system"; echo "$n" >"$root/$system/etc/systemd/system/$n.service"; done
+      mkdir "$root/bad/units/$n.service.d" && echo "$n" >"$root/bad/units/$n.service.d/zz-agos.conf"
+    done
+    echo hook >"$root/bad/units/agos-failed@bad.service"
+  fi
   ln -s "$root/good" "$root/nix/var/nix/profiles/system-1-link"
   ln -s "$root/bad" "$root/nix/var/nix/profiles/system-2-link"
   ln -s system-2-link "$root/nix/var/nix/profiles/system"
@@ -156,7 +173,7 @@ one() { # BASE HOW BAD
 }
 
 failed=0 jobs=()
-for base in same other; do
+for base in same other dropins; do
   root=$dir/$base
   machine "$root" "$base"
   back "$root" none works
@@ -170,6 +187,16 @@ for base in same other; do
     for how in fails hangs; do one "$base" "$how" "$bad" & jobs+=($!); done
   done <"$dir/$base-all"
 done
+# systemd answers nothing at all. The new link comes in the time that agos-guard gives the first attempt.
+(
+  root=$dir/silent
+  machine "$root" dropins
+  back "$root" "every systemctl" hangs &
+  sleep 19
+  if is "$root/run/current-system" "$root/good"; then echo "ok: systemd does not answer"; exit; fi
+  echo "wrong: systemd does not answer, and after 19 s the good system is not live"
+  exit 1
+) & jobs+=($!)
 # An agent takes the settings of a program from the config: they go back too, and cannot use up the time.
 cp "$dir/same-all" "$dir/settings-all"
 for how in fails hangs; do one settings "$how" "agos-home link" & jobs+=($!); done

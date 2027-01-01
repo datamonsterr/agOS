@@ -48,6 +48,8 @@ fi
 
 # A step that hangs must not stop the way back. Else it is a process less for each step.
 limited() { if [[ $what == --back ]]; then timeout "$limit" "$@"; else "$@"; fi; }
+# Quick ones get a quarter there. Also when systemctl never answers, the first attempt must come to the new link.
+quick() { if [[ $what == --back ]]; then timeout "$((limit / 4))" "$@"; else "$@"; fi; }
 same_base() {
   local one=$1/base two=$2/base
   [[ -e $one ]] || one=$1
@@ -93,7 +95,7 @@ remember_stops() {
     done
   done <"$live"
   # ExecStopPost reads this as the service's user. The IDs are public systemd properties.
-  ((${#hooks[@]} == 0)) || (umask 022; limited systemctl show -P InvocationID "${!hooks[@]}" >>/run/agos-stopped)
+  ((${#hooks[@]} == 0)) || (umask 022; quick systemctl show -P InvocationID "${!hooks[@]}" >>/run/agos-stopped)
 }
 # Keep the original state through rollback, even if a drop-in repairs a broken daemon.
 declare -A base_state=() running_base=()
@@ -104,7 +106,7 @@ report_deferred() {
 # With "back" it goes on when a step fails or hangs: on the way back, the other steps are still right. Compare with
 # Bash alone. A change of the tools comes here too, and 45 processes made it 10% slower.
 switch() {
-  local new=$1 back=${2:-} from path unit state listed systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0
+  local new=$1 back=${2:-} from path unit state listed systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0 silent=
   local -A gone=() wanted=() restart=() changed=() dropins=()
   for path in "$new"/units/*.wants/*; do wanted[${path##*/}]=1; done
   mapfile -t systems <"$live"
@@ -155,28 +157,32 @@ switch() {
   # daemon-reload can apply RuntimeMaxSec to a running service immediately.
   for unit in "${!dropins[@]}"; do
     [[ -e $new/etc/systemd/system/$unit && -z ${base_state[$unit]-} ]] || continue
-    base_state[$unit]=$(limited systemctl show -P ActiveState "$unit") || failed=1
+    base_state[$unit]=$(quick systemctl show -P ActiveState "$unit") || {
+      failed=1
+      # On the way back, one question without an answer is enough. Without a state, see below.
+      [[ $what != --back ]] || { silent=1; break; }
+    }
   done
   ((failed == 0)) || [[ -n $back ]] || return 1
   rm -f "$no_home"
   echo "$new" >>"$live" || [[ -n $back ]] || return 1
   # Only what systemd has: it refuses the whole list when it does not know one of them.
   if ((${#gone[@]})); then
-    if listed=$(limited systemctl list-units --all --full --plain --no-legend "${!gone[@]}"); then
+    if listed=$(quick systemctl list-units --all --full --plain --no-legend "${!gone[@]}"); then
       while read -r unit state _; do [[ $state != loaded ]] || loaded+=("$unit"); done <<<"$listed"
     else
       failed=1 loaded=("${!gone[@]}")
     fi
   fi
-  remember_stops "${loaded[@]}" || failed=1
+  [[ -n $silent ]] || remember_stops "${loaded[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
   ((${#loaded[@]} == 0)) || timeout "$limit" systemctl stop "${loaded[@]}" || {
     failed=1
     # Going back does not wait for one that does not want to end.
-    [[ $what != --back ]] || timeout "$limit" systemctl kill --signal=KILL "${loaded[@]}" || true
+    [[ $what != --back ]] || quick systemctl kill --signal=KILL "${loaded[@]}" || true
   }
   # A job that a timer started counts as failed when we stop it, and agos-check would refuse the new system.
-  ((${#loaded[@]} == 0)) || limited systemctl reset-failed "${loaded[@]}" 2>/dev/null || true
+  ((${#loaded[@]} == 0)) || quick systemctl reset-failed "${loaded[@]}" 2>/dev/null || true
   ((failed == 0)) || [[ -n $back ]] || return 1
   if [[ -n $base ]]; then
     # Only what we made can differ, so NixOS has nothing to look for.
@@ -220,7 +226,12 @@ switch() {
       continue
     elif (($? != 1)); then failed=1; continue; fi
     # Ask after daemon-reload so a drop-in can set or clear the policy too.
-    policy=$(limited systemctl show -p RefuseManualStop -p Type -p RemainAfterExit "$unit") || { failed=1; continue; }
+    if [[ -n $silent ]] || ! policy=$(quick systemctl show -p RefuseManualStop -p Type -p RemainAfterExit "$unit"); then
+      failed=1
+      # Nobody knows whether it runs. "try-restart" starts only one that does.
+      [[ $what != --back ]] || { silent=1; changed[$unit]=1; }
+      continue
+    fi
     if [[ $policy == *RefuseManualStop=yes* ]]; then
       deferred+=("$unit")
       continue
@@ -247,11 +258,11 @@ switch() {
     restart[$unit]=1
   done
   ((failed == 0)) || [[ -n $back ]] || return 1
-  remember_stops "${!changed[@]}" "${!restart[@]}" || failed=1
+  [[ -n $silent ]] || remember_stops "${!changed[@]}" "${!restart[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
   # A timer or socket owns the start of its service. An idle one must stay idle.
   # A failed run belongs to the old command. try-restart alone leaves it failed.
-  ((${#changed[@]} == 0)) || limited systemctl reset-failed "${!changed[@]}" 2>/dev/null || true
+  ((${#changed[@]} == 0)) || quick systemctl reset-failed "${!changed[@]}" 2>/dev/null || true
   # A oneshot job can take hours. Only wait for systemd to accept the restart.
   ((${#changed[@]} == 0)) || timeout "$limit" systemctl --no-block try-restart "${!changed[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
@@ -259,11 +270,11 @@ switch() {
     # A service start limit also fails its sockets. That can happen after a
     # successful apply, so an undo or a later change must repair them too.
     local triggers result
-    limited systemctl reset-failed "${recover[@]}" || failed=1
-    triggers=$(limited systemctl show -P TriggeredBy "${recover[@]}") || failed=1
+    quick systemctl reset-failed "${recover[@]}" || failed=1
+    triggers=$(quick systemctl show -P TriggeredBy "${recover[@]}") || failed=1
     for unit in $triggers; do
       [[ $unit == *.socket ]] || continue
-      result=$(limited systemctl show -P Result "$unit") || { failed=1; continue; }
+      result=$(quick systemctl show -P Result "$unit") || { failed=1; [[ $what != --back ]] || break; continue; }
       [[ $result != service-start-limit-hit ]] || restart[$unit]=1
     done
   fi
@@ -273,10 +284,11 @@ switch() {
   for unit in "${!restart[@]}"; do
     if [[ $unit == *.socket ]]; then sockets+=("$unit"); else others+=("$unit"); fi
   done
-  ((${#sockets[@]} == 0)) || timeout "$limit" systemctl restart "${sockets[@]}" || failed=1
+  # On the way back, these three together have less time than the first attempt.
+  ((${#sockets[@]} == 0)) || quick timeout "$limit" systemctl restart "${sockets[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
   ((${#others[@]} == 0)) || timeout "$limit" systemctl restart "${others[@]}" || failed=1
-  ((${#retry[@]} == 0)) || timeout "$limit" systemctl restart "${retry[@]}" || true
+  ((${#retry[@]} == 0)) || quick timeout "$limit" systemctl restart "${retry[@]}" || true
   # Someone stopped an unchanged service. Try it again, but its failure is not new.
   local start=()
   for unit in "${stopped[@]}"; do
