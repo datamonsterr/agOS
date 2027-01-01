@@ -96,6 +96,28 @@ on_change_coalesce_and_remove() {
     [[ -z $left ]] || { echo "leftover path units: $left"; exit 1; }'
 }
 
+# Exercise the switch directly until the config has mounts.
+mount_changes_and_goes_away() {
+  in_vm sudo bash -se <<'MOUNT' | grep -Fx mount-check-complete
+set -euo pipefail
+original=$(readlink /run/current-system)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+tar -C "$original" -c . | tar -C "$work" -x
+unit=run-agostest.mount
+mkdir -p "$work/units/multi-user.target.wants"
+ln -s "../$unit" "$work/units/multi-user.target.wants/$unit"
+for size in 2 4; do
+  printf '[Mount]\nWhat=tmpfs\nWhere=/run/agostest\nType=tmpfs\nOptions=size=%sM\n' "$size" >"$work/units/$unit"
+  agos-activate "$(nix store add "$work")"
+  [[ $(findmnt -bno SIZE -M /run/agostest) == "$((size * 1024 * 1024))" ]]
+done
+agos-activate "$original"
+if mountpoint -q /run/agostest; then exit 1; fi
+echo mount-check-complete
+MOUNT
+}
+
 ondemand_does_not_start_until_asked() {
   local svc
   svc='Service { name: "ondemand", run: "echo asked >> ran", when: .OnDemand, more: "[Service]\nType=oneshot\n" }'
@@ -274,6 +296,7 @@ tests() {
   expect - "env variables reach the process byte for byte (U2, partial)" env_byte_for_byte
   expect - "OnConnect starts, changes while running, proxies, and goes away (U2, partial)" on_connect_changed_and_removed
   expect - "OnChange runs on change, coalesces bursts, and goes away (U2, partial)" on_change_coalesce_and_remove
+  expect - "a changed mount gets its new size and a removed one is unmounted" mount_changes_and_goes_away
   expect - "OnDemand does not start until asked for (U2, partial)" ondemand_does_not_start_until_asked
   expect - "a memory limit kills only that service (U2, partial)" memory_limit_kills_only_one
   expect - "ProtectSystem=strict limits writes and AmbientCapabilities binds port 80 (U2, partial)" protect_system_strict_and_port_80
