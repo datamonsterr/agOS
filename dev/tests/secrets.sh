@@ -1,6 +1,6 @@
 # shellcheck shell=bash disable=SC2034,SC2154
 # Secret Service (U37) in a real VM using oo7-server as a home user service.
-builds=(oo7-server libsecret strace)
+builds=(oo7-server libsecret strace^out)
 # shellcheck source=dev/tests/home-session.bash
 . dev/tests/home-session.bash
 
