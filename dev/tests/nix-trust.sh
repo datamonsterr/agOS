@@ -8,16 +8,21 @@
 builds=()
 
 wrong_key_and_unsigned_cache_refused() {
-  local pkg2 pkg_unsigned wrong_pub before
+  local pkg2 pkg_unsigned good_pub wrong_pub before
   pkg2=$(in_vm "cat $key_dir/pkg2" </dev/null) || return
   pkg_unsigned=$(in_vm "cat $key_dir/pkg_unsigned" </dev/null) || return
+  good_pub=$(in_vm "cat $key_dir/good.pub" </dev/null) || return
   wrong_pub=$(in_vm "cat $key_dir/wrong.pub" </dev/null) || return
-  [[ -n $pkg2 && -n $pkg_unsigned && -n $wrong_pub ]] || { echo "missing test packages or wrong.pub" >&2; return 1; }
+  [[ -n $pkg2 && -n $pkg_unsigned && -n $good_pub && -n $wrong_pub ]] || { echo "missing test packages or keys" >&2; return 1; }
 
+  # Start with a key that could authorize the download. Only the proposed keys may count.
+  apply_nix '["hello", "git"]' \
+    "Part { nix: \"extra-substituters = http://127.0.0.1:$cache_port\\nextra-trusted-public-keys = $good_pub\\n\" }" || return
+  in_vm "nix config show trusted-public-keys | grep -Fq '$good_pub'" </dev/null || return
   refuse_nix "wrong cache key" \
     "[\"hello\", \"git\", \"$pkg2\"]" \
     "Part { nix: \"max-jobs = 2\\nextra-substituters = http://127.0.0.1:$cache_port\\nextra-trusted-public-keys = $wrong_pub\\n\" }" \
-    'could not download|signature|untrusted|not signed|valid' \
+    'not signed by any of the keys' \
     'there is no package' || return
   if in_vm "nix-store --check-validity '$pkg2'" </dev/null 2>/dev/null; then
     echo "package signed by untrusted key entered the store" >&2
@@ -33,7 +38,7 @@ wrong_key_and_unsigned_cache_refused() {
     echo "unsigned package from ?trusted=1 cache entered the store" >&2
     return 1
   fi
-  [[ $(system) == "$before" ]]
+  [[ $(system) == "$before" ]] && undo_within 1
 }
 
 garbage_and_duplicate_keys_refused() {
