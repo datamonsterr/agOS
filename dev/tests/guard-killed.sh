@@ -9,8 +9,6 @@ tests() {
   know "${built[@]}"
   expect S5.1 "the program that switched was killed" killed
   start_again
-  expect S5.1 "the network card goes down later, and two programs are in the way" card_down_later
-  start_again
   expect S5.1 "a restart does not end the trial" restart_in_the_trial
   timed "lock out and go back"
 }

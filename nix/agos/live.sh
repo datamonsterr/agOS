@@ -1,7 +1,7 @@
 # The steps of the folders in compose/live.blood. A missing file of ours leaves the empty rules of the base.
 # shellcheck disable=SC2329
 live_ports() {
-  timeout "${limit:-60}" agos-load-ports "$1/agos/ports"
+  limited agos-load-ports "$1/agos/ports"
 }
 
 # After a cut, either system's settings may still be live. Run each changed step just once.

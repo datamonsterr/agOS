@@ -97,7 +97,10 @@ card_down_later() {
     in_vm 'for i in $(seq 20); do [[ -e /run/waited ]] && exit; sleep 0.5; done; echo "who waited for the lock was ended"; exit 1'
 }
 # Only for the address that others use. Meanwhile a program like Tailscale adds a chain of its own, which must stay.
+# A second card without a cable answers itself, and says nothing about the real one.
 port_closed() {
+  in_vm 'sudo sh -c "ip link add cable0 type veth peer name cable1 && ip addr add 203.0.113.2/24 dev cable0 && ip link set cable0 up &&
+    ip route add default via 203.0.113.1 dev cable0 metric 5000"; ip addr show cable0; ip addr show cable0 | grep -q NO-CARRIER' || return
   in_vm 'cat >wall' <<'SH'
 sleep 5
 iptables -N from-others

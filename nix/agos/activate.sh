@@ -45,6 +45,8 @@ else
   new=$(realpath "$what")
 fi
 
+# A step that hangs must not stop the way back. Else it is a process less for each step.
+limited() { if [[ $what == --back ]]; then timeout "$limit" "$@"; else "$@"; fi; }
 same_base() {
   local one=$1/base two=$2/base
   [[ -e $one ]] || one=$1
@@ -98,7 +100,7 @@ switch() {
   echo "$new" >>"$live"
   # Only what systemd has: it refuses the whole list when it does not know one of them.
   if ((${#gone[@]})); then
-    if listed=$(timeout "$limit" systemctl list-units --all --full --plain --no-legend "${!gone[@]}"); then
+    if listed=$(limited systemctl list-units --all --full --plain --no-legend "${!gone[@]}"); then
       while read -r unit state _; do [[ $state != loaded ]] || loaded+=("$unit"); done <<<"$listed"
     else
       failed=1 loaded=("${!gone[@]}")
@@ -110,7 +112,7 @@ switch() {
     [[ $what != --back ]] || timeout "$limit" systemctl kill --signal=KILL "${loaded[@]}" || true
   }
   # A job that a timer started counts as failed when we stop it, and agos-check would refuse the new system.
-  ((${#loaded[@]} == 0)) || timeout "$limit" systemctl reset-failed "${loaded[@]}" 2>/dev/null || true
+  ((${#loaded[@]} == 0)) || limited systemctl reset-failed "${loaded[@]}" 2>/dev/null || true
   ((failed == 0)) || [[ -n $back ]] || return 1
   if [[ -n $base ]]; then
     # Only what we made can differ, so NixOS has nothing to look for.
@@ -121,8 +123,8 @@ switch() {
   fi
   ((failed == 0)) || [[ -n $back ]] || return 1
   # The units and port rules do not need the new /etc links. Wait for all three before starting services.
-  [[ -n $etc ]] || { timeout "$limit" "$new/agos/setup-etc" "$new/etc" & jobs+=($!); }
-  [[ -n $units ]] || { timeout "$limit" systemctl daemon-reload & jobs+=($!); }
+  [[ -n $etc ]] || { limited "$new/agos/setup-etc" "$new/etc" & jobs+=($!); }
+  [[ -n $units ]] || { limited systemctl daemon-reload & jobs+=($!); }
   live_folders "$new" "${systems[@]}" || failed=1
   for job in "${jobs[@]}"; do wait "$job" || failed=1; done
   # Both activations above and an older base can leave /etc/static on a single generation.
@@ -141,7 +143,7 @@ switch() {
   ((failed == 0)) || [[ -n $back ]] || return 1
   # A timer or socket owns the start of its service. An idle one must stay idle.
   # A failed run belongs to the old command. try-restart alone leaves it failed.
-  ((${#changed[@]} == 0)) || timeout "$limit" systemctl reset-failed "${!changed[@]}" 2>/dev/null || true
+  ((${#changed[@]} == 0)) || limited systemctl reset-failed "${!changed[@]}" 2>/dev/null || true
   # A oneshot job can take hours. Only wait for systemd to accept the restart.
   ((${#changed[@]} == 0)) || timeout "$limit" systemctl --no-block try-restart "${!changed[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
@@ -165,13 +167,13 @@ keep() { # SYSTEM NIX-ENV-ARGUMENTS...
   shift
   if ! same_base "$(realpath "$profile")" "$system" || ! grep -qs "init=$profile/init" /boot/grub/grub.cfg /boot/loader/entries/*.conf; then
     timeout "$limit" "$system/bin/switch-to-configuration" boot &&
-      timeout "$limit" nix-env --profile "$profile" "$@" &&
+      limited nix-env --profile "$profile" "$@" &&
       timeout "$limit" "$system/bin/switch-to-configuration" boot || return
   else
-    timeout "$limit" nix-env --profile "$profile" "$@" || return
+    limited nix-env --profile "$profile" "$@" || return
   fi
   # On the disk now: a power cut in the next seconds must not take it back.
-  timeout "$limit" sync "${profile%/*}"
+  limited sync "${profile%/*}"
 }
 
 known='' stopped=()
