@@ -194,11 +194,7 @@ jobs:
         run: |
           mkdir -p .agos
           failed=0
-          # The time of our work. Waiting for a free computer is not a reason to refuse a change.
-          seconds=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '
-            [.jobs[] | select(.completed_at and .name != "ci" and .conclusion != "skipped") | {name, seconds: ((.completed_at | fromdate) - (.started_at | fromdate))}]
-            | (map(select(.name == "rules").seconds) | add) + (map(select(.name != "rules").seconds) | max // 0)')
-          if ((seconds <= 240)); then echo "ok   S9.1  a pull request takes $seconds s"; else echo "FAIL S9.1  a pull request takes $seconds s, limit 240"; fi >.agos/ci
+          setup/ci-time.sh "$GITHUB_RUN_ID" >.agos/ci || failed=1
           cat .agos/ci
           grep -rhE '^FAIL' .agos --exclude-dir=log && failed=1
           for job in $JOBS; do
