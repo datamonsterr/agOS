@@ -122,13 +122,20 @@ class Vm:
     def says(self, seconds=8):
         """Whether its console answers somebody who presses Enter."""
         before = self.console.stat().st_size
+
+        def prompt():
+            # The kernel can also write there, when it hangs.
+            with open(self.console, "rb") as file:
+                file.seek(before)
+                return b"login:" in file.read()
+
         with socket.socket(socket.AF_UNIX) as line:
             line.connect(str(WORK / "serial"))
             line.sendall(b"\r")
             end = time.monotonic() + seconds
-            while time.monotonic() < end and self.console.stat().st_size == before:
+            while time.monotonic() < end and not prompt():
                 time.sleep(0.2)
-        return self.console.stat().st_size > before
+        return prompt()
 
     def cable(self, on):
         self.ask("set_link", name="nic", up=on)
@@ -373,8 +380,8 @@ def make_old(firmware, base):
     with vm(f"fill-{firmware}", firmware, new) as machine:
         wait_for("user", 300)
         layout = ssh("user", "findmnt -rno TARGET,FSTYPE -t ext4,xfs").split("\n")
-        assert sorted(filter(None, layout)) == LAYOUT[firmware], layout
-        assert firmware == "uefi" or "zram" in ssh("user", "cat /proc/swaps")
+        assert sorted(filter(None, layout)) == LAYOUT[firmware], f"the old Linux has other file systems: {layout}"
+        assert firmware == "uefi" or "zram" in ssh("user", "cat /proc/swaps"), "the old Linux has no swap in memory"
         ssh("user", "bash -s", FIXTURE)
         # The real GOAT server, so that it is a host with an identity of its own.
         server = "mkdir -p /tmp/goat2 && STATE_DIRECTORY=/tmp/goat2 timeout {} bash -s goat2 {}"
@@ -512,18 +519,18 @@ print(json.dumps(found))
 
 def installed(old):
     """The new system has all that the old one was."""
-    assert ssh("agent", "hostname").strip() == "studio"
-    assert ssh("agent", "readlink /home/user").strip() == "/home/agent"
+    assert ssh("agent", "hostname").strip() == "studio", "it has another name"
+    assert ssh("agent", "readlink /home/user").strip() == "/home/agent", "the old home folder is no link to the new one"
     now = identity("agent")
-    assert now == old, [name for name in old if now[name] != old[name]]
+    assert now == old, f"it is another machine now: {[name for name in old if now[name] != old[name]]}"
     if old["tailnet"]:
-        assert json.loads(ssh("agent", "tailscale status --json --peers=false"))["BackendState"] == "Running"
+        assert json.loads(ssh("agent", "tailscale status --json --peers=false"))["BackendState"] == "Running", "it is not in its tailnet"
         # A machine that signs in again is a second one there.
         nodes = json.loads(headscale("nodes", "list", "-o", "json"))
-        assert len(nodes) == 1, nodes
+        assert len(nodes) == 1, f"the tailnet has it more than once: {nodes}"
     goat = bool(old["/home/user/.goat2/environment-id"])
     # A GOAT that finds no identity makes a new one, and then it is another host.
-    assert ssh("agent", "systemctl is-active goat2", check=False).strip() == ("active" if goat else "inactive")
+    assert ssh("agent", "systemctl is-active goat2", check=False).strip() == ("active" if goat else "inactive"), f"GOAT runs, or not: it was there: {goat}"
     names = [*FIRST, *REST, *NOT_BACK, "script.sh", "shared"]
     found = json.loads(ssh("agent", f"cd /home/user && sudo python3 -c {shlex.quote(LOOK)}", json.dumps(names)))
     for name, content in (FIRST | REST).items():
@@ -532,14 +539,15 @@ def installed(old):
         assert name in found, f"{name} is not there"
         assert content is None or found[name][2] == content, f"{name}: {found[name]}"
         assert found[name][0] == (0 if name == "of-root" else 1000), f"{name} belongs to {found[name][0]}"
-    assert [found[n][1] for n in ("script.sh", "shared", ".codex/auth.json", "of-root")] == ["0750", "2775", "0600", "0640"], found
-    assert not found.keys() & set(NOT_BACK), found.keys() & set(NOT_BACK)
+    assert [found[n][1] for n in ("script.sh", "shared", ".codex/auth.json", "of-root")] == ["0750", "2775", "0600", "0640"], f"files have other modes: {found}"
+    assert not found.keys() & set(NOT_BACK), f"it is back, and the rules leave it out: {found.keys() & set(NOT_BACK)}"
     # State has the paths of the old home folder in it: the worktree of Git, for example.
-    assert ssh("agent", "git -C /home/user/code/app log --format=%s origin/main..main").strip() == "not pushed"
+    assert ssh("agent", "git -C /home/user/code/app log --format=%s origin/main..main").strip() == "not pushed", "the commit that is not pushed is not there"
     if goat:
         out = ssh("agent", "cd /home/user/.goat2/worktrees/task && git status --short && git -C /home/user/code/app worktree list")
         assert "?? draft" in out and "/home/user/.goat2/worktrees/task" in out, out
-    assert ssh("agent", "ls -ld /.agos-remote /boot/agos-remote 2>/dev/null; sudo grep -rl 'agOS installer' /boot/grub /boot/loader 2>/dev/null; true") == ""
+    left = ssh("agent", "ls -ld /.agos-remote /boot/agos-remote 2>/dev/null; sudo grep -rl 'agOS installer' /boot/grub /boot/loader 2>/dev/null; true")
+    assert left == "", f"the installer is still on the disk: {left}"
     print(ssh("agent", "agos-check"), end="")
 
 
@@ -554,7 +562,7 @@ def private_copy(text):
     out.mkdir()
     subprocess.run([TOOLS / "bin/tar", "-x", "--zstd", "-f", folder / "kept.tar.zst", "-C", out, "--no-same-owner", *KEPT], check=True, env=dict(os.environ, PATH=f"{TOOLS}/bin"))
     for name, content in KEPT.items():
-        assert content is None or (out / name).read_text().strip() == content, name
+        assert content is None or (out / name).read_text().strip() == content, f"{name} in the copy has other content"
     shutil.rmtree(out)
     names_files(text)
     assert "LOST       what 1 container wrote outside of a volume: db." in text, text
@@ -582,7 +590,7 @@ CONTAINER = """sudo sh -c 'mkdir -p /var/lib/docker/containers/0123 && echo "{\\
 def local_clock(zone):
     """A computer that also has Windows keeps its clock in local time, so the installer finds it wrong by hours."""
     ssh("user", f"sudo timedatectl set-timezone {zone} && sudo timedatectl set-local-rtc 1")
-    assert abs(clock_error()) > 6 * 3600
+    assert abs(clock_error()) > 6 * 3600, "the clock of the computer is not in local time"
 
 
 def clock_error():
@@ -605,12 +613,12 @@ def looks(firmware):
         time.sleep(20)
         before = manifest()
         text = Command(log=f"{firmware}-plan").end(300)
-        assert f"--erase {SERIAL[firmware]}" in text and "Nothing was changed" in text
+        assert f"--erase {SERIAL[firmware]}" in text and "Nothing was changed" in text, text
         names_files(text)
         same(before, manifest())
         nothing_of_ours()
         wrong = Command("--erase", "WRONG", log=f"{firmware}-plan").end(300, 1)
-        assert "Nothing was changed" in wrong
+        assert "Nothing was changed" in wrong, wrong
         same(before, manifest())
         nothing_of_ours()
 
@@ -641,7 +649,7 @@ def comes_back(name, firmware, because, act=lambda machine, command: None, break
         if zone:
             assert abs(clock_error() - clock) < 60, "the installer has changed the clock of the computer"
         # GRUB has forgotten the installer.
-        assert "next_entry=agos-remote" not in ssh("user", "sudo grub-editenv /boot/grub/grubenv list")
+        assert "next_entry=agos-remote" not in ssh("user", "sudo grub-editenv /boot/grub/grubenv list"), "GRUB would start the installer again"
         if name == "killed":
             # Nobody has cleaned up here, and also the next start is the old Linux.
             boot = ssh("user", "cat /proc/sys/kernel/random/boot_id").strip()
@@ -652,7 +660,7 @@ def comes_back(name, firmware, because, act=lambda machine, command: None, break
         else:
             text = command.end(900, 1)
             assert "old Linux" in text and "nothing was erased" in text, text
-            assert "custom.cfg" not in ssh("user", "ls /boot/grub")
+            assert "custom.cfg" not in ssh("user", "ls /boot/grub"), "the menu of GRUB still has the installer"
         said = machine.console.read_text(errors="replace") + command.text()
         for words, there in because.items():
             assert (words in said) == there, f"{words!r} is {'not ' * there}there:\n{command.text()}"
@@ -807,7 +815,7 @@ def uefi_install():
         text = Command("--erase", SERIAL["uefi"], log="uefi-install").end(2700)
         finished(text, "uefi")
         assert "Send the rest of the home folder" in text, text
-        assert ssh("agent", "sha256sum <~/big") == big
+        assert ssh("agent", "sha256sum <~/big") == big, "the big file has other bytes"
         installed(old)
         private_copy(text)
         restarts(old)
@@ -819,8 +827,8 @@ def finished(text, name):
     assert away - copy <= 15, "it was away for more than 15 minutes"
     # Not lost without a word.
     assert "files were there already" in text, text
-    assert "agos/config/machines.blood" in ssh("agent", "cat /var/lib/agos/not-put-back").splitlines()
-    assert "of the old Linux" not in ssh("agent", "cat ~/agos/config/machines.blood")
+    assert "agos/config/machines.blood" in ssh("agent", "cat /var/lib/agos/not-put-back").splitlines(), "the list does not name the file that was there already"
+    assert "of the old Linux" not in ssh("agent", "cat ~/agos/config/machines.blood"), "the old file is in the place of the new config"
 
 
 def restarts(old):
@@ -856,7 +864,7 @@ def gives_way(firmware):
         said = Command(log=f"{firmware}-way-back").end(300, 1)
         assert "so the installer is back" in said, said
         text = Command("--erase", SERIAL[firmware], log=f"{firmware}-way-back").end(2700)
-        assert "runs agOS: ssh agent@studio" in text
+        assert "runs agOS: ssh agent@studio" in text, text
         installed(old)
 
 
@@ -882,7 +890,7 @@ def goes_on(firmware):
         assert "the install failed: the tool says no" in said and "also comes back after a restart" in said, said
         window = re.findall(r"could start nothing for (\d+) s", ssh("root", "cat /.agos-remote/log"))
         print(f"--    {name}: the disk could start nothing for {' and '.join(window)} s")
-        assert len(window) == 2 and max(map(int, window)) <= 120, window
+        assert len(window) == 2 and max(map(int, window)) <= 120, f"two installs, with at most 120 s each: {window}"
         # Before the erase and after it, a laptop with a closed lid does not sleep.
         login = "org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager"
         asleep = ssh("root", f"busctl call {login} CanSuspend; busctl get-property {login} HandleLidSwitch").split()
@@ -899,7 +907,8 @@ def goes_on(firmware):
         wait_for("root", 400, "grep -q agos.recovery /proc/cmdline")
         print(f"--    {name}: somebody can log in again {time.monotonic() - started:.0f} s after the {'power cut' if firmware == 'bios' else 'hang'}")
         assert "It has restarted during the install" in command.end(900, 1), command.text()
-        assert "runs agOS: ssh agent@studio" in again().end(2700)
+        text = again().end(2700)
+        assert "runs agOS: ssh agent@studio" in text, text
         installed(old)
 
 
@@ -913,7 +922,7 @@ def new_config(firmware):
     run(sys.executable, "-B", ROOT / "installer/config.py", WORK / "answers.json", firmware, out)
     machines = out / "config/machines.blood"
     text = machines.read_text()
-    assert "services: []" in text
+    assert "services: []" in text, text
     machines.write_text(text.replace("services: []", f"services: [{BROKEN}]"))
     return out / "config"
 
@@ -962,7 +971,7 @@ def stays(firmware):
         said = Command("--erase", SERIAL[firmware], log=name).end(300, 1)
         assert "Nothing was erased" in said and re.search(r" 1  ~/new-work$", said, re.M) and "--start-agos" in said, said
         Command("--start-agos", log=name).end(900, 1)
-        assert ssh("agent", "cat ~/new-work").strip() == "made in agOS"
+        assert ssh("agent", "cat ~/new-work").strip() == "made in agOS", "the new work is gone"
         # Somebody takes the cause away, and then it is an agOS as every other one.
         ssh("agent", f"cd ~/agos/config && sed -i 's/{BROKEN}//' machines.blood && agos apply", seconds=900)
         ssh("agent", "sudo systemctl restart agos-confirm", seconds=400)
@@ -972,8 +981,8 @@ def stays(firmware):
         ssh("agent", "sudo systemctl reboot", check=False)
         time.sleep(5)
         new_boot("agent", 200, boot)
-        assert "systemd.watchdog_sec" not in ssh("agent", "cat /proc/cmdline")
-        assert ssh("agent", "cat ~/new-work").strip() == "made in agOS"
+        assert "systemd.watchdog_sec" not in ssh("agent", "cat /proc/cmdline"), "it still starts as an agOS that is not confirmed"
+        assert ssh("agent", "cat ~/new-work").strip() == "made in agOS", "the new work is gone"
 
 
 PARTS = {
