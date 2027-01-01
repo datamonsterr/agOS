@@ -301,8 +301,9 @@ def outside(targets):
         finally:
             for path in (RUN / "keys/agent", RUN / "key", RUN / "key.pub", NONCE):
                 path.unlink(missing_ok=True)
-            # Nobody waits for the rest. It keeps the lock until it is done.
-            threading.Thread(target=close, args=(os.dup(file.fileno()),)).start()
+            # Nobody waits for the rest. It keeps the lock until it is done. This process ends after it, and not before, or the
+            # network stays: a thread of a look is a daemon, and so is each one that it starts.
+            threading.Thread(target=close, args=(os.dup(file.fileno()),), daemon=False).start()
 
 
 def open_outside(targets):
