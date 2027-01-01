@@ -1,7 +1,8 @@
 # shellcheck shell=bash disable=SC2154
 # Services, timers, files and ports of a config: they go live, a bad one goes back, and all of it is there
 # after a power cut. dev/vm runs this.
-try=$state/try
+# shellcheck source=dev/tests/switch.bash
+. dev/tests/switch.bash
 page() { echo "web_page(8081, \"$1\")"; }
 steady='Service { name: "steady", run: "sleep infinity" }'
 clock='Service { name: "clock", run: "date >>times", when: .At { calendar: "*:*:0/1" }, user: .Own }'
@@ -69,7 +70,6 @@ goes_back() { # WHAT THE MESSAGE SAYS, CONFIG...
   cat "$state/refused"
   grep -q "$says" "$state/refused" && grep -q "so this machine is back on $before" "$state/refused" && [[ $(system) == "$before" && $(outside 8081) == one ]] && in_vm systemctl is-active steady
 }
-system() { in_vm readlink /run/current-system; }
 broken_service_goes_back() {
   goes_back "no such thing" 8090 "" "$(page broken), Service { name: \"broken\", run: \"echo no such thing; exit 3\" }" &&
     ! in_vm 'systemctl cat broken || systemctl is-active broken' && in_vm cat /etc/app/app.conf
@@ -120,30 +120,6 @@ file_follows_switch() {
   config "" "${file/100/200}" "" && in_vm 'cat /etc/app/app.conf' | grep -Fx '200% "$HOME"'
 }
 
-# Cut at the new link, or during the check after the services started.
-cut_switch() {
-  tar -C "$try" -c config | in_vm "tar -C agos -xm" || return
-  in_vm "bash -s -- ${1:-link}" <<'SH'
-before=$(readlink /run/current-system)
-sudo timeout 20 bash -c '
-  until [[ $(realpath /run/current-system) != "$1" ]]; do :; done
-  if [[ $2 == check ]]; then
-    new=$(realpath /run/current-system)
-    until [[ $(</run/agos-live) == "$new" ]] && pgrep -f "$new/sw/bin/agos-check" >/dev/null; do sleep 0.02; done
-  fi
-  pkill -KILL -f "[a]gos-activate"
-' bash "$before" "$1" &
-killer=$! status=0
-agos apply agos/config </dev/null || status=$?
-wait "$killer" && ((status != 0)) || { echo "it was not cut off"; exit 1; }
-cat /run/agos-live
-if [[ $1 == check ]]; then
-  [[ $(</run/agos-live) == "$(realpath /run/current-system)" && /nix/var/nix/profiles/system -ef $before ]]
-else
-  [[ $(wc -l </run/agos-live) == 2 ]]
-fi
-SH
-}
 cut_off_switch_is_finished() {
   local before
   config 8090 "$file" "$(page one), $steady" >/dev/null || return

@@ -95,14 +95,6 @@ switch() {
       elif [[ $unit != agos-failed@* && -e $from/units/$unit ]]; then changed[$unit]=1
       fi
     done
-    for path in "$from"/units/*.d/zz-agos.conf "$new"/units/*.d/zz-agos.conf; do
-      unit=${path%/zz-agos.conf}
-      unit=${unit##*/}
-      same_unit "$from" "$new" "$unit/zz-agos.conf" && continue
-      units=
-      # Reload applies slice limits in place. Stopping a user slice would end its sessions.
-      [[ $unit != *.service.d ]] || dropins[${unit%.d}]=1
-    done
     same_base "$from" "$new" || base=
     [[ $from/etc -ef $new/etc ]] || same_files "$from" "$new" || etc=
     # A cut may have left links of any of these systems. Compare names, never the files in the user's home.
@@ -111,8 +103,19 @@ switch() {
       [[ ${#systems[@]} == 1 && -e $from/agos/home && -e $new/agos/home && $(<"$from/agos/home") == "$(<"$new/agos/home")" ]] || home=1
     fi
   done
-  # Wait for the start of each active base service. Leave an idle one to its trigger.
-  local state source
+  # A cut during agos-check leaves just the candidate in agos-live. Its drop-ins
+  # still need a restart and a check against the last system that passed.
+  for from in "${systems[@]}" "$default"; do
+    for path in "$from"/units/*.d/zz-agos.conf "$new"/units/*.d/zz-agos.conf; do
+      unit=${path%/zz-agos.conf}
+      unit=${unit##*/}
+      same_unit "$from" "$new" "$unit/zz-agos.conf" && continue
+      units=
+      # Reload applies slice limits in place. Stopping a user slice would end its sessions.
+      [[ $unit != *.service.d ]] || dropins[${unit%.d}]=1
+    done
+  done
+  local state source recover=()
   for unit in "${!dropins[@]}"; do
     # NixOS writes these policies in the unit or in overrides.conf, including for aliases.
     source=$new/etc/systemd/system/$unit
@@ -121,9 +124,16 @@ switch() {
       deferred+=("$unit")
       continue
     elif (($? != 1)); then failed=1; continue; fi
-    if [[ -z ${running_base[$unit]-} ]]; then
+    if [[ -n ${running_base[$unit]-} ]]; then
+      # A failed restart can leave a formerly active service stopped.
+      recover+=("$unit")
+    else
       state=$(systemctl show -P ActiveState "$unit") || { failed=1; continue; }
-      [[ $state == active || $state == reloading ]] || continue
+      case $state in
+        active | reloading) ;;
+        failed | activating) recover+=("$unit") ;;
+        *) continue ;; # Leave an idle service to its trigger.
+      esac
       running_base[$unit]=1
     fi
     restart[$unit]=1
@@ -183,14 +193,14 @@ switch() {
   # A oneshot job can take hours. Only wait for systemd to accept the restart.
   ((${#changed[@]} == 0)) || timeout 60 systemctl --no-block try-restart "${!changed[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
-  if [[ -n $back && $what != --undo ]] && ((${#running_base[@]})); then
-    # A service start limit also fails its sockets. Restore those it just took down
-    # in the same systemd transaction, so the service gets its descriptors back.
+  if ((${#recover[@]})); then
+    # A service start limit also fails its sockets. That can happen after a
+    # successful apply, so an undo or a later change must repair them too.
     local triggers result
-    systemctl reset-failed "${!running_base[@]}" || failed=1
-    triggers=$(systemctl show -P TriggeredBy "${!running_base[@]}") || failed=1
+    systemctl reset-failed "${recover[@]}" || failed=1
+    triggers=$(systemctl show -P TriggeredBy "${recover[@]}") || failed=1
     for unit in $triggers; do
-      [[ $unit == *.socket && $known$'\n' != *$'\n'"$unit"$'\n'* ]] || continue
+      [[ $unit == *.socket ]] || continue
       result=$(systemctl show -P Result "$unit") || { failed=1; continue; }
       [[ $result != service-start-limit-hit ]] || restart[$unit]=1
     done

@@ -1,34 +1,11 @@
 # shellcheck shell=bash disable=SC2154
-# Services with env, on_fail, more, OnConnect, OnChange, OnDemand, User.Named and base drop-ins.
-# One restart covers the missed timer (U3) and once-at-boot oneshot (U2).
+# Service overrides, failure hooks and base drop-ins.
 # Device (systemd tag), D-Bus, and sshd_config rollback wait for row 2 left (opened /etc folders
 # and replacing base files), so U2 lines print "-" instead of "U2".
-try=$state/try
+# shellcheck source=dev/tests/switch.bash
+. dev/tests/switch.bash
 steady='Service { name: "steady", run: "exec sleep infinity" }'
 slow_hook='Service { name: "slowhook", run: "exit 8", when: .OnDemand, more: "[Service]\nType=oneshot\n", on_fail: "cd /var/lib/slowhook; trap '\''date +%s > ended; exit 0'\'' TERM; date +%s > began; sleep 90; touch wrong" }'
-
-config_units() { # SERVICES (Blood list items) [TOOL]
-  local add=
-  [[ -z ${2:-} ]] || add=", parts: [Part { packages: [\"$2\"] }]"
-  rm -rf "$try"
-  mkdir "$try"
-  cp -r workspace.blood config schema compose "$try"
-  cat >"$try/config/mine.blood" <<EOF
-namespace fleet
-pub fn my_services() -> Vec<Service> { [$1] }
-EOF
-  sed -i "0,/open_ports: .*/s//open_ports: [], services: my_services()$add/" "$try/config/machines.blood"
-  apply "$try"
-}
-
-make_outside() {
-  in_vm 'sudo sh -c "ip netns add out && ip link add in0 type veth peer name out0 netns out &&
-    ip addr add 192.0.2.1/24 dev in0 && ip link set in0 up &&
-    ip -n out addr add 192.0.2.2/24 dev out0 && ip -n out link set out0 up"'
-}
-outside() { in_vm "sudo ip netns exec out curl -s --max-time 3 --retry 3 --retry-connrefused --retry-delay 1 http://192.0.2.1:$1"; }
-closed() { in_vm "sudo ip netns exec out curl -s --max-time 1 http://192.0.2.1:$1; [[ \$? == 28 ]]"; }
-system() { in_vm readlink /run/current-system; }
 
 start_slow_hook() {
   config_units "$steady" || return
@@ -65,67 +42,6 @@ print("env-ok")
 PY
 }
 
-on_connect_changed_and_removed() {
-  local direct direct_v2 backend proxied
-  direct='Service { name: "sock-direct", run: "exec python3 -c '\''import socket; s=socket.socket(fileno=3)\nwhile True:\n c,_=s.accept(); c.sendall(b\"HTTP/1.0 200 OK\\r\\nContent-Length: 6\\r\\n\\r\\ndirect\"); c.close()'\''", packages: ["python3"], when: .OnConnect {}, open_ports: [8095] }'
-  direct_v2='Service { name: "sock-direct", run: "exec python3 -c '\''import socket; s=socket.socket(fileno=3)\nwhile True:\n c,_=s.accept(); c.sendall(b\"HTTP/1.0 200 OK\\r\\nContent-Length: 6\\r\\n\\r\\ndirect\"); c.close()'\''", packages: ["python3"], when: .OnConnect {}, open_ports: [8097] }'
-  backend='Service { name: "sock-back", run: "exec python3 -c '\''import socket; s=socket.socket(); s.setsockopt(1,2,1); s.bind((\"127.0.0.1\",18096)); s.listen(8)\nwhile True:\n c,_=s.accept(); c.sendall(b\"HTTP/1.0 200 OK\\r\\nContent-Length: 7\\r\\n\\r\\nproxied\"); c.close()'\''", packages: ["python3"] }'
-  # Empty run is allowed when OnConnect.to is set.
-  proxied='Service { name: "sock-proxy", run: "", when: .OnConnect { to: "127.0.0.1:18096" }, open_ports: [8096] }'
-  config_units "$direct, $backend, $proxied, $steady" || return
-  in_vm 'systemctl is-active sock-direct.socket sock-proxy.socket &&
-    ! systemctl is-active sock-direct.service && ! systemctl is-active sock-proxy.service' || { echo "sockets not active or services started before connect"; return 1; }
-  [[ $(outside 8095) == direct ]] || { echo "direct socket did not answer on 8095"; return 1; }
-  [[ $(outside 8096) == proxied ]] || { echo "proxied socket did not answer on 8096"; return 1; }
-  { closed 18096 && closed 8097; } || { echo "internal or unused port is open"; return 1; }
-  # Change the socket while sock-direct.service is running (systemctl restart x.socket alone fails).
-  in_vm systemctl is-active sock-direct.service || { echo "sock-direct.service not running before socket change"; return 1; }
-  config_units "$direct_v2, $backend, $proxied, $steady" || return
-  closed 8095 || { echo "old socket port 8095 is still open"; return 1; }
-  [[ $(outside 8097) == direct ]] || { echo "changed socket did not answer on 8097"; return 1; }
-  # Remove the sockets and verify nothing is left behind.
-  config_units "$steady" || return
-  { closed 8096 && closed 8097; } || { echo "removed socket port still open"; return 1; }
-  in_vm 'left=$(systemctl list-units --plain --no-legend --all "sock-*")
-    [[ -z $left ]] || { echo "leftover socket units: $left"; exit 1; }'
-}
-
-proxy_waits_for_backend() {
-  local svc
-  svc='Service { name: "slowserver", run: "sleep 0.5; exec python3 -m http.server 18098 --bind 127.0.0.1 --directory /etc/agos", packages: ["python3"], when: .OnConnect { to: "127.0.0.1:18098" }, more: "[Socket]\nListenStream=/run/agos-front.sock\n" }'
-  config_units "$steady, $svc" || return
-  in_vm 'test -S /run/agos-front.sock && ! systemctl is-active slowserver &&
-    curl -fsS --max-time 5 --unix-socket /run/agos-front.sock http://localhost/version | cmp - /etc/agos/version'
-}
-
-socket_file_removed() {
-  in_vm test -S /run/agos-front.sock || return
-  config_units "$steady" || return
-  in_vm 'test ! -e /run/agos-front.sock && ! systemctl is-active slowserver'
-}
-
-on_change_coalesce_and_remove() {
-  local watcher count
-  in_vm 'sudo rm -rf /run/agos-watch && sudo install -d -m 1777 /run/agos-watch' || return
-  watcher='Service { name: "watcher", run: "date +%s%N >> runs", when: .OnChange { path: "/run/agos-watch/flag" } }'
-  config_units "$watcher, $steady" || return
-  in_vm 'echo unrelated >/run/agos-watch/other && sleep 1 && ! sudo test -e /var/lib/watcher/runs' || { echo "watcher ran for an unrelated file"; return 1; }
-  in_vm 'echo first >/run/agos-watch/flag && sleep 1 && sudo test -s /var/lib/watcher/runs' || { echo "watcher did not run when flag changed"; return 1; }
-  in_vm 'sudo rm -f /var/lib/watcher/runs; for i in $(seq 1 20); do echo "$i" >/run/agos-watch/flag; done; sleep 2' || return
-  count=$(in_vm 'sudo wc -l < /var/lib/watcher/runs') || return
-  echo "--    OnChange 20 writes triggered $count runs"
-  { [[ -n $count ]] && ((count >= 1 && count <= 2)); } || { echo "expected 1 or 2 runs, got $count"; return 1; }
-  # Move the watch. A write to the old file must no longer trigger it.
-  config_units "${watcher/\/flag/\/other}, $steady" || return
-  in_vm 'sudo rm -f /var/lib/watcher/runs && echo old >/run/agos-watch/flag && sleep 1 &&
-    ! sudo test -e /var/lib/watcher/runs && echo new >/run/agos-watch/other && sleep 1 &&
-    sudo test -s /var/lib/watcher/runs' || { echo "change of watched path did not take effect"; return 1; }
-  # Remove the path unit and verify nothing is left behind.
-  config_units "$steady" || return
-  in_vm 'left=$(systemctl list-units --plain --no-legend --all "watcher.*")
-    [[ -z $left ]] || { echo "leftover path units: $left"; exit 1; }'
-}
-
 # Exercise the switch directly until the config has mounts.
 mount_changes_and_goes_away() {
   in_vm sudo bash -se <<'MOUNT' | grep -Fx mount-check-complete
@@ -146,17 +62,6 @@ agos-activate "$original"
 if mountpoint -q /run/agostest; then exit 1; fi
 echo mount-check-complete
 MOUNT
-}
-
-ondemand_does_not_start_until_asked() {
-  local svc
-  svc='Service { name: "ondemand", run: "echo asked >> ran", when: .OnDemand, more: "[Service]\nType=oneshot\n" }'
-  config_units "$steady, $svc" || return
-  in_vm 'systemctl cat ondemand.service >/dev/null &&
-    ! systemctl is-active ondemand.service &&
-    ! sudo test -e /var/lib/ondemand/ran &&
-    ! grep -q "ondemand" /run/current-system/agos/services' || { echo "ondemand ran or was listed in agos/services before being asked"; return 1; }
-  in_vm 'sudo systemctl start ondemand.service && [[ $(sudo wc -l < /var/lib/ondemand/ran) == 1 ]]' || { echo "ondemand did not run when started"; return 1; }
 }
 
 memory_limit_kills_only_one() {
@@ -200,16 +105,19 @@ protect_system_strict_and_port_80() {
 
 nix_daemon_dropin() {
   local base_max now_max dropin
+  in_vm 'sudo systemctl stop nix-daemon && systemctl is-active nix-daemon.socket' || return
   base_max=$(in_vm systemctl show -P MemoryMax nix-daemon) || return
   [[ -n $base_max && $base_max != 536870912 ]] || { echo "unexpected base nix-daemon MemoryMax=$base_max"; return 1; }
   dropin='Service { name: "nix-daemon", run: "", more: "[Service]\nMemoryMax=536870912\n" }'
   config_units "$steady, $dropin" || return
-  in_vm test -f /run/current-system/units/nix-daemon.service.d/zz-agos.conf || { echo "missing zz-agos.conf drop-in"; return 1; }
+  in_vm 'test -f /run/current-system/units/nix-daemon.service.d/zz-agos.conf &&
+    [[ $(systemctl show -P ActiveState nix-daemon) == inactive ]]' || { echo "missing drop-in or started an idle daemon"; return 1; }
   now_max=$(in_vm systemctl show -P MemoryMax nix-daemon) || return
   [[ $now_max == 536870912 ]] || { echo "nix-daemon MemoryMax=$now_max (want 536870912)"; return 1; }
   config_units "$steady" || return
   now_max=$(in_vm systemctl show -P MemoryMax nix-daemon) || return
   [[ $now_max == "$base_max" ]] || { echo "nix-daemon MemoryMax=$now_max (want restored $base_max)"; return 1; }
+  in_vm '[[ $(systemctl show -P ActiveState nix-daemon) == inactive ]]'
 }
 
 broken_dropin_goes_back() { # SERVICE SETTINGS
@@ -226,6 +134,71 @@ broken_dropin_goes_back() { # SERVICE SETTINGS
   grep -F "so this machine is back on $before" "$state/dropin" &&
     [[ $(system) == "$before" ]] && in_vm 'systemctl is-active nix-daemon && systemctl is-active nix-daemon.socket &&
       ! test -e /run/current-system/units/nix-daemon.service.d/zz-agos.conf'
+}
+
+daemon_ready() {
+  in_vm 'sudo systemctl reset-failed nix-daemon.service nix-daemon.socket &&
+    sudo systemctl start nix-daemon.socket && sudo systemctl start nix-daemon.service'
+}
+
+daemon_at_limit() {
+  in_vm 'for i in {1..60}; do
+      if [[ $(systemctl show -P Result nix-daemon.socket) == service-start-limit-hit ]] &&
+        [[ $(systemctl show -P Result nix-daemon.service) == start-limit-hit ]]; then exit 0; fi
+      sleep 0.05
+    done
+    systemctl show -p ActiveState -p Result nix-daemon.service nix-daemon.socket
+    exit 1'
+}
+
+daemon_restored() {
+  in_vm 'test ! -e /run/current-system/units/nix-daemon.service.d/zz-agos.conf &&
+    [[ /nix/var/nix/profiles/system -ef /run/current-system ]] &&
+    systemctl is-active nix-daemon.service && systemctl is-active nix-daemon.socket'
+}
+
+unrelated_base_failure() {
+  daemon_ready || return
+  in_vm 'sudo systemctl kill -s KILL nix-daemon.service || exit 1
+    for i in {1..30}; do systemctl is-failed --quiet nix-daemon.service && exit 0; sleep 0.05; done
+    exit 1' || return
+  config_units "$steady" hello && in_vm systemctl is-failed nix-daemon.service && daemon_ready
+}
+
+# Let the drop-in pass its check, then fail each new start until the socket fails too.
+repair_after_limit() { # undo | apply
+  local dropin='Service { name: "nix-daemon", run: "", more: "[Unit]\nStartLimitIntervalSec=60s\nStartLimitBurst=3\n[Service]\nRestart=always\nRestartSec=50ms\nExecStartPre=/bin/sh -c '\''test ! -e /run/deny-daemon'\''\n" }'
+  daemon_ready && config_units "$steady, $dropin" || return
+  in_vm 'sudo touch /run/deny-daemon && ! sudo systemctl restart nix-daemon' || return
+  daemon_at_limit || return
+  if [[ $1 == undo ]]; then
+    undo_within 1 || return
+  else
+    # An existing failure must not veto an unrelated change of tools.
+    config_units "$steady, $dropin" hello && daemon_at_limit || return
+    config_units "$steady" || return
+  fi
+  in_vm sudo rm /run/deny-daemon && daemon_restored
+}
+
+retry_cut_dropin() { # With a start limit, or between automatic restarts.
+  local before limit='StartLimitIntervalSec=60s\nStartLimitBurst=2' delay=50ms
+  if [[ ${1:-} == loop ]]; then limit=StartLimitIntervalSec=0; delay=1s; fi
+  before=$(system) || return
+  daemon_ready || return
+  write_units "$steady, Service { name: \"nix-daemon\", run: \"\", more: \"[Unit]\\n$limit\\n[Service]\\nRestart=always\\nRestartSec=$delay\\nRuntimeMaxSec=150ms\\n\" }" || return
+  cut_switch check || return
+  if [[ ${1:-} == loop ]]; then
+    in_vm 'for i in {1..50}; do [[ $(systemctl show -P SubState nix-daemon) == auto-restart ]] && exit 0; sleep 0.05; done; exit 1' || return
+  else daemon_at_limit || return; fi
+  if in_vm agos apply agos/config >"$state/retry" 2>&1; then
+    cat "$state/retry"
+    echo "retry kept a broken drop-in"
+    return 1
+  fi
+  cat "$state/retry"
+  grep -F "so this machine is back on $before" "$state/retry" &&
+    [[ $(system) == "$before" ]] && daemon_restored
 }
 
 program_in_same_change() {
@@ -416,63 +389,27 @@ keep_base_processes() {
     in_vm 'for name in dbus systemd-logind; do test -f /run/current-system/units/$name.service.d/zz-agos.conf || exit 1; done'
 }
 
-once_and_missed_timer_across_restart() {
-  local now target target_cal once missed nomiss
-  once='Service { name: "once", run: "echo once >> times", more: "[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\n" }'
-  config_units "$steady, $once" || return
-  in_vm '[[ $(sudo wc -l < /var/lib/once/times) == 1 ]] &&
-    [[ $(systemctl show -P ActiveState once) == active ]] &&
-    [[ $(systemctl show -P SubState once) == exited ]] &&
-    [[ $(systemctl show -P Restart once) == no ]]' || { echo "once did not run cleanly once"; return 1; }
-  # An unchanged apply must not re-run the oneshot.
-  config_units "$steady, $once" || return
-  in_vm '[[ $(sudo wc -l < /var/lib/once/times) == 1 ]]' || { echo "unchanged apply re-ran once"; return 1; }
-
-  # Schedule both timers slightly ahead of VM UTC clock, halt before they fire, boot after they pass.
-  now=$(in_vm date -u +%s) || return
-  target=$((now + 6))
-  target_cal=$(date -u -d "@$target" '+%Y-%m-%d %H:%M:%S')
-  missed="Service { name: \"missed\", run: \"echo ran >> ran\", when: .At { calendar: \"$target_cal\" } }"
-  nomiss="Service { name: \"nomiss\", run: \"echo ran >> ran\", when: .At { calendar: \"$target_cal\" }, more: \"[Timer]\\nPersistent=false\\n\" }"
-  config_units "$steady, $once, $missed, $nomiss" || return
-  in_vm '! sudo test -e /var/lib/missed/ran && ! sudo test -e /var/lib/nomiss/ran' || { echo "timer ran before halt"; return 1; }
-
-  # halt cuts the power. Keep the first boot's evidence and the timer stamp on disk.
-  in_vm '[[ $(sudo wc -l < /var/lib/once/times) == 1 ]] && sudo sync -f /var/lib/once/times' || return
-  halt
-  while (($(date -u +%s) < target + 2)); do sleep 0.5; done
-  up "$(<"$state/vm")" && make_outside || return
-
-  in_vm 'agos-check &&
-    [[ $(sudo wc -l < /var/lib/once/times) == 2 ]] &&
-    [[ $(sudo wc -l < /var/lib/missed/ran) == 1 ]] &&
-    ! sudo test -e /var/lib/nomiss/ran' || { echo "unexpected state after restart"; return 1; }
-  # Opposite: RemainAfterExit=no fails agos-check.
-  ! config_units "$steady, Service { name: \"once\", run: \"echo once >> times\", more: \"[Service]\\nType=oneshot\\nRemainAfterExit=no\\nRestart=no\\n\" }" >/dev/null 2>&1 || { echo "RemainAfterExit=no was accepted"; return 1; }
-}
-
 tests() {
-  make_outside
   config_units "" >/dev/null
   # Let the timeout run while the next tests change unrelated services.
   steady="$steady, $slow_hook"
   expect - "a failed job starts its hanging hook" start_slow_hook
   # U2 stays "-" until row 2 left adds device tags (udev), D-Bus policy/activation, and sshd_config replacement.
   expect - "env variables reach the process byte for byte (U2, partial)" env_byte_for_byte
-  expect - "OnConnect starts, changes while running, proxies, and goes away (U2, partial)" on_connect_changed_and_removed
-  expect - "a proxy waits for its backend on the first connection" proxy_waits_for_backend
-  expect - "removing the socket removes its file too" socket_file_removed
-  expect - "OnChange runs on change, coalesces bursts, and goes away (U2, partial)" on_change_coalesce_and_remove
   expect - "a changed mount gets its new size and a removed one is unmounted" mount_changes_and_goes_away
-  expect - "OnDemand does not start until asked for (U2, partial)" ondemand_does_not_start_until_asked
   expect - "a memory limit kills only that service (U2, partial)" memory_limit_kills_only_one
-  expect - "a hanging hook ends at 30 seconds and leaves no failed helper" slow_hook_times_out
-  steady=${steady%", $slow_hook"}
   expect - "ProtectSystem=strict limits writes and AmbientCapabilities binds port 80 (U2, partial)" protect_system_strict_and_port_80
   expect - "a drop-in changes MemoryMax of nix-daemon and removing it restores it (U2, partial)" nix_daemon_dropin
   expect - "a base service that cannot start with its drop-in comes back" broken_dropin_goes_back "ExecStartPre=/bin/sh -c 'exit 42'"
   expect - "a base service that loops after startup also comes back" broken_dropin_goes_back "RuntimeMaxSec=150ms"
   expect - "hitting a service start limit also restores its socket" broken_dropin_goes_back "RuntimeMaxSec=150ms\\n[Unit]\\nStartLimitIntervalSec=30s\\nStartLimitBurst=2"
+  expect - "an unrelated base failure does not block a change of tools" unrelated_base_failure
+  expect - "undo repairs a daemon and its socket after a late start limit" repair_after_limit undo
+  expect - "removing a drop-in repairs a daemon and its socket after a late start limit" repair_after_limit apply
+  expect - "retry after a cut in agos-check rejects the broken drop-in and restores the daemon and socket" retry_cut_dropin
+  expect - "retry after a cut also rejects a drop-in between automatic restarts" retry_cut_dropin loop
+  expect - "a hanging hook ends at 30 seconds and leaves no failed helper" slow_hook_times_out
+  steady=${steady%", $slow_hook"}
   expect U32 "a wrong directive name in more is refused before anything changes" wrong_directive_in_more_is_refused
   expect - "more sees a tool installed or removed by the same change" program_in_same_change
   expect - "only the unprivileged hook receives the service variables" hook_env_stays_with_user
@@ -480,6 +417,5 @@ tests() {
   expect U32 "a stop, a switch and an undo do not call on_fail" on_fail_not_called_on_stop_switch_undo
   expect - "a user-UID.slice drop-in changes the live limit and removal restores it" user_slice_limit
   expect U32 "undo takes changes back within the time of S3.3" undo_within_s3_3
-  expect U3 "a timer missed while the VM was off runs once, and Persistent=false does not" once_and_missed_timer_across_restart
   expect - "drop-ins for dbus and logind wait for a restart and say so" keep_base_processes
 }
