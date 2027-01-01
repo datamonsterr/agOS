@@ -350,15 +350,23 @@ def login(address):
     return -1 if "entered" in done.stdout else 1 if "Permission denied (" in done.stderr else 0
 
 
-def keys(system=""):
-    """The keys that sshd takes for the agent, without ours. Or those that it will take in another system."""
-    found = set()
+def named_keys(system=""):
+    """The keys that sshd takes for the agent, without ours, each with its comment. Or those that it will take in another system."""
+    found = {}
     for files in re.findall(r"(?mi)^AuthorizedKeysFile\s+(.*)$", read(f"{system}/etc/ssh/sshd_config")) or [".ssh/authorized_keys"]:
         for file in files.split():
             path = Path("/home/agent", file.replace("%h", "/home/agent").replace("%u", "agent"))
-            if RUN not in path.parents:
-                found.update(re.findall(r"(?m)^[^#\n]*?\b((?:ssh|ecdsa|sk)-\S+ [A-Za-z0-9+/=]+)", read(f"{system}{path}" if path.parts[1] == "etc" else path)))
-    return sorted(found)
+            if path.parts[1] == "etc":
+                path = Path(f"{system}{path}")
+            elif RUN in path.parents or os.path.realpath(path).startswith("/nix/store/"):
+                # A home profile can link this file, but sshd refuses a file in a folder that a group can write, like the store.
+                continue
+            found.update(re.findall(r"(?m)^[^#\n]*?\b((?:ssh|ecdsa|sk)-\S+ [A-Za-z0-9+/=]+)[ \t]*(.*)$", read(path)))
+    return found
+
+
+def keys():
+    return sorted(named_keys())
 
 
 def fingerprint(key):
@@ -717,8 +725,11 @@ def begin(new, by):
         sys.exit(f"agos-guard: nobody would look after this change: {error}")
     if trial["waits"]:
         say("the install over SSH is not confirmed yet. Until then, nothing goes back. After it, SSH must let the agent in through one of the network cards")
-    if trial["ways"]["keys"] and not set(trial["ways"]["keys"]) & set(keys(new)):
-        say(f"no SSH key that is known to work opens this machine after this change. Log in with a new one in {trial['key']} seconds after it, or it goes back")
+    stay = named_keys(new)
+    if trial["ways"]["keys"] and not set(trial["ways"]["keys"]) & set(stay):
+        names = ", ".join(name or fingerprint(key) for key, name in stay.items())
+        say((f"of the SSH keys that stay, none was used here in 7 days: {names}. Log in with one of them" if stay else "no SSH key stays. Log in") +
+            f" within {trial['key']} seconds after this change, or it goes back")
 
 
 def baseline(current):

@@ -51,16 +51,16 @@ class Sysrq:
 class Machine:
     """What the guard sees. "refuses": the systems that let nobody in. "sticky": going back does not help, and a restart
     does. "dead": nothing helps. "fail": the number of the write or command that fails. "slow": each step takes all the time
-    that it may have, and then works. "breaks": seconds from now until "refuses" begins. "fault": what the look sees then."""
+    that it may have, and then works. "breaks": seconds from now until "refuses" begins. "fault": what the look sees then. "hangs": so many switches back do nothing."""
 
-    def __init__(self, current=GOOD, default=GOOD, refuses=(), ours=True, sticky=False, dead=False, fail=None, how="error", full=False, slow=False, breaks=0, keys=None, fault="machine"):
+    def __init__(self, current=GOOD, default=GOOD, refuses=(), ours=True, sticky=False, dead=False, fail=None, how="error", full=False, slow=False, breaks=0, keys=None, fault="machine", hangs=0):
         Machine.last = self
         self.folder = Path(tempfile.mkdtemp(dir=root))
         self.refuses, self.ours, self.sticky, self.dead, self.full = set(refuses), ours, sticky, dead, full
         self.fail, self.how, self.calls = fail, how, 0
         self.now, self.restarts, self.boots, self.lost_at, self.back_at, self.activations = 1000.0, 0, 0, None, None, 0
         self.stuck, self.slow, self.fault_is, self.keys, self.events, self.looks = sticky, slow, fault if ours else "network", keys or {}, [], 0
-        self.until, self.held = float("inf"), None
+        self.until, self.held, self.hangs = float("inf"), None, hangs
         self.breaks_at, self.epoch, self.ran = self.now + breaks, time.time() - self.now, []
         f = self.folder
         g.HOME, g.RUN, g.ROOTS = f / "home", f / "run", f / "roots"
@@ -151,7 +151,7 @@ class Machine:
             self.activations += 1
             check("the space is free before the switch", not g.RESERVE.exists())
             self.sleep(seconds - 0.1 if self.slow else 4)
-            if not bad:
+            if not bad and self.activations > self.hangs:
                 self.link(g.CURRENT, command[2])
                 self.link(g.DEFAULT, command[2])
                 self.live(command[2])
@@ -319,7 +319,7 @@ def each_bad_state_ends():
 
 def slowest():
     """Each step takes all the time that it may have, and the login breaks at any moment. From then on, 90 s."""
-    longest = {}
+    longest, twice = {}, 0
     for fault in ("machine", "network"):
         for tenth in range(0, 400, 7):
             m = Machine(refuses=[BAD], ours=fault == "machine", slow=True, breaks=tenth / 10 + 60)
@@ -335,8 +335,8 @@ def slowest():
             check("the old system comes back", m.system() == GOOD and m.back_at, (fault, tenth, m.system()))
             longest[fault] = max(longest.get(fault, 0), (m.back_at or 9999) - m.lost_at)
     # A wrong key. The switch itself is slow too: the login is gone after a second, and it is done later.
-    for done in (1, 5, 13, 20, 30):
-        m = Machine(refuses=[BAD], keys={GOOD: [KEYS["old"]], BAD: [KEYS["wrong"]]}, fault="key")
+    for done, hangs in itertools.product((1, 5, 13, 20, 30), (0, 1)):
+        m = Machine(refuses=[BAD], keys={GOOD: [KEYS["old"]], BAD: [KEYS["wrong"]]}, fault="key", hangs=hangs)
         m.until = m.now + 1000
         m.begin(BAD)
         lock = open(g.SWITCH_LOCK, "r+")
@@ -350,9 +350,22 @@ def slowest():
         finally:
             g.take_switch_lock = real
         check("the old key works again", m.system() == GOOD and m.back_at, (done, m.system()))
+        if hangs:
+            twice = max(twice, (m.back_at or 9999) - m.lost_at)
+            continue
         longest["key"] = max(longest.get("key", 0), (m.back_at or 9999) - m.lost_at)
         going = next(s for s in SAID[::-1] if s.startswith("nobody can log in since"))
         check("and there were about 45 s for the new one", m.back_at - 24 - start - min(done, 13) >= 38, (done, m.back_at - 24 - start, going))
+    # The one case that can take longer: the first switch back hangs until its time is over, and the second needs all of its time.
+    for fault, moment in itertools.product(("machine", "network"), range(0, 40, 3)):
+        m = Machine(refuses=[BAD], ours=fault == "machine", breaks=moment + 60, hangs=1)
+        trial_of(m, BAD)
+        m.slow = True
+        end = m.watch(1000)
+        check("the second attempt brings it back", m.system() == GOOD and m.back_at, (fault, moment, end, m.system()))
+        twice = max(twice, (m.back_at or 9999) - m.lost_at)
+    print(f"     longest when the first switch back hangs: {twice:.0f} s")
+    check("and that has an end too", twice <= 150, twice)
     print("     longest time without a login: " + ", ".join(f"{fault} {seconds:.0f} s" for fault, seconds in longest.items()))
     check("in 90 s", max(longest.values()) <= 90, longest)
 
@@ -456,14 +469,14 @@ def nobody_stays_blocked():
     """sshd blocks who tried in vain, until it starts again. That can fail, and the guard can be killed just before."""
     for how, n in itertools.product(("error", "crash"), range(12)):
         m = Machine(refuses=[BAD])
-        m.until, real, started, failed_, seen = m.now + 1000, m.run, [1.0], [], []
+        real, started, seen, armed = m.run, [1.0], [], []
 
         def run(*c, **k):
             if c[:2] == ("systemctl", "list-units"):
                 return subprocess.CompletedProcess(c, 0, "sshd.service loaded active running\n", "")
             if "--property=ActiveEnterTimestampMonotonic" in c:
                 return subprocess.CompletedProcess(c, 0, f"{started[0] * 1e6:.0f}\n", "")
-            if m.system() == GOOD and g.load():
+            if armed and m.system() == GOOD and g.load():
                 seen.append(c)
                 if len(seen) in (n, n + 1):
                     if how == "crash":
@@ -475,7 +488,7 @@ def nobody_stays_blocked():
 
         g.run = run
         trial_of(m, BAD)
-        seen.clear()
+        armed.append(True)
         blocked = m.now + 1
         end = m.watch(1000)
         check("sshd has started since", end == "over" and m.system() == GOOD and started[0] > blocked, (how, n, end, started))
@@ -605,10 +618,26 @@ def only_a_key_that_was_used():
         SAID.clear()
         m.until = m.now + 1000
         m.begin(OTHER)
-        check("it says so before the switch", any("Log in with a new one in 45 seconds" in s for s in SAID), SAID)
+        check("it says so before the switch", any("within 45 seconds after this change" in s for s in SAID), SAID)
         m.switch(OTHER)
         end = m.watch(1000)
         check("a key that nobody used is no way in", m.system() == (BAD if ended else GOOD) and end == "over" and not m.restarts, (ended, m.system(), end, SAID[-5:]))
+    # Its name. sshd refuses a file that a home profile links into the store, so its keys let nobody in.
+    Machine()
+    system, home, linked = root + "/system", {"/home/agent/.ssh/authorized_keys": f"{KEYS['wrong']} of the home"}, {}
+    for file, text in (("sshd_config", "AuthorizedKeysFile %h/.ssh/authorized_keys /etc/ssh/authorized_keys.d/%u\n"),
+                       ("authorized_keys.d/agent", f"# {KEYS['old']} off\n{KEYS['new']} my laptop\n")):
+        Path(system, "etc/ssh", file).parent.mkdir(parents=True, exist_ok=True)
+        Path(system, "etc/ssh", file).write_text(text)
+    real_read, real_path = g.read, os.path.realpath
+    g.read = lambda path: home[str(path)] if str(path) in home else real_read(path)
+    os.path.realpath = lambda path, **k: linked.get(str(path)) or real_path(path, **k)
+    try:
+        check("the keys of another system", g.named_keys(system) == {KEYS["new"]: "my laptop", KEYS["wrong"]: "of the home"}, g.named_keys(system))
+        linked["/home/agent/.ssh/authorized_keys"] = "/nix/store/home/files/.ssh/authorized_keys"
+        check("not those of a link into the store", g.named_keys(system) == {KEYS["new"]: "my laptop"}, g.named_keys(system))
+    finally:
+        g.read, os.path.realpath = real_read, real_path
     # Somebody has the new one. Also when the login comes while the switch still runs, and another machine has only the old one.
     for late in (False, True):
         m = Machine(keys={GOOD: [KEYS["old"]], BAD: [KEYS["new"]]})
@@ -856,7 +885,7 @@ def parts_of_a_look():
     routes = [{"dst": "default", "gateway": "192.0.2.1", "dev": name, "flags": []} for name in ("eth0", "eth1")]
 
     def look(fails=lambda command: False, before=None):
-        m = Machine()
+        Machine()
         g.look, g.logins = real_look, lambda cursor: ([], "c")
         filters = []
 

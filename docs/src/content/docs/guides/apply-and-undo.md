@@ -46,9 +46,9 @@ After apply and undo, the change is on trial for five minutes. Every few seconds
 - It logs in to itself, through each network card that is connected and its firewall rules. It needs its default route, and asks the router for an answer. Internet and tailnet do not count.
 - A login from another machine shows that its key works, and that somebody could log in at that moment. It does not replace the tests.
 
-If this fails for 30 seconds because of the machine, or for almost a minute because the network is silent, the machine returns to the last system that passed its trial. Somebody can log in again within 90 seconds. It starts the services that ran before and restores the network. If it still refuses a login, it restarts once. A switch that was cut off is finished or taken back in the same way.
+If this fails for 30 seconds because of the machine, or for almost a minute because the network is silent, the machine returns to the last system that passed its trial. Somebody can log in again within 90 seconds. Only when the switch back itself hangs for more than 20 seconds, it takes longer: see below. It starts the services that ran before and restores the network. If it still refuses a login, it restarts once. A switch that was cut off is finished or taken back in the same way.
 
-**When you remove the SSH keys that were used so far, log in with a new one within 45 seconds after the change.** Apply says so before it switches. Otherwise the machine cannot know that somebody has the key, and undoes the change. Another machine that still has only an old key does not undo it after your login, but it cannot log in any more.
+**When you remove an SSH key, and none of those that stay was used on this machine in the last 7 days, log in with one of them within 45 seconds after the change.** Apply names them before it switches. Otherwise the machine cannot know that somebody has the key, and undoes the change. Another machine that still has only an old key does not undo it after your login, but it cannot log in any more.
 
 Run `agos guard` to see what is on trial and why a change went back. `agos guard accept` ends the trial. Use it after a change that closes SSH on one network card on purpose. If the last change was an update, that release is skipped. To try it again, run `sudo rm /var/lib/agos/failed-release`.
 
@@ -64,6 +64,8 @@ What it cannot do for you:
 - After an undo to a release without `agos guard`, nobody looks any more once the machine restarts. Undo says so.
 - When a network card cannot be tested, a change that closes SSH only there stays. Apply names the card.
 - After an install over SSH, nothing goes back until somebody has reached the machine. A change from before that moment is then tested less strictly: SSH must let the agent in through one of the network cards.
+- When the switch back itself hangs, it is ended after 20 seconds and tried again with 60 seconds, or the machine restarts into the old system. This is the only case that takes more than 90 seconds: up to 125, or more on a machine that starts slowly.
+- A home profile cannot bring `~/.ssh/authorized_keys`. SSH refuses a file that is a link into the Nix store. Put the keys into the config of the machine.
 - Only addresses and routes that somebody set by hand are put back. DHCP is asked again.
 - It takes back changes to the `INPUT` chain. Rules in nftables or other chains only go away with a restart.
 - Apply refuses a change when the disk has less than 16 MB left, because going back needs them.
