@@ -1,6 +1,6 @@
 # shellcheck shell=bash disable=SC2034,SC2154
 # WireGuard private networks without networkd (U24). dev/vm runs this.
-builds=(wireguard-tools)
+builds=(wireguard-tools^out wireguard-tools^man)
 try=$state/try
 wg_name=mesh
 wg_key_name=wg-mesh-key
