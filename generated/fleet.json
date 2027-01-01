@@ -48,7 +48,15 @@
       },
       "files": [],
       "settings": [],
-      "folders": []
+      "folders": [],
+      "shell": {
+        "aliases": [],
+        "commands": [],
+        "start": [],
+        "env": [],
+        "path": [],
+        "projects": []
+      }
     }
   }
 ]
