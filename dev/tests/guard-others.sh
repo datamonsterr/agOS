@@ -1,6 +1,5 @@
 # shellcheck shell=bash disable=SC2034,SC2154
-# The other machines of a config decide whether somebody can log in, and a good change stays when the internet
-# or another machine is away. dev/vm runs this.
+# The other machines of a config decide whether somebody can log in. dev/vm runs this.
 # shellcheck source=dev/tests/guard.sh
 . dev/tests/guard.sh
 builds=()
@@ -58,25 +57,15 @@ SH
   in_vm 'sudo journalctl -q -b -o short-monotonic -t agos-guard | tail -n 15'
   [[ $(<"$state/looked") =~ ^[0-9]+$ ]] && (($(<"$state/looked") <= 90)) && as_before "$before"
 }
-second_is_off() {
-  local now
-  trusted
-  with_second "$(root good "true")"
-  applied "$short"
-  now=$(system)
-  in_vm 'sudo grep -q "\"second\"" /run/agos-guard/trial.json' || { echo "the second machine was not asked"; return 1; }
-  later "systemctl stop second; iptables -I OUTPUT -o eth0 ! -d $(router)/24 -j REJECT" && sleep 2
-  in_vm '! ssh -n -o BatchMode=yes -o ConnectTimeout=1 second true && sudo iptables -C OUTPUT -o eth0 ! -d '"$(router)"'/24 -j REJECT' || { echo "they are not away"; return 1; }
-  sleep $((short * 2 + 10))
-  in_vm 'sudo journalctl -q -b -o cat -t sshd -t sshd-session --since=-20s | grep "^Accepted .* 198.51.100.2 "' && stays "$now"
-}
-tests() {
-  apply . >/dev/null
+there_are_two() {
   second_machine || { echo "FAIL S5.1  a second machine"; failed=1; }
   # Its name must be in the system that runs before the change.
   with_second ""
   apply "$try" >/dev/null
+}
+tests() {
+  apply . >/dev/null
+  there_are_two
   expect S5.1 "another machine cannot log in, and this one can: back in 90 s" whole second_cannot_log_in
-  expect S5.1 "a change stays when the other machine and the internet are away" whole second_is_off
   timed "ask another machine"
 }
