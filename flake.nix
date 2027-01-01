@@ -97,7 +97,9 @@
         dev-release-key = dev.releaseKey;
         dev-lockout = (devVm { services.openssh.enable = lib.mkForce false; }).toplevel;
         # Only another key opens this one.
-        dev-new-key = (devVm { users.users.agent.openssh.authorizedKeys.keys = lib.mkForce [ dev.otherPublicKey ]; }).toplevel;
+        dev-new-key =
+          (devVm { users.users.agent.openssh.authorizedKeys.keys = lib.mkForce [ dev.otherPublicKey ]; })
+          .toplevel;
         dev-other-key = dev.otherKey;
         # Everything that the scripts in dev/ need.
         tools = pkgs.buildEnv {
@@ -118,6 +120,7 @@
             nixfmt
             openssh
             procps
+            python3
             python3Packages.pyflakes
             shellcheck
             util-linux

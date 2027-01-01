@@ -64,7 +64,7 @@ second_is_off() {
   with_second "$(root good "true")"
   applied "$short"
   now=$(system)
-  in_vm 'sudo grep -q "\"second\"" /var/lib/agos/trial.json' || { echo "the second machine was not asked"; return 1; }
+  in_vm 'sudo grep -q "\"second\"" /run/agos-guard/trial.json' || { echo "the second machine was not asked"; return 1; }
   later "systemctl stop second; iptables -I OUTPUT -o eth0 ! -d $(router)/24 -j REJECT" && sleep 2
   in_vm '! ssh -n -o BatchMode=yes -o ConnectTimeout=1 second true && sudo iptables -C OUTPUT -o eth0 ! -d '"$(router)"'/24 -j REJECT' || { echo "they are not away"; return 1; }
   sleep $((short * 2 + 10))

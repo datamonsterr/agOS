@@ -1,24 +1,27 @@
 """Takes a change back when nobody can log in any more.
-  agos-guard               what is on trial, and why the last change went back
-  agos-guard accept        ends the trial: the system that runs is the new way back
-  agos-guard look          finds out who can log in now. "agos apply" runs it while it reads the config
-  agos-guard begin SYSTEM  before a switch: from now on, SYSTEM is on trial
-  agos-guard restore       after going back: starts what ran before, and puts the network back
-  agos-guard watch         the service that looks. It goes on without the one who made the change
+  agos-guard                  what is on trial, and why the last change went back
+  agos-guard accept           ends the trial: the system that runs is the new way back
+  agos-guard look             finds out who can log in now. "agos apply" runs it while it reads the config
+  agos-guard begin SYSTEM BY  before a switch to SYSTEM, by "apply" or "undo". Fails when nothing would look after it
+  agos-guard restore          after a change that failed: starts what ran before, and puts the network back
+  agos-guard watch            the service that looks. It goes on without the one who made the change
 
-The trial is one file, and each write replaces all of it. So after a power cut or a kill it is one of these:
-  no file             nothing is on trial
-  systems [A, B, C]   A is the last good one, and the way back. The others are on trial, each for its own time. The one
-                      that runs can also be A, when the switch never came that far
-  "back" is there     it goes back to A, or is there already and waits for the first login
-Nix keeps the systems in it, because each one is also a root."""
+The trial is one file, and each write replaces all of it. It says what somebody wants, and never what was done:
+  good, before, ways   the way back, what ran there, and the logins that worked there. They never change
+  want, by, since      the system that must be live, who wants it (apply, undo, guard), and since when
+  changes              every system since "good", because they all go back together
+  boot, restarted      the start of the machine that "since" belongs to, and the one that we ended with a restart
+Whether "want" is live and the default is looked up each time. Who writes the trial has the lock of the switch."""
 import contextlib
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
+import secrets
+import shlex
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -27,31 +30,50 @@ import time
 # Seconds without a login, until the machine goes back. When it is the machine itself that refuses, a restart
 # must fit into the 90 s of S5.1 too. When only the network is silent, maybe a router starts again.
 OURS, NETWORK = 30, 65
+# Until then, going back must be done: after it comes the restart, or the 90 s are over.
+OURS_END, NETWORK_END = 55, 88
 TRIAL = 300
+HANGS = 600  # no switch takes that long
 STEP = 6  # the longest time that one look takes
-STATE = Path("/var/lib/agos/trial.json")
-REASON = Path("/var/lib/agos/went-back")
+# Not below /var/lib: there, a service can take a folder of any name for itself.
+HOME = Path("/nix/var/agos-guard")
+STATE, REASON, RESERVE, TOOLS = HOME / "trial.json", HOME / "went-back", HOME / "reserve", HOME / "tools"
+FAILED_RELEASE = Path("/var/lib/agos/failed-release")
 ROOTS = Path("/nix/var/nix/gcroots/agos-trial")
+# What only this start of the machine needs. Everybody may look into the folder, because sshd reads the key as the agent.
 RUN = Path("/run/agos-guard")
-SWITCH_LOCK = "/run/agos-activate.lock"
-CURRENT = Path("/run/current-system")
-# An address range for documentation, which no network has.
-HERE, THERE, SPACE = "198.51.100.1", "198.51.100.2", "agos-guard"
+LOCKS, COPY, SEEN, FIRST, NONCE, WAYS = RUN / "locks", RUN / "trial.json", RUN / "seen", RUN / "first", RUN / "nonce", RUN / "ways.json"
+SWITCH_LOCK = Path("/run/agos-activate.lock")
+CURRENT, DEFAULT, LIVE = Path("/run/current-system"), Path("/nix/var/nix/profiles/system"), Path("/run/agos-live")
+# An install over SSH is not confirmed yet, and decides for itself.
+INSTALLER = Path("/.agos-remote/confirm")
+# Addresses for documentation, which no network has.
+HERE, THERE, HERE6, THERE6, SPACE = "198.51.100.1", "198.51.100.2", "2001:db8:a905::1", "2001:db8:a905::2", "agos-guard"
 LOGIN = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=3"]
 STRANGER = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR"]
-BOOT = "/proc/sys/kernel/random/boot_id"
+BOOT, SYSRQ = Path("/proc/sys/kernel/random/boot_id"), Path("/proc/sysrq-trigger")
+DHCP = ("dhcpcd.service", "NetworkManager.service", "systemd-networkd.service")
+RESERVED = 16 * 2**20
+# When everything that runs now must end, see run().
+end_at = None
 
 
 def run(*command, seconds=STEP, **more):
-    """Never fails and never hangs: what does not answer has the status 124."""
+    """Never fails and never hangs: what does not answer has the status 124, and what is not there 127."""
+    if end_at is not None:
+        seconds = min(seconds, max(1, end_at - uptime()))
     try:
         return subprocess.run(command, stdin=None if "input" in more else subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=seconds, **more)
-    except subprocess.TimeoutExpired:
-        return subprocess.CompletedProcess(command, 124, "", "no answer")
+    except subprocess.TimeoutExpired as late:
+        said = late.stdout or ""
+        return subprocess.CompletedProcess(command, 124, said if isinstance(said, str) else said.decode(errors="replace"), "no answer")
+    except OSError as error:
+        return subprocess.CompletedProcess(command, 127, "", str(error))
 
 
 def say(text):
-    print(text, file=sys.stderr, flush=True)
+    with contextlib.suppress(OSError):
+        print(text, file=sys.stderr, flush=True)
 
 
 def uptime():
@@ -59,29 +81,49 @@ def uptime():
 
 
 def read(path):
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError, UnicodeDecodeError):
         return Path(path).read_text().strip()
     return ""
 
 
-def write(path, text):
+def write(path, text, mode=0o600):
     """On the disk, all of it or nothing."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    new = path.with_suffix(".new")
-    with open(new, "w") as file:
+    new = path.with_name(path.name + ".new")
+    with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w") as file:
         file.write(text)
         file.flush()
         os.fsync(file.fileno())
     new.replace(path)
     folder = os.open(path.parent, os.O_RDONLY)
-    os.fsync(folder)
-    os.close(folder)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+
+
+def try_to(what, *args):
+    """For what must not stop us on the way back, such as a write to a full disk."""
+    try:
+        what(*args)
+        return True
+    except OSError as error:
+        say(f"{what.__name__} failed: {error}")
+        return False
+
+
+def folders():
+    """Only root may open a lock: who can open one can also hold it."""
+    RUN.mkdir(mode=0o755, exist_ok=True)
+    for folder in (HOME, LOCKS):
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        folder.chmod(0o700)
 
 
 @contextlib.contextmanager
-def lock(name, wait=True):
-    RUN.mkdir(mode=0o755, exist_ok=True)
-    with open(RUN / f"{name}.lock", "w") as file:
+def lock(path, wait=True):
+    with open(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), "r+") as file:
+        os.fchmod(file.fileno(), 0o600)
         try:
             fcntl.flock(file, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         except BlockingIOError:
@@ -90,85 +132,127 @@ def lock(name, wait=True):
         yield file
 
 
-# The trial. Each of these needs lock("state").
+# The trial.
 def load():
-    return json.loads(STATE.read_text()) if STATE.exists() else None
+    """The copy in the memory is newer when the disk is full."""
+    for path in (COPY, STATE):
+        with contextlib.suppress(OSError, ValueError):
+            return json.loads(path.read_text())
+    return None
+
+
+def on_disk(trial):
+    write(STATE, json.dumps(trial))
 
 
 def save(trial):
+    """True when it is also on the disk."""
+    if not try_to(write, COPY, json.dumps(trial)):
+        COPY.unlink(missing_ok=True)
+    return try_to(on_disk, trial)
+
+
+def keep(trial):
+    """A cleanup must not delete what we may need: both systems, and our tools."""
     ROOTS.mkdir(parents=True, exist_ok=True)
-    paths = {s["path"] for s in trial["systems"]}
-    for path in paths:
-        root = ROOTS / Path(path).name
-        if not root.is_symlink():
-            root.symlink_to(path)
-    write(STATE, json.dumps(trial))
+    paths = {trial["good"], trial["want"], *(os.path.realpath(tool) for tool in TOOLS.iterdir())}
+    names = {Path(path).parts[3]: Path(*Path(path).parts[:4]) for path in paths}
+    for name, path in names.items():
+        if not (ROOTS / name).is_symlink():
+            (ROOTS / name).symlink_to(path)
     for root in ROOTS.iterdir():
-        if os.readlink(root) not in paths:
+        if root.name not in names:
             root.unlink()
 
 
 def end():
-    STATE.unlink(missing_ok=True)
-    for root in ROOTS.iterdir() if ROOTS.is_dir() else ():
-        root.unlink()
+    for path in (STATE, COPY, RESERVE, *(TOOLS.iterdir() if TOOLS.is_dir() else ()), *(ROOTS.iterdir() if ROOTS.is_dir() else ())):
+        path.unlink(missing_ok=True)
+
+
+def arrived(system):
+    """It runs, it is the default, and no switch stopped halfway: then /run/agos-live has more names, see activate.sh."""
+    live = read(LIVE).split()
+    return os.path.realpath(CURRENT) == system == os.path.realpath(DEFAULT) and (set(live) <= {system} or live[-2:] == [system] * 2)
+
+
+def was_restarted(trial):
+    """A restart that we only wanted, in this start of the machine, does not count."""
+    return trial["restarted"] not in ("", trial["boot"])
+
+
+def decide(trial, wrong, ours, there, free, at, seen, whole, tried, repaired):
+    """What to do now. Times are seconds since the start of the machine.
+    wrong    why nobody can log in, or nothing. "ours": this machine refuses, and it is not only the network
+    there    arrived(want). free: nobody switches now
+    seen     the last time that a login worked. whole: the last time that it was there, or that somebody switched
+    tried    the last time that we went to "want". repaired: the last time that we repaired"""
+    home = trial["want"] == trial["good"]
+    if not wrong:
+        if there:
+            return "end" if free and (home or at - trial["since"] >= TRIAL) else "wait"
+        if not free:
+            return "back" if at - trial["since"] >= HANGS and not home else "wait"
+        if at - whole < trial["ours"] or tried and at - tried < TRIAL:
+            return "wait"
+        return "go" if home or trial["by"] == "undo" else "back"
+    if not home:
+        return "back" if at - seen >= (trial["ours"] if ours else trial["network"]) - STEP else "wait"
+    # From here on only the old system. An undo gets its time, unless it was cut off.
+    if trial["by"] != "guard" and (there or not free) and at - seen < trial["ours"] - STEP:
+        return "wait"
+    lost_for = at - seen
+    wants_restart = not was_restarted(trial) and lost_for >= trial["ours"] + 15 and (ours or not there or at - trial["since"] >= TRIAL)
+    if not there:
+        return "restart" if wants_restart and tried else "go" if not tried or at - tried >= STEP else "wait"
+    if repaired <= seen:
+        return "repair"
+    return "restart" if wants_restart else "repair" if at - repaired >= OURS else "wait"
 
 
 # Who can log in?
 @contextlib.contextmanager
-def outside():
+def outside(targets):
     """A network of its own on this machine, and a key that opens only from there, runs only "echo", and is in memory
-    until the end of this. A login from there goes through the firewall, as one from another machine does. One program
-    at a time has it. Nobody may wait for it with lock("state"): who has it needs that one to end."""
-    with lock("outside"):
+    until the end of this. A login from there goes through the firewall, as one from another machine does. Each address
+    of a card gets its packets through that card, as far as the firewall can tell. One program at a time has it."""
+    with lock(LOCKS / "outside"):
         try:
-            open_outside()
+            open_outside(targets)
             yield
         finally:
             close()
 
 
-def open_outside():
+def open_outside(targets):
     close()
     for command in (["netns", "add", SPACE], ["link", "add", SPACE, "type", "veth", "peer", "name", "out", "netns", SPACE],
-                    ["addr", "add", f"{HERE}/30", "dev", SPACE], ["link", "set", SPACE, "up"],
-                    ["-n", SPACE, "addr", "add", f"{THERE}/30", "dev", "out"], ["-n", SPACE, "link", "set", "out", "up"]):
+                    ["addr", "add", f"{HERE}/30", "dev", SPACE], ["addr", "add", f"{HERE6}/126", "dev", SPACE, "nodad"], ["link", "set", SPACE, "up"],
+                    ["-n", SPACE, "addr", "add", f"{THERE}/30", "dev", "out"], ["-n", SPACE, "addr", "add", f"{THERE6}/126", "dev", "out", "nodad"],
+                    ["-n", SPACE, "link", "set", "out", "up"],
+                    ["-n", SPACE, "route", "add", "default", "via", HERE], ["-n", SPACE, "-6", "route", "add", "default", "via", HERE6]):
         run("ip", *command)
+    run("tc", "qdisc", "add", "dev", SPACE, "clsact")
+    for card, address in targets:
+        run("tc", "filter", "add", "dev", SPACE, "ingress", "protocol", "ipv6" if ":" in address else "ip", "flower", "dst_ip", address, "ip_proto", "tcp",
+            "action", "mirred", "ingress", "redirect", "dev", card)
     (RUN / "keys").mkdir(mode=0o755, exist_ok=True)
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", SPACE, "-f", str(RUN / "key"))
-    (RUN / "keys/agent").write_text(f'restrict,from="{THERE}",command="echo {SPACE}" {read(RUN / "key.pub")}\n')
+    write(RUN / "keys/agent", f'restrict,from="{THERE},{THERE6}",command="echo {SPACE}" {read(RUN / "key.pub")}\n', 0o644)
+    write(NONCE, secrets.token_hex(16), 0o644)
 
 
 def close():
-    for file in ("keys/agent", "key", "key.pub"):
-        (RUN / file).unlink(missing_ok=True)
+    for file in (RUN / "keys/agent", RUN / "key", RUN / "key.pub", NONCE):
+        file.unlink(missing_ok=True)
     run("ip", "link", "del", SPACE)
     run("ip", "netns", "del", SPACE)
 
 
-def through(card):
-    """From here on, the login comes in through this card, as far as the firewall can tell. None: through none."""
-    run("tc", "qdisc", "del", "dev", SPACE, "clsact")
-    return not card or (
-        run("tc", "qdisc", "add", "dev", SPACE, "clsact").returncode == 0
-        and run("tc", "filter", "add", "dev", SPACE, "ingress", "protocol", "ip", "matchall", "action", "mirred", "ingress", "redirect", "dev", card).returncode == 0
-    )
-
-
-def card_login():
-    """The best login through a card that is on. A card without a cable counts: that is not about SSH."""
-    return max([0, *(login() for name, link in links().items() if link["up"] and through(name))])
-
-
-def login():
+def login(address):
     """2: it lets us in. 1: it asks for a key. 0: nothing."""
-    done = run("ip", "netns", "exec", SPACE, "ssh", "-F", "none", "-i", str(RUN / "key"), "-o", "IdentitiesOnly=yes", *LOGIN, *STRANGER, f"agent@{HERE}", "true")
+    done = run("ip", "netns", "exec", SPACE, "ssh", "-F", "none", "-i", str(RUN / "key"), "-o", "IdentitiesOnly=yes", *LOGIN, *STRANGER, f"agent@{address}", "true")
     return 2 if SPACE in done.stdout else 1 if "Permission denied (publickey)" in done.stderr else 0
-
-
-def knows_our_key():
-    """An older release does not know the folder of our key, and can only ask for one."""
-    return str(RUN) in read("/etc/ssh/sshd_config")
 
 
 def keys():
@@ -182,149 +266,162 @@ def keys():
     return sorted(found)
 
 
-def links():
-    """What can lead to another machine: real cards, and what has the default route."""
-    default = {r.get("dev") for family in "46" for r in json.loads(run("ip", "-j", f"-{family}", "route", "show", "default").stdout or "[]")}
-    return {
-        link["ifname"]: {
-            "up": "UP" in link["flags"],
-            "carrier": "LOWER_UP" in link["flags"],
-            "addresses": [[f"{a['local']}/{a['prefixlen']}", a.get("valid_life_time", 0)] for a in link["addr_info"] if a["scope"] == "global" and not a.get("temporary")],
-        }
-        for link in json.loads(run("ip", "-j", "addr").stdout or "[]")
-        if link.get("ifname") in default or Path("/sys/class/net", link.get("ifname", "?"), "device").exists()
-    }
+def ip(*what):
+    with contextlib.suppress(ValueError):
+        return json.loads(run("ip", "-j", *what).stdout or "[]")
+    return []
 
 
-def routers():
-    """Each router that answers, and how we asked it."""
-    found = []
-    for route in json.loads(run("ip", "-j", "-4", "route", "show", "default").stdout or "[]"):
-        if "gateway" in route:
-            for how in ("ping", "arping"):
-                if answers([how, route["dev"], route["gateway"]]):
-                    found.append([how, route["dev"], route["gateway"]])
-                    break
+def cards():
+    """What can lead to another machine: real cards, and what has the default route. With one address of each family."""
+    default = {route.get("dev") for family in "46" for route in ip(f"-{family}", "route", "show", "default")}
+    found = {}
+    for card in ip("addr"):
+        name = card.get("ifname", "?")
+        if name in default or Path("/sys/class/net", name, "device").exists():
+            addresses = {}
+            for a in card["addr_info"]:
+                if a["scope"] == "global" and not any(a.get(flag) for flag in ("temporary", "deprecated", "tentative", "dadfailed")):
+                    addresses.setdefault("6" if a["family"] == "inet6" else "4", a["local"])
+            found[name] = {"up": "UP" in card["flags"], "carrier": "LOWER_UP" in card["flags"], "addresses": addresses}
     return found
 
 
-def answers(router):
-    how, card, address = router
-    # A ping goes through the firewall, and the other one does not. Some routers answer only that.
-    return run(how, "-c", "1", *(["-w", "2"] if how == "arping" else ["-W", "2"]), "-I", card, address).returncode == 0
+def router(card, address):
+    """How it answers. A ping goes through the firewall, and the other one does not. Some routers answer only that."""
+    for how, limit in (("ping", "-W"), ("arping", "-w")):
+        if run(how, "-c", "1", limit, "2", "-I", card, address).returncode == 0:
+            return True
+    return False
 
 
-ASK = """for to in %s ${SSH_CONNECTION%%%% *}; do
-  [ "$(ssh -o BatchMode=yes -o ConnectTimeout=2 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "agent@$to" cat %s)" = %s ] && echo yes && break
-done; echo asked; ip -o addr show scope global"""
+# "asked" comes first: then we know that it is there, also when the rest hangs.
+ASK = """echo asked
+for to in %s ${SSH_CONNECTION%%%% *}; do
+  echo "got $(ssh -o BatchMode=yes -o ConnectTimeout=2 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "agent@$to" cat %s)" &
+done
+ip -o addr show scope global; wait"""
 
 
-def ask(name, known=()):
-    """Asks another machine to log in here, with the keys that agents have on both. True, False (it is there and cannot),
-    or None: nobody knows. Without the internet, a tailnet is away, so its addresses in our own network count too."""
-    ours = [a.split("/")[0] for link in links().values() for a, _ in link["addresses"]]
-    script = ASK % (" ".join(ours), BOOT, read(BOOT))
+def ask(name, ours, known=()):
+    """Asks another machine to log in here, with the keys that agents have on both, and to bring back a number that is new
+    each time. True, False (it is there and cannot), or None: it does not answer. And its addresses in our own network:
+    without the internet, a tailnet is away."""
     results = []
 
     def one(to):
         more = ["-o", "StrictHostKeyChecking=accept-new"] if to == name else ["-o", f"HostName={to}", "-o", f"HostKeyAlias={name}", "-o", "StrictHostKeyChecking=yes"]
-        results.append(run("runuser", "-u", "agent", "--", "env", "HOME=/home/agent", "ssh", *LOGIN, *more, name, script).stdout.split("\n"))
+        done = run("runuser", "-u", "agent", "--", "env", "HOME=/home/agent", "ssh", *LOGIN, *more, name, ASK % (" ".join(ours), NONCE))
+        lines = done.stdout.split("\n")
+        results.append((done.returncode == 0 and f"got {read(NONCE)}" in lines, "asked" in lines, re.findall(r"\binet6? ([0-9a-f.:]+)/", done.stdout)))
 
     together(*(lambda to=to: one(to) for to in (name, *known)))
-    addresses = [a for lines in results for a in re.findall(r"\binet6? ([0-9a-f.:]+)/", "\n".join(lines))]
-    yes = any("yes" in lines for lines in results)
-    return True if yes else False if any("asked" in lines for lines in results) else None, addresses[:4]
+    addresses = [a for _, _, found in results for a in found]
+    return True if any(yes for yes, _, _ in results) else False if any(there for _, there, _ in results) else None, addresses[:4]
 
 
 def together(*jobs):
-    threads = [threading.Thread(target=job) for job in jobs]
+    threads = [threading.Thread(target=job, daemon=True) for job in jobs]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
 
 
-def look():
-    """Which ways in work now. Only these can be lost."""
-    ways = {"at": uptime(), "boot": read(BOOT), "system": os.path.realpath(CURRENT), "others": {}}
+def look(before=None):
+    """Which ways in work now. With "before", only those that worked then."""
+    now = {"at": uptime(), "boot": read(BOOT), "system": os.path.realpath(CURRENT), "cards": cards(), "others": {}, "routers": [], "keys": keys(),
+           # An older release does not know the folder of our key, and can only ask for one.
+           "knows": str(RUN) in read("/etc/ssh/sshd_config")}
+    targets = [(name, family, address) for name, card in now["cards"].items() if card["up"] and card["carrier"] for family, address in card["addresses"].items()]
+    for card in now["cards"].values():
+        card["logins"] = {}
+    others = before["others"] if before else {name: [] for name in read(CURRENT / "agos/others").split()}
+    routes = before["routers"] if before else [[r["dev"], r["gateway"]] for r in ip("-4", "route", "show", "default") if "gateway" in r]
+    ours = [address for _, _, address in targets]
 
-    def other(name):
-        answer, addresses = ask(name)
-        if answer:
-            ways["others"][name] = addresses
+    def other(name, known):
+        now["others"][name] = ask(name, ours, known)
 
-    with outside():
-        names = read(CURRENT / "agos/others").split()
+    def gateway(route):
+        if router(*route):
+            now["routers"].append(route)
 
-        def own():
-            ways["login"] = card_login()
-            ways["card"] = ways["login"] > 0
-            if not ways["card"]:
-                through(None)
-                ways["login"] = login()
+    def card_login(card, family, address):
+        now["cards"][card]["logins"][family] = login(address)
 
-        together(own, lambda: ways.update(routers=routers()), *(lambda n=n: other(n) for n in names))
-    ways["links"] = any(l["carrier"] and l["addresses"] for l in links().values())
-    ways["keys"] = keys()
-    return ways
+    with outside([(card, address) for card, _, address in targets]):
+        together(lambda: now.update(own=login(HERE)), *(lambda t=t: card_login(*t) for t in targets),
+                 *(lambda r=r: gateway(r) for r in routes), *(lambda n=n, k=k: other(n, k) for n, k in others.items()))
+    if not before:
+        # Only these can be lost.
+        now["others"] = {name: known for name, (can, known) in now["others"].items() if can}
+    return now
+
+
+def works(ways):
+    """Could somebody log in?"""
+    return bool(ways["own"] or ways["others"] or any(any(card["logins"].values()) for card in ways["cards"].values()))
+
+
+def judge(before, now):
+    """Nothing when somebody can log in. Or what is wrong, and whether it is this machine or only the network."""
+    others = {name: now["others"].get(name, (None, []))[0] for name in before["others"]}
+    if any(others.values()):
+        return None, False
+    wrong = [f"{name} cannot log in here" for name, can in others.items() if can is False]
+    silent = []
+    enough = lambda level: min(level, 2 if now["knows"] else 1)
+    had = {name: card for name, card in before["cards"].items() if any(card["logins"].values())}
+    connected = {name for name in had if name in now["cards"] and all(now["cards"][name][k] for k in ("up", "carrier", "addresses"))}
+    for name in sorted(connected):
+        logins = now["cards"][name]["logins"]
+        for family, level in had[name]["logins"].items():
+            # An IPv6 address comes from the router, and can go when that one does.
+            if family not in logins and (family == "4" or not logins):
+                silent.append(f"{name} has no IPv{family} address")
+            elif logins.get(family, 2) < enough(level):
+                wrong.append(f"SSH does not {'let the agent in' if logins[family] else 'answer'} on {name} with IPv{family}")
+    if had and not connected:
+        up = [name for name in had if now["cards"].get(name, {}).get("up")]
+        (silent if up else wrong).append("the network card has no connection" if up else "no network card is on")
+    if now["own"] < enough(before["own"]):
+        wrong.append("SSH does not let the agent in" if now["own"] else "SSH does not answer")
+    if before["routers"] and not now["routers"]:
+        silent.append("the router does not answer")
+    if not wrong and not silent and before["keys"] and not set(before["keys"]) & set(now["keys"]):
+        silent.append("none of the SSH keys from before opens this machine any more, and nobody has logged in with a new one")
+    return "; ".join(wrong + silent) or None, bool(wrong)
 
 
 def logged_in(cursor):
     """Somebody who came from outside since the last look."""
     done = run("journalctl", "--boot", "--quiet", "--output=cat", "--show-cursor", "--identifier=sshd", "--identifier=sshd-session", "_UID=0",
                *([f"--after-cursor={cursor}"] if cursor else ["--lines=0"]))
-    own = {a["local"] for link in json.loads(run("ip", "-j", "addr").stdout or "[]") for a in link["addr_info"]} | {THERE}
+    own = {a["local"] for card in ip("addr") for a in card["addr_info"]} | {THERE, THERE6}
     found = re.search(r"(?m)^-- cursor: (.*)$", done.stdout)
     who = set(re.findall(r"(?m)^Accepted \S+ for \S+ from (\S+) port", done.stdout))
     return bool(who - own), found[1] if found else cursor
 
 
-def missing(ways):
-    """Nothing when somebody can log in. Or what is wrong, and whether it is this machine or only the network."""
-    answer, wrong, silent = {}, [], []
-    jobs = [lambda n=n, a=a: answer.update({n: ask(n, a)[0]}) for n, a in ways["others"].items()]
-
-    def own():
-        if not ways["card"]:
-            through(None)
-        answer["/login"] = card_login() if ways["card"] else login()
-
-    together(own, lambda: answer.update({"/router": any([answers(r) for r in ways["routers"]])}), *jobs)
-    others = {n: a for n, a in answer.items() if n[0] != "/"}
-    if any(others.values()):
-        return None
-    for name, can in others.items():
-        if can is False:
-            wrong.append(f"{name} cannot log in here")
-    wanted = min(ways["login"], 2 if knows_our_key() else 1)
-    if answer["/login"] < wanted:
-        wrong.append("SSH does not answer" if answer["/login"] == 0 else "SSH does not let the agent in")
-    if ways["links"]:
-        now = links().values()
-        if not any(l["up"] and l["addresses"] for l in now):
-            wrong.append("no network card is up and has an address")
-        elif not any(l["carrier"] and l["addresses"] for l in now):
-            silent.append("the network card has no connection")
-    if ways["routers"] and not answer["/router"]:
-        silent.append("the router does not answer")
-    # Every other machine is gone at once. When no router says that our network works, we are the one that is away.
-    elif others and not ways["routers"]:
-        silent.append("no other machine answers")
-    if wrong or silent:
-        return "; ".join(wrong + silent), bool(wrong)
-    if ways["keys"] and not set(ways["keys"]) & set(keys()):
-        return "none of the SSH keys from before opens this machine any more, and nobody has logged in with a new one", False
-    return None
-
-
 # What ran before.
+def rules(table):
+    """The policy and the lines of INPUT, and the names of all chains that somebody made."""
+    lines = run(table, "-w", "2", "-S").stdout.splitlines()
+    return {"policy": next((l.split()[-1] for l in lines if l.startswith("-P INPUT ")), None),
+            "lines": [l for l in lines if l.startswith("-A INPUT ")], "chains": [l.split()[1] for l in lines if l.startswith("-N ")]}
+
+
 def snapshot():
+    """Only what somebody set. What comes from DHCP is asked for again, because it can be old by then."""
     units = run("systemctl", "list-units", "--type=service,socket", "--state=active", "--plain", "--no-legend", "--full").stdout
     return {
         "units": [line.split()[0] for line in units.splitlines() if line.strip()],
-        "links": links(),
-        "routes": {f: [r for r in run("ip", f"-{f}", "route").stdout.splitlines() if "proto kernel" not in r and "proto ra" not in r] for f in "46"},
-        "input": {t: run(t, "-w", "2", "-S", "INPUT").stdout for t in ("iptables", "ip6tables")},
+        "up": [name for name, card in cards().items() if card["up"]],
+        "addresses": [[card["ifname"], f"{a['local']}/{a['prefixlen']}"] for card in ip("addr") for a in card["addr_info"]
+                      if a["scope"] == "global" and a.get("valid_life_time", 0) == 2**32 - 1 and card["ifname"] != SPACE],
+        "routes": {f: [r for r in run("ip", f"-{f}", "route").stdout.splitlines() if not re.search(r"\bproto (kernel|ra|dhcp)\b", r) and SPACE not in r] for f in "46"},
+        "input": {table: rules(table) for table in ("iptables", "ip6tables")},
     }
 
 
@@ -340,250 +437,338 @@ def restore(before):
         say(f"starting {' '.join(stopped)}")
         run("systemctl", "reset-failed", *stopped)
         run("systemctl", "start", *stopped, seconds=10)
-    now = links()
-    for name, link in before["links"].items():
-        if name not in now or not link["up"]:
-            continue
-        if not now[name]["up"]:
+    for name in before["up"]:
+        if not cards().get(name, {"up": True})["up"]:
             say(f"turning on {name}")
             run("ip", "link", "set", name, "up")
-        for address, seconds in link["addresses"]:
-            if address not in [a for a, _ in now[name]["addresses"]]:
-                life = ["valid_lft", str(seconds), "preferred_lft", str(seconds)] if 0 < seconds < 2**32 - 1 else []
-                run("ip", "addr", "add", address, "dev", name, *([] if ":" in address else ["broadcast", "+"]), *life)
+    have = [[card["ifname"], f"{a['local']}/{a['prefixlen']}"] for card in ip("addr") for a in card["addr_info"]]
+    for name, address in before["addresses"]:
+        if [name, address] not in have:
+            run("ip", "addr", "add", address, "dev", name, *([] if ":" in address else ["broadcast", "+"]))
     for family, routes in before["routes"].items():
-        have = run("ip", f"-{family}", "route").stdout.splitlines()
+        have = {route.split()[0] for route in run("ip", f"-{family}", "route").stdout.splitlines() if route}
         for route in routes:
-            if route not in have:
+            if route.split()[0] not in have:
                 run("ip", f"-{family}", "route", "add", *[w for w in route.split() if w not in ("linkdown", "dead")])
 
 
-def restore_firewall(before):
-    """The firewall of the old system makes its own rules again. Nobody else takes away what came before them."""
-    say("making the firewall again")
-    run("systemctl", "restart", "firewall.service", seconds=10)
-    for table, rules in before["input"].items():
-        if rules and run(table, "-w", "2", "-S", "INPUT").stdout != rules:
-            policy, *lines = rules.splitlines()
-            # --noflush keeps the other chains, and also the lines of this one.
-            done = run(f"{table}-restore", "-w", "2", "--noflush", input="\n".join(["*filter", f":INPUT {policy.split()[-1]} [0:0]", "-F INPUT", *lines, "COMMIT", ""]))
-            if done.returncode:
-                say(done.stderr.strip())
+def restore_firewall(before, jumps=False):
+    """The firewall of the old system makes its own rules again. Then the lines of INPUT that came or went since. A new
+    jump to a chain can be from Tailscale or Docker, so it goes only as the last step, and only when its chain is new."""
+    if not jumps:
+        say("making the firewall again")
+        run("systemctl", "restart", "firewall.service", seconds=10)
+    for table, old in before["input"].items():
+        now = rules(table)
+        if not old["policy"] or not now["policy"]:
+            continue
+        for line in now["lines"]:
+            words = shlex.split(line)
+            target = words[words.index("-j") + 1] if "-j" in words else ""
+            if line not in old["lines"] and (target not in now["chains"] or jumps and target not in old["chains"]):
+                say(f"{table}: taking away {line}")
+                run(table, "-w", "2", "-D", *words[1:])
+        if jumps:
+            continue
+        for line in old["lines"]:
+            if line not in now["lines"]:
+                run(table, "-w", "2", *shlex.split(line))
+        if old["policy"] != now["policy"]:
+            run(table, "-w", "2", "-P", "INPUT", old["policy"])
 
 
 # The steps of a trial.
-def somebody_else_decides():
-    """After an install over SSH, until its installer is off the disk."""
-    return Path("/.agos-remote/confirm").exists() and "active" in run("systemctl", "is-active", "agos-way-in", "agos-confirm").stdout.split()
-
-
-def begin(new):
-    if somebody_else_decides():
+def begin(new, by):
+    """The caller has the lock of the switch. When this fails, nothing has changed, and nothing may."""
+    if INSTALLER.exists():
         return
-    new = os.path.realpath(new)
-    with lock("look"):
-        current, ways = os.path.realpath(CURRENT), json.loads(read(RUN / "ways.json") or "{}")
-        old = ways.get("system") != current or ways.get("boot") != read(BOOT) or uptime() - ways["at"] > 60
-        # A trial that ends at this moment leaves none.
-        if old and not STATE.exists():
-            ways, old = look(), False
-    with lock("state"):
-        trial, now = load(), uptime()
-        if not trial and old:
-            ways = None
-        if not trial:
-            if not ways:
-                raise SystemExit("the trial before this one ended at this moment")
-            if not ways["login"] and not ways["others"]:
-                say("nobody can log in here now, so this change has no trial")
-                return
-            trial = {"systems": [{"path": current}], "ways": ways, "before": snapshot()}
-        paths = [s["path"] for s in trial["systems"]]
-        if new in paths:
-            # Undo, or a change that failed its check. What came after it is not a way back.
-            trial["systems"] = trial["systems"][:paths.index(new) + 1]
-            if new == paths[0]:
-                trial["back"] = {"at": now}
+    new, current, old = os.path.realpath(new), os.path.realpath(CURRENT), load()
+    trial = dict(old) if old else None
+    if not trial:
+        with lock(LOCKS / "look"):
+            ways = json.loads(read(WAYS) or "{}")
+        fresh = ways.get("system") == current and ways.get("boot") == read(BOOT) and uptime() - ways["at"] <= 60
+        if not fresh or not works(ways):
+            ways = look()
+        if not works(ways):
+            say("nobody can log in here now. So nobody can lose that, and this change does not go back by itself")
+            return
+        trial = {"good": current, "before": snapshot(), "ways": ways, "changes": []}
+    # Only what was made since the last good one.
+    changes = [] if new == trial["good"] else [*(c for c in trial["changes"] if c != new), new]
+    trial.update(want=new, by=by, since=uptime(), boot=read(BOOT), changes=changes, last=current, restarted="", why="",
+                 ours=int(os.environ.get("AGOS_GUARD_WAIT", OURS)), network=int(os.environ.get("AGOS_GUARD_WAIT", NETWORK)))
+    try:
+        if not old:
+            pin(trial["good"])
+        reserve()
+        keep(trial)
+        on_disk(trial)
+        write(COPY, json.dumps(trial))
+        if not old:
+            write(SEEN, str(uptime()))
+        start_watcher()
+    except Exception as error:
+        if old:
+            save(old)
         else:
-            trial.pop("back", None)
-            trial["systems"].append({"path": new, "since": now})
-        trial.update(boot=read(BOOT), activate=os.environ["AGOS_ACTIVATE"], ours=int(os.environ.get("AGOS_GUARD_WAIT", OURS)),
-                     network=int(os.environ.get("AGOS_GUARD_WAIT", NETWORK)))
-        save(trial)
-        # Who watches ends only with this lock, and after a look at the trial.
-        with lock("watch", wait=False) as free:
+            end()
+        sys.exit(f"agos-guard: nobody would look after this change: {error}")
+
+
+def pin(good):
+    """The tools of the good system, because the new ones can be broken. A release without them gets ours."""
+    TOOLS.mkdir(mode=0o700, exist_ok=True)
+    ours = {"agos-guard": sys.argv[0], "agos-activate": os.environ.get("AGOS_ACTIVATE", "")}
+    theirs = {name: f"{good}/sw/bin/{name}" for name in ours}
+    for name, path in (theirs if all(os.access(path, os.X_OK) for path in theirs.values()) else ours).items():
+        (TOOLS / name).unlink(missing_ok=True)
+        (TOOLS / name).symlink_to(os.path.realpath(path))
+
+
+def reserve():
+    """Space for the way back, on a disk that the change fills."""
+    if not RESERVE.exists() or RESERVE.stat().st_blocks * 512 < RESERVED:
+        with open(os.open(RESERVE, os.O_WRONLY | os.O_CREAT, 0o600), "wb") as file:
+            os.posix_fallocate(file.fileno(), 0, RESERVED)
+
+
+def start_watcher():
+    """Only root can have the lock, so whoever has it watches. Otherwise it is there when systemd says so."""
+    for _ in range(3):
+        with lock(LOCKS / "watch", wait=False) as free:
             pass
-        if free:
-            run("systemd-run", "--quiet", "--collect", f"--unit=agos-guard-{int(now * 1000)}", "--description=Go back when nobody can log in",
-                "--property=Restart=on-failure", "--property=RestartSec=1", "--property=StartLimitIntervalSec=0", "--property=OOMScoreAdjust=-900",
-                "--property=SyslogIdentifier=agos-guard", f"--setenv=PATH={os.environ['PATH']}", sys.argv[0], "watch")
+        if not free:
+            return
+        done = run("systemd-run", "--quiet", "--collect", f"--unit=agos-guard-{int(uptime() * 1000)}", "--description=Go back when nobody can log in",
+                   "--service-type=notify", "--property=NotifyAccess=main", "--property=Restart=on-failure", "--property=RestartSec=1",
+                   "--property=StartLimitIntervalSec=0", "--property=OOMScoreAdjust=-900", "--property=SyslogIdentifier=agos-guard",
+                   str(TOOLS / "agos-guard"), "watch", seconds=10)
+        if done.returncode == 0:
+            return
+        time.sleep(0.2)
+    raise OSError(done.stderr.strip() or "the service does not start")
 
 
-def started_again(trial):
-    """The boot loader took the default. So a switch that was cut off never happened."""
-    current, paths = os.path.realpath(CURRENT), [s["path"] for s in trial["systems"]]
-    trial["boot"] = read(BOOT)
-    if current not in paths:
-        trial["systems"] = [{"path": current}]
-    else:
-        trial["systems"] = [{"path": p, "since": uptime()} for p in paths[:paths.index(current) + 1]]
-    if len(trial["systems"]) == 1:
-        trial["back"] = {"at": uptime(), "restarted": True}
-    elif "back" in trial:
-        trial["back"] = {"at": uptime(), "why": trial["back"].get("why", "")}
-    save(trial)
+def ready():
+    """Tells systemd that we watch now."""
+    address = os.environ.pop("NOTIFY_SOCKET", "")
+    if address:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as to:
+            to.sendto(b"READY=1", "\0" + address[1:] if address[0] == "@" else address)
+
+
+def holders():
+    """Who has the lock of the switch. Who only waits for it has the file open too, but no lock."""
+    found = set()
+    for fd in Path("/proc").glob("[0-9]*/fd/*"):
+        with contextlib.suppress(OSError, ValueError):
+            if os.readlink(fd) == str(SWITCH_LOCK) and "FLOCK" in (fd.parent.parent / "fdinfo" / fd.name).read_text():
+                found.add(int(fd.parts[2]))
+    return found - {os.getpid()}
 
 
 def take_switch_lock(seconds):
-    """Who switches now works on a system that we take back. Waits, and then ends it."""
-    file = open(SWITCH_LOCK, "w")
-    end_at = uptime() + seconds
-    while True:
+    """Who switches now works on a system that we take back. Waits, and then ends it. Nothing when it does not end.
+    Meanwhile, who waits for this lock lets us go first, see activate.sh."""
+    try_to(write, FIRST, "", 0o644)
+    file = open(os.open(SWITCH_LOCK, os.O_RDWR | os.O_CREAT, 0o600), "r+")
+    start, last = uptime(), set()
+    while uptime() < start + seconds + 3:
         try:
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return file
         except BlockingIOError:
             time.sleep(0.2)
-        if uptime() > end_at:
-            for fd in Path("/proc").glob("[0-9]*/fd/*"):
-                with contextlib.suppress(OSError):
-                    if int(fd.parts[2]) != os.getpid() and os.readlink(fd) == SWITCH_LOCK:
-                        os.kill(int(fd.parts[2]), signal.SIGKILL)
+        if uptime() > start + seconds:
+            now = holders()
+            # Not who has it only for a moment, to see that we go first.
+            for pid in now & last:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+            last = now
+    file.close()
+    say("somebody has the lock of the switch, and does not end")
+    return None
 
 
-def go_back(why):
-    """To the last good system. When this is ended in the middle, it starts from here again."""
-    with lock("state"):
+def go(step, since, why):
+    """To the system that must be live. "back": from now on that is the good one. False: try something else."""
+    file = take_switch_lock(5)
+    try:
+        if not file:
+            return False
         trial = load()
-        trial["back"] = {"at": uptime(), "why": why}
-        save(trial)
-    good, bad = trial["systems"][0]["path"], trial["systems"][-1]["path"]
-    before_bad = trial["systems"][-2]["path"] if len(trial["systems"]) > 1 else good
-    write(REASON, f"{bad} went back to {good}: {why}\n")
+        # Somebody made another change meanwhile. Look at that one first.
+        if not trial or trial["since"] != since:
+            return True
+        RESERVE.unlink(missing_ok=True)
+        if step == "back":
+            trial.update(want=trial["good"], by="guard", since=uptime(), why=why)
+            save(trial)
+            say(f"going back to {trial['good']}: {why}")
+            try_to(explain, trial)
+        if not arrived(trial["want"]):
+            # The number that agos-activate expects when somebody has the lock for it.
+            os.dup2(file.fileno(), 9)
+            try:
+                done = run(str(TOOLS / "agos-activate"), "--back", trial["want"], seconds=25, env={**os.environ, "AGOS_LOCKED": "1"}, pass_fds=(9,))
+            finally:
+                if file.fileno() != 9:
+                    os.close(9)
+            say((done.stdout + done.stderr).strip())
+        if trial["want"] == trial["good"]:
+            restore(trial["before"])
+        return True
+    finally:
+        if file:
+            file.close()
+        FIRST.unlink(missing_ok=True)
+
+
+def explain(trial):
+    write(REASON, f"{' '.join(trial['changes'])} went back to {trial['good']}: {trial['why']}\n")
     # The updater would install this release again in 10 minutes. Only when the update was the last change: after another
     # one, nobody knows which it was. Then the updater tries the release again, and it gets a trial of its own.
-    version = read(f"{bad}/etc/agos/version")
-    if version and version != read(f"{before_bad}/etc/agos/version"):
-        write(Path("/var/lib/agos/failed-release"), version + "\n")
-    file = take_switch_lock(5)
-    # The number that agos-activate expects when somebody has the lock for it.
-    os.dup2(file.fileno(), 9)
-    done = run(trial["activate"], "--back", good, seconds=25, env={**os.environ, "AGOS_LOCKED": "1"}, pass_fds=(9,))
-    say((done.stdout + done.stderr).strip())
-    restore(trial["before"])
-    with lock("state"):
-        trial["systems"] = trial["systems"][:1]
-        trial["back"]["done"] = True
-        save(trial)
-    os.close(9)
-    file.close()
+    version = read(f"{trial['changes'][-1]}/etc/agos/version") if trial["changes"] else ""
+    if version and version != read(f"{trial['last']}/etc/agos/version"):
+        write(FAILED_RELEASE, version + "\n", 0o644)
 
 
-def restart():
-    """The last way back. True when it has been tried already."""
-    with lock("state"):
-        trial = load()
-        if trial["back"].get("restarted"):
-            say("a restart did not help, so no change is the reason")
-            end()
-            return
-        trial["back"]["restarted"] = True
-        save(trial)
+def repair(before, ways):
+    say("the old system is live, and still nobody can log in. Repairing")
+    restore(before)
+    if any(unit in before["units"] for unit in DHCP) and not any(card["addresses"] for card in cards().values()):
+        run("systemctl", "restart", *(unit for unit in DHCP if unit in before["units"]), seconds=10)
+    restore_firewall(before)
+    if judge(ways, look(ways))[1]:
+        restore_firewall(before, jumps=True)
+
+
+def restart(trial):
+    """Once, and only when the disk says that it was once. Otherwise the machine could restart for ever."""
+    if os.path.realpath(DEFAULT) != trial["good"]:
+        say("no restart, because it would start another system than the old one")
+        return False
+    trial["restarted"] = trial["boot"]
+    if not save(trial) or json.loads(read(STATE) or "{}").get("restarted") != trial["boot"]:
+        say("still nobody can log in. No restart, because the disk does not take the note that there was one")
+        return False
     say("still nobody can log in, so this machine restarts")
     run("sync", "-f", str(STATE))
     # Without waiting for the services: one of them can be the reason.
     run("systemctl", "reboot", "--force", seconds=10)
     time.sleep(10)
-    Path("/proc/sysrq-trigger").write_text("b")
-
-
-def stood(at, here):
-    """Somebody can log in. True when the trial is over."""
-    trial = load()
-    systems, count = trial["systems"], len(trial["systems"])
-    if "back" in trial:
-        end()
-        return True
-    while len(systems) > 1 and at - systems[1]["since"] >= TRIAL:
-        systems.pop(0)
-    if len(systems) == 1:
-        end()
-        return True
-    new_keys = here and trial["ways"]["keys"] != keys()
-    if new_keys:
-        trial["ways"]["keys"] = keys()
-    if len(systems) < count:
-        trial["before"] = snapshot()
-    if new_keys or len(systems) < count:
-        save(trial)
-    return False
+    SYSRQ.write_text("b")
+    return True
 
 
 def nap(seconds):
     """Until the trial ends, at most."""
     until = uptime() + seconds
-    while uptime() < until and STATE.exists():
+    while uptime() < until and COPY.exists():
         time.sleep(0.2)
 
 
-def watch_trial(cursor):
-    last, tried = uptime(), False
-    while True:
-        at = uptime()
-        with lock("state"):
-            trial = load()
-            if not trial:
-                return
-        here, cursor = logged_in(cursor)
-        wrong = None if here else missing(trial["ways"])
-        if not wrong:
-            last, tried = at, False
-            with lock("state"):
-                if stood(at, here):
-                    say("the trial is over: somebody can log in")
-                    return
-            nap(min(10, trial["ours"] / 3))
-            continue
-        why, ours = wrong
-        back = trial.get("back")
-        say(f"nobody can log in since {uptime() - last:.0f} s: {why}")
-        if back and "why" in back and not back.get("done"):
-            go_back(back["why"])
-        elif back and back.get("done") and ours and not tried or back and at - last >= trial["ours"] - STEP and not tried:
-            tried = True
-            restore(trial["before"])
-            restore_firewall(trial["before"])
-        # The old system is live by now, as S5.1 wants. This is one more attempt. When only the network is silent, maybe
-        # it is not about this machine, and a restart ends the work of all agents. So that one comes later.
-        elif back and at - last >= trial["ours"] + 25 and (ours or at - back["at"] >= TRIAL):
-            return restart()
-        elif not back and at - last >= (trial["ours"] if ours else trial["network"]) - STEP:
-            go_back(why)
-        else:
-            nap(2)
+def one_look(trial, cursor):
+    """Everything that the decision needs, at once."""
+    facts = {}
+    together(lambda: facts.update(here=logged_in(cursor)), lambda: facts.update(ways=look(trial["ways"])))
+    here, cursor = facts.get("here", (False, cursor))
+    if "ways" not in facts:
+        raise RuntimeError("the look failed")
+    wrong, ours = (None, False) if here else judge(trial["ways"], facts["ways"])
+    return here, cursor, wrong, ours, facts["ways"]["keys"]
 
 
 def watch():
-    with lock("watch", wait=False) as mine:
-        while mine:
-            with lock("state"):
+    global end_at
+    with lock(LOCKS / "watch", wait=False) as mine:
+        if not mine:
+            return
+        FIRST.unlink(missing_ok=True)
+        cursor = logged_in(None)[1]
+        trial = load()
+        if trial and trial["boot"] != read(BOOT):
+            with lock(SWITCH_LOCK):
+                trial = load()
+                if trial:
+                    trial.update(boot=read(BOOT), since=uptime())
+                    save(trial)
+        elif trial:
+            try_to(write, COPY, json.dumps(trial))
+        ready()
+        seen = float(read(SEEN) or uptime())
+        whole, tried, repaired, since = uptime(), 0, 0, None
+        while True:
+            at, end_at = uptime(), None
+            trial = load()
+            if trial and INSTALLER.exists():
+                seen = whole = at
+                try_to(write, SEEN, str(at))
+                with lock(SWITCH_LOCK, wait=False) as free:
+                    if free:
+                        trial["since"] = at
+                        save(trial)
+                nap(10)
+                continue
+            here, cursor, wrong, ours, new_keys = one_look(trial, cursor) if trial else (False, cursor, None, False, [])
+            with lock(SWITCH_LOCK, wait=False) as free:
                 trial = load()
                 if not trial:
-                    # Before the other lock: who begins a trial now sees that nobody watches, and starts a new one.
+                    if free:
+                        # Before the lock of the switch: who begins a trial then sees that nobody watches.
+                        fcntl.flock(mine, fcntl.LOCK_UN)
+                        return
+                    time.sleep(0.2)
+                    continue
+                if not wrong:
+                    seen = at
+                    try_to(write, SEEN, str(at))
+                if trial["since"] != since:
+                    since, tried, repaired = trial["since"], 0, 0
+                there = arrived(trial["want"])
+                if there or not free:
+                    whole = at
+                # Somebody has the new key.
+                if here and free and trial["ways"]["keys"] != new_keys:
+                    trial["ways"]["keys"] = new_keys
+                    save(trial)
+                step = decide(trial, wrong, ours, there, bool(free), at, seen, whole, tried, repaired)
+                if step == "end":
+                    say("the trial is over: somebody can log in")
+                    end()
                     fcntl.flock(mine, fcntl.LOCK_UN)
                     return
-                if trial["boot"] != read(BOOT):
-                    started_again(trial)
-            with outside():
-                watch_trial(logged_in(None)[1])
+            if wrong:
+                say(f"nobody can log in since {uptime() - seen:.0f} s: {wrong}")
+            if step == "wait":
+                nap(2 if wrong else min(10, trial["ours"] / 3))
+                continue
+            # Later than that, it is one more attempt, and has its own time.
+            end_at = seen + (trial["ours"] + OURS_END - OURS if ours else trial["network"] + NETWORK_END - NETWORK) if wrong else None
+            if end_at is not None and end_at < at + 10:
+                end_at = at + 30
+            if step == "repair":
+                repair(trial["before"], trial["ways"])
+                repaired = uptime()
+            elif step == "restart":
+                if restart(trial):
+                    return
+                # Nothing is left but to try the other two again.
+                tried = repaired = 0
+                nap(5)
+            else:
+                tried = uptime()
+                if not go(step, trial["since"], wrong or "the switch to it was cut off") and not was_restarted(trial):
+                    restart(trial)
 
 
 def status():
-    with lock("state"):
-        trial = load()
-    if trial and len(trial["systems"]) > 1:
-        left = TRIAL - (uptime() - trial["systems"][-1]["since"])
-        print(f"{trial['systems'][-1]['path']} is on trial for {max(left, 0):.0f} more seconds\nThe way back is {trial['systems'][0]['path']}")
+    trial = load()
+    if trial and trial["want"] != trial["good"]:
+        left = TRIAL - (uptime() - trial["since"])
+        print(f"{trial['want']} is on trial for {max(left, 0):.0f} more seconds\nThe way back is {trial['good']}")
     else:
         print("nothing is on trial")
     if REASON.exists():
@@ -593,28 +778,32 @@ def status():
 def main():
     if os.geteuid() != 0:
         os.execv("/run/wrappers/bin/sudo", ["sudo", "-n", *sys.argv])
-    RUN.mkdir(mode=0o755, exist_ok=True)
+    folders()
     what = sys.argv[1:]
     if what == ["look"]:
-        with lock("look"):
-            if not STATE.exists() and not somebody_else_decides():
-                write(RUN / "ways.json", json.dumps(look()))
-    elif len(what) == 2 and what[0] == "begin":
-        begin(what[1])
+        with lock(LOCKS / "look"):
+            if not COPY.exists() and not INSTALLER.exists():
+                write(WAYS, json.dumps(look()))
+    elif len(what) == 3 and what[0] == "begin" and what[2] in ("apply", "undo"):
+        begin(*what[1:])
     elif what == ["restore"]:
-        with lock("state"):
-            trial = load()
-        if trial:
+        trial = load()
+        # What ran before belongs to the good system, and to no other one.
+        if trial and os.path.realpath(CURRENT) == trial["good"]:
             restore(trial["before"])
     elif what == ["accept"]:
-        with lock("state"):
+        with lock(SWITCH_LOCK):
+            trial = load()
+            if trial and not arrived(trial["want"]):
+                sys.exit("agos-guard: the last switch is not complete. Run agos apply again")
             end()
     elif what == ["watch"]:
         watch()
     elif not what:
         status()
     else:
-        sys.exit("usage: agos-guard [accept | look | begin SYSTEM | restore | watch]")
+        sys.exit("usage: agos-guard [accept | look | begin SYSTEM apply|undo | restore | watch]")
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -154,13 +154,14 @@ in
       "network.target"
       "sshd.service"
     ];
-    unitConfig.ConditionPathExists = "/var/lib/agos/trial.json";
+    unitConfig.ConditionPathExists = "/nix/var/agos-guard/trial.json";
     unitConfig.StartLimitIntervalSec = 0;
     # A switch must not stop who watches it.
     restartIfChanged = false;
     stopIfChanged = false;
     serviceConfig = {
-      ExecStart = "${lib.getExe' agos.guard "agos-guard"} watch";
+      # That of the good system, because the one on trial can be broken.
+      ExecStart = "/nix/var/agos-guard/tools/agos-guard watch";
       Restart = "on-failure";
       RestartSec = 1;
       OOMScoreAdjust = -900;
@@ -256,7 +257,7 @@ in
       KbdInteractiveAuthentication = false;
       PermitRootLogin = "no";
       # agos-check tries logins that must fail. Without this, sshd blocks the machine itself after some.
-      PerSourcePenaltyExemptList = "127.0.0.1,::1,198.51.100.2";
+      PerSourcePenaltyExemptList = "127.0.0.1,::1,198.51.100.2,2001:db8:a905::2";
     };
   };
   users.mutableUsers = false;

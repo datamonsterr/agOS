@@ -117,6 +117,10 @@ test "a service that systemd could not start is refused" {
     for service in ["My App", "", "a-name-that-is-too-long-for-a-user"] {
         assert problems(with([Service { name: service.clone(), run: "true" }])) == [.BadServiceName { name: "box", service: service.clone() }]
     }
+    // Its folder would be the one where agOS keeps its own things.
+    for service in ["agos", "agos-guard"] {
+        assert problems(with([Service { name: service.clone(), run: "true" }])) == [.ServiceOfSystem { name: "box", service: service.clone() }]
+    }
     assert problems(with([Service { name: "a", run: " " }])) == [.NothingToRun { name: "box", service: "a" }]
     assert problems(with([Service { name: "a", run: "x" }, Service { name: "a", run: "y" }])) == [.DuplicateService { name: "box", service: "a" }]
 }

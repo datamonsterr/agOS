@@ -24,7 +24,7 @@ later() { in_vm "sudo systemd-run --quiet --collect --setenv=PATH=\"\$PATH\" bas
 # As root from the start, because sudo drops the setting.
 applied() { # SECONDS TO WAIT
   tar -C "$try" -c workspace.blood config schema compose | in_vm 'rm -rf agos && mkdir agos && tar -C agos -xm && date >work'
-  timeout 60 "$0" ssh "sudo AGOS_GUARD_WAIT=$1 agos-apply agos/config" >"$state/applied" 2>&1 || true
+  timeout 60 "$0" ssh "sudo AGOS_GUARD_WAIT=$1 ${tools:+$tools/}agos-apply agos/config" >"$state/applied" 2>&1 || true
   cat "$state/applied"
 }
 # One login after the other, also while apply works. Sets "gone", the seconds from the last that worked to the next one.
@@ -50,8 +50,8 @@ comes_back() { # LIMIT [MAYBE]: with MAYBE, it can be too short to see
   return 1
 }
 # What was on trial before is good. Else the way back is older than the system before this change.
-trusted() { in_vm 'agos guard accept; sudo rm -f /var/lib/agos/went-back; date >work'; }
-went_back() { in_vm cat /var/lib/agos/went-back; }
+trusted() { in_vm 'agos guard accept; sudo rm -f /nix/var/agos-guard/went-back; date >work'; }
+went_back() { in_vm sudo cat /nix/var/agos-guard/went-back; }
 as_before() { # SYSTEM
   in_vm 'for i in $(seq 50); do sudo flock /run/agos-activate.lock true; [[ $(readlink /run/current-system) == '"$1"' ]] && break; sleep 0.2; done
     sudo journalctl -q -o short-monotonic -t agos-guard | tail -n 25; test -s work && agos-check >/run/user/$UID/check || { cat /run/user/$UID/check; exit 1; }' || return
@@ -91,9 +91,22 @@ undo_after_going_back() {
   in_vm agos undo && now=$(system) && echo "$bad; undo went to $now" && [[ $now != "${bad%% *}" && $now == "$(default)" ]]
 }
 # Its service also ignores that it must end, and something holds the lock of a switch for ever.
-card_down_later() { goes_back "$short" "$(root later "trap : TERM; flock /run/agos-activate.lock sleep 1000 & sleep 12; ip link set eth0 down; while :; do sleep 1; done")"; }
-# As one from another computer sees it.
-port_closed() { goes_back "$short" "$(root wall "sleep 5; iptables -I INPUT -i eth0 -p tcp --dport 22 -j DROP")"; }
+# Who only waits for the lock is another apply, and must survive.
+card_down_later() {
+  goes_back "$short" "$(root later "trap : TERM; flock /run/agos-activate.lock sleep 1000 & sleep 8; systemd-run --quiet --collect flock /run/agos-activate.lock -c ': >/run/waited'; sleep 4; ip link set eth0 down; while :; do sleep 1; done")" &&
+    in_vm 'for i in $(seq 20); do [[ -e /run/waited ]] && exit; sleep 0.5; done; echo "who waited for the lock was ended"; exit 1'
+}
+# Only for the address that others use. Meanwhile a program like Tailscale adds a chain of its own, which must stay.
+port_closed() {
+  in_vm 'cat >wall' <<'SH'
+sleep 5
+iptables -N from-others
+iptables -I INPUT -j from-others
+for address in $(ip -4 -o addr show eth0 | sed 's/.* inet \([0-9.]*\).*/\1/'); do iptables -I INPUT -d $address -p tcp --dport 22 -j DROP; done
+SH
+  goes_back "$short" "$(root wall "sh /home/agent/wall")" &&
+    in_vm 'sudo iptables -S INPUT; sudo iptables -S INPUT | grep -q -- "-j from-others" && ! sudo iptables -S INPUT | grep -q -- "--dport 22 -j DROP"'
+}
 # agos-check sees this one, and the way back must start what was stopped.
 ssh_stopped() {
   local before
@@ -113,6 +126,28 @@ killed() {
   later "while systemctl is-active --quiet sshd; do sleep 0.05; done; pkill -KILL -f [a]gos-activate && touch /run/killed" &&
     in_vm "sudo systemd-run --quiet --collect --setenv=AGOS_GUARD_WAIT=$short --unit=switch agos-activate ${built[0]}" || return
   comes_back 90 && as_before "$before" && in_vm test -e /run/killed && went_back | tee -a /dev/stderr | grep "^${built[0]} went back to $before: "
+}
+# The default is the old system already, and the one that runs is not.
+undo_killed() {
+  local before new
+  trusted
+  before=$(system)
+  config "$(root fine "true")"
+  applied "$short"
+  new=$(system)
+  [[ $new != "$before" ]] || return
+  later "until [[ \$(realpath /nix/var/nix/profiles/system) == $before ]]; do :; done; pkill -KILL -f [a]gos-activate && touch /run/killed-undo" || return
+  in_vm "sudo AGOS_GUARD_WAIT=$short agos-activate --undo" && { echo "the undo was not cut off"; return 1; }
+  [[ $(system) == "$new" ]] || { echo "the undo came too far"; return 1; }
+  for _ in {1..60}; do [[ $(system) != "$before" ]] || break; sleep 1; done
+  in_vm test -e /run/killed-undo && as_before "$before"
+}
+# As in an update to a release whose programs do not start.
+new_tools_are_broken() {
+  in_vm 'mkdir new && cd new && printf "#!/bin/sh\nexit 1\n" >agos-guard &&
+    for name in agos-activate agos-apply; do sed "s|^export PATH=\"|&$PWD:|" "$(readlink -f "$(command -v $name)")" >$name; grep -q "PATH=\"$PWD:" $name || exit; done; chmod +x *' || return
+  local tools=/home/agent/new
+  goes_back "$short" "$(root broken "sleep 5; ip link set eth0 down")"
 }
 # Without the guard, the new system would start again and again.
 restart_in_the_trial() {

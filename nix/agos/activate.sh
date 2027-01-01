@@ -13,8 +13,16 @@ log=/run/agos-activate.log
 home_errors=
 report_home() { [[ -z $home_errors ]] || echo "$home_errors" >&2 || true; }
 say() { echo "agos-activate: $*" 2>/dev/null || true; }
+# Who waits for it lets agos-guard go first: nobody can log in then. It needs less than 2 minutes.
+take_lock() {
+  (umask 077; : >>/run/agos-activate.lock)
+  # Who can open it can also hold it.
+  chmod 600 /run/agos-activate.lock
+  exec 9<>/run/agos-activate.lock
+  until flock 9 && [[ -z $(find /run/agos-guard/first -mmin -2 2>/dev/null) ]]; do flock -u 9; sleep 0.2; done
+}
 # agos-apply has the lock already, in the same file number.
-[[ -n ${AGOS_LOCKED:-} ]] || { exec 9>/run/agos-activate.lock; flock 9; }
+[[ -n ${AGOS_LOCKED:-} ]] || take_lock
 profile=/nix/var/nix/profiles/system
 old=$(realpath /run/current-system)
 default=$(realpath "$profile")
@@ -106,8 +114,9 @@ switch() {
   # Does nothing for what runs already.
   ((${#start[@]} == 0)) || timeout "$limit" systemctl start "${start[@]}" || failed=1
   ((failed == 0)) || return
-  # An undo can succeed with a link in the way. The next switch still has work to do.
-  [[ -n $home_errors ]] || echo "$new" >"$live"
+  # An undo can succeed with a link in the way. The next switch still has work to do. Twice the same name at the end
+  # says that this one is complete.
+  if [[ -n $home_errors ]]; then echo "$new" >>"$live"; else echo "$new" >"$live"; fi
 }
 # Makes a system the default. The boot menu names the profile, so it changes only with the base. Then it
 # first gets the new system by its own path: at no moment does it start the kernel of one system with
@@ -129,17 +138,24 @@ keep() { # SYSTEM NIX-ENV-ARGUMENTS...
 if [[ $what == --back ]]; then
   # The number that it has already, so that the next undo goes to the one before it, and never to what locked us out.
   before=$(generations | while read -r n; do [[ $(realpath "$profile-$n-link") != "$new" ]] || echo "$n"; done | tail -n 1)
+  failed=0
   if [[ $new != "$default" ]]; then
     if [[ -n $before ]]; then keep "$new" --switch-generation "$before"; else keep "$new" --set "$new"; fi
-  fi || say "could not make $new the default"
-  switch "$new" || say "not every step of going back worked"
-  say "back on $new"
-  exit 0
+  fi || { say "could not make $new the default"; failed=1; }
+  switch "$new" || { say "not every step of going back worked"; failed=1; }
+  ((failed)) || say "back on $new"
+  exit "$failed"
 fi
-# It sees when nobody can log in any more, also when this program is gone by then.
-guard() { AGOS_ACTIVATE=$0 agos-guard begin "$1" || AGOS_ACTIVATE=$0 agos-guard begin "$1" || say "this change has no trial, because agos-guard failed"; }
+# It sees when nobody can log in any more, also when this program is gone by then. During a trial it is the one of the
+# good system, and else the one that runs: the new one can be broken.
+guard() { # SYSTEM apply|undo
+  local tool
+  for tool in {/nix/var/agos-guard/tools,/run/current-system/sw/bin}/agos-guard; do [[ ! -x $tool ]] || break; done
+  [[ -x $tool ]] || tool=agos-guard
+  AGOS_ACTIVATE=$0 "$tool" begin "$@"
+}
 if [[ $what == --undo ]]; then
-  guard "$new"
+  guard "$new" undo || say "nobody looks whether you can still log in after this"
   if { [[ $new == "$default" ]] || keep "$new" --switch-generation "$before"; } >>"$log" 2>&1 && switch "$new" >>"$log" 2>&1; then
     report_home
     say "back on $new"
@@ -151,7 +167,7 @@ if [[ $what == --undo ]]; then
 fi
 
 # With the next checks, because it only looks too. The switch waits for it.
-guard "$new" &
+guard "$new" apply &
 guarded=$!
 known=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1)
 if ! firewall=$(agos-check --firewall); then
@@ -174,7 +190,7 @@ try() {
   [[ -z $undone ]] || nix-env --profile "$profile" --delete-generations $undone || return
   keep "$new" --set "$new"
 }
-wait "$guarded" || true
+wait "$guarded" || { say "nothing has changed"; exit 1; }
 if try >>"$log" 2>&1; then
   report_home
   say "now on $new"
@@ -182,7 +198,7 @@ if try >>"$log" 2>&1; then
   [[ $(realpath /run/booted-system/kernel) == $(realpath "$new/kernel") ]] || say "restart needed for the new kernel"
 else
   restored=1
-  guard "$old"
+  guard "$old" undo || say "nobody looks whether you can still log in after this"
   switch "$old" >>"$log" 2>&1 || restored=
   # The change may have stopped something of the base, such as sshd.
   agos-guard restore >>"$log" 2>&1 || restored=

@@ -60,6 +60,7 @@ priv fn service_problems(m: Machine, mut found: Vec<Invalid>) {
         let service = s.name.clone()
         // A user has at most 31 characters, and that of a service is "agos-NAME".
         if !is_host_name(s.name) || s.name.len() > 26 { found.push(.BadServiceName { name, service }) }
+        else if s.name == "agos" || s.name.starts_with("agos-") { found.push(.ServiceOfSystem { name, service }) }
         else if m.services.find_index({ o => o.name == s.name }) != .Some(i) { found.push(.DuplicateService { name, service }) }
         else if s.run.trim() == "" { found.push(.NothingToRun { name, service }) }
         if s.when is .At { calendar } && (calendar.trim() == "" || !only_has(calendar, " *:-/.,~")) {
@@ -209,6 +210,7 @@ pub fn explain(problem: Invalid) -> str {
         .BadSshKey { name, key } => "machine \"$name\": \"$key\" is not an SSH public key, such as the line in id_ed25519.pub"
         .BadPort { name, port } => "machine \"$name\": port $port must be 1 to 65535, and not 22, which is always open"
         .DuplicatePort { name, port } => "machine \"$name\": port $port is listed twice"
+        .ServiceOfSystem { name, service } => "machine \"$name\": service \"$service\": names with agos are for the system itself. Use another one"
         .BadServiceName { name, service } => "machine \"$name\": service \"$service\": use 1 to 26 of a-z, 0-9 and -, with no - at the start or end"
         .DuplicateService { name, service } => "machine \"$name\": two services have the name \"$service\""
         .NothingToRun { name, service } => "machine \"$name\": service \"$service\": run is empty"

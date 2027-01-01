@@ -40,17 +40,24 @@ Undo leaves the source files alone. Remove your addition before applying the con
 
 ## When nobody can log in
 
-After apply and undo, the change is on trial for five minutes. The machine looks every ten seconds whether somebody can log in over SSH. It asks the other machines of the config when `agent` can log in between them in both directions. Otherwise it tests itself with a login through its own firewall, its network card and its router. Internet and tailnet do not count.
+After apply and undo, the change is on trial for five minutes. The machine looks every ten seconds whether somebody can log in over SSH:
 
-If a login fails for 30 seconds because of the machine, or for 65 seconds because the network is silent, the machine returns to the last system that passed its trial. It starts the services that ran before and restores the network. If the machine still refuses a login, it restarts.
+- A login from another machine always counts.
+- It asks the other machines of the config to log in, when `agent` can log in between them in both directions.
+- It logs in to itself, through each network card that is connected and its firewall rules, and asks the router for an answer. Internet and tailnet do not count.
+
+If this fails for 30 seconds because of the machine, or for 65 seconds because the network is silent, the machine returns to the last system that passed its trial. It starts the services that ran before and restores the network. If it still refuses a login, it restarts once. A switch that was cut off is finished or taken back in the same way.
 
 **When you replace the only SSH key, log in with the new one within 45 seconds.** Otherwise the machine cannot know that somebody has it, and undoes the change.
 
-Two things that it cannot do for you:
+Run `agos guard` to see what is on trial and why a change went back. `agos guard accept` ends the trial. Use it after a change that closes SSH on one network card on purpose. If the last change was an update, that release is skipped. To try it again, run `sudo rm /var/lib/agos/failed-release`.
 
+What it cannot do for you:
+
+- Each change starts the five minutes again. All changes since the last system that passed go back together, and `agos guard` names them.
 - A change that breaks the access only after the five minutes is not undone.
 - A router that is away for more than about 45 seconds during the trial undoes a good change. Apply it again.
-
-Run `agos guard` to see what is on trial and why a change went back, and `agos guard accept` to end the trial. If the last change was an update, that release is skipped. To try it again, run `sudo rm /var/lib/agos/failed-release`.
-
-The machine undoes its own changes to the network and to the `INPUT` chain. Rules in nftables or other chains only go away with a restart.
+- When nobody can log in before a change, that change has no trial, because it may be the repair. Apply says so.
+- Only addresses and routes that somebody set by hand are put back. DHCP is asked again.
+- It takes back changes to the `INPUT` chain. Rules in nftables or other chains only go away with a restart.
+- Apply refuses a change when the disk has less than 16 MB left, because going back needs them.
