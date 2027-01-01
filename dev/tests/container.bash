@@ -4,11 +4,18 @@ try=$state/try
 CTR_REG=127.0.0.1:5000
 CTR_SILENT=127.0.0.1:5001
 CTR_ROOT_STORE=/var/lib/agos/containers
+CTR_RUN_STORE=/run/agos-containers
+CTR_TMP_STORE=/run/agos-containers/libpod
 CTR_DATA_DIR=/srv/agos-ctr-data
 CTR_CFG_DIR=/srv/agos-ctr-cfg
+CTR_QUOTED_DIR="/srv/agos ctr 'd'"
 CTR_PORT_OPEN=8210
 CTR_PORT_CLOSED=8211
-CTR_PORT_AGENT=8212
+CTR_PORT_LOCAL=8213
+CTR_PORT_SECRET=8214
+CTR_PORT_IGNORE=8215
+CTR_APP_NOTE='a b $HOME "c"'
+CTR_PY='py=$(if [[ -s /run/agos-ctr-python3 ]]; then cat /run/agos-ctr-python3; else readlink -f "$(command -v python3)"; fi)'
 
 remote_bash() { # SCRIPT on stdin; runs from a temp file so commands cannot eat stdin
   in_vm 'f=$(mktemp /tmp/agos-ctr-test.XXXXXX) && cat >"$f" && sudo bash -euo pipefail "$f" </dev/null; r=$?; rm -f "$f"; exit "$r"'
@@ -29,15 +36,19 @@ EOF
 
 apply_ctr_config() { write_ctr_config "$@" && apply "$try"; }
 
-ctr_part_v1() { # DIGEST SALT
+ctr_part_app() { # DIGEST SALT
   cat <<EOF
 container(
   "ctr-app",
   "$CTR_REG/test/app@$1",
   [Port { number: $CTR_PORT_OPEN }],
-  ["/nix/store:/nix/store:ro", "$CTR_DATA_DIR:/data", "$CTR_CFG_DIR:/cfg:ro"],
-  [EnvVar { name: "APP_SALT", value: "$2" }],
-  "serve $CTR_PORT_OPEN /data /cfg",
+  ["/nix/store:/nix/store:ro", "$CTR_DATA_DIR:/data", "$CTR_CFG_DIR:/cfg:ro", "$CTR_QUOTED_DIR:/quoted:ro"],
+  [
+    EnvVar { name: "APP_SALT", value: "$2" },
+    EnvVar { name: "APP_NOTE", value: "a b \$\$HOME \\"c\\"" },
+    EnvVar { name: "PATH", value: "/nonexistent" },
+  ],
+  "serve $CTR_PORT_OPEN /data /cfg /quoted",
 )
 EOF
 }
@@ -55,17 +66,42 @@ container(
 EOF
 }
 
-ctr_part_agent() { # DIGEST SALT
+ctr_part_local() { # IMAGE_ID
   cat <<EOF
 container(
-  "ctr-agent",
-  "$CTR_REG/test/app@$1",
-  [Port { number: $CTR_PORT_AGENT }],
-  ["/nix/store:/nix/store:ro"],
-  [EnvVar { name: "APP_SALT", value: "$2" }],
-  "serve $CTR_PORT_AGENT",
+  "ctr-local",
+  "$1",
   [],
-  .Agent,
+  ["/nix/store:/nix/store:ro"],
+  [EnvVar { name: "APP_SALT", value: "local-s1" }],
+  "serve $CTR_PORT_LOCAL",
+)
+EOF
+}
+
+ctr_part_secret() { # DIGEST
+  cat <<EOF
+container(
+  "ctr-secret",
+  "$CTR_REG/test/app@$1",
+  [],
+  ["/nix/store:/nix/store:ro"],
+  [EnvVar { name: "APP_SALT", value: "secret-s1" }],
+  "serve $CTR_PORT_SECRET",
+  ["demo.key"],
+)
+EOF
+}
+
+ctr_part_ignore() { # DIGEST
+  cat <<EOF
+container(
+  "ctr-ignore",
+  "$CTR_REG/test/app@$1",
+  [],
+  ["/nix/store:/nix/store:ro"],
+  [EnvVar { name: "APP_SALT", value: "ignore-s1" }, EnvVar { name: "IGNORE_SIGTERM", value: "1" }],
+  "serve $CTR_PORT_IGNORE",
 )
 EOF
 }
@@ -93,16 +129,18 @@ ip -n ctrns addr add 192.0.2.2/24 dev ctrn
 ip -n ctrns link set ctrn up
 ip -n ctrns route add default via 192.0.2.1
 
-# Folder fixtures for rw and ro bind mounts.
-rm -rf /srv/agos-ctr-data /srv/agos-ctr-cfg
-mkdir -p /srv/agos-ctr-data /srv/agos-ctr-cfg
+# Folder fixtures for rw, ro, and quoted bind mounts.
+rm -rf /srv/agos-ctr-data /srv/agos-ctr-cfg "/srv/agos ctr 'd'"
+mkdir -p /srv/agos-ctr-data /srv/agos-ctr-cfg "/srv/agos ctr 'd'"
 chmod 0777 /srv/agos-ctr-data
 printf 'seed-from-host\n' >/srv/agos-ctr-cfg/seed
 chmod 0644 /srv/agos-ctr-cfg/seed
+printf 'quoted-ok-42\n' >"/srv/agos ctr 'd'/marker"
+chmod 0644 "/srv/agos ctr 'd'/marker"
 
 # Minimal OCI / Docker Registry v2 server + silent TCP acceptor.
 cat >/run/agos-ctr-registry.py <<'PY'
-import hashlib, http.server, os, socket, socketserver, sys, threading, urllib.parse, uuid
+import hashlib, http.server, os, socket, socketserver, sys, threading, time, urllib.parse, uuid
 
 def run_registry(port, root, log_path):
     blobs = os.path.join(root, "blobs")
@@ -117,6 +155,7 @@ def run_registry(port, root, log_path):
         with lock:
             with open(log_path, "a") as f:
                 f.write(f"{method} {path}\n")
+                f.flush()
 
     def resolve_manifest(repo, ref):
         if ref.startswith("sha256:"):
@@ -295,12 +334,12 @@ def run_silent(port, log_path):
         c, _ = s.accept()
         with open(log_path, "a") as f:
             f.write("connect\n")
+            f.flush()
         def hold(sock):
             try:
                 sock.recv(1024)
             except OSError:
                 pass
-            import time
             time.sleep(60)
             sock.close()
         threading.Thread(target=hold, args=(c,), daemon=True).start()
@@ -312,12 +351,17 @@ elif mode == "silent":
     run_silent(int(sys.argv[2]), sys.argv[3])
 PY
 
-# Tiny HTTP server packaged inside the test images (v1 and v2).
+# Tiny HTTP server packaged inside the test images.
 cat >/run/agos-ctr-app.py <<'PY'
-import http.server, json, os, socketserver, sys
+import http.server, json, os, signal, socketserver, sys
 
 ver = os.environ.get("APP_VERSION", "unknown")
 salt = os.environ.get("APP_SALT", "")
+ignore_term = os.environ.get("IGNORE_SIGTERM", "") == "1"
+if ignore_term:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+else:
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
 held = []
 
 def main():
@@ -325,6 +369,7 @@ def main():
     port = int(args[1]) if len(args) > 1 else 8210
     data_dir = args[2] if len(args) > 2 else ""
     cfg_dir = args[3] if len(args) > 3 else ""
+    quoted_dir = args[4] if len(args) > 4 else ""
 
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -341,7 +386,16 @@ def main():
                     "argv": args,
                     "data_files": sorted(os.listdir(data_dir)) if data_dir and os.path.isdir(data_dir) else [],
                     "cfg_seed": open(os.path.join(cfg_dir, "seed")).read().strip() if cfg_dir and os.path.isfile(os.path.join(cfg_dir, "seed")) else "",
+                    "quoted_marker": open(os.path.join(quoted_dir, "marker")).read().strip() if quoted_dir and os.path.isfile(os.path.join(quoted_dir, "marker")) else "",
                 }).encode()
+            elif self.path == "/env":
+                body = json.dumps(dict(os.environ)).encode()
+            elif self.path.startswith("/secret/"):
+                name = self.path[len("/secret/"):]
+                p = os.path.join("/run/secrets", name)
+                if "/" in name or not os.path.isfile(p):
+                    self.send_response(404); self.end_headers(); return
+                body = open(p, "rb").read()
             elif self.path.startswith("/read/"):
                 name = self.path[len("/read/"):]
                 p = os.path.join(data_dir, name)
@@ -398,6 +452,15 @@ location = "127.0.0.1:5001"
 insecure = true
 TOML
 
+# Write secret canary for USER 999 secret mount test.
+mkdir -p /run/agos/keys
+chmod 0700 /run/agos/keys
+canary="ctr-secret-$RANDOM-$(date +%s%N)"
+printf '%s' "$canary" >/run/agos/keys/demo.key.new
+chmod 0600 /run/agos/keys/demo.key.new
+mv -fT /run/agos/keys/demo.key.new /run/agos/keys/demo.key
+printf '%s' "$canary" >/run/agos-ctr-canary
+
 # Start local registry and silent registry as transient units.
 systemctl stop agos-ctr-reg agos-ctr-silent 2>/dev/null || true
 systemctl reset-failed agos-ctr-reg agos-ctr-silent 2>/dev/null || true
@@ -414,26 +477,49 @@ timeout 5 bash -c 'until "$1" -c "import urllib.request; urllib.request.urlopen(
   exit 1
 }
 
-# Build two distinct images (v1 and v2) in a scratch Podman store and push both to 127.0.0.1:5000.
+# Build v1, v2, and v1-nonroot (USER 999) in a scratch Podman store and push to 127.0.0.1:5000.
 build_store=$(mktemp -d /run/agos-ctr-build.XXXXXX)
 build_run=$(mktemp -d /run/agos-ctr-buildrun.XXXXXX)
+build_tmp=$(mktemp -d /run/agos-ctr-buildtmp.XXXXXX)
 stage=$(mktemp -d /run/agos-ctr-stage.XXXXXX)
-trap 'rm -rf "$build_store" "$build_run" "$stage"' EXIT
+trap 'rm -rf "$build_store" "$build_run" "$build_tmp" "$stage"' EXIT
 
-mkdir -p "$stage/bin" "$stage/app" "$stage/data" "$stage/cfg"
+mkdir -p "$stage/bin" "$stage/app" "$stage/data" "$stage/cfg" "$stage/quoted" "$stage/run/secrets"
 cp -a "$shell_root/bin/." "$stage/bin/"
 cp /run/agos-ctr-app.py "$stage/app/server.py"
 chmod 755 "$stage/app/server.py"
 
 for ver in v1 v2; do
-  tar -C "$stage" -c bin app data cfg |
-    podman --root "$build_store" --runroot "$build_run" import \
+  tar -C "$stage" -c bin app data cfg quoted run |
+    podman --root "$build_store" --runroot "$build_run" --tmpdir "$build_tmp" import \
       --change "ENV APP_VERSION=$ver" \
       --change "ENTRYPOINT [\"$py\", \"/app/server.py\"]" \
       - "127.0.0.1:5000/test/app:$ver" >/dev/null
-  podman --root "$build_store" --runroot "$build_run" push --tls-verify=false --digestfile "/run/agos-ctr-$ver.digest" "127.0.0.1:5000/test/app:$ver" </dev/null >/dev/null
+  podman --root "$build_store" --runroot "$build_run" --tmpdir "$build_tmp" push --digestfile "/run/agos-ctr-$ver.digest" "127.0.0.1:5000/test/app:$ver" </dev/null >/dev/null
 done
-[[ $(</run/agos-ctr-v1.digest) == sha256:* && $(</run/agos-ctr-v2.digest) == sha256:* ]] || { echo "missing pushed digests"; exit 1; }
+
+tar -C "$stage" -c bin app data cfg quoted run |
+  podman --root "$build_store" --runroot "$build_run" --tmpdir "$build_tmp" import \
+    --change "USER 999" \
+    --change "ENV APP_VERSION=v1-nr" \
+    --change "ENTRYPOINT [\"$py\", \"/app/server.py\"]" \
+    - "127.0.0.1:5000/test/app:v1-nr" >/dev/null
+podman --root "$build_store" --runroot "$build_run" --tmpdir "$build_tmp" push --digestfile /run/agos-ctr-nonroot.digest "127.0.0.1:5000/test/app:v1-nr" </dev/null >/dev/null
+
+# Import a local-only image directly into /var/lib/agos/containers (never pushed to any registry).
+mkdir -p /var/lib/agos/containers /run/agos-containers/libpod
+local_id=$(tar -C "$stage" -c bin app data cfg quoted run |
+  podman --root /var/lib/agos/containers --runroot /run/agos-containers --tmpdir /run/agos-containers/libpod import \
+    --change "ENV APP_VERSION=local" \
+    --change "ENTRYPOINT [\"$py\", \"/app/server.py\"]" \
+    - agos-local-only:1)
+local_id=${local_id#sha256:}
+[[ $local_id =~ ^[0-9a-f]{64}$ ]] || { echo "invalid local image id: '$local_id'"; exit 1; }
+printf '%s' "$local_id" >/run/agos-ctr-local.id
+
+[[ $(</run/agos-ctr-v1.digest) == sha256:* && $(</run/agos-ctr-v2.digest) == sha256:* && $(</run/agos-ctr-nonroot.digest) == sha256:* ]] || {
+  echo "missing pushed digests"; exit 1;
+}
 [[ $(</run/agos-ctr-v1.digest) != "$(</run/agos-ctr-v2.digest)" ]] || { echo "v1 and v2 digests must differ"; exit 1; }
 echo agos-ctr-reg-ok
 EOF
@@ -441,8 +527,6 @@ EOF
   echo "$out"
   grep -qx agos-ctr-reg-ok <<<"$out"
 }
-
-CTR_PY='py=$(if [[ -s /run/agos-ctr-python3 ]]; then cat /run/agos-ctr-python3; else readlink -f "$(command -v python3)"; fi)'
 
 ctr_http_get() { # NS(host|ctrns) HOST PORT PATH
   local ns=$1 host=$2 port=$3 path=$4
@@ -481,65 +565,28 @@ echo closed-ok
 EOF
 }
 
-ctr_check_unit() { # SERVICE WANT_USER(root|agent) WANT_STORE(path) [UNIT_PATH]
-  local svc=$1 want_user=$2 want_store=$3 unit_path=${4:-/run/current-system/units/$1.service} out
-  out=$(remote_bash 2>&1 <<EOF
-unit=$unit_path
-[[ -f \$unit ]] || { echo "FAIL: missing unit \$unit"; exit 1; }
-cat_unit=\$(<"\$unit")
-check_last() {
-  local key=\$1 want=\$2 got
-  got=\$(awk -F= -v k="\$key" '\$1 == k { v=substr(\$0, length(k)+2) } END { print v }' "\$unit")
-  [[ \$got == "\$want" ]] || { echo "FAIL: \$key got '\$got', want '\$want'"; exit 1; }
-}
-check_last Type notify
-check_last NotifyAccess all
-check_last Delegate yes
-check_last KillMode mixed
-stop=\$(awk -F= '\$1 == "ExecStopPost" { v=substr(\$0, length("ExecStopPost")+2) } END { print v }' "\$unit")
-[[ \$stop == *"podman "*"rm -f -i $svc"* ]] || { echo "FAIL: ExecStopPost missing 'podman ... rm -f -i $svc' (got '\$stop')"; exit 1; }
-exec_line=\$(awk -F= '\$1 == "ExecStart" { v=substr(\$0, length("ExecStart")+2) } END { print v }' "\$unit")
-[[ \$exec_line == *"podman "*"run "* ]] || { echo "FAIL: ExecStart missing 'podman ... run' (got '\$exec_line')"; exit 1; }
-for tok in "--replace" "--rm" "--cgroups=split" "--sdnotify=conmon" "--pull=never"; do
-  [[ \$exec_line == *"\$tok"* ]] || { echo "FAIL: ExecStart missing '\$tok' (got '\$exec_line')"; exit 1; }
-done
-path_line=\$(awk '/^Environment=.*PATH=/ { v=\$0 } END { print v }' "\$unit")
-[[ \$path_line == *"/run/wrappers/bin"* ]] || { echo "FAIL: PATH missing /run/wrappers/bin (got '\$path_line')"; exit 1; }
-if [[ $unit_path == /run/current-system/units/* ]]; then
-  [[ \$(systemctl show -P Slice "$svc.service") == agos.slice ]] || { echo "FAIL: Slice is not agos.slice"; exit 1; }
-else
-  grep -qx 'Slice=agos.slice' "\$unit" || { echo "FAIL: Slice=agos.slice missing from \$unit"; exit 1; }
-fi
-if [[ $want_user == root ]]; then
-  if grep -q '^User=' "\$unit"; then
-    echo "FAIL: root container unit unexpectedly sets User="
-    exit 1
-  fi
-else
-  grep -qx "User=$want_user" "\$unit" || { echo "FAIL: unit missing User=$want_user"; exit 1; }
-fi
-if [[ -n $want_store ]]; then
-  [[ \$cat_unit == *"$want_store"* ]] || { echo "FAIL: unit does not reference storage $want_store"; exit 1; }
-fi
-echo unit-ok
-EOF
-) || { echo "$out"; return 1; }
-  echo "$out"
-  grep -qx unit-ok <<<"$out"
-}
-
-ctr_check_info() { # NS HOST PORT WANT_VERSION WANT_SALT [WANT_SEED]
-  local ns=$1 host=$2 port=$3 want_ver=$4 want_salt=$5 want_seed=${6:-} out
+ctr_check_info() { # NS HOST PORT WANT_VERSION WANT_SALT [WANT_SEED] [WANT_QUOTED]
+  local ns=$1 host=$2 port=$3 want_ver=$4 want_salt=$5 want_seed=${6:-} want_quoted=${7:-} out
   out=$(remote_bash 2>&1 <<EOF
 $CTR_PY
-if [[ $ns == host ]]; then
-  body=\$("\$py" -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode(), end='')" "http://$host:$port/info")
-else
-  body=\$(ip netns exec "$ns" "\$py" -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode(), end='')" "http://$host:$port/info")
-fi
-"\$py" - "$want_ver" "$want_salt" "$want_seed" "\$body" <<'PY'
+deadline=\$((SECONDS + 10))
+body=
+while true; do
+  if [[ $ns == host ]]; then
+    if body=\$("\$py" -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode(), end='')" "http://$host:$port/info" 2>/tmp/ctr-info.err); then
+      break
+    fi
+  else
+    if body=\$(ip netns exec "$ns" "\$py" -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode(), end='')" "http://$host:$port/info" 2>/tmp/ctr-info.err); then
+      break
+    fi
+  fi
+  ((SECONDS < deadline)) || { echo "FAIL: http://$host:$port/info did not answer within 10 s:"; cat /tmp/ctr-info.err; exit 1; }
+  sleep 0.2
+done
+"\$py" - "$want_ver" "$want_salt" "$want_seed" "$want_quoted" "\$body" <<'PY'
 import json, sys
-want_ver, want_salt, want_seed, raw = sys.argv[1:5]
+want_ver, want_salt, want_seed, want_quoted, raw = sys.argv[1:6]
 body = json.loads(raw)
 assert body.get("version") == want_ver, f"version got {body.get('version')!r}, want {want_ver!r}"
 assert body.get("salt") == want_salt, f"salt got {body.get('salt')!r}, want {want_salt!r}"
@@ -547,6 +594,8 @@ assert body.get("computed") == 42, f"computed got {body.get('computed')!r}, want
 assert isinstance(body.get("pid"), int) and body["pid"] > 0, f"bad pid {body.get('pid')!r}"
 if want_seed:
     assert body.get("cfg_seed") == want_seed, f"cfg_seed got {body.get('cfg_seed')!r}, want {want_seed!r}"
+if want_quoted:
+    assert body.get("quoted_marker") == want_quoted, f"quoted_marker got {body.get('quoted_marker')!r}, want {want_quoted!r}"
 print("info-ok")
 PY
 EOF
@@ -555,20 +604,40 @@ EOF
   grep -qx info-ok <<<"$out"
 }
 
+ctr_check_env() { # HOST PORT WANT_NOTE WANT_PATH
+  local host=$1 port=$2 want_note=$3 want_path=$4 out
+  out=$(remote_bash 2>&1 <<EOF
+$CTR_PY
+raw=\$("\$py" -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode(), end='')" "http://$host:$port/env")
+"\$py" - "\$raw" <<'PY'
+import json, sys
+env = json.loads(sys.argv[1])
+want_note = ${want_note@Q}
+want_path = ${want_path@Q}
+assert env.get("APP_NOTE") == want_note, f"APP_NOTE got {env.get('APP_NOTE')!r}, want {want_note!r}"
+assert env.get("PATH") == want_path, f"PATH got {env.get('PATH')!r}, want {want_path!r}"
+print("env-ok")
+PY
+EOF
+) || { echo "$out"; return 1; }
+  echo "$out"
+  grep -qx env-ok <<<"$out"
+}
+
 ctr_check_folders() { # HOST PORT
   local host=$1 port=$2 out
   out=$(remote_bash 2>&1 <<EOF
 $CTR_PY
 marker="host-\$(date +%s%N)"
 printf '%s\n' "\$marker" >"$CTR_DATA_DIR/from-host"
-got=\$( "\$py" -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode().strip())" "http://$host:$port/read/from-host" )
+got=\$("\$py" -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode().strip())" "http://$host:$port/read/from-host")
 [[ \$got == "\$marker" ]] || { echo "FAIL: container read '\$got' from /data/from-host, want '\$marker'"; exit 1; }
 
-wrote=\$( "\$py" -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode().strip())" "http://$host:$port/write/from-ctr" )
+wrote=\$("\$py" -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode().strip())" "http://$host:$port/write/from-ctr")
 [[ \$wrote == wrote ]] || { echo "FAIL: container /write/from-ctr returned '\$wrote'"; exit 1; }
 [[ -s "$CTR_DATA_DIR/from-ctr" ]] || { echo "FAIL: $CTR_DATA_DIR/from-ctr missing on host"; exit 1; }
 
-ro=\$( "\$py" -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode().strip())" "http://$host:$port/try-ro" )
+ro=\$("\$py" -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode().strip())" "http://$host:$port/try-ro")
 [[ \$ro == RO:30 ]] || { echo "FAIL: read-only /cfg write returned '\$ro' (want RO:30 / EROFS)"; exit 1; }
 if [[ -e "$CTR_CFG_DIR/should-fail" ]]; then
   echo "FAIL: container wrote into read-only $CTR_CFG_DIR"
@@ -629,69 +698,93 @@ wait_http() {
   done
   return 1
 }
-wait_new_podman_pid() {
+wait_new_main_pid() {
   local old=\$1 deadline=\$((SECONDS + 15)) p
   while ((SECONDS < deadline)); do
-    p=\$(pgrep -f "^[^ ]*podman.* run .*--name $svc( |\$)" | head -n 1 || true)
+    p=\$(systemctl show -P MainPID "$svc.service" 2>/dev/null || echo 0)
     if [[ \$p =~ ^[0-9]+$ && \$p -gt 0 && \$p != "\$old" ]] && [[ \$(systemctl is-active "$svc.service" 2>/dev/null || true) == active ]]; then
+      echo "\$p"
       return 0
     fi
     sleep 0.2
   done
   return 1
 }
-wait_new_conmon_pid() {
-  local old=\$1 deadline=\$((SECONDS + 15)) p
-  while ((SECONDS < deadline)); do
-    p=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.State.ConmonPid}}' "$svc" </dev/null 2>/dev/null || echo 0)
-    if [[ \$p =~ ^[0-9]+$ && \$p -gt 0 && \$p != "\$old" ]] && [[ \$(systemctl is-active "$svc.service" 2>/dev/null || true) == active ]]; then
-      return 0
-    fi
-    sleep 0.2
-  done
-  return 1
-}
-conmon_pid0=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.State.ConmonPid}}' "$svc" </dev/null 2>/dev/null || echo 0)
-podman_pid=\$(pgrep -f "^[^ ]*podman.* run .*--name $svc( |\$)" | head -n 1 || true)
-[[ -n \$podman_pid && \$podman_pid -gt 0 && \$podman_pid != "\$conmon_pid0" ]] || {
-  echo "FAIL: could not find distinct podman PID for $svc (podman='\$podman_pid' conmon='\$conmon_pid0')"
-  exit 1
-}
-ctr_pid1=\$(get_field pid) || { echo "FAIL: initial /info failed"; exit 1; }
-kill -9 "\$podman_pid"
-wait_new_podman_pid "\$podman_pid" || {
-  echo "FAIL: $svc.service did not restart after SIGKILL podman (pid=\$podman_pid)"
-  journalctl -u "$svc.service" -n 20 --no-pager || true
-  exit 1
-}
-wait_http || { echo "FAIL: $svc did not answer after SIGKILL podman"; journalctl -u "$svc.service" -n 20 --no-pager || true; exit 1; }
-got_ver=\$(get_field version)
-[[ \$got_ver == "$want_ver" ]] || { echo "FAIL: wrong version '\$got_ver' after SIGKILL podman (want '$want_ver')"; exit 1; }
-
-# Now SIGKILL conmon for this container (read State.ConmonPid directly so pgrep cannot match podman --sdnotify=conmon).
-conmon_pid=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.State.ConmonPid}}' "$svc" </dev/null 2>/dev/null || true)
-[[ -n \$conmon_pid && \$conmon_pid -gt 0 ]] || { echo "FAIL: could not find conmon PID for $svc"; exit 1; }
-podman_pid2=\$(pgrep -f "^[^ ]*podman.* run .*--name $svc( |\$)" | head -n 1 || echo 0)
-[[ \$conmon_pid != "\$podman_pid2" ]] || { echo "FAIL: conmon PID \$conmon_pid equals podman PID"; exit 1; }
-ctr_pid2=\$(get_field pid) || { echo "FAIL: pre-conmon-kill /info failed"; exit 1; }
-kill -9 "\$conmon_pid"
-wait_new_conmon_pid "\$conmon_pid" || {
-  now_state=\$(systemctl show -P ActiveState "$svc.service" 2>/dev/null || echo unknown)
-  now_conmon=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.State.ConmonPid}}' "$svc" </dev/null 2>/dev/null || echo missing)
-  echo "FAIL: $svc did not recover after SIGKILL conmon (old=\$conmon_pid now=\$now_conmon state=\$now_state)"
+# 1. SIGKILL conmon (systemd MainPID with --sdnotify=conmon).
+conmon1=\$(systemctl show -P MainPID "$svc.service")
+[[ \$conmon1 =~ ^[0-9]+$ && \$conmon1 -gt 0 ]] || { echo "FAIL: $svc.service MainPID='\$conmon1'"; exit 1; }
+state_conmon=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.State.ConmonPid}}' "$svc" </dev/null 2>/dev/null || echo 0)
+[[ \$conmon1 == "\$state_conmon" ]] || { echo "FAIL: MainPID (\$conmon1) != State.ConmonPid (\$state_conmon)"; exit 1; }
+kill -9 "\$conmon1"
+conmon2=\$(wait_new_main_pid "\$conmon1") || {
+  echo "FAIL: $svc.service did not restart after SIGKILL conmon (pid=\$conmon1)"
   journalctl -u "$svc.service" -n 20 --no-pager || true
   exit 1
 }
 wait_http || { echo "FAIL: $svc did not answer after SIGKILL conmon"; journalctl -u "$svc.service" -n 20 --no-pager || true; exit 1; }
-ctr_pid3=\$(get_field pid)
 got_ver=\$(get_field version)
 [[ \$got_ver == "$want_ver" ]] || { echo "FAIL: wrong version '\$got_ver' after SIGKILL conmon (want '$want_ver')"; exit 1; }
-echo "--    sigkill recovery: podman \$podman_pid -> \$podman_pid2, conmon \$conmon_pid0 -> \$conmon_pid, app pid \$ctr_pid1 -> \$ctr_pid2 -> \$ctr_pid3"
+
+# 2. SIGKILL the container's program (.State.Pid).
+app_pid=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.State.Pid}}' "$svc" </dev/null 2>/dev/null || echo 0)
+[[ \$app_pid =~ ^[0-9]+$ && \$app_pid -gt 0 && \$app_pid != "\$conmon2" ]] || {
+  echo "FAIL: bad app PID '\$app_pid' (conmon=\$conmon2)"
+  exit 1
+}
+kill -9 "\$app_pid"
+conmon3=\$(wait_new_main_pid "\$conmon2") || {
+  echo "FAIL: $svc.service did not restart after SIGKILL app (pid=\$app_pid conmon=\$conmon2)"
+  journalctl -u "$svc.service" -n 20 --no-pager || true
+  exit 1
+}
+wait_http || { echo "FAIL: $svc did not answer after SIGKILL app"; journalctl -u "$svc.service" -n 20 --no-pager || true; exit 1; }
+got_ver=\$(get_field version)
+[[ \$got_ver == "$want_ver" ]] || { echo "FAIL: wrong version '\$got_ver' after SIGKILL app (want '$want_ver')"; exit 1; }
+echo "--    sigkill recovery: conmon \$conmon1 -> \$conmon2 -> \$conmon3 (app killed \$app_pid)"
 echo sigkill-ok
 EOF
 ) || { echo "$out"; return 1; }
   echo "$out"
   grep -qx sigkill-ok <<<"$out"
+}
+
+ctr_check_secret() { # SERVICE HOST PORT
+  local svc=$1 host=$2 port=$3 out
+  out=$(remote_bash 2>&1 <<EOF
+$CTR_PY
+canary=\$(</run/agos-ctr-canary)
+[[ -n \$canary ]] || { echo "FAIL: missing /run/agos-ctr-canary"; exit 1; }
+deadline=\$((SECONDS + 10))
+got=
+while true; do
+  if got=\$("\$py" -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode(), end='')" "http://$host:$port/secret/demo.key" 2>/tmp/ctr-secret.err); then
+    break
+  fi
+  ((SECONDS < deadline)) || { echo "FAIL: http://$host:$port/secret/demo.key did not answer:"; cat /tmp/ctr-secret.err; exit 1; }
+  sleep 0.2
+done
+[[ \$got == "\$canary" ]] || { echo "FAIL: container secret mismatch (got '\$got', want canary)"; exit 1; }
+uid=\$("\$py" -c "import json, sys, urllib.request; print(json.loads(urllib.request.urlopen(sys.argv[1], timeout=2).read())['uid'])" "http://$host:$port/info")
+[[ \$uid == 999 ]] || { echo "FAIL: secret container uid got '\$uid', want 999"; exit 1; }
+mode=\$(stat -c '%U:%G:%a' "/run/$svc")
+[[ \$mode == root:root:700 ]] || { echo "FAIL: /run/$svc mode got '\$mode', want root:root:700"; exit 1; }
+if runuser -u agent -- cat "/run/$svc/demo.key" >/dev/null 2>&1; then
+  echo "FAIL: agent could read /run/$svc/demo.key"
+  exit 1
+fi
+if grep -qF -- "\$canary" "/run/current-system/units/$svc.service"; then
+  echo "FAIL: secret canary leaked into unit file"
+  exit 1
+fi
+if podman --root "$CTR_ROOT_STORE" inspect "$svc" </dev/null | grep -qF -- "\$canary"; then
+  echo "FAIL: secret canary leaked into podman inspect"
+  exit 1
+fi
+echo secret-ok
+EOF
+) || { echo "$out"; return 1; }
+  echo "$out"
+  grep -qx secret-ok <<<"$out"
 }
 
 ctr_clear_reg_log() {
@@ -714,6 +807,14 @@ EOF
   fi
 }
 
-ctr_read_digest() { # v1|v2
-  in_vm "sudo cat /run/agos-ctr-$1.digest"
+ctr_main_pid() { # SERVICE
+  in_vm systemctl show -P MainPID "$1.service"
+}
+
+ctr_read_file() { # v1|v2|nonroot|local
+  if [[ $1 == local ]]; then
+    in_vm sudo cat /run/agos-ctr-local.id
+  else
+    in_vm "sudo cat /run/agos-ctr-$1.digest"
+  fi
 }
