@@ -114,6 +114,7 @@ in
   # The services of the config, before those of the base.
   boot.extraSystemdUnitPaths = [ "/run/current-system/units" ];
   systemd.slices.agos.sliceConfig = memory;
+  systemd.tmpfiles.rules = [ "d /run/agos/keys 0700 root root -" ];
   # firewall-start runs with -e and has yet to block anything. Only link a closed chain here.
   # Some bad rules load in a chain but then prevent the jump from INPUT. Load the config after
   # that jump is in place, both on start and on reload.

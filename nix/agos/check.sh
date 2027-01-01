@@ -126,6 +126,8 @@ services_run() {
   done
   [[ -e $list ]] || list=/dev/null
   while read -r unit ports; do
+    # Timers stay armed even if the next run of the job has to wait.
+    [[ $unit == *.timer || -z ${waiting[${unit%.*}]-} ]] || continue
     # As for no_failed_service
     ! grep -qxF "$unit" <<<"${AGOS_KNOWN_FAILED:-none}" || continue
     # shellcheck disable=SC2086
@@ -170,6 +172,18 @@ runaway_dies_in() { # SLICE
 
 if [[ ${1:-} == --answers ]]; then still_answers; exit; fi
 if [[ ${1:-} == --firewall ]]; then firewall_ports; exit; fi
+
+# Successful checks print only their result, so report waiting services here.
+declare -A waiting=()
+if [[ -e /run/current-system/agos/keys ]]; then
+  while read -ra row; do
+    for key in "${row[@]:1}"; do
+      [[ -e /run/agos/keys/$key ]] && continue
+      echo "--    ${row[0]} is waiting for key $key"
+      waiting[${row[0]}]=1
+    done
+  done </run/current-system/agos/keys
+fi
 
 run() {
   local id=$1 name=$2 start=${EPOCHREALTIME/./} status=ok
