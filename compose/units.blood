@@ -1,77 +1,133 @@
 namespace compose
 
-/// A text for a unit file. In "..." systemd gives a meaning to these characters.
+/// In "..." systemd gives a meaning to these characters. Only commands also expand "$".
 priv fn quoted(text: str) -> str {
     let plain = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("%", "%%")
     "\"$plain\""
 }
 
-/// NAME.service. `path` has the programs of its packages.
-///
-/// It ends up in one slice with the others, which has a limit for its memory. systemd never gives up on
-/// it: nobody is there to start it again. After a while it waits a minute between two tries.
-pub fn service_unit(s: fleet.Service, path: str) -> str {
-    // Another text here means another unit, so a change in a file starts the service again.
-    let files = std.json.encode(s.files)
-    // systemd would take the name of the service, and names such as "clock" are groups already.
+priv fn argument(text: str) -> str { quoted(text).replace("$$", "$$$$") }
+
+priv fn environment(s: fleet.Service) -> str {
+    let out = ""
+    for v in s.env { out.push("Environment=${quoted("${v.name}=${v.value}")}\n") }
+    out
+}
+
+priv fn service_identity(s: fleet.Service, path: str) -> str {
     let user = match s.user {
         .Agent => "User=agent\n"
         .Root => ""
         .Own => "DynamicUser=yes\nUser=agos-${s.name}\nEnvironment=\"HOME=%S/${s.name}\"\n"
-        .Named { .. } => ""
+        .Named { name } => "User=$name\n"
     }
-    let runs = match s.when {
-        .Always => "Type=exec\nRestart=always\nRestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=60\n"
-        .At { .. } => "Type=oneshot\n"
-        .OnConnect { .. } | .OnChange { .. } | .OnDemand => ""
+    "Slice=agos.slice\n${user}Environment=${quoted("PATH=$path")}\n${environment(s)}"
+}
+
+/// Send trigger settings to the trigger. [Unit] always belongs to the service.
+priv fn more(s: fleet.Service, trigger: bool) -> str {
+    let out = ""
+    for (section, raw) in s.unit_lines() {
+        if trigger == (section == "Timer" || section == "Socket" || section == "Path") { out.push("$raw\n") }
     }
-    // Only a command gives "$" a meaning.
-    let run = quoted(s.run).replace("$$", "$$$$")
-    let out = "[Unit]\nDescription=${s.name}, from the config\nAfter=network.target\nStartLimitIntervalSec=0\n"
-    if s.user is .Agent { out.push("After=agos-home.service\n") }
-    out.push("X-Files=${nix_hash(files)}\n[Service]\nSlice=agos.slice\nStateDirectory=${s.name}\nWorkingDirectory=%S/${s.name}\n")
-    out.push("Environment=${quoted("PATH=$path")}\nExecStart=/bin/sh -c $run\n$user$runs")
     out
 }
 
-/// NAME.timer, for a service that runs at a time. Without the accuracy, systemd may start it a minute late.
-pub fn timer_unit(calendar: str) -> str { "[Timer]\nOnCalendar=${calendar.replace("%", "%%")}\nAccuracySec=1s\nPersistent=true\n" }
+priv fn proxy(to: str) -> str {
+    "ExecStart=/run/current-system/systemd/lib/systemd/systemd-socket-proxyd ${argument(to)}\n"
+}
 
-/// Adds the services of a machine. systemd reads the folder "units" of the system before its own folders,
-/// so nothing of the base is copied. "agos/services" is for agos-check: what runs, and its ports. Without
-/// services and ports there is no new file: Nix waits for the disk for each one.
+/// X-Files changes the unit when one of its files changes, even for a drop-in.
+priv fn files_mark(s: fleet.Service) -> str { "X-Files=${nix_hash(std.json.encode(s.files))}\n" }
+
+priv fn drop_in(mut t: Tree, s: fleet.Service) {
+    let name = if s.is_user_slice() { s.name.clone() } else { "${s.name}.service" }
+    let out = "[Unit]\n${files_mark(s)}"
+    if !s.env.is_empty() { out.push("[Service]\n${environment(s)}") }
+    out.push(more(s, false))
+    t.put_text("units/$name.d/zz-agos.conf", out)
+}
+
+pub fn service_unit(s: fleet.Service, path: str) -> str {
+    let out = "[Unit]\nDescription=${s.name}, from the config\nAfter=network.target\nStartLimitIntervalSec=0\n"
+    if s.user is .Agent { out.push("After=agos-home.service\n") }
+    if !s.on_fail.is_empty() { out.push("OnFailure=agos-failed@${s.name}.service\n") }
+    out.push("${files_mark(s)}[Service]\nStateDirectory=${s.name}\nWorkingDirectory=%S/${s.name}\n")
+    out.push(service_identity(s, path))
+    if s.when is .OnConnect { to } && s.run.is_empty() { out.push(proxy(to)) }
+    else { out.push("ExecStart=/bin/sh -c ${argument(s.run)}\n") }
+    out.push(match s.when {
+        .Always => "Type=exec\nRestart=always\nRestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=60\n"
+        .At { .. } | .OnChange { .. } => "Type=oneshot\n"
+        .OnConnect { .. } | .OnDemand => "Type=exec\n"
+    })
+    out.push(more(s, false))
+    out
+}
+
+priv fn add_socket(mut t: Tree, s: fleet.Service, to: str, path: str) {
+    let out = "[Socket]\n"
+    for port in s.open_ports { out.push("ListenStream=$port\n") }
+    if !to.is_empty() && !s.run.is_empty() {
+        let name = "agos-proxy@${s.name}.service"
+        let unit = "[Unit]\nRequires=${s.name}.service\nAfter=${s.name}.service\n[Service]\nType=exec\n"
+        t.put_text("units/$name", "$unit${service_identity(s, path)}${proxy(to)}")
+        out.push("Service=$name\n")
+    }
+    out.push(more(s, true))
+    t.put_text("units/${s.name}.socket", out)
+}
+
+priv fn service_path(mut t: Tree, s: fleet.Service, index: Index) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = ""
+    for name in s.packages {
+        let .Some(p) = index.find(name) else { continue }
+        for at in p.paths {
+            if is_dir(at)? {
+                path.push("$at/bin:")
+                continue
+            }
+            // A package of one file is the program itself. PATH needs a folder, with the version in its name.
+            let folder = "programs/${at["/nix/store/".len()..]}"
+            t.put("$folder/${p.program}", .Link { to: at.clone() })
+            path.push("/run/current-system/$folder:")
+        }
+    }
+    path.push("/run/current-system/sw/bin")
+    path
+}
+
+/// systemd starts the wanted units at boot. agos-check reads the same list and their ports.
 priv fn add_services(mut t: Tree, m: fleet.Machine, index: Index) needs { std.sys.Fs } fails { std.sys.IoError } {
     let list = ""
     for s in m.services {
-        let path = ""
-        for name in s.packages {
-            let .Some(p) = index.find(name) else { continue }
-            for at in p.paths {
-                if is_dir(at)? {
-                    path.push("$at/bin:")
-                    continue
-                }
-                // A package of one file is the program itself. PATH needs a folder, with the version in its name.
-                let folder = "programs/${at["/nix/store/".len()..]}"
-                t.put("$folder/${p.program}", .Link { to: at.clone() })
-                path.push("/run/current-system/$folder:")
-            }
+        if s.is_drop_in() {
+            drop_in(mut t, s)
+            continue
         }
-        path.push("/run/current-system/sw/bin")
-        t.put_text("units/${s.name}.service", service_unit(s, path))
-        match s.when {
-            .Always => {
-                t.put("units/multi-user.target.wants/${s.name}.service", .Link { to: "../${s.name}.service" })
-                list.push("${s.name}.service")
-                for port in s.open_ports { list.push(" $port") }
-            }
+        let programs = service_path(mut t, s, index)?
+        t.put_text("units/${s.name}.service", service_unit(s, programs))
+        if !s.on_fail.is_empty() { t.put_text("units/agos-failed@${s.name}.service", failure_unit(s, programs)) }
+        let (target, unit) = match s.when {
+            .Always => ("multi-user", "${s.name}.service")
             .At { calendar } => {
-                t.put_text("units/${s.name}.timer", timer_unit(calendar))
-                t.put("units/timers.target.wants/${s.name}.timer", .Link { to: "../${s.name}.timer" })
-                list.push("${s.name}.timer")
+                let timer = "[Timer]\nOnCalendar=${calendar.replace("%", "%%")}\nAccuracySec=1s\nPersistent=true\n"
+                t.put_text("units/${s.name}.timer", "$timer${more(s, true)}")
+                ("timers", "${s.name}.timer")
             }
-            .OnConnect { .. } | .OnChange { .. } | .OnDemand => {}
+            .OnConnect { to } => {
+                add_socket(mut t, s, to, programs)
+                ("sockets", "${s.name}.socket")
+            }
+            .OnChange { path } => {
+                t.put_text("units/${s.name}.path", "[Path]\nPathChanged=${path.replace("%", "%%")}\n${more(s, true)}")
+                ("paths", "${s.name}.path")
+            }
+            .OnDemand => continue
         }
+        t.put("units/$target.target.wants/$unit", .Link { to: "../$unit" })
+        list.push(unit)
+        if s.when is .Always { for port in s.open_ports { list.push(" $port") } }
         list.push("\n")
     }
     if list != "" { t.put_text("agos/services", list) }

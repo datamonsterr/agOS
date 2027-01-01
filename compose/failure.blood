@@ -1,0 +1,20 @@
+namespace compose
+
+/// The helper starts for a failure, never at boot. Skip failures during a switch and keep
+/// one stamp per service until the next boot.
+priv fn failure_unit(s: fleet.Service, path: str) -> str {
+    let gate = "PATH=/run/current-system/sw/bin; exec 8>>/run/agos-activate.lock; flock -sn 8 || exit 1; stamp=/run/agos-hour-${s.name}; "
+    gate.push("if test -e $$stamp && test $$(( $$(date +%s) - $$(stat -c%Y $$stamp) )) -lt 3600; then exit 1; fi; touch $$stamp")
+
+    // Only root can read the journal. Finish the file in /run before giving it to the helper.
+    let dir = "agos-failed-${s.name}"
+    let read = "set -e; PATH=/run/current-system/sw/bin; umask 077; file=/run/$dir.log; rm -f $$file; "
+    read.push("if test -n \"$$MONITOR_INVOCATION_ID\"; then journalctl -q --no-pager -o cat -n 50 \"_SYSTEMD_INVOCATION_ID=$$MONITOR_INVOCATION_ID\"; fi >$$file; ")
+    read.push("chown --reference=/run/$dir $$file; mv -fT $$file /run/$dir/last")
+    let run = "exec /run/current-system/sw/bin/timeout -k 1 30 /bin/sh -c \"$$1\" </run/$dir/last"
+    let out = "[Unit]\nStartLimitIntervalSec=0\n[Service]\nType=oneshot\n${service_identity(s, path)}"
+    out.push("RuntimeDirectory=$dir\nRuntimeDirectoryMode=0700\n")
+    out.push("ExecCondition=+/bin/sh -c ${argument(gate)}\nExecStartPre=+/bin/sh -c ${argument(read)}\n")
+    out.push("ExecStart=-/bin/sh -c ${argument(run)} sh ${argument(s.on_fail)}\n")
+    out
+}
