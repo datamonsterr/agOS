@@ -329,6 +329,156 @@ pub fn test_home() -> Home {
   undo_within 1
 }
 
+invalid_ssh_option_refused() {
+  local before
+  before=$(system) || return
+  # Unknown keyword inside a non-matching Host block must be refused before switching.
+  ! apply_home 'namespace fleet
+
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.ssh = Ssh {
+        hosts: [
+            SshHost {
+                host: "github-work"
+                extra: [
+                    SshOption { key: "ServerAliveIntervall", value: "60" },
+                ]
+            },
+        ]
+        known_hosts: []
+    }
+    h
+}' >"$state/err" 2>&1 || { cat "$state/err"; echo "expected apply to fail for unknown SSH option" >&2; return 1; }
+  cat "$state/err"
+  grep -q 'invalid home/ssh/config' "$state/err" || return
+  ! grep -q 'back on' "$state/err" || return
+  grep -q 'ServerAliveIntervall' "$state/err" || return
+  [[ $(system) == "$before" ]] || return
+  in_vm 'ssh -G example.com >/dev/null' || return
+
+  # Valid keyword with an invalid value inside a non-matching Host block must also be refused.
+  ! apply_home 'namespace fleet
+
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.ssh = Ssh {
+        hosts: [
+            SshHost {
+                host: "github-work"
+                extra: [
+                    SshOption { key: "ServerAliveInterval", value: "notanumber" },
+                ]
+            },
+        ]
+        known_hosts: []
+    }
+    h
+}' >"$state/err" 2>&1 || { cat "$state/err"; echo "expected apply to fail for invalid SSH option value" >&2; return 1; }
+  cat "$state/err"
+  grep -q 'invalid home/ssh/config' "$state/err" || return
+  ! grep -q 'back on' "$state/err" || return
+  grep -q 'ServerAliveInterval' "$state/err" || return
+  [[ $(system) == "$before" ]] || return
+  in_vm 'ssh -G example.com >/dev/null' || return
+
+  # Malformed CanonicalizePermittedCNAMEs must still be refused despite -o CanonicalizePermittedCNAMEs=none.
+  ! apply_home 'namespace fleet
+
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.ssh = Ssh {
+        hosts: [
+            SshHost {
+                host: "*"
+                extra: [
+                    SshOption { key: "CanonicalizePermittedCNAMEs", value: "badvalue" },
+                ]
+            },
+        ]
+        known_hosts: []
+    }
+    h
+}' >"$state/err" 2>&1 || { cat "$state/err"; echo "expected apply to fail for malformed CanonicalizePermittedCNAMEs" >&2; return 1; }
+  cat "$state/err"
+  grep -q 'invalid home/ssh/config' "$state/err" || return
+  ! grep -q 'back on' "$state/err" || return
+  grep -q 'CanonicalizePermittedCNAMEs' "$state/err" || return
+  [[ $(system) == "$before" ]] || return
+  in_vm 'ssh -G example.com >/dev/null' || return
+
+  # Valid config referencing an identity_file that does not exist on disk must still apply.
+  apply_home 'namespace fleet
+
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.ssh = Ssh {
+        hosts: [
+            SshHost {
+                host: "github-future"
+                hostname: "github.com"
+                user: "git"
+                identity_file: "/home/agent/.ssh/does_not_exist_yet"
+                identities_only: true
+                extra: [
+                    SshOption { key: "ServerAliveInterval", value: "60" },
+                ]
+            },
+        ]
+        known_hosts: []
+    }
+    h
+}' || return
+  in_vm '
+    set -eu
+    test ! -e /home/agent/.ssh/does_not_exist_yet
+    out=$(ssh -G github-future)
+    grep -qx "identityfile /home/agent/.ssh/does_not_exist_yet" <<<"$out"
+    grep -qx "serveraliveinterval 60" <<<"$out"
+  ' || return
+  undo_within 1
+}
+
+canonicalize_and_env_ssh_passes() {
+  # Host * with Canonicalize*/ForkAfterAuthentication and ${HOME}/${XDG_RUNTIME_DIR} must apply
+  # cleanly and survive agos-activate without HOME or XDG_RUNTIME_DIR (as in agos-update.service).
+  apply_home 'namespace fleet
+
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.ssh = Ssh {
+        hosts: [
+            SshHost {
+                host: "*"
+                extra: [
+                    SshOption { key: "CanonicalizeHostname", value: "yes" },
+                    SshOption { key: "CanonicalDomains", value: "example.invalid" },
+                    SshOption { key: "CanonicalizeFallbackLocal", value: "no" },
+                    SshOption { key: "CanonicalizePermittedCNAMEs", value: "*.a:*.b" },
+                    SshOption { key: "ForkAfterAuthentication", value: "yes" },
+                    SshOption { key: "IdentityAgent", value: "$${HOME}/.ssh/agent.sock" },
+                ]
+            },
+            SshHost {
+                host: "github-xdg"
+                extra: [
+                    SshOption { key: "IdentityAgent", value: "$${XDG_RUNTIME_DIR}/agent.sock" },
+                ]
+            },
+        ]
+        known_hosts: []
+    }
+    h
+}' || return
+  in_vm '
+    set -eu
+    grep -qF "IdentityAgent \${HOME}/.ssh/agent.sock" /run/current-system/home/ssh/config
+    grep -qF "IdentityAgent \${XDG_RUNTIME_DIR}/agent.sock" /run/current-system/home/ssh/config
+    env -u HOME -u XDG_RUNTIME_DIR sudo -n agos-activate "$(readlink /run/current-system)"
+  ' || return
+  undo_within 1
+}
+
 tests() {
   expect H1 "empty ssh profile creates no ssh directory and /etc/ssh/ssh_config includes it" empty_ssh_has_no_dir
   expect H1 "OpenSSH rejects ~/.ssh/config symlinked to an untrusted owner" symlink_trap_fails_openssh
@@ -339,6 +489,8 @@ tests() {
   expect H1 "user ~/.ssh/config overrides scalar options and accumulates IdentityFile" user_ssh_config_overrides
   expect H1 "agos undo removes declarative ssh config atomically within 1 s" undo_rolls_back_ssh_atomically
   expect H1 "agos-check --ssh ignores Host * port and ProxyCommand in profile" agos_check_ignores_host_wildcard
+  expect H1 "invalid extra SSH options and values are refused before switching while missing identity_file passes" invalid_ssh_option_refused
+  expect H1 "Canonicalize*, ForkAfterAuthentication, and HOME/XDG_RUNTIME_DIR env vars pass apply and envless activate" canonicalize_and_env_ssh_passes
   stop_local_sshd
   timed "multi-account ssh"
 }
