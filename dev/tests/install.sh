@@ -103,18 +103,22 @@ installed() {
     console() { loginctl list-sessions --no-legend | awk "/agent .*tty1/ { print \$1 }"; }
     # The time does not matter here, and a computer of CI can be slow. A console that stays away says why.
     until_console() {
-      for _ in {1..120}; do ! "$@" || return 0; sleep 0.5; done
+      for _ in {1..120}; do
+        # Ask once for each round: the old session can end between two questions.
+        next=$(console)
+        [[ -n $next && $next != "${1:-}" ]] && return 0
+        sleep 0.5
+      done
       loginctl list-sessions; systemctl list-jobs; systemctl status --no-pager getty@tty1
       sudo journalctl --no-pager -b -n 60 -u getty@tty1 -u systemd-logind
       return 1
     }
-    logged_in() { [[ -n $(console) ]]; }
-    until_console logged_in
-    first=$(console)
+    until_console
+    first=$next
     # After "exit" it logs in again: nobody has a password.
     sudo loginctl terminate-session "$first"
-    again() { [[ -n $(console) && $(console) != "$first" ]]; }
-    until_console again
+    until_console "$first"
+    echo "console session $first, then $next"
     test -z "$(find ~/agos ! -user agent -print -quit)"
     systemctl is-active systemd-timesyncd
     systemctl is-active iwd
