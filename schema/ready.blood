@@ -37,6 +37,39 @@ pub fn goat2() -> Service { server("goat2") }
 pub fn t3code() -> Service { server("t3code") }
 pub fn orca() -> Service { server("orca") }
 
+priv fn is_hex64(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..64 {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn valid_container_image(image: str) -> bool {
+    if image.is_empty() || image.ends_with("\\") || image.contains(" ") || !no_controls(image) { return false }
+    if image.contains("@") {
+        let pair = std.text.split_once(image, "@") catch { NotFound => return false }
+        if pair.before.is_empty() || !pair.after.starts_with("sha256:") { return false }
+        return is_hex64(pair.after["sha256:".len()..])
+    }
+    if image.starts_with("sha256:") { return is_hex64(image["sha256:".len()..]) }
+    true
+}
+
+priv fn valid_abs_mount_path(path: str) -> bool {
+    if !path.starts_with("/") || path.ends_with("\\") || !no_controls(path) { return false }
+    for part in path.split("/") {
+        if part == ".." { return false }
+    }
+    true
+}
+
+priv fn shell_quote(s: str) -> str {
+    if only_has(s, "/._-+@:=,") && !s.is_empty() { return s.clone() }
+    "'${s.replace("'", "'\\''")}'"
+}
+
 /// Run a container image as a root systemd service on the host network. `image` has a digest
 /// (`NAME@sha256:...`) or is the ID of an image already in `/var/lib/agos/containers`. `folders` entries
 /// are `"/here:/there"`, with optional `":ro"`.
@@ -49,5 +82,58 @@ pub fn container(
     command: str = "",
     keys: Vec<str> = [],
 ) -> Part {
-    Part {}
+    let refused: Vec<str> = []
+    if !valid_container_image(image) {
+        refused.push(ContainerInvalid.BadImage { image: image.clone() }.explain())
+    }
+    let targets: Set<str> = Set.new()
+    for folder in folders {
+        let parts = folder.split(":")
+        if (parts.len() != 2 && parts.len() != 3) || !valid_abs_mount_path(parts[0]) || !valid_abs_mount_path(parts[1]) || (parts.len() == 3 && parts[2] != "ro") {
+            refused.push(ContainerInvalid.BadFolder { folder: folder.clone() }.explain())
+        } else if !targets.insert(parts[1].clone()) {
+            refused.push(ContainerInvalid.DuplicateFolder { target: parts[1].clone() }.explain())
+        }
+    }
+    let podman = "/run/current-system/sw/bin/podman"
+    let store = "--root /var/lib/agos/containers --runroot /run/agos-containers --tmpdir /run/agos-containers/libpod"
+    let run = ""
+    if !keys.is_empty() {
+        run.push("/run/current-system/sw/bin/install -d -m 0755 \"/run/$name/secrets\" && ")
+        for key in keys {
+            run.push("/run/current-system/sw/bin/install -m 0444 \"$$CREDENTIALS_DIRECTORY/$key\" \"/run/$name/secrets/$key\" && ")
+        }
+    }
+    run.push("exec $podman $store run -d --replace --rm --cgroups=split --sdnotify=conmon --pull=never --network=host --log-driver=passthrough --name $name")
+    for folder in folders {
+        run.push(" -v ${shell_quote(folder)}")
+    }
+    if !keys.is_empty() {
+        run.push(" -v /run/$name/secrets:/run/secrets:ro")
+    }
+    for v in env {
+        run.push(" -e ${shell_quote(v.name)}")
+    }
+    run.push(" ${shell_quote(image)}")
+    if !command.is_empty() {
+        run.push(" $command")
+    }
+    let more = "[Service]\nType=notify\nNotifyAccess=all\nDelegate=yes\nKillMode=mixed\n"
+    if !keys.is_empty() {
+        more.push("RuntimeDirectory=$name\nRuntimeDirectoryMode=0700\n")
+    }
+    more.push("ExecStop=$podman $store stop -i -t 10 $name\nExecStopPost=$podman $store rm -f -i $name\n")
+    Part {
+        services: [Service {
+            name: name.clone()
+            run
+            user: .Root
+            ports: ports.clone()
+            env: env.clone()
+            keys: keys.clone()
+            more
+        }]
+        images: [image.clone()]
+        refused
+    }
 }

@@ -95,7 +95,42 @@ get_packages() {
   realise others "${others[@]}"
   realise own "${own[@]}"
 }
+get_images() {
+  local img store=(--root /var/lib/agos/containers --runroot /run/agos-containers --tmpdir /run/agos-containers/libpod)
+  local host repo tag digest pulled=0 images=()
+  [[ $fleet != '{"problems":['* ]] || return 0
+  mapfile -t images < <(jq -r --arg h "$(</proc/sys/kernel/hostname)" '.machines[] | select(.name == $h) | .parts[]?.images[]?' <<<"$fleet" | awk '!seen[$0]++')
+  ((${#images[@]})) || return 0
+  mkdir -p /var/lib/agos/containers /run/agos-containers/libpod
+  for img in "${images[@]}"; do
+    if [[ $img =~ ^(sha256:)?[0-9a-f]{64}$ ]]; then
+      if ! podman "${store[@]}" image exists "$img" </dev/null >/dev/null 2>&1; then
+        echo "agos apply: container image $img is not in /var/lib/agos/containers" >&2
+        exit 1
+      fi
+    elif [[ $img != *@sha256:* ]]; then
+      host=${img%%/*}
+      repo=${img#*/}
+      if [[ $repo == *:* ]]; then tag=${repo##*:} repo=${repo%:*}; else tag=latest; fi
+      digest=$(curl -sSI --max-time 10 -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' "http://$host/v2/$repo/manifests/$tag" | tr -d '\r' | awk 'tolower($1)=="docker-content-digest:"{print $2}' | head -n 1 || true)
+      if [[ -n $digest ]]; then
+        echo "agos apply: container image $img has no digest; use ${img%:*}@$digest" >&2
+      else
+        echo "agos apply: container image $img has no digest; pin it as NAME@sha256:..." >&2
+      fi
+      exit 1
+    elif ! podman "${store[@]}" image exists "$img" </dev/null >/dev/null 2>&1; then
+      if ! podman "${store[@]}" pull "$img" </dev/null >/dev/null; then
+        echo "agos apply: could not download $img, nothing changed on $(</proc/sys/kernel/hostname)" >&2
+        exit 3
+      fi
+      pulled=1
+    fi
+  done
+  ((pulled == 0)) || sync /var/lib/agos/containers
+}
 get_packages
+get_images
 got=$from
 # From here on alone, because the base must stay the same until the end. A download can take minutes, so
 # it comes before. When the base has changed since, the same names can be other packages.

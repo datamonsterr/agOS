@@ -167,6 +167,13 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
     add_agents(mut t, m.home.agents, agents, folders)
     add_services(mut t, base, m, index)?
     add_ports(mut t, base, m, machine.parts)?
+    let images: Vec<str> = []
+    for part in machine.parts {
+        for img in part.images {
+            if !images.contains(img) { images.push(img.clone()) }
+        }
+    }
+    if !images.is_empty() { t.put_text("agos/images", "${std.text.join(images, "\n")}\n") }
     add_live(mut t, rules)
     // The links follow /run/current-system. A change of text alone needs no work in the home folder.
     let links: Vec<str> = []

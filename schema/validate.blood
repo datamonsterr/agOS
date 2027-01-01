@@ -253,6 +253,9 @@ pub fn problems(machine: Machine) -> Vec<Invalid> {
         found.push(.BadMemoryPercent { name: m.name.clone(), percent: m.agent_memory_percent })
     }
     check_home(mut found, m)
+    for p in machine.parts {
+        for r in p.refused { found.push(.Area { text: "machine \"${m.name}\": $r" }) }
+    }
     found
 }
 

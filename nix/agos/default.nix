@@ -81,8 +81,12 @@ rec {
       activate
       evaluate
       coreutils
+      curl
       findutils
+      gawk
+      jq
       nix
+      podman
       python3
       util-linux
     ];
