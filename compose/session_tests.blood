@@ -283,6 +283,8 @@ test "H14 agos-steps unit runs on boot with restart backoff, hour limit and defa
         assert !t.leaves.contains("agos/live")
         let unit = text_of(t, "home/units/agos-steps.service")?
         assert leaf_of(t, "home/units/default.target.wants/agos-steps.service")? == .Link { to: "../agos-steps.service" }
+        // A release without a runner still has to verify this unit before switching.
+        assert unit.contains("ExecStart=$BASE/agos/run-steps ")
         assert unit.contains("Restart=on-failure\n")
         assert unit.contains("RestartSec=60\n") || unit.contains("RestartSec=1min\n")
         assert unit.contains("RestartMaxDelaySec=3600\n") || unit.contains("RestartMaxDelaySec=1h\n")
