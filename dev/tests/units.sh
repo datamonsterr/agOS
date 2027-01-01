@@ -165,14 +165,41 @@ unrelated_base_failure() {
   config_units "$steady" hello && in_vm systemctl is-failed nix-daemon.service && daemon_ready
 }
 
+reject_change() { # SERVICES
+  local before
+  before=$(system) || return
+  if config_units "$1, Service { name: \"refused\", run: \"exit 42\" }" >"$state/refused" 2>&1; then
+    echo "accepted a broken service"
+    return 1
+  fi
+  cat "$state/refused"
+  grep -Fq "refused.service does not run" "$state/refused" &&
+    grep -Fq "so this machine is back on $before" "$state/refused" &&
+    [[ $(system) == "$before" && $(in_vm cat /run/agos-live) == "$before" ]]
+}
+
+boot_menu_rollback() {
+  local older default
+  config_units "$steady" || return
+  older=$(system) || return
+  config_units "$steady, Service { name: \"nix-daemon\", run: \"\", more: \"[Service]\\nMemoryMax=512M\\n\" }" || return
+  default=$(system) || return
+  [[ $older != "$default" ]] || return 1
+  halt
+  up "$(<"$state/vm")" "" "$older" || return
+  in_vm "[[ /run/booted-system -ef $older && /run/current-system -ef $older && /nix/var/nix/profiles/system -ef $default ]]" &&
+    reject_change "$steady" &&
+    in_vm "[[ /nix/var/nix/profiles/system -ef $default ]] && systemctl is-active steady"
+}
+
 # A fault outside the agOS config survives every restart, even after rollback.
-failed_before_dropin() ( # add | undo | remove
+failed_before_dropin() ( # add | undo | remove | reject
   local before rule=/run/systemd/system/nix-daemon.service.d/00-test-failure.conf
   local dropin='Service { name: "nix-daemon", run: "", env: [EnvVar { name: "HARMLESS", value: "yes" }] }'
   local file=/run/current-system/units/nix-daemon.service.d/zz-agos.conf
   daemon_ready && config_units "$steady" || return
   before=$(system) || return
-  [[ $1 == add ]] || config_units "$steady, $dropin" || return
+  if [[ $1 == undo || $1 == remove ]]; then config_units "$steady, $dropin" || return; fi
   in_vm "sudo mkdir -p '${rule%/*}' && test ! -e '$rule' && sudo tee '$rule' >/dev/null" <<'UNIT' || return
 [Unit]
 StartLimitIntervalSec=0
@@ -186,6 +213,10 @@ UNIT
     add) config_units "$steady, $dropin" && in_vm test -f "$file" ;;
     undo) in_vm agos undo && [[ $(system) == "$before" ]] && in_vm test ! -e "$file" ;;
     remove) config_units "$steady" && in_vm test ! -e "$file" ;;
+    reject)
+      reject_change "$steady, $dropin" && in_vm test ! -e "$file" &&
+        config_units "$steady" hello && in_vm hello && in_vm agos undo && [[ $(system) == "$before" ]]
+      ;;
   esac || return
   in_vm 'systemctl is-failed nix-daemon && [[ /nix/var/nix/profiles/system -ef /run/current-system ]]'
 )
@@ -218,6 +249,16 @@ UNIT
   fi
   in_vm "systemctl show -p ActiveState -p Result $name; sudo cat $mark"
   return 1
+)
+
+retained_job_after_cut() (
+  local name=systemd-tmpfiles-resetup
+  in_vm "sudo systemctl start $name && [[ \$(systemctl show -P SubState $name) == exited ]]" || return
+  write_units "$steady, Service { name: \"$name\", run: \"\", more: \"[Service]\\nExecStartPre=/bin/sh -c 'test ! -e /run/deny-job'\\n\" }" || return
+  cut_switch check || return
+  trap 'in_vm "sudo rm -f /run/deny-job; sudo systemctl reset-failed $name"' EXIT
+  in_vm "sudo touch /run/deny-job && ! sudo systemctl restart $name && systemctl is-failed $name" &&
+    in_vm agos undo && in_vm "systemctl is-active $name && test ! -e /run/current-system/units/$name.service.d/zz-agos.conf"
 )
 
 # The hash order of these particular names happens to put the socket first even
@@ -533,9 +574,11 @@ tests() {
   expect - "an unrelated base failure does not block a change of tools" unrelated_base_failure
   expect - "a drop-in leaves a failed base job for its next run" base_job_untouched failed
   expect - "a drop-in leaves a running base job alone" base_job_untouched activating
+  expect - "undo after a cut restores a failed base oneshot with RemainAfterExit" retained_job_after_cut
   expect - "a lasting base failure allows a new drop-in" failed_before_dropin add
   expect - "a lasting base failure allows undo of a drop-in" failed_before_dropin undo
   expect - "a lasting base failure allows removing a drop-in" failed_before_dropin remove
+  expect - "a lasting base failure allows rollback of a rejected drop-in and the next change" failed_before_dropin reject
   expect - "undo repairs a daemon and its socket after a late start limit" repair_after_limit undo
   expect - "undo starts the socket in its own call before the daemon" repair_after_limit order strace
   expect - "removing a drop-in repairs a daemon and its socket after a late start limit" repair_after_limit apply
@@ -554,4 +597,5 @@ tests() {
   expect U32 "undo takes changes back within the time of S3.3" undo_within_s3_3
   expect - "drop-ins for dbus and logind wait for a restart and say so" keep_base_processes
   expect - "a drop-in with RefuseManualStop waits for a restart and is named" refuse_manual_stop
+  expect - "a refused change returns to the system chosen in the boot menu" boot_menu_rollback
 }
