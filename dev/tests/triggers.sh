@@ -122,10 +122,10 @@ once_and_missed_timer_across_restart() {
 tests() {
   make_outside
   config_units "" >/dev/null
-  expect - "OnConnect starts, changes while running, proxies, and goes away (U2, partial)" on_connect_changed_and_removed
+  expect U2 "OnConnect starts, changes while running, proxies, and goes away" on_connect_changed_and_removed
   expect - "a proxy waits for its backend on the first connection" proxy_waits_for_backend
   expect - "removing the socket removes its file too" socket_file_removed
-  expect - "OnChange runs on change, coalesces bursts, and goes away (U2, partial)" on_change_coalesce_and_remove
-  expect - "OnDemand does not start until asked for (U2, partial)" ondemand_does_not_start_until_asked
+  expect U2 "OnChange runs on change, coalesces bursts, and goes away" on_change_coalesce_and_remove
+  expect U2 "OnDemand does not start until asked for" ondemand_does_not_start_until_asked
   expect U3 "a timer missed while the VM was off runs once, and Persistent=false does not" once_and_missed_timer_across_restart
 }

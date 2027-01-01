@@ -327,7 +327,7 @@ test "a file of a service is in /etc, next to those of the base, and a change of
     }
 }
 
-test "a service or a file that the base has is refused" {
+test "a base file can be replaced, but a service, directory or linked parent cannot" {
     provide { std.sys.MemFs } {
         store()?
         let m = machine([])
@@ -336,10 +336,13 @@ test "a service or a file that the base has is refused" {
         m.files = [fleet.File { path: path.clone(), text: "" } for path in texts]
         assert problems(BASE, m, machine([]), index(), Map.new())? == [
             .ServiceOfBase { machine: "box", name: "sshd" },
-            .FileOfBase { machine: "box", path: "/etc/hosts", base: "/etc/hosts" },
             .FileOfBase { machine: "box", path: "/etc/dbus-1/x.conf", base: "/etc/dbus-1" },
             .FileOfBase { machine: "box", path: "/etc/ssh", base: "/etc/ssh" },
         ]
+        m.services = []
+        m.files = [fleet.File { path: "/etc/hosts", text: "127.0.0.1 localhost\n" }]
+        let t = tree(BASE, m, index(), [], Map.new())?
+        assert text_of(t, "files/hosts")? == "127.0.0.1 localhost\n"
     }
 }
 
@@ -423,11 +426,12 @@ test "an installed system gets its own name, zone and copied SSH keys" {
         assert text_of(t, "files/hostname")? == "box\n"
         assert leaf_of(t, "etc/localtime")? == .Link { to: "/etc/zoneinfo/Europe/Paris" }
         assert text_of(t, "etc/localtime.mode")? == "direct-symlink"
+        assert text_of(t, "agos/etc")?.contains("localtime -> /etc/zoneinfo/Europe/Paris\n")
         let keys = "ssh/authorized_keys.d/agent"
         assert text_of(t, "files/$keys")? == "one\ntwo\n"
         assert text_of(t, "etc/$keys.mode")? == "0444"
-        assert text_of(t, "etc/$keys.uid")? == "+0"
-        assert text_of(t, "etc/$keys.gid")? == "+0"
+        assert text_of(t, "etc/$keys.uid")? == "root"
+        assert text_of(t, "etc/$keys.gid")? == "root"
         m.ssh = false
         assert text_of(tree(BASE, m, index(), [], Map.new())?, "files/$keys")? == ""
         m.timezone = "Europe/Nowhere"
