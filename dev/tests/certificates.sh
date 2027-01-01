@@ -300,6 +300,89 @@ u16_undo() {
   done
 }
 
+u16_expired_accepted() {
+  local openssl_bin=${built[0]}/bin/openssl certs=$state/tls-expired expired_pem expired_blood out rc=0
+  rm -rf "$certs"
+  mkdir -p "$certs"
+  cat >"$certs/ext.cnf" <<'CNF'
+[req]
+distinguished_name=dn
+[dn]
+[v3_req]
+basicConstraints=critical,CA:TRUE
+keyUsage=critical,keyCertSign,cRLSign,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=IP:127.0.0.1,DNS:localhost
+CNF
+  "$openssl_bin" req -x509 -newkey rsa:2048 -nodes \
+    -not_before 20200101000000Z -not_after 20200102000000Z \
+    -subj "/CN=expired.test" \
+    -keyout "$certs/exp.key" \
+    -out "$certs/exp.crt" \
+    -extensions v3_req -config "$certs/ext.cnf" \
+    >/dev/null 2>&1 || return 1
+
+  expired_pem=$(<"$certs/exp.crt")
+  expired_blood=$(blood_str "$expired_pem")
+  tar -C "$certs" -c exp.crt exp.key | in_vm 'rm -rf /tmp/ew-tls-exp && mkdir -p /tmp/ew-tls-exp && tar -C /tmp/ew-tls-exp -xm' || return 1
+  rm -rf "$certs"
+
+  # An out-of-date certificate is accepted by schema, compose, and openssl crl2pkcs7.
+  config_ew "Part { open_ports: [$tls_port], certificates: [$expired_blood] }" || return
+
+  # Clients still refuse it with a clear expiry error.
+  out=$(remote_bash <<'SH'
+cleanup() {
+  systemctl --user stop ew-tls-exp.service >/dev/null 2>&1 || true
+  systemctl --user reset-failed ew-tls-exp.service >/dev/null 2>&1 || true
+  rm -rf /tmp/ew-tls-exp
+}
+trap cleanup EXIT
+cat >/tmp/ew-tls-exp/server.py <<'PY'
+import http.server, ssl
+
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"EXPIRED_OK\n")
+    def log_message(self, *_):
+        pass
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain("/tmp/ew-tls-exp/exp.crt", "/tmp/ew-tls-exp/exp.key")
+srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+with open("/tmp/ew-tls-exp/port", "w") as f:
+    f.write(str(srv.server_port))
+srv.serve_forever()
+PY
+systemd-run --user --quiet --collect --unit=ew-tls-exp -- python3 /tmp/ew-tls-exp/server.py
+for _ in $(seq 1 50); do
+  if [[ -s /tmp/ew-tls-exp/port ]]; then break; fi
+  sleep 0.1
+done
+exp_port=$(cat /tmp/ew-tls-exp/port)
+if curl_out=$(curl -fsS --max-time 5 "https://127.0.0.1:$exp_port/" 2>&1); then
+  echo "UNEXPECTED_TRUST: $curl_out"
+  exit 1
+fi
+printf '%s\n' "$curl_out"
+echo EXPIRED_REFUSED
+SH
+) || rc=$?
+  if ((rc != 0)) || grep -q "UNEXPECTED_TRUST" <<<"$out" || ! grep -Fxq "EXPIRED_REFUSED" <<<"$out"; then
+    echo "expired certificate check failed (rc=$rc):"
+    printf '%s\n' "$out"
+    return 1
+  fi
+  if ! grep -qiE 'expir|not valid|certificate' <<<"$out"; then
+    echo "expired certificate failed without certificate/expiry message:"
+    printf '%s\n' "$out"
+    return 1
+  fi
+}
+
 tests() {
   local start_out u16_start=$failed
   start_out=$(tls_server_start) || { echo "FAIL -     TLS server did not start"; printf '%s\n' "$start_out"; failed=1; return; }
@@ -318,5 +401,6 @@ tests() {
   expect - "trusted in a box" u16_trusted_in_box
   expect - "damaged is refused" u16_damaged_refused
   expect - "undo" u16_undo
+  expect - "expired certificate is accepted and refused by clients" u16_expired_accepted
   expect U16 "curl, sudo curl, git, Python urllib/requests, Node and Chromium trust the cert in and out of a box, refuse before and after undo, and refuse damaged certs" id_ok "$u16_start"
 }
