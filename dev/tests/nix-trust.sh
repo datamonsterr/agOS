@@ -17,11 +17,11 @@ wrong_key_and_unsigned_cache_refused() {
 
   # Start with a key that could authorize the download. Only the proposed keys may count.
   apply_nix '["hello", "git"]' \
-    "Part { nix: \"extra-substituters = http://127.0.0.1:$cache_port\\nextra-trusted-public-keys = $good_pub\\n\" }" || return
+    "Part { nix: \"extra-substituters = http://127.0.0.1:$cache_port?priority=50\\nextra-trusted-public-keys = $good_pub\\n\" }" || return
   in_vm "nix config show trusted-public-keys | grep -Fq '$good_pub'" </dev/null || return
   refuse_nix "wrong cache key" \
     "[\"hello\", \"git\", \"$pkg2\"]" \
-    "Part { nix: \"max-jobs = 2\\nextra-substituters = http://127.0.0.1:$cache_port\\nextra-trusted-public-keys = $wrong_pub\\n\" }" \
+    "Part { nix: \"max-jobs = 2\\nextra-substituters = http://127.0.0.1:$cache_port?priority=50\\nextra-trusted-public-keys = $wrong_pub\\n\" }" \
     'not signed by any of the keys' \
     'there is no package' || return
   if in_vm "nix-store --check-validity '$pkg2'" </dev/null 2>/dev/null; then
@@ -85,7 +85,7 @@ secrets_plugins_and_cache_url_rules_refused() {
     'Part { nix: "netrc-file = /etc/nix/netrc\n" }' \
     'netrc-file' || return
   refuse_nix "cache URL user:password@" '["hello", "git"]' \
-    "Part { nix: \"extra-substituters = https://user:$pw@127.0.0.1:$cache_port\\n\" }" \
+    "Part { nix: \"extra-substituters = https://user:$pw@127.0.0.1:$cache_port?priority=50\\n\" }" \
     'substituter|@|password|token|invalid' "$pw" || return
   refuse_nix "cache priority 40" '["hello", "git"]' \
     "Part { nix: \"extra-substituters = http://127.0.0.1:$cache_port?priority=40\\n\" }" \
@@ -158,7 +158,7 @@ disallowed_nix_settings_and_bypasses_refused() {
   refuse_nix "extra-trusted-users" '["hello", "git"]' 'Part { nix: "extra-trusted-users = nobody\n" }' 'trusted-users' || return
   refuse_nix "build-use-sandbox" '["hello", "git"]' 'Part { nix: "build-use-sandbox = false\n" }' 'sandbox' || return
   refuse_nix "trusted-public-keys without base key" '["hello", "git"]' "Part { nix: \"trusted-public-keys = $good_pub\\n\" }" 'trusted-public-keys' || return
-  refuse_nix "substituters without base" '["hello", "git"]' "Part { nix: \"substituters = http://127.0.0.1:$cache_port\\n\" }" 'substituters' || return
+  refuse_nix "substituters without base" '["hello", "git"]' "Part { nix: \"substituters = http://127.0.0.1:$cache_port?priority=50\\n\" }" 'substituters' || return
   refuse_nix "experimental-features without base" '["hello", "git"]' 'Part { nix: "experimental-features = nix-command\n" }' 'experimental-features' || return
   refuse_nix "require-sigs false" '["hello", "git"]' 'Part { nix: "require-sigs = false\n" }' 'require-sigs' || return
   refuse_nix "unknown setting warning" '["hello", "git"]' 'Part { nix: "max-jbos = 9\n" }' 'max-jbos' || return
@@ -202,7 +202,7 @@ refusal_happens_before_first_download() {
   in_vm ": | sudo tee '$key_dir/silent.hits' >/dev/null" </dev/null || return
   refuse_nix "refusal before download" \
     '["hello", "git", "/nix/store/00000000000000000000000000000002-agos-never-fetch"]' \
-    "Part { nix: \"accept-flake-config = true\\nextra-substituters = http://127.0.0.1:$silent_port\\n\" }" \
+    "Part { nix: \"accept-flake-config = true\\nextra-substituters = http://127.0.0.1:$silent_port?priority=50\\n\" }" \
     'accept-flake-config' || return
   hits=$(in_vm "wc -l <'$key_dir/silent.hits'" </dev/null) || return
   echo "--    silent.hits after refused apply: $hits"

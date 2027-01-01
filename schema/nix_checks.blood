@@ -3,7 +3,7 @@ namespace fleet
 // Check before running even "nix config show". It loads plugins and can print the value of a setting.
 priv fn cache_url(url: str) -> bool {
     if url.contains("@") { return false }
-    let pair = std.text.split_once(url, "?") catch { NotFound => return true }
+    let pair = std.text.split_once(url, "?") catch { NotFound => return url == "https://cache.nixos.org/" }
     let text = std.text.strip_prefix(pair.after, "priority=") catch { NotFound => return false }
     let priority = std.num.parse_u64(text) ?? 0
     priority > 40 && priority <= 2147483647 && !text.starts_with("+")
@@ -108,7 +108,7 @@ priv fn nix_line(name: str, place: str, raw: str, files: Vec<File>, mut seen: Se
             for url in std.text.split_whitespace(value) {
                 if !cache_url(url) {
                     return .Some(.RefusedSetting {
-                        name: name.clone(), key, reason: "a cache address cannot contain @. The only option is priority above 40"
+                        name: name.clone(), key, reason: "use a cache URL without @ and with only ?priority=N above 40, such as ?priority=50"
                     })
                 }
             }

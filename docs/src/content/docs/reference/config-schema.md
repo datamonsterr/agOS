@@ -94,7 +94,7 @@ Add lines of `nix.conf` to a part. For example, limit local builds to two at onc
 Part { nix: "max-jobs = 2\n" }
 ```
 
-Use `extra-substituters` for the cache URL and `extra-trusted-public-keys` for its public key (`NAME:` followed by 44 base64 characters). Keep the base entries and use a distinct key name. Leave credentials out. The only URL option is `priority` above 40, such as `?priority=50`. A trusted key can sign **any** path, including one the official cache serves.
+Use `extra-substituters` for the cache URL and `extra-trusted-public-keys` for its public key (`NAME:` followed by 44 base64 characters). Keep the base entries and use a distinct key name. Leave credentials out. Every cache except `https://cache.nixos.org/` requires a priority above 40, such as `?priority=50`, so Nix asks the official cache first. No other URL option is allowed. A trusted key can sign **any** path, including one the official cache serves.
 
 Machine and service `packages` also accept a whole `/nix/store/HASH-NAME` output path. agOS downloads missing outputs and never builds a derivation from a path. A valid path already on the machine needs no signature.
 

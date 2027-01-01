@@ -121,7 +121,7 @@ test "NixInvalid reasons explain the machine and offending value" {
 
 test "valid nix.conf lines and extra- duplicates pass" {
     let ok = nix_machine([
-        Part { nix: "# a comment\n\nmax-jobs = 2\nextra-substituters = https://a.example.test/\nextra-trusted-public-keys = ${base_cache_key()} ${good_pub_key()}\n" },
+        Part { nix: "# a comment\n\nmax-jobs = 2\nextra-substituters = https://a.example.test/?priority=50\nextra-trusted-public-keys = ${base_cache_key()} ${good_pub_key()}\n" },
         Part { nix: "extra-substituters = https://b.example.test/?priority=41\nextra-trusted-public-keys = other-1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n" },
     ])
     assert problems(ok) == []
@@ -246,6 +246,18 @@ test "plugin-files, access-tokens, and netrc-file are refused without printing s
     assert explain(netrc[0]).contains("netrc-file")
 }
 
+test "only the official cache may omit its priority" {
+    for key in ["substituters", "extra-substituters", "binary-caches", "extra-binary-caches"] {
+        let official = "https://cache.nixos.org/"
+        assert problems(nix_machine([Part { nix: "$key = $official https://cache.example.test/?priority=50\n" }])) == []
+        for url in ["https://cache.example.test/", "https://cache.nixos.org/other", "http://cache.nixos.org/"] {
+            let found = problems(nix_machine([Part { nix: "$key = $official $url\n" }]))
+            assert found.len() == 1
+            assert explain(found[0]).contains("priority")
+        }
+    }
+}
+
 test "cache URLs with @ or options other than priority above 40 are refused" {
     let pw = "s3cr3tpassw0rd"
     for setting in ["substituters", "extra-substituters", "binary-caches", "extra-binary-caches"] {
@@ -258,8 +270,8 @@ test "cache URLs with @ or options other than priority above 40 are refused" {
             "http://127.0.0.1:18940?priority=1",
             "http://127.0.0.1:18940?priority=0",
             "http://127.0.0.1:18940?priority=abc",
-            "https://user:$pw@cache.example.test/",
-            "http://user@cache.example.test/",
+            "https://user:$pw@cache.example.test/?priority=50",
+            "http://user@cache.example.test/?priority=50",
         ] {
             let found = problems(nix_machine([Part { nix: "$setting = $url\n" }]))
             assert found.len() == 1

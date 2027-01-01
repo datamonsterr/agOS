@@ -130,7 +130,7 @@ silent_cache_behavior() {
   # Nothing to download: must finish in usual time without touching the silent cache.
   start=${EPOCHREALTIME/./}
   apply_nix '["hello", "git"]' \
-    "Part { nix: \"max-jobs = 2\\nextra-substituters = http://127.0.0.1:$silent_port\\n\" }" 30 || return
+    "Part { nix: \"max-jobs = 2\\nextra-substituters = http://127.0.0.1:$silent_port?priority=50\\n\" }" 30 || return
   elapsed=$(((${EPOCHREALTIME/./} - start) / 1000))
   hits_after=$(in_vm "wc -l <'$key_dir/silent.hits'" </dev/null) || return
   limit_ms=$((baseline + 6000))
@@ -150,7 +150,7 @@ silent_cache_behavior() {
   start=${EPOCHREALTIME/./}
   rc=0
   apply_nix '["hello", "git", "/nix/store/00000000000000000000000000000001-agos-silent-missing"]' \
-    "Part { nix: \"extra-substituters = http://127.0.0.1:$silent_port\\n\" }" 40 \
+    "Part { nix: \"extra-substituters = http://127.0.0.1:$silent_port?priority=50\\n\" }" 40 \
     >"$state/nix-silent" 2>&1 || rc=$?
   elapsed=$(((${EPOCHREALTIME/./} - start) / 1000))
   hits_after=$(in_vm "wc -l <'$key_dir/silent.hits'" </dev/null) || return
