@@ -10,6 +10,7 @@ pub enum BackupInvalid {
     MissingHostKey { backup: str }
     BadHostKey { backup: str }
     BadKeep { backup: str }
+    Credentials
 }
 
 pub fn BackupInvalid.explain(b: BackupInvalid) -> str {
@@ -27,7 +28,8 @@ pub fn BackupInvalid.explain(b: BackupInvalid) -> str {
         .BadHostKey { backup } =>
             "backup \"$backup\": host_key must be one line with no control character or trailing \"\\\""
         .BadKeep { backup } =>
-            "backup \"$backup\": keep must be one line with no control character or trailing \"\\\""
+            "backup \"$backup\": use only restic --keep-* options and their values on one line"
+        .Credentials => "backup: put credentials in /run/agos/keys, outside the public config"
     }
 }
 

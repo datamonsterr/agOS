@@ -36,17 +36,3 @@ priv fn server(name: str) -> Service {
 pub fn goat2() -> Service { server("goat2") }
 pub fn t3code() -> Service { server("t3code") }
 pub fn orca() -> Service { server("orca") }
-
-/// Scheduled encrypted backups with restic.
-pub fn backup(
-    name: str,
-    folders: Vec<str>,
-    to: str,
-    at: str = "daily",
-    before: str = "",
-    host_key: str = "",
-    keep: str = "--keep-daily 7 --keep-weekly 5 --keep-monthly 12",
-    on_fail: str = ""
-) -> Part {
-    Part {}
-}
