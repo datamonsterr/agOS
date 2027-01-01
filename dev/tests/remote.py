@@ -564,7 +564,9 @@ def installed(old):
         assert "?? draft" in out and "/home/user/.goat2/worktrees/task" in out, out
     left = ssh("agent", "ls -ld /.agos-remote /boot/agos-remote 2>/dev/null; sudo grep -rl 'agOS installer' /boot/grub /boot/loader 2>/dev/null; true")
     assert left == "", f"the installer is still on the disk: {left}"
-    print(ssh("agent", "agos-check"), end="")
+    checks = ssh("agent", "agos-check")
+    print(checks, end="")
+    assert "Warning: Codex" not in checks, "Codex does not start with the settings of its owner"
 
 
 def private_copy(text):
@@ -597,8 +599,18 @@ IDENTITY = ["/etc/ssh/ssh_host_ed25519_key.pub", "/etc/ssh/ssh_host_rsa_key.pub"
 NO_GOAT = "rm -rf ~/.goat2 ~/.local/share/goat2-host ~/.local/bin/goat2* && git -C ~/code/app worktree prune"
 
 
-# agOS keeps its config here, so this old file cannot come back.
-TAKEN = "mkdir -p ~/agos/config && echo of the old Linux >~/agos/config/machines.blood"
+# The settings of its owner. agOS has its own for both programs, in /etc.
+OWN = {".codex/config.toml": "hide_agent_reasoning = true\n", ".claude/settings.json": '{"cleanupPeriodDays": 99}\n'}
+# agOS keeps its config in ~/agos/config, so the old file there cannot come back.
+TAKEN = "mkdir -p ~/agos/config && echo of the old Linux >~/agos/config/machines.blood" + "".join(f" && printf %s {shlex.quote(text)} >~/{name}" for name, text in OWN.items())
+
+
+def keeps_own():
+    for name, text in OWN.items():
+        found = ssh("agent", f"cat ~/{name}", check=False)
+        assert found == text, f"the settings of the owner in ~/{name} are not what they were: {found!r}"
+
+
 # A container that exists, for the plan.
 CONTAINER = """sudo sh -c 'mkdir -p /var/lib/docker/containers/0123 && echo "{\\"Name\\": \\"/db\\"}" >/var/lib/docker/containers/0123/config.v2.json'"""
 
@@ -895,6 +907,7 @@ def finished(text, name):
     assert "files were there already" in text, text
     assert "agos/config/machines.blood" in ssh("agent", "cat /var/lib/agos/not-put-back").splitlines(), "the list does not name the file that was there already"
     assert "of the old Linux" not in ssh("agent", "cat ~/agos/config/machines.blood"), "the old file is in the place of the new config"
+    keeps_own()
 
 
 def restarts(old):
@@ -905,6 +918,8 @@ def restarts(old):
     wait_for("agent", 200, f"test $(cat /proc/sys/kernel/random/boot_id) != {boot.strip()}")
     time.sleep(10)
     installed(old)
+    # After agos-check has started both programs.
+    keeps_own()
 
 
 def gives_way(firmware):
