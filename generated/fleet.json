@@ -35,6 +35,7 @@
     "watchdog_secs": 0,
     "auto_update": false,
     "agent_memory_percent": 80,
+    "parts": [],
     "home": {
       "git": {
         "name": "",
@@ -45,8 +46,9 @@
         "settings": [],
         "folders": []
       },
-      "files": []
-    },
-    "parts": []
+      "files": [],
+      "settings": [],
+      "folders": []
+    }
   }
 ]

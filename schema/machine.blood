@@ -59,4 +59,8 @@ pub enum Invalid {
     NoSigningKey { name: str }
     NoGitLfs { name: str }
     Area { text: str }
+    KeepNotJson { name: str, path: str, format: Format }
+    SettingsNotTable { name: str, path: str }
+    DuplicateSettingKey { name: str, path: str, key: str }
+    BadSettingValue { name: str, path: str, key: str }
 }
