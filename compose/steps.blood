@@ -1,0 +1,39 @@
+namespace compose
+
+/// Hash the rendered files and package paths, including the target of a folder link.
+priv fn step_hash(t: Tree, m: fleet.Machine, index: Index, step: fleet.Step) -> str {
+    let input = Tree.new()
+    input.put_text("run", step.run)
+    for read in step.reads {
+        if read == ".gitconfig" {
+            t.leaves.for_each { path, leaf =>
+                if path.starts_with("home/git/") { input.put(path, leaf.clone()) }
+            }
+        }
+        for dir in ["files", "merge"] {
+            let path = "home/$dir/$read"
+            if t.leaves.get_cloned(path) is .Some(leaf) { input.put(path, leaf) }
+        }
+        if m.packages.contains(read) && index.find(read) is .Some(p) {
+            input.put_text("packages/$read", std.json.encode(p.paths))
+        }
+    }
+    nix_hash(nar(input).view_of())
+}
+
+/// The same unit reads each new list after the system becomes the default.
+priv fn add_steps(mut t: Tree, m: fleet.Machine, index: Index) {
+    if m.home.steps.is_empty() { return }
+    let list = ""
+    for step in m.home.steps {
+        let hash = step_hash(t, m, index, step)
+        list.push("${step.name} $hash ${std.json.encode(step.run)}\n")
+    }
+    t.put_text("home/steps", list)
+    let unit = "[Unit]\nDescription=Steps of the home profile\nStartLimitIntervalSec=0\n"
+    unit.push("[Service]\nType=oneshot\nTimeoutStartSec=infinity\n")
+    unit.push("ExecStart=/run/current-system/agos/run-steps %h/.local/state/agos/steps\n")
+    unit.push("Restart=on-failure\nRestartSec=60\nRestartSteps=5\nRestartMaxDelaySec=3600\n")
+    t.put_text("home/units/agos-steps.service", unit)
+    t.put("home/units/default.target.wants/agos-steps.service", .Link { to: "../agos-steps.service" })
+}
