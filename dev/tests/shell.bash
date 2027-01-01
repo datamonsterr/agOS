@@ -36,7 +36,8 @@ hook = plain.pop("BASH_ENV", None)
 assert bool(hook) == (sys.argv[1] == "projects"), f"unexpected BASH_ENV={hook!r}"
 cwd = os.path.expanduser("~/noenv" if hook else "~")
 samples = [[], []]
-for pair in range(46):
+# Keep 100 alternating pairs. With 40, even two identical launches differed by 1.22 ms in CI.
+for pair in range(106):
     for i in (pair % 2, 1 - pair % 2):
         t0 = time.perf_counter_ns()
         subprocess.run(["bash", "-c", ":"], cwd=cwd, env=(plain, active)[i], check=True, stdin=subprocess.DEVNULL)
