@@ -281,17 +281,19 @@ user_service_failure_and_broken() {
       sleep 0.1
     done
     systemctl --user is-failed flaky.service
-    for _ in $(seq 1 40); do
-      st=$(systemctl --user show -P ActiveState flaky-act.service)
-      nr=$(systemctl --user show -P NRestarts flaky-act.service)
-      [[ $st == activating && $nr -ge 1 ]] && break
+    # A restart can pass through active between two calls. Wait for the longer retry delay.
+    for _ in {1..80}; do
+      state=$(systemctl --user show -p ActiveState,SubState,NRestarts flaky-act.service)
+      if [[ $state == *ActiveState=activating* && $state == *SubState=auto-restart* &&
+            $state =~ NRestarts=([0-9]+) && ${BASH_REMATCH[1]} -ge 2 ]]; then exit 0; fi
       sleep 0.1
     done
-    [[ $(systemctl --user show -P ActiveState flaky-act.service) == activating ]]
+    echo "flaky-act.service did not enter its retry delay: $state"
+    exit 1
   ' </dev/null || return
   apply_session "$(user_svc_body '' "$good, $flaky, $flaky_act")" "" 'File { path: "/etc/agos-session-bump", text: "4\n" }' >"$state/out-broken" 2>&1 || { cat "$state/out-broken"; return 1; }
-  grep -q "flaky" "$state/out-broken" || { echo "previously failed service was not named:"; cat "$state/out-broken"; return 1; }
-  grep -q "flaky-act" "$state/out-broken" || { echo "previously activating service was not named:"; cat "$state/out-broken"; return 1; }
+  grep -Fq "flaky.service was already failed" "$state/out-broken" || { echo "previously failed service was not named:"; cat "$state/out-broken"; return 1; }
+  grep -Fq "flaky-act.service was already activating" "$state/out-broken" || { echo "previously activating service was not named:"; cat "$state/out-broken"; return 1; }
   in_vm 'rm -f /tmp/agos-flaky-fail' </dev/null || return
 }
 
