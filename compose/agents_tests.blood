@@ -542,6 +542,7 @@ test "a shared skill keeps its folders and assets when a machine file comes and 
         let m = machine([])
         m.home.agents.instructions = "Read me"
         m.home.agents.codex_rules = "prefix_rule(pattern=[\"touch\"], decision=\"forbidden\")\n"
+        m.home.agents.subagents = [fleet.Prompt { name: "reader", description: "Reads", text: "Read" }]
         m.home.agents.skills = [
             fleet.Skill { name: "guide", from: "guide" },
             fleet.Skill { name: "inline", text: "---\nname: inline\ndescription: Inline\n---\n" },
@@ -562,6 +563,7 @@ test "a shared skill keeps its folders and assets when a machine file comes and 
         for (path, text) in [
             ("claude-code/.claude/rules/profile.md", "Read me"),
             ("codex/rules/profile.rules", m.home.agents.codex_rules.clone()),
+            ("codex/agents/reader.toml", text_of(t, "home/agents/codex/agents/reader.toml")?),
             ("$dir/SKILL.md", guide.clone()),
             ("codex/skills/inline/SKILL.md", m.home.agents.skills[1].text.clone()),
         ] {
