@@ -160,6 +160,7 @@ test "a 19-character backup name is accepted and longer or invalid names return 
         "-lead",
         "trail-",
         "Upper",
+        "a.b",
         "bad_name",
         "a/b",
         "a b",
@@ -168,6 +169,27 @@ test "a 19-character backup name is accepted and longer or invalid names return 
         assert problems(backup_machine([p])) == [
             BackupInvalid.BadName { backup: bad.clone() }.to_invalid("box")
         ]
+    }
+}
+
+test "backup retention cannot run a command or select snapshots of another host or tag" {
+    for keep in ["--keep-daily 7; echo oops", "--keep-last 1 --host other", "--tag other", "--keep-last 1 deadbeef"] {
+        let p = backup("db", ["/srv/db"], "/mnt/backups", "daily", "", "", keep)
+        assert problems(backup_machine([p])) == [BackupInvalid.BadKeep { backup: "db" }.to_invalid("box")]
+    }
+}
+
+test "backup credentials in the config stay out of both errors and generated files" {
+    let value = "leave-this-out"
+    for p in [
+        backup("db", ["/srv/db"], "s3:https://agent:$value@backup.example/repo"),
+        backup("db", ["/srv/db"], "sftp://agent:$value@backup.example/repo", "daily", "", "host ssh-ed25519 AAAA"),
+        backup("db", ["/srv/db"], "/mnt/backups", "daily", "RESTIC_PASSWORD=$value"),
+        backup("db", ["/srv/db"], "/mnt/backups", "daily", "", "", "--keep-last 2", "echo $value PRIVATE KEY-----"),
+    ] {
+        let errors = problems(backup_machine([p.clone()]))
+        assert errors.len() == 1 && !explain(errors[0]).contains(value)
+        assert p.files.is_empty() && p.services.is_empty()
     }
 }
 
