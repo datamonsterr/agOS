@@ -196,6 +196,7 @@ Each `SshHost { host, hostname, user, port, identity_file, identities_only, extr
 | `open_ports` | Open to every network. `agos-check` checks the listeners for `.Always` and the socket unit for `.OnConnect` |
 | `files` | Files in `/etc` for this service. Changing one restarts the service if it is running |
 | `env` | A list of `EnvVar { name: "LANG", value: "C" }`. Each name occurs once. Values keep spaces, quotes, dollar signs and line breaks. Other control characters are refused |
+| `keys` | Names of files under `/run/agos/keys`. The service waits until all are present |
 | `on_fail` | A shell command with the service's user and environment. It reads up to the last 50 journal records of the failed run on standard input |
 | `more` | Extra systemd settings with their section headings. They come last. `[Timer]`, `[Socket]` and `[Path]` go to their own units. `[Unit]` goes to the service |
 
@@ -210,6 +211,24 @@ Service {
     more: "[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\n"
 }
 ```
+
+### Service keys
+
+List only names in the config. As root, rename each finished file into `/run/agos/keys` (mode `0700`). Supply the files again after boot. Names can contain ASCII letters, digits, `_`, `.` and `-`, and cannot start with `.` or `-`. List each name once per service. Keys cannot go on a base unit's drop-in.
+
+The program and its `on_fail` hook read `$CREDENTIALS_DIRECTORY/NAME`. To set variables, use a file of `NAME=value` lines with `EnvironmentFile`. This example compares a file called `token` (no final newline) with `TOKEN` from `client.env` without printing either value. Run it with `sudo systemctl start key-check`.
+
+```blood
+Service {
+    name: "key-check"
+    when: .OnDemand
+    keys: ["token", "client.env"]
+    more: "[Service]\nType=oneshot\nEnvironmentFile=/run/agos/keys/client.env\n"
+    run: "printf %s \"$$TOKEN\" | cmp -s - \"$$CREDENTIALS_DIRECTORY/token\""
+}
+```
+
+`agos check` names each missing key and service. When the last key arrives, an always-running service starts. A socket or path starts watching and a scheduled job waits for its next time. Replacing a file restarts running services that use it, even for the same value. Removing a file leaves them running until their next start. `agos undo` leaves key files alone.
 
 ### Other triggers
 

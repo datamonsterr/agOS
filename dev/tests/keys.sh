@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2154
-# Keys that a service sees in /run/agos/keys (part of U30; U30 prints "-" until S7 delivers).
+# Keys that a service sees in /run/agos/keys. Only the VM gets these test values.
 try=$state/try
 steady='Service { name: "steady", run: "exec sleep infinity" }'
 otherkey='Service { name: "otherkey", run: "cat \"$$CREDENTIALS_DIRECTORY/other.key\" >seen.tmp && mv -f seen.tmp seen; exec sleep infinity", keys: ["other.key"] }'
@@ -270,6 +270,27 @@ env_file_key_as_variable() {
   wait_for_seen envkey harbor-lantern-env-2 5 || return
 }
 
+key_example() {
+  local example check_out
+  example=$(sed -n '/^### Service keys$/,/^```$/p' docs/src/content/docs/reference/config-schema.md |
+    sed '1,/^```blood$/d; $d') || return
+  put_key token harbor-lantern-first || return
+  drop_key client.env || return
+  config_keys "$example" || return
+  check_out=$(in_vm 'sudo agos check') || return
+  check_names_pair "$check_out" key-check client.env || return
+  in_vm 'sudo systemctl start key-check' || return
+  never_started key-check || return
+  put_key client.env $'TOKEN=harbor-lantern-first\n' || return
+  never_started key-check || return
+  in_vm 'sudo systemctl start key-check' || return
+  put_key token harbor-lantern-second || return
+  in_vm '! sudo systemctl start key-check && [[ $(systemctl show -P ExecMainStatus key-check) == 1 ]]' ||
+    { echo "key-check did not report the mismatch"; return 1; }
+  put_key client.env $'TOKEN=harbor-lantern-second\n' || return
+  in_vm 'sudo systemctl start key-check'
+}
+
 new_value_restarts_only_users_of_that_key() {
   local pid_k1 pid_k2 pid_k3 pid_o1 pid_o2 pid_o3 pid_s1 pid_s2 pid_s3
   require_keys_dir || return
@@ -511,11 +532,11 @@ secret_value_not_in_units_store_journal_or_messages() {
 
 tests() {
   config_keys "$steady" >/dev/null
-  # U30 stays "-" until S7 delivers keys into /run/agos/keys.
   expect - "without the key the change is kept, service waits, on_fail is quiet, and agos check names both" missing_key_waits_and_check_names_both
   expect - "when the key arrives services, socket and path start within 5 s, and triggered services run" key_arrives_and_service_starts_within_5s
   expect - "a job whose time comes while missing skips it, stays ok, and runs at its next time" job_waits_for_next_time
   expect - "a key read via EnvironmentFile gives the service its variable and updates on change" env_file_key_as_variable
+  expect U30 "the reference service reads a file and a variable by name and sees both replacements" key_example
   expect - "a new value or the same value changes the PID of who uses it and of nobody else" new_value_restarts_only_users_of_that_key
   expect - "two new values within 0.1 s and across restart gaps leave the last one running" two_rapid_values_keep_the_last
   expect - "a key restart of a service that exits 1 on TERM does not call on_fail" key_update_with_trap_term_skips_on_fail
