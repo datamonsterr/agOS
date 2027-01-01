@@ -176,7 +176,7 @@ if grep -rqF -- \"\$secret\" /run/current-system/units /run/current-system/files
   exit 1
 fi
 echo TS_JOIN_OK
-' _ $(printf '%q ' "$hs_bin" "$hs_dir" "$ts_bin") || return 1"
+' _ $(printf '%q ' "$hs_bin" "$hs_dir" "$ts_bin")" || return 1
   ts_joined=1
 }
 
