@@ -271,8 +271,9 @@ def disk_with_data(name):
 
 
 def fingerprint(file):
-    """Of each byte that somebody has written, and of the places where nobody has."""
-    found, at, end = hashlib.sha256(), 0, file.stat().st_size
+    """Of each block that is not empty, and its place. Not of the places that the file system calls data: these can
+    change when somebody only reads the file."""
+    found, at, end, empty = hashlib.sha256(), 0, file.stat().st_size, bytes(4096)
     with file.open("rb") as disk:
         while at < end:
             try:
@@ -281,11 +282,10 @@ def fingerprint(file):
                 break  # the rest is empty
             at = os.lseek(disk.fileno(), start, os.SEEK_HOLE)
             disk.seek(start)
-            found.update(f"{start} {at} ".encode())
-            while start < at:
-                part = disk.read(min(1 << 20, at - start))
-                found.update(part)
-                start += len(part)
+            for place in range(start, at, len(empty)):
+                block = disk.read(len(empty))
+                if block != empty:
+                    found.update(b"%d " % place + block)
     return found.hexdigest()
 
 
