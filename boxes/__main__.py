@@ -114,7 +114,17 @@ def main():
         for box in boxes() if args["all"] else [Box.here(extra)]:
             box.remove()
         return
-    if do == "watch" and args["box"]:
+    if do == "forward" and (args["list"] or args["stop"]):
+        box = Box.here(extra)
+        if not box.alive():
+            if args["list"]:
+                print("no forwards")
+            elif args["port"] is None:
+                raise Failed("give a port to stop, or use --list")
+            else:
+                stop_forward(box, args["port"])
+            return
+    elif do == "watch" and args["box"]:
         found = [box for box in boxes() if box.name == args["box"]]
         if not found:
             raise Failed(f"there is no box {args['box']}. See: agos box list")

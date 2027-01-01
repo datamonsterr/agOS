@@ -4,6 +4,73 @@ builds=()
 # shellcheck source=dev/tests/trace.bash
 . dev/tests/trace.bash
 
+cdp_ws_py='
+import base64, hashlib, json, os, socket, struct, sys, urllib.parse
+
+def cdp_call(ws_url, method, params=None, msg_id=1):
+    u = urllib.parse.urlparse(ws_url)
+    s = socket.create_connection((u.hostname, u.port), timeout=5)
+    key = base64.b64encode(os.urandom(16)).decode()
+    req = (
+        f"GET {u.path} HTTP/1.1\r\n"
+        f"Host: {u.netloc}\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {key}\r\n"
+        "Sec-WebSocket-Version: 13\r\n\r\n"
+    )
+    s.sendall(req.encode())
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = s.recv(4096)
+        if not chunk:
+            raise RuntimeError("EOF during WS handshake")
+        buf += chunk
+    head, rest = buf.split(b"\r\n\r\n", 1)
+    assert b"101 " in head.splitlines()[0], head.splitlines()[0]
+    expected = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+    assert expected in head, "bad Sec-WebSocket-Accept"
+
+    body_dict = {"id": msg_id, "method": method}
+    if params is not None:
+        body_dict["params"] = params
+    payload = json.dumps(body_dict).encode()
+    mask = os.urandom(4)
+    length = len(payload)
+    if length < 126:
+        hdr = bytearray([0x81, 0x80 | length])
+    elif length < 65536:
+        hdr = bytearray([0x81, 0xFE]) + struct.pack("!H", length)
+    else:
+        hdr = bytearray([0x81, 0xFF]) + struct.pack("!Q", length)
+    s.sendall(hdr + mask + bytearray(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+    def read_exact(n):
+        nonlocal rest
+        while len(rest) < n:
+            chunk = s.recv(65536)
+            if not chunk:
+                raise RuntimeError("EOF reading WS frame")
+            rest += chunk
+        out, rest = rest[:n], rest[n:]
+        return out
+
+    while True:
+        _, b1 = read_exact(2)
+        n = b1 & 0x7F
+        if n == 126:
+            n = struct.unpack("!H", read_exact(2))[0]
+        elif n == 127:
+            n = struct.unpack("!Q", read_exact(8))[0]
+        data = read_exact(n)
+        msg = json.loads(data.decode())
+        if msg.get("id") == msg_id:
+            s.close()
+            if "error" in msg:
+                raise RuntimeError(f"CDP error: {msg}")
+            return msg["result"]
+'
+
 cdp_works() {
   as_agent 'agos box open "data:text/html,<title>cdp test</title>"
     info=""
@@ -17,63 +84,22 @@ cdp_works() {
     ws=$(jq -r .webSocketDebuggerUrl <<<"$info")
     [[ $url == http://127.0.0.1:* && $ws == ws://127.0.0.1:* ]]
     curl -fsS "$url/json/version" | jq -e ".Browser and .webSocketDebuggerUrl"
-    python3 - "$ws" <<"PY"
-import base64, hashlib, json, os, socket, struct, sys, urllib.parse
-u = urllib.parse.urlparse(sys.argv[1])
-s = socket.create_connection((u.hostname, u.port), timeout=5)
-key = base64.b64encode(os.urandom(16)).decode()
-req = (
-    f"GET {u.path} HTTP/1.1\r\n"
-    f"Host: {u.netloc}\r\n"
-    "Upgrade: websocket\r\n"
-    "Connection: Upgrade\r\n"
-    f"Sec-WebSocket-Key: {key}\r\n"
-    "Sec-WebSocket-Version: 13\r\n\r\n"
-)
-s.sendall(req.encode())
-buf = b""
-while b"\r\n\r\n" not in buf:
-    chunk = s.recv(4096)
-    if not chunk:
-        raise RuntimeError("EOF during WS handshake")
-    buf += chunk
-head, rest = buf.split(b"\r\n\r\n", 1)
-assert b"101 " in head.splitlines()[0], head.splitlines()[0]
-expected = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
-assert expected in head, "bad Sec-WebSocket-Accept"
-
-payload = json.dumps({"id": 1, "method": "Browser.getVersion"}).encode()
-mask = os.urandom(4)
-frame = bytearray([0x81, 0x80 | len(payload)]) + mask + bytearray(b ^ mask[i % 4] for i, b in enumerate(payload))
-s.sendall(frame)
-
-def read_exact(n):
-    global rest
-    while len(rest) < n:
-        chunk = s.recv(65536)
-        if not chunk:
-            raise RuntimeError("EOF reading WS frame")
-        rest += chunk
-    out, rest = rest[:n], rest[n:]
-    return out
-
-b0, b1 = read_exact(2)
-length = b1 & 0x7F
-if length == 126:
-    length = struct.unpack("!H", read_exact(2))[0]
-elif length == 127:
-    length = struct.unpack("!Q", read_exact(8))[0]
-body = read_exact(length)
-msg = json.loads(body.decode())
-print("CDP WS reply:", msg)
-assert msg["id"] == 1 and "product" in msg["result"], msg
-s.close()
+    python3 - "$ws" <<PY
+'"$cdp_ws_py"'
+res = cdp_call(sys.argv[1], "Browser.getVersion")
+print("CDP WS reply:", res)
+assert "product" in res, res
 PY'
 }
 
 chromium_sandbox_with_cdp() {
   as_agent 'agos box open "data:text/html,<title>sandbox cdp</title>"
-    for _ in $(seq 50); do agos box windows | grep "sandbox cdp" && break; sleep 0.1; done
+    found=0
+    for _ in $(seq 50); do
+      if agos box windows | grep -q "sandbox cdp"; then found=1; break; fi
+      sleep 0.1
+    done
+    ((found)) || { echo "sandbox cdp window did not appear"; agos box windows; exit 1; }
     sudo bash' <<'EOF'
     browser='' pages=()
     for process in /proc/[0-9]*; do
@@ -92,6 +118,58 @@ chromium_sandbox_with_cdp() {
     [[ -n $browser && ${#pages[@]} -gt 0 ]] || exit 1
     for page in "${pages[@]}"; do ((${page% *} > ${browser% *})) && [[ ${page#* } != "${browser#* }" ]] || exit 1; done
 EOF
+}
+
+two_boxes_cdp_and_occupied_port() {
+  as_agent 'git worktree add -q ../app-two
+    for app in app app-two; do
+      cd ~/dev/$app
+      agos box open "data:text/html,<title>cdp-$app</title>"
+      ok=0
+      for _ in $(seq 80); do
+        if agos box windows | grep -q "cdp-$app"; then ok=1; break; fi
+        sleep 0.1
+      done
+      ((ok)) || { echo "window cdp-$app did not appear"; exit 1; }
+    done
+    # Two boxes calling agos box cdp concurrently must get distinct ports pointing to their own browser.
+    cd ~/dev/app
+    agos box cdp >/tmp/cdp-1.json &
+    p1=$!
+    cd ~/dev/app-two
+    agos box cdp >/tmp/cdp-2.json &
+    p2=$!
+    wait "$p1" "$p2"
+    u1=$(jq -r .url /tmp/cdp-1.json)
+    u2=$(jq -r .url /tmp/cdp-2.json)
+    echo "box1=$u1 box2=$u2"
+    [[ $u1 != "$u2" ]]
+    curl -fsS "$u1/json/list" | grep -q "cdp-app"
+    if curl -fsS "$u1/json/list" | grep -q "cdp-app-two"; then
+      echo "box1 CDP pointed at box2!"; exit 1
+    fi
+    curl -fsS "$u2/json/list" | grep -q "cdp-app-two"
+    # Occupied explicit port must be refused cleanly, never claiming the other listener.
+    busy_port=$(python3 -c "import socket; s=socket.socket(); s.bind((\"127.0.0.1\", 0)); print(s.getsockname()[1]); s.close()")
+    python3 -m http.server "$busy_port" --bind 127.0.0.1 >/dev/null 2>&1 &
+    srv=$!
+    for _ in $(seq 30); do curl -fsS "http://127.0.0.1:$busy_port/" >/dev/null 2>&1 && break; sleep 0.05; done
+    cd ~/dev/app
+    if agos box cdp "$busy_port" >/tmp/bad-cdp 2>&1; then
+      echo "cdp unexpectedly succeeded on occupied port $busy_port: $(cat /tmp/bad-cdp)"; kill "$srv" 2>/dev/null || true; exit 1
+    fi
+    if agos box forward 3000 "$busy_port" >/tmp/bad-fwd 2>&1; then
+      echo "forward unexpectedly succeeded on occupied port $busy_port: $(cat /tmp/bad-fwd)"; kill "$srv" 2>/dev/null || true; exit 1
+    fi
+    kill "$srv" 2>/dev/null || true
+    wait "$srv" 2>/dev/null || true
+    rm -f /tmp/cdp-1.json /tmp/cdp-2.json /tmp/bad-cdp /tmp/bad-fwd
+    agos box rm
+    cd ~/dev/app-two
+    agos box rm
+    cd ~/dev/app
+    git worktree remove --force ../app-two
+    git branch -q -D app-two' && nothing_left
 }
 
 two_boxes_forward_3000() {
@@ -120,11 +198,17 @@ two_boxes_forward_3000() {
     cd ~/dev/app
     agos box forward --list | tee /dev/stderr | grep -q "^3000	$a1$"
     agos box forward --stop 3000
-    ! curl -fsS --max-time 1 "http://$a1/who.txt" 2>/dev/null
+    if curl -fsS --max-time 1 "http://$a1/who.txt" >/dev/null 2>&1; then
+      echo "port $a1 is still reachable after --stop"; exit 1
+    fi
     agos box rm
     cd ~/dev/app-two
     agos box rm
     cd ~/dev/app
+    # --list and --stop must not start a box when none is running
+    [[ $(agos box forward --list) == "no forwards" ]]
+    agos box forward --stop 3000
+    [[ $(agos box list) == "no boxes" ]]
     rm -f who.txt
     git worktree remove --force ../app-two
     git branch -q -D app-two' && nothing_left
@@ -136,21 +220,70 @@ forward_cleans_on_rm() {
     addr=$(agos box forward 3000)
     curl -fsS "http://$addr/" >/dev/null
     agos box rm
-    ! curl -fsS --max-time 1 "http://$addr/" 2>/dev/null' && nothing_left
+    if curl -fsS --max-time 1 "http://$addr/" >/dev/null 2>&1; then
+      echo "port $addr is still reachable after agos box rm"; exit 1
+    fi' && nothing_left
 }
 
-forward_stay_exits_on_rm() {
+forward_stay_sigkill_and_bg_safe() {
   as_agent 'agos box run --detach -- python3 -m http.server 3000
     agos box run -- curl -fsS --retry 10 --retry-connrefused --retry-delay 0.2 http://127.0.0.1:3000/ >/dev/null
+    # Start a background forward first
+    bg=$(agos box forward 3000)
+    curl -fsS "http://$bg/" >/dev/null
+    # Start --stay alongside it, verify Ctrl+C/TERM on --stay keeps bg forward alive
     agos box forward --stay 3000 >/tmp/fwd-stay.out &
     pid=$!
     for _ in $(seq 50); do [[ -s /tmp/fwd-stay.out ]] && break; sleep 0.1; done
-    addr=$(cat /tmp/fwd-stay.out)
-    [[ $addr == 127.0.0.1:* ]]
-    curl -fsS "http://$addr/" >/dev/null
-    agos box rm
+    stay=$(cat /tmp/fwd-stay.out)
+    [[ $stay == 127.0.0.1:* && $stay != "$bg" ]]
+    curl -fsS "http://$stay/" >/dev/null
+    kill -TERM "$pid"
     wait "$pid" || true
+    curl -fsS "http://$bg/" >/dev/null
+    # Now start another --stay and SIGKILL it; agos box rm must tear down its systemd unit too
+    rm -f /tmp/fwd-stay.out
+    agos box forward --stay 3000 >/tmp/fwd-stay.out &
+    pid=$!
+    for _ in $(seq 50); do [[ -s /tmp/fwd-stay.out ]] && break; sleep 0.1; done
+    stay2=$(cat /tmp/fwd-stay.out)
+    [[ $stay2 == 127.0.0.1:* ]]
+    curl -fsS "http://$stay2/" >/dev/null
+    kill -KILL "$pid"
+    wait "$pid" 2>/dev/null || true
+    agos box rm
+    if curl -fsS --max-time 1 "http://$stay2/" >/dev/null 2>&1; then
+      echo "SIGKILLed --stay port $stay2 survived agos box rm"; exit 1
+    fi
     rm -f /tmp/fwd-stay.out' && nothing_left
+}
+
+idle_cleanup_keeps_active_forward() {
+  as_agent 'agos box run --detach -- python3 -m http.server 3000
+    agos box run -- curl -fsS --retry 10 --retry-connrefused --retry-delay 0.2 http://127.0.0.1:3000/ >/dev/null
+    addr=$(agos box forward 3000)
+    # Hold an open TCP connection to the forwarded port
+    python3 - "$addr" <<"PY" &
+import socket, sys, time
+host, port = sys.argv[1].rsplit(":", 1)
+s = socket.create_connection((host, int(port)), timeout=5)
+s.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\n")
+time.sleep(6)
+s.close()
+PY
+    client=$!
+    sleep 0.5
+    touch -d "-31 minutes" ~/.local/share/agos-box/live/*/used
+    systemctl --user start agos-box-clean
+    if ! agos box list | grep -q MB; then
+      echo "box was cleaned up while a forward connection was active"; kill "$client" 2>/dev/null || true; exit 1
+    fi
+    kill "$client" 2>/dev/null || true
+    wait "$client" 2>/dev/null || true
+    sleep 0.5
+    touch -d "-31 minutes" ~/.local/share/agos-box/live/*/used
+    systemctl --user start agos-box-clean
+    agos box list | grep -q "no boxes"' && nothing_left
 }
 
 ephemeral_by_default() {
@@ -167,20 +300,79 @@ ephemeral_by_default() {
 persistent_profile_works() {
   as_agent 'agos box rm || true
     rm -rf ~/.local/share/agos-box-profiles
-    ! agos box --profile "../bad" run -- true 2>/dev/null
+    if agos box --profile "../bad" run -- true 2>/dev/null; then
+      echo "invalid profile name was accepted"; exit 1
+    fi
     agos box --profile testprof open "data:text/html,<title>prof 1</title>"
-    for _ in $(seq 50); do agos box windows | grep "prof 1" && break; sleep 0.1; done
-    agos box run -- sh -c "echo persisted >~/.config/chromium-box/marker"
+    found=0
+    for _ in $(seq 50); do
+      if agos box windows | grep -q "prof 1"; then found=1; break; fi
+      sleep 0.1
+    done
+    ((found)) || { echo "prof 1 window did not appear"; agos box windows; exit 1; }
     agos box list | tee /dev/stderr | grep -q "profile:testprof"
-    ! agos box --profile otherprof run -- true 2>/dev/null
+    if agos box --profile otherprof run -- true 2>/dev/null; then
+      echo "mismatched profile on running box was accepted"; exit 1
+    fi
+    # Refused profile on a second worktree box must not leak a box dir
+    git worktree add -q ../app-two
+    cd ../app-two
+    if agos box --profile testprof run -- true 2>/dev/null; then
+      echo "second box was allowed to reuse active profile testprof"; exit 1
+    fi
+    if ls -d ~/.local/share/agos-box/live/app-two-* 2>/dev/null; then
+      echo "refused profile leaked a live box dir"; exit 1
+    fi
+    cd ~/dev/app
+    git worktree remove --force ../app-two
+    git branch -q -D app-two
+    # Set a real persistent cookie via CDP
+    info=""
+    for _ in $(seq 80); do
+      if info=$(agos box cdp 2>/dev/null); then break; fi
+      sleep 0.1
+    done
+    [[ -n $info ]] || { agos box cdp; exit 1; }
+    ws=$(jq -r .webSocketDebuggerUrl <<<"$info")
+    python3 - "$ws" <<PY
+'"$cdp_ws_py"'
+import time
+cdp_call(sys.argv[1], "Storage.setCookies", {"cookies": [{
+    "name": "agos_persist",
+    "value": "keep-me-123",
+    "domain": "example.invalid",
+    "path": "/",
+    "expires": time.time() + 86400 * 30,
+}]})
+res = cdp_call(sys.argv[1], "Storage.getCookies")
+cookies = {c["name"]: c["value"] for c in res["cookies"]}
+print("cookies before restart:", cookies)
+assert cookies.get("agos_persist") == "keep-me-123", cookies
+PY
     agos box rm
-    test -f ~/.local/share/agos-box-profiles/testprof/marker
-    [[ $(cat ~/.local/share/agos-box-profiles/testprof/marker) == persisted ]]
     # Fresh box reuses the profile cleanly even if SingletonLock was left behind
     ln -sf box-1 ~/.local/share/agos-box-profiles/testprof/SingletonLock
     agos box --profile testprof open "data:text/html,<title>prof 2</title>"
-    for _ in $(seq 50); do agos box windows | grep "prof 2" && break; sleep 0.1; done
-    [[ $(agos box run -- sh -c "cat \"\$HOME/.config/chromium-box/marker\"") == persisted ]]
+    found=0
+    for _ in $(seq 50); do
+      if agos box windows | grep -q "prof 2"; then found=1; break; fi
+      sleep 0.1
+    done
+    ((found)) || { echo "prof 2 window did not appear"; agos box windows; exit 1; }
+    info=""
+    for _ in $(seq 80); do
+      if info=$(agos box cdp 2>/dev/null); then break; fi
+      sleep 0.1
+    done
+    [[ -n $info ]] || { agos box cdp; exit 1; }
+    ws=$(jq -r .webSocketDebuggerUrl <<<"$info")
+    python3 - "$ws" <<PY
+'"$cdp_ws_py"'
+res = cdp_call(sys.argv[1], "Storage.getCookies")
+cookies = {c["name"]: c["value"] for c in res["cookies"]}
+print("cookies after restart:", cookies)
+assert cookies.get("agos_persist") == "keep-me-123", cookies
+PY
     agos box rm
     rm -rf ~/.local/share/agos-box-profiles' && nothing_left
 }
@@ -201,10 +393,12 @@ tests() {
   expect - "MCP lists cdp and forward tools" mcp_lists_cdp_and_forward
   as_agent 'agos box rm'
   expect S8.5 "nothing is left after CDP box is removed" nothing_left
+  expect - "two boxes get distinct CDP ports and occupied port is refused" two_boxes_cdp_and_occupied_port
   expect - "two boxes both forward port 3000 without colliding" two_boxes_forward_3000
   expect S8.5 "forward cleans up on agos box rm" forward_cleans_on_rm
-  expect S8.5 "forward --stay exits cleanly on agos box rm" forward_stay_exits_on_rm
+  expect S8.5 "forward --stay survives SIGKILL and keeps bg forward alive" forward_stay_sigkill_and_bg_safe
+  expect - "active forward connection prevents 30 min idle cleanup" idle_cleanup_keeps_active_forward
   expect - "default box remains 100% ephemeral" ephemeral_by_default
-  expect - "--profile persists browser data across restarts" persistent_profile_works
+  expect - "--profile persists real Chromium cookie across restarts" persistent_profile_works
   timed "cdp, forward, profile"
 }
