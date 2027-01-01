@@ -98,10 +98,12 @@ SH
 }
 
 stopped_service_starts_again() {
-  config "" "" "$steady" || return
-  in_vm 'sudo systemctl stop steady && [[ $(systemctl show -P ActiveState steady) == inactive ]]' || return
-  config "" "$file" "$steady" && in_vm 'systemctl is-active steady && sudo systemctl stop steady' &&
-    undo_within 1 && in_vm systemctl is-active steady
+  local trap_exit='Service { name: "trap-exit", run: "trap \"exit 1\" TERM; while :; do sleep 0.1; done" }'
+  local stop='sudo systemctl stop steady trap-exit && [[ $(systemctl show -P ActiveState steady) == inactive ]] && systemctl is-failed trap-exit'
+  local running='systemctl is-active steady && systemctl is-active trap-exit'
+  config "" "" "$steady, $trap_exit" && in_vm "$stop" || return
+  config "" "$file" "$steady, $trap_exit" && in_vm "$running && $stop" &&
+    undo_within 1 && in_vm "$running"
 }
 
 file_follows_switch() {

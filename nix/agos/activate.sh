@@ -160,7 +160,7 @@ ran+=("$default")
 while read -r unit _ state _; do
   if [[ -e $new/units/$unit ]]; then
     for from in "${ran[@]}"; do same_unit "$from" "$new" "$unit" || continue 2; done
-    [[ $state != inactive ]] || stopped+=("$unit")
+    [[ $state == activating ]] || stopped+=("$unit")
   elif [[ $state != failed ]]; then continue
   fi
   known+=$'\n'$unit
