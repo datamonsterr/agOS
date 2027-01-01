@@ -57,7 +57,7 @@ test "two parts that want one port are refused and both are named with their pla
     m.parts = [Part { open_ports: [8090] }, Part { open_ports: [8090] }]
     let found = problems(m)
     assert found.len() == 1
-    assert has_all(explain(found[0]), ["\"box\"", "8090", "0", "1"])
+    assert has_all(explain(found[0]), ["\"box\"", "8090", "parts[0]", "parts[1]"])
 }
 
 test "two parts that want one file or parent folder are refused and both are named with their place" {
@@ -68,7 +68,7 @@ test "two parts that want one file or parent folder are refused and both are nam
     ]
     let found = problems(m)
     assert found.len() == 1
-    assert has_all(explain(found[0]), ["\"box\"", "/etc/app/x.conf", "0", "1"])
+    assert has_all(explain(found[0]), ["\"box\"", "/etc/app/x.conf", "parts[0]", "parts[1]"])
 
     let nested = sample()
     nested.parts = [
@@ -77,7 +77,7 @@ test "two parts that want one file or parent folder are refused and both are nam
     ]
     let nfound = problems(nested)
     assert nfound.len() == 1
-    assert has_all(explain(nfound[0]), ["\"box\"", "/etc/app", "0", "1"])
+    assert has_all(explain(nfound[0]), ["\"box\"", "/etc/app", "parts[0]", "parts[1]"])
 }
 
 test "two parts that want one service are refused and both are named with their place" {
@@ -88,7 +88,7 @@ test "two parts that want one service are refused and both are named with their 
     ]
     let found = problems(m)
     assert found.len() == 1
-    assert has_all(explain(found[0]), ["\"box\"", "dup", "0", "1"])
+    assert has_all(explain(found[0]), ["\"box\"", "dup", "parts[0]", "parts[1]"])
 }
 
 test "a part conflicting with the machine names both" {
@@ -96,7 +96,7 @@ test "a part conflicting with the machine names both" {
     m.parts = [Part { open_ports: [8080] }]
     let found = problems(m)
     assert found.len() == 1
-    assert has_all(explain(found[0]), ["\"box\"", "8080", "machine", "0"])
+    assert has_all(explain(found[0]), ["\"box\"", "8080", "machine", "parts[0]"])
 }
 
 test "the same package twice across machine and parts is fine" {
