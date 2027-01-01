@@ -187,6 +187,8 @@ pub fn test_home() -> Home {
 }
 
 start_exit_does_not_lock_out_ssh() {
+  # In Fish, exit stops the sourced file. It must skip the erase, leaving a function
+  # that runs the same exit at the interactive prompt, where it exits the shell.
   apply_shell 'namespace fleet
 
 pub fn test_home() -> Home {
@@ -197,7 +199,7 @@ pub fn test_home() -> Home {
         start: [
             StartLines { shell: .Bash, text: "exit 3" },
             StartLines { shell: .Zsh, text: "exit 3" },
-            StartLines { shell: .Fish, text: "exit 3" },
+            StartLines { shell: .Fish, text: "function startup_exit\n  exit 3\nend\nexit 3\nfunctions --erase startup_exit" },
         ]
         env: []
         path: []
@@ -208,7 +210,7 @@ pub fn test_home() -> Home {
 
   # Non-interactive SSH commands must still work.
   check_vm __SSH_OK__ 'true && echo __SSH_OK__' || { echo "SSH true failed"; return 1; }
-  check_vm __NONINT_OK__ 'bash -c true && zsh -c true && fish -c true && echo __NONINT_OK__' ||
+  check_vm __NONINT_OK__ 'bash -c true && zsh -c true && fish -c true && fish -c "not functions -q startup_exit" && echo __NONINT_OK__' ||
     { echo "non-interactive -c shell failed with exit 3 start line"; return 1; }
 
   # Each interactive shell with a controlling terminal must actually run its start line and exit 3.
@@ -220,6 +222,8 @@ for sh in ("bash", "zsh", "fish"):
     if pid == 0:
         os.execvp(sh, [sh, "-i"])
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
+    if sh == "fish":
+        os.write(fd, b"startup_exit\n")
     buf = b""
     deadline = time.time() + 5
     status = None
