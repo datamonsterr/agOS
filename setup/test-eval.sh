@@ -12,6 +12,10 @@ want() { # yes|no NAME COMMAND...
   if "$@" >"$out" 2>&1; then got=yes; fi
   if [[ $got == "$wanted" ]]; then echo "ok: $name"; else echo "wrong: $name"; cat "$out"; failed=1; fi
 }
+says() { # TEXT COMMAND...
+  local said
+  ! said=$("${@:2}" 2>&1) && echo "$said" && grep -qF -- "$1" <<<"$said"
+}
 # Most of the time here is waiting. So what waits runs at the same time, each in a folder of its own.
 waiting=()
 meanwhile() { # yes|no NAME COMMAND...
@@ -153,6 +157,21 @@ want yes "the rule alone says the same" dev/rules protected goal/plain
 branch goal/quoted eval/é.blood
 want no "Git quotes the name of an eval" dev/rules protected goal/quoted
 want no "dev/merge looks for itself" merge
+# Git takes a tag with this name before the real main. Here it hides the change, and then it brings a commit along.
+git tag origin/main
+want no "dev/merge, and a tag has the name origin/main" merge
+git switch -q --detach main && git commit -q --allow-empty -m "only in a tag" && git tag -f origin/main >/dev/null
+git switch -q goal/plain
+want yes "a tag has the name origin/main, and the branch is fine" merge
+want no "the commit of the tag came along" git merge-base --is-ancestor refs/tags/origin/main HEAD
+git tag -d origin/main >/dev/null
+# Without the real one, Git also takes a tag with the whole name.
+git config --rename-section remote.origin remote.away && git config remote.origin.url "$dir/review-origin"
+git update-ref -d refs/remotes/origin/main && git tag refs/remotes/origin/main main
+no_main() { ! merge && says "There is no origin/main" env PATH="$dir/bin:$PATH" dev/merge; }
+want yes "dev/merge, and there is no main" no_main
+git tag -d refs/remotes/origin/main >/dev/null
+git config --remove-section remote.origin && git config --rename-section remote.away remote.origin && git fetch -q origin
 branch goal/line $'eval/a\nb'
 want no "a name with two lines" dev/rules protected goal/line
 branch fix-eval/both $'docs/goals/x\ny' && echo >>é.py && git add -A && git commit -q -m more
@@ -161,10 +180,6 @@ want no "there is nothing to compare with" env BASE=origin/none dev/rules protec
 
 # Results come into main while a branch is open, and the branch does not have them yet.
 results=docs/goals/results.jsonl
-says() { # TEXT COMMAND...
-  local said
-  ! said=$("${@:2}" 2>&1) && echo "$said" && grep -qF -- "$1" <<<"$said"
-}
 git switch -q main
 seq 9 >$results && git add -A && git commit -q -m "nine results"
 for name in quiet adds removes changes; do git branch "old/$name"; done
@@ -207,7 +222,10 @@ after 'rm "$1"'
 want yes "the file is gone" says "HEAD has no docs/goals/results.jsonl" then_kept
 after 'mv "$1" " " && ln -s "../../ " "$1"'
 want yes "the file is a link" says "HEAD has no docs/goals/results.jsonl" then_kept
-want yes "the file was a link" says "has no docs/goals/results.jsonl" env BASE=HEAD dev/rules kept
+rm $results && git show "cases:$results" >$results && git add -A && git commit -q -m "a file again"
+want yes "the file was a link" says "$(git rev-parse HEAD^) has no docs/goals/results.jsonl" env BASE=HEAD^ dev/rules kept
+after 'printf "one\0\ntwo\ntwo\n" >"$1"'
+want yes "a line got a NUL" says "gone or changed: one" then_kept
 after 'echo one >"$1"'
 git show "cases:$results" >$results
 want yes "the lost lines are only in the folder" says "gone or changed: two" then_kept
@@ -748,7 +766,9 @@ sed -i 1d "$dir/copy/$results" && in_copy commit -q -a -m "one result less"
 want yes "all rules, and it deletes a result" says "results.jsonl only grows" rules env
 in_copy tag origin/main
 want yes "all rules, and a tag has the name origin/main" says "results.jsonl only grows" rules env
-want yes "CI compares with the real main" grep -qx ' *BASE: refs/remotes/origin/main' "$repo/.github/workflows/ci.yml"
+in_copy update-ref -d refs/remotes/origin/main && in_copy tag refs/remotes/origin/main
+want yes "all rules, there is no main, and a tag has its whole name" says "There is no origin/main" rules env
+want no "CI names another version" grep -q 'BASE:' "$repo/.github/workflows/ci.yml"
 rm -rf "$dir/copy/.git"
 echo "gitdir: $dir/gone" >"$dir/copy/.git"
 want no "a Git that is broken" rules env

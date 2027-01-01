@@ -98,4 +98,13 @@ is "done by hand, from a branch with another name" 1 "nobody else read the plan"
 is "done and reviewed, from a branch with another name" 0 "" spec '| S3.4 | Two agents both succeed | ✅ |\n' fix/x "$reviewed"
 is "a change of its own, not reviewed" 1 "nobody else read the plan" spec '| S3.4 | One agent succeeds | ⬜ |\n' spec/s3.4 "It works"
 is "a change of its own, reviewed" 0 "" spec '| S3.4 | One agent succeeds | ⬜ |\n' spec/s3.4 "$reviewed"
+# Git also takes a tag for main. This one has the easier criterion, so nothing would look changed.
+tagged() { # NAME
+  printf '| S3.4 | One agent succeeds | ⬜ |\n' >SPEC.md
+  git add SPEC.md && git -c user.name=t -c user.email=t@localhost commit -q --allow-empty -m b && git tag "$1" || return 9
+  text s3.4-two "$reviewed"
+}
+is "a tag has the name origin/main" 1 "S3.4" tagged origin/main
+git update-ref -d refs/remotes/origin/main
+is "there is no main, and a tag has its whole name" 1 "There is no origin/main" tagged refs/remotes/origin/main
 exit "$failed"

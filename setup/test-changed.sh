@@ -33,6 +33,8 @@ git checkout -q -B work main && echo more >>nix/machine.nix && git commit -q -a 
 git update-ref refs/remotes/origin/main main && git tag origin/main
 got=$("$changed" | paste -sd' ')
 if [[ $got == "code=true docs=false" ]]; then echo "ok: a tag with the name origin/main"; else echo "wrong: a tag with the name origin/main hides a change: $got"; failed=1; fi
+git update-ref -d refs/remotes/origin/main && git tag refs/remotes/origin/main
+if got=$("$changed" 2>&1) || [[ $got != "There is no origin/main"* ]]; then echo "wrong: there is no main, and a tag has its whole name: $got"; failed=1; else echo "ok: there is no main, and a tag has its whole name"; fi
 
 # Has CI done it?
 jobs() { # yes|no NAME CODE DOCS RESULTS...

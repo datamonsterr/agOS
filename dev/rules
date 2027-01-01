@@ -6,8 +6,9 @@
 #   dev/rules protected BRANCH    the same for what HEAD changes. dev/merge asks this once more
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit
-# The whole name, because Git takes a tag with the name origin/main first.
-base=${BASE:-refs/remotes/origin/main}
+# Git takes a tag with such a name first, or when there is no main. This takes only the real one, and is empty without it.
+base=${BASE:-$(git show-ref --verify --hash refs/remotes/origin/main 2>/dev/null)}
+no_base="There is no ${BASE:-origin/main} to compare with: git fetch origin main"
 broken=0
 rule() { echo "$1"; broken=1; }
 
@@ -32,7 +33,7 @@ evals_alone() { # BRANCH
 # A question to Git that has no answer is not a branch that changes nothing.
 protected() { # BRANCH
   local files
-  git rev-parse --verify --quiet "$base^{commit}" >/dev/null || { rule "There is no $base to compare with: git fetch origin main"; return; }
+  git rev-parse --verify --quiet "$base^{commit}" >/dev/null || { rule "$no_base"; return; }
   # The pull request that brings the first evals has nothing to protect.
   git cat-file -e "$base:eval" 2>/dev/null || return 0
   files=$(mktemp)
@@ -41,23 +42,30 @@ protected() { # BRANCH
   rm "$files"
 }
 # The lines that a commit has, and not those of the file in the folder: that can be a link, or not committed yet.
-results_of() { # COMMIT
+results_of() { # COMMIT FILE
   local entry
   entry=$(git ls-tree "$1" -- docs/goals/results.jsonl) && [[ $entry == "100644 blob "* ]] &&
-    git cat-file blob "$1:docs/goals/results.jsonl" | LC_ALL=C sort
+    git cat-file blob "$1:docs/goals/results.jsonl" | LC_ALL=C sort >"$2"
 }
 # The charts are true only when no result goes away. The order of the lines means nothing. Since this branch started,
 # main can have got more. So not with the newest main, as in "...HEAD" above. After merges there can be more than one start.
 kept() {
-  local starts start old new lost
-  git rev-parse --verify --quiet "$base^{commit}" >/dev/null || { rule "There is no $base to compare with: git fetch origin main"; return; }
-  starts=$(git merge-base --all "$base" HEAD) || { rule "Git does not know where this branch left $base, maybe because this clone is not whole: git fetch --unshallow"; return; }
-  new=$(results_of HEAD) || { rule "HEAD has no docs/goals/results.jsonl that is a normal file and can be read"; return; }
+  local starts start dir
+  git rev-parse --verify --quiet "$base^{commit}" >/dev/null || { rule "$no_base"; return; }
+  starts=$(git merge-base --all "$base" HEAD) || { rule "Git does not know where this branch left main, maybe because this clone is not whole: git fetch --unshallow"; return; }
+  # In files, because a variable of Bash loses a NUL.
+  dir=$(mktemp -d)
+  results_of HEAD "$dir/new" || { rule "HEAD has no docs/goals/results.jsonl that is a normal file and can be read"; starts=; }
   for start in $starts; do
-    old=$(results_of "$start") || { rule "$start has no docs/goals/results.jsonl that is a normal file and can be read"; continue; }
-    lost=$(LC_ALL=C comm -23 <(echo "$old") <(echo "$new")) || { rule "The results of $start and HEAD cannot be compared"; continue; }
-    [[ -z $lost ]] || rule "docs/goals/results.jsonl only grows, and these lines are gone or changed: $lost"
+    if ! results_of "$start" "$dir/old"; then
+      rule "$start has no docs/goals/results.jsonl that is a normal file and can be read"
+    elif ! LC_ALL=C comm -23 "$dir/old" "$dir/new" >"$dir/lost"; then
+      rule "The results of $start and HEAD cannot be compared"
+    elif [[ -s $dir/lost ]]; then
+      rule "docs/goals/results.jsonl only grows, and these lines are gone or changed: $(tr -d '\0' <"$dir/lost")"
+    fi
   done
+  rm -r "$dir"
 }
 if [[ ${1:-} == kept ]]; then kept; exit "$broken"; fi
 if [[ ${1:-} == evals ]]; then evals_alone "${2:-}"; exit "$broken"; fi
