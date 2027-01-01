@@ -61,7 +61,7 @@ JSON
     grep -q 'claude-hook' /tmp/agos-agents/hook-claude.log || { echo 'claude hook did not run'; exit 1; }
     check_req_model claude claude-sonnet-5-5
 
-    # Claude subagent reader must not receive Bash when invoked via Agent.
+    # Claude subagent reader must not receive Bash when invoked via Agent. \"claude -p\" stays until reader has finished.
     cat >/tmp/agos-agents/calls.json <<'JSON'
 [{\"name\":\"Agent\",\"input\":{\"description\":\"read\",\"prompt\":\"check\",\"subagent_type\":\"reader\"}}]
 JSON
@@ -101,9 +101,10 @@ JSON
     grep -q 'codex-hook' /tmp/agos-agents/hook-codex.log || { echo 'codex hook did not run'; exit 1; }
     check_req_model codex gpt-prof
 
-    # Codex subagent reader must not receive exec_command when spawned.
+    # Codex subagent reader must not receive exec_command when spawned. \"codex exec\" ends with its own turn, and not
+    # with the one of reader, so the model waits for the request of reader.
     cat >/tmp/agos-agents/calls.json <<'JSON'
-[{\"name\":\"spawn_agent\",\"namespace\":\"multi_agent_v1\",\"input\":{\"agent_type\":\"reader\",\"message\":\"check\"}}]
+[{\"name\":\"spawn_agent\",\"namespace\":\"multi_agent_v1\",\"input\":{\"agent_type\":\"reader\",\"message\":\"check\"},\"until\":\"Only read files.\"}]
 JSON
     rm -rf /tmp/agos-agents/req/*
     timeout 45 codex exec --skip-git-repo-check 'go' </dev/null >/tmp/agos-agents/cx13-sub.out 2>&1
