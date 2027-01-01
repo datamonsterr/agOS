@@ -469,10 +469,10 @@ echo closed-ok
 EOF
 }
 
-ctr_check_unit() { # SERVICE WANT_USER(root|agent) WANT_STORE(path)
-  local svc=$1 want_user=$2 want_store=$3 out
+ctr_check_unit() { # SERVICE WANT_USER(root|agent) WANT_STORE(path) [UNIT_PATH]
+  local svc=$1 want_user=$2 want_store=$3 unit_path=${4:-/run/current-system/units/$1.service} out
   out=$(remote_bash 2>&1 <<EOF
-unit=/run/current-system/units/$svc.service
+unit=$unit_path
 [[ -f \$unit ]] || { echo "FAIL: missing unit \$unit"; exit 1; }
 cat_unit=\$(<"\$unit")
 check_last() {
@@ -601,48 +601,59 @@ ctr_check_sigkill_recovery() { # SERVICE HOST PORT WANT_VERSION
   local svc=$1 host=$2 port=$3 want_ver=$4 out
   out=$(remote_bash 2>&1 <<EOF
 $CTR_PY
-get_pid() {
-  "\$py" -c "import json, sys, urllib.request; print(json.loads(urllib.request.urlopen(sys.argv[1], timeout=1).read())['pid'])" "http://$host:$port/info"
+get_field() {
+  "\$py" -c "import json, sys, urllib.request; print(json.loads(urllib.request.urlopen(sys.argv[1], timeout=1).read())[sys.argv[2]])" "http://$host:$port/info" "\$1"
 }
-get_ver() {
-  "\$py" -c "import json, sys, urllib.request; print(json.loads(urllib.request.urlopen(sys.argv[1], timeout=1).read())['version'])" "http://$host:$port/info"
+wait_http() {
+  local deadline=\$((SECONDS + 10))
+  while ((SECONDS < deadline)); do
+    if get_field version >/dev/null 2>&1; then return 0; fi
+    sleep 0.2
+  done
+  return 1
+}
+wait_new_main_pid() {
+  local old=\$1 deadline=\$((SECONDS + 15)) p
+  while ((SECONDS < deadline)); do
+    p=\$(systemctl show -P MainPID "$svc.service" 2>/dev/null || echo 0)
+    if [[ \$p =~ ^[0-9]+$ && \$p -gt 0 && \$p != "\$old" ]] && [[ \$(systemctl is-active "$svc.service" 2>/dev/null || true) == active ]]; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  return 1
+}
+wait_new_conmon_pid() {
+  local old=\$1 deadline=\$((SECONDS + 15)) p
+  while ((SECONDS < deadline)); do
+    p=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.ConmonPid}}' "$svc" </dev/null 2>/dev/null || echo 0)
+    if [[ \$p =~ ^[0-9]+$ && \$p -gt 0 && \$p != "\$old" ]] && [[ \$(systemctl is-active "$svc.service" 2>/dev/null || true) == active ]]; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  return 1
 }
 main_pid=\$(systemctl show -P MainPID "$svc.service")
 [[ -n \$main_pid && \$main_pid -gt 0 ]] || { echo "FAIL: $svc.service MainPID='\$main_pid'"; exit 1; }
-ctr_pid1=\$(get_pid) || { echo "FAIL: initial /info failed"; exit 1; }
+ctr_pid1=\$(get_field pid) || { echo "FAIL: initial /info failed"; exit 1; }
 kill -9 "\$main_pid"
-timeout 15 bash -c '
-  while true; do
-    p=\$(systemctl show -P MainPID "$1.service" 2>/dev/null || echo 0)
-    [[ \$p =~ ^[0-9]+$ && \$p -gt 0 && \$p != "$2" ]] && [[ \$(systemctl is-active "$1.service" 2>/dev/null || true) == active ]] && break
-    sleep 0.2
-  done
-' _ "$svc" "\$main_pid" || { echo "FAIL: $svc.service did not restart after SIGKILL podman"; journalctl -u "$svc.service" -n 20 --no-pager || true; exit 1; }
-timeout 10 bash -c 'until "$1" -c "import urllib.request; urllib.request.urlopen(\"http://$2:$3/info\", timeout=1)" >/dev/null 2>&1; do sleep 0.2; done' _ "\$py" "$host" "$port" || {
-  echo "FAIL: $svc did not answer after SIGKILL podman"; exit 1;
-}
-[[ \$(get_ver) == "$want_ver" ]] || { echo "FAIL: wrong version after SIGKILL podman"; exit 1; }
+wait_new_main_pid "\$main_pid" || { echo "FAIL: $svc.service did not restart after SIGKILL podman"; journalctl -u "$svc.service" -n 20 --no-pager || true; exit 1; }
+wait_http || { echo "FAIL: $svc did not answer after SIGKILL podman"; journalctl -u "$svc.service" -n 20 --no-pager || true; exit 1; }
+got_ver=\$(get_field version)
+[[ \$got_ver == "$want_ver" ]] || { echo "FAIL: wrong version '\$got_ver' after SIGKILL podman (want '$want_ver')"; exit 1; }
 
 # Now SIGKILL conmon for this container.
-conmon_pid=\$(pgrep -f "conmon.*--name $svc( |\$)" | head -n 1 || true)
-[[ -n \$conmon_pid ]] || conmon_pid=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.ConmonPid}}' "$svc" </dev/null 2>/dev/null || true)
+conmon_pid=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.ConmonPid}}' "$svc" </dev/null 2>/dev/null || true)
+[[ -n \$conmon_pid && \$conmon_pid -gt 0 ]] || conmon_pid=\$(pgrep -f "conmon.*--name $svc( |\$)" | head -n 1 || true)
 [[ -n \$conmon_pid && \$conmon_pid -gt 0 ]] || { echo "FAIL: could not find conmon PID for $svc"; exit 1; }
-ctr_pid2=\$(get_pid) || { echo "FAIL: pre-conmon-kill /info failed"; exit 1; }
+ctr_pid2=\$(get_field pid) || { echo "FAIL: pre-conmon-kill /info failed"; exit 1; }
 kill -9 "\$conmon_pid"
-timeout 15 bash -c '
-  while true; do
-    p=\$(podman --root "$4" inspect -f "{{.ConmonPid}}" "$1" </dev/null 2>/dev/null || echo 0)
-    [[ \$p =~ ^[0-9]+$ && \$p -gt 0 && \$p != "$2" ]] && [[ \$(systemctl is-active "$1.service" 2>/dev/null || true) == active ]] && break
-    sleep 0.2
-  done
-' _ "$svc" "\$conmon_pid" "$CTR_ROOT_STORE" || {
-  echo "FAIL: $svc did not recover after SIGKILL conmon"; journalctl -u "$svc.service" -n 20 --no-pager || true; exit 1;
-}
-timeout 10 bash -c 'until "$1" -c "import urllib.request; urllib.request.urlopen(\"http://$2:$3/info\", timeout=1)" >/dev/null 2>&1; do sleep 0.2; done' _ "\$py" "$host" "$port" || {
-  echo "FAIL: $svc did not answer after SIGKILL conmon"; exit 1;
-}
-ctr_pid3=\$(get_pid)
-[[ \$(get_ver) == "$want_ver" ]] || { echo "FAIL: wrong version after SIGKILL conmon"; exit 1; }
+wait_new_conmon_pid "\$conmon_pid" || { echo "FAIL: $svc did not recover after SIGKILL conmon"; journalctl -u "$svc.service" -n 20 --no-pager || true; exit 1; }
+wait_http || { echo "FAIL: $svc did not answer after SIGKILL conmon"; journalctl -u "$svc.service" -n 20 --no-pager || true; exit 1; }
+ctr_pid3=\$(get_field pid)
+got_ver=\$(get_field version)
+[[ \$got_ver == "$want_ver" ]] || { echo "FAIL: wrong version '\$got_ver' after SIGKILL conmon (want '$want_ver')"; exit 1; }
 echo "--    sigkill recovery: podman \$main_pid -> conmon \$conmon_pid, app pid \$ctr_pid1 -> \$ctr_pid2 -> \$ctr_pid3"
 echo sigkill-ok
 EOF
