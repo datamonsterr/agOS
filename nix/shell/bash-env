@@ -9,7 +9,7 @@ fi
 __agos_dir=$PWD
 while [[ -n $__agos_dir ]]; do
   if [[ -f $__agos_dir/.envrc ]]; then
-    eval "$(BASH_ENV= DIRENV_LOG_FORMAT= /run/current-system/tools/bin/direnv export bash 2> >(
+    eval "$(BASH_ENV='' DIRENV_LOG_FORMAT='' /run/current-system/tools/bin/direnv export bash 2> >(
       while IFS= read -r line; do
         [[ $line == *'is blocked. Run '* ]] || printf '%s\n' "$line" >&2
       done
