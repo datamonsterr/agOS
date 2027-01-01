@@ -35,7 +35,7 @@ test "env values are encoded byte for byte as proved on systemd" {
                 fleet.EnvVar { name: "EMPTY", value: "" },
             ]
         }]
-        let unit = text_of(tree(BASE, m, index(), [])?, "units/oddenv.service")?
+        let unit = text_of(tree(BASE, m, index(), [], Map.new())?, "units/oddenv.service")?
         let expected = "\"ODD=  '\\\"$$HOME $${X} $$$$ 100%% %%n \\\\n café 雪\\nnext  \""
         assert has_env_assignment(unit, expected)
         assert has_env_assignment(unit, "\"TRAIL=ends\\\\\"")
@@ -63,7 +63,7 @@ test "on_fail creates a separate OnFailure unit with user, env, lock, hourly lim
                 more: "[Service]\nRuntimeDirectory=app\n"
                 on_fail: "echo one\ncat >/tmp/boom-last"
             }]
-            let t = tree(BASE, m, index(), [])?
+            let t = tree(BASE, m, index(), [], Map.new())?
             let main_unit = text_of(t, "units/boom.service")?
             assert main_unit.contains("RuntimeDirectory=app\n")
             assert main_unit.split("RuntimeDirectory=").len() == 2
@@ -89,7 +89,7 @@ test "on_fail creates a separate OnFailure unit with user, env, lock, hourly lim
 
         let plain = machine([])
         plain.services = [fleet.Service { name: "plain", run: "true" }]
-        let plain_unit = text_of(tree(BASE, plain, index(), [])?, "units/plain.service")?
+        let plain_unit = text_of(tree(BASE, plain, index(), [], Map.new())?, "units/plain.service")?
         assert !plain_unit.contains("OnFailure=")
     }
 }
@@ -103,7 +103,7 @@ test "more comes last and sends Unit and Service to the service" {
             run: "echo once >> times"
             more: "[Unit]\nAfter=local-fs.target\n[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\nMemoryMax=2G\n"
         }]
-        let unit = text_of(tree(BASE, m, index(), [])?, "units/once.service")?
+        let unit = text_of(tree(BASE, m, index(), [], Map.new())?, "units/once.service")?
         let generated_service = index_of(unit, "ExecStart=")
         let custom_unit = index_of(unit, "After=local-fs.target")
         let custom_service = index_of(unit, "MemoryMax=2G")
@@ -115,7 +115,7 @@ test "more comes last and sends Unit and Service to the service" {
 
         let other = m.clone()
         other.services[0].more = "[Service]\nMemoryMax=1G\n"
-        assert text_of(tree(BASE, other, index(), [])?, "units/once.service")? != unit
+        assert text_of(tree(BASE, other, index(), [], Map.new())?, "units/once.service")? != unit
     }
 }
 
@@ -129,7 +129,7 @@ test "more sends Timer, Socket and Path sections to their own unit" {
             when: .At { calendar: "daily" }
             more: "[Unit]\nAfter=local-fs.target\n[Timer]\nPersistent=false\nRandomizedDelaySec=30s\n"
         }]
-        let tt = tree(BASE, m_timer, index(), [])?
+        let tt = tree(BASE, m_timer, index(), [], Map.new())?
         let timer = text_of(tt, "units/job.timer")?
         let timer_svc = text_of(tt, "units/job.service")?
         assert timer.contains("Persistent=false\n") && timer.contains("RandomizedDelaySec=30s\n")
@@ -145,7 +145,7 @@ test "more sends Timer, Socket and Path sections to their own unit" {
             when: .OnConnect {}
             more: "[Socket]\nListenStream=12987\n"
         }]
-        let ts = tree(BASE, m_sock, index(), [])?
+        let ts = tree(BASE, m_sock, index(), [], Map.new())?
         assert text_of(ts, "units/api.socket")?.contains("ListenStream=12987\n")
         assert !text_of(ts, "units/api.service")?.contains("ListenStream=12987")
 
@@ -156,7 +156,7 @@ test "more sends Timer, Socket and Path sections to their own unit" {
             when: .OnChange { path: "/etc/watch-me" }
             more: "[Path]\nMakeDirectory=yes\n"
         }]
-        let tp = tree(BASE, m_path, index(), [])?
+        let tp = tree(BASE, m_path, index(), [], Map.new())?
         assert text_of(tp, "units/watch.path")?.contains("MakeDirectory=yes\n")
         assert !text_of(tp, "units/watch.service")?.contains("MakeDirectory=yes")
     }
@@ -172,7 +172,7 @@ test "OnConnect builds a socket unit and uses systemd-socket-proxyd when to is s
             when: .OnConnect {}
             open_ports: [8088]
         }]
-        let td = tree(BASE, direct, index(), [])?
+        let td = tree(BASE, direct, index(), [], Map.new())?
         let d_sock = text_of(td, "units/direct.socket")?
         let d_svc = text_of(td, "units/direct.service")?
         assert d_sock.contains("[Socket]\n") && d_sock.contains("ListenStream=8088\n")
@@ -189,8 +189,8 @@ test "OnConnect builds a socket unit and uses systemd-socket-proxyd when to is s
             when: .OnConnect { to: "127.0.0.1:9001" }
             open_ports: [8089]
         }]
-        assert problems(BASE, proxied, machine([]), index())? == []
-        let tp = tree(BASE, proxied, index(), [])?
+        assert problems(BASE, proxied, machine([]), index(), Map.new())? == []
+        let tp = tree(BASE, proxied, index(), [], Map.new())?
         let p_sock = text_of(tp, "units/proxied.socket")?
         assert p_sock.contains("ListenStream=8089\n")
         assert leaf_of(tp, "units/sockets.target.wants/proxied.socket")? == .Link { to: "../proxied.socket" }
@@ -212,7 +212,7 @@ test "OnChange builds a path unit and starts it from paths.target" {
             run: "echo changed >> runs"
             when: .OnChange { path: "/etc/watch-me" }
         }]
-        let t = tree(BASE, m, index(), [])?
+        let t = tree(BASE, m, index(), [], Map.new())?
         let path_unit = text_of(t, "units/watch.path")?
         assert path_unit.contains("[Path]\n")
         assert path_unit.contains("PathChanged=/etc/watch-me\n")
@@ -232,7 +232,7 @@ test "OnDemand writes the unit without starting it or listing it in agos/service
             run: "echo asked >> ran"
             when: .OnDemand
         }]
-        let t = tree(BASE, m, index(), [])?
+        let t = tree(BASE, m, index(), [], Map.new())?
         assert text_of(t, "units/ondemand.service")?.contains("ExecStart=")
         for target in ["multi-user", "timers", "sockets", "paths"] {
             assert !t.leaves.contains("units/$target.target.wants/ondemand.service")
@@ -246,7 +246,7 @@ test "Named user emits User=NAME without DynamicUser or agos-home ordering" {
         store()?
         let m = machine([])
         m.services = [fleet.Service { name: "custom", run: "true", user: .Named { name: "nobody" } }]
-        let unit = text_of(tree(BASE, m, index(), [])?, "units/custom.service")?
+        let unit = text_of(tree(BASE, m, index(), [], Map.new())?, "units/custom.service")?
         assert unit.contains("\nUser=nobody\n")
         assert !unit.contains("DynamicUser=yes")
         assert !unit.contains("User=agent")
@@ -266,8 +266,8 @@ test "a Service with a base unit name or user-UID.slice and empty run creates zz
             more: "[Service]\nMemoryMax=512M\n"
             files: [fleet.File { path: "/etc/nix-daemon/note", text: "one" }]
         }]
-        assert problems(BASE, m, machine([]), index())? == []
-        let t = tree(BASE, m, index(), [])?
+        assert problems(BASE, m, machine([]), index(), Map.new())? == []
+        let t = tree(BASE, m, index(), [], Map.new())?
         assert !t.leaves.contains("units/nix-daemon.service")
         assert !t.leaves.contains("units/multi-user.target.wants/nix-daemon.service")
         let dropin_path = "units/nix-daemon.service.d/zz-agos.conf"
@@ -279,7 +279,7 @@ test "a Service with a base unit name or user-UID.slice and empty run creates zz
 
         let changed = m.clone()
         changed.services[0].files[0].text = "two"
-        let t2 = tree(BASE, changed, index(), [])?
+        let t2 = tree(BASE, changed, index(), [], Map.new())?
         assert text_of(t2, dropin_path)? != dropin
 
         let slice = machine([])
@@ -288,24 +288,24 @@ test "a Service with a base unit name or user-UID.slice and empty run creates zz
             run: ""
             more: "[Slice]\nMemoryMax=4G\n"
         }]
-        assert problems(BASE, slice, machine([]), index())? == []
-        let ts = tree(BASE, slice, index(), [])?
+        assert problems(BASE, slice, machine([]), index(), Map.new())? == []
+        let ts = tree(BASE, slice, index(), [], Map.new())?
         assert !ts.leaves.contains("units/user-1000.slice")
         assert text_of(ts, "units/user-1000.slice.d/zz-agos.conf")?.contains("MemoryMax=4G\n")
 
         let empty_base = machine([])
         empty_base.services = [fleet.Service { name: "nix-daemon", run: "" }]
         assert fleet.problems(empty_base) == []
-        assert problems(BASE, empty_base, machine([]), index())? == [.NothingToRun { machine: "box", name: "nix-daemon" }]
+        assert problems(BASE, empty_base, machine([]), index(), Map.new())? == [.NothingToRun { machine: "box", name: "nix-daemon" }]
 
         let empty_plain = machine([])
         empty_plain.services = [fleet.Service { name: "plain", run: "", more: "[Service]\nMemoryMax=1G\n" }]
         assert fleet.problems(empty_plain) == []
-        assert problems(BASE, empty_plain, machine([]), index())? == [.NothingToRun { machine: "box", name: "plain" }]
+        assert problems(BASE, empty_plain, machine([]), index(), Map.new())? == [.NothingToRun { machine: "box", name: "plain" }]
 
         let bad = machine([])
         bad.services = [fleet.Service { name: "nix-daemon", run: "sleep 1" }]
-        assert problems(BASE, bad, machine([]), index())? == [.ServiceOfBase { machine: "box", name: "nix-daemon" }]
+        assert problems(BASE, bad, machine([]), index(), Map.new())? == [.ServiceOfBase { machine: "box", name: "nix-daemon" }]
     }
 }
 
@@ -319,7 +319,7 @@ test "a proxy can start the configured program without handing it the listening 
             when: .OnConnect { to: "localhost:8000" }
             open_ports: [8080]
         }]
-        let t = tree(BASE, m, index(), [])?
+        let t = tree(BASE, m, index(), [], Map.new())?
         let .Some(name) = line_value(text_of(t, "units/api.socket")?, "Service=") else { assert false; return }
         let proxy = text_of(t, "units/$name")?
         assert proxy.contains("systemd-socket-proxyd") && proxy.contains("localhost:8000")
@@ -339,7 +339,7 @@ test "repeated sections keep their order and a watched percent is literal" {
             when: .OnChange { path: "/etc/%n" }
             more: "[Path]\nMakeDirectory=yes\n[Unit]\nAfter=local-fs.target\n[Path]\nMakeDirectory=no"
         }]
-        let t = tree(BASE, m, index(), [])?
+        let t = tree(BASE, m, index(), [], Map.new())?
         let watch = text_of(t, "units/watch.path")?
         assert watch.contains("PathChanged=/etc/%%n\n")
         assert watch.contains("[Path]\nMakeDirectory=yes\n[Path]\nMakeDirectory=no\n")
