@@ -72,9 +72,7 @@ for _ in $(seq 1 50); do
 done
 systemctl --user is-active --quiet ew-tls-server.service || { echo "TLS server is not active"; cat /tmp/ew-tls/server.log 2>/dev/null || true; exit 1; }
 [[ -s /tmp/ew-tls/port ]] || { echo "TLS server did not start"; cat /tmp/ew-tls/server.log 2>/dev/null || true; exit 1; }
-cat /tmp/ew-tls/port
-echo
-echo "TLS_READY"
+printf 'TLS_PORT=%s\nTLS_READY\n' "$(cat /tmp/ew-tls/port)"
 SH
 }
 
@@ -84,11 +82,11 @@ tls_server_stop() {
 
 # Check all 5 clients (curl, git, python, node, chromium) against the HTTPS test server.
 # MODE is "trust" or "refuse"; WHERE is "host" or "box".
-tls_check_client() { # MODE WHERE PORT CLIENT
-  local mode=$1 where=$2 port=$3 client=$4 host=127.0.0.1 cmd out rc=0
+tls_check_client() { # MODE WHERE TLS_PORT CLIENT
+  local mode=$1 where=$2 tls_port=$3 client=$4 host=127.0.0.1 cmd out rc=0
   [[ $where == host ]] || host=host.containers.internal
-  local url="https://$host:$port/ok"
-  local git_url="https://$host:$port/repo.git"
+  local url="https://$host:$tls_port/ok"
+  local git_url="https://$host:$tls_port/repo.git"
   case $client in
     curl) cmd="curl -fsS --max-time 5 $url" ;;
     git) cmd="git ls-remote $git_url" ;;
@@ -138,38 +136,38 @@ tls_check_client() { # MODE WHERE PORT CLIENT
   fi
 }
 
-tls_check_all() { # MODE PORT
-  local mode=$1 port=$2 where client
+tls_check_all() { # MODE TLS_PORT
+  local mode=$1 tls_port=$2 where client
   ew_rm_box tlsbox || return 1
   for where in host box; do
     for client in curl git python node chromium; do
-      tls_check_client "$mode" "$where" "$port" "$client" || return 1
+      tls_check_client "$mode" "$where" "$tls_port" "$client" || return 1
     done
   done
 }
 
 u16_certificates_everywhere() {
-  local start_out port ca_pem cert_blood damaged_pem before
+  local start_out tls_port ca_pem cert_blood damaged_pem before
   start_out=$(tls_server_start) || { printf '%s\n' "$start_out"; return 1; }
   if ! grep -Fxq "TLS_READY" <<<"$start_out"; then
     echo "TLS server failed to report TLS_READY:"
     printf '%s\n' "$start_out"
     return 1
   fi
-  port=$(sed -n '1p' <<<"$start_out")
-  [[ $port =~ ^[0-9]+$ ]] || { echo "invalid port '$port'"; return 1; }
+  tls_port=$(sed -n 's/^TLS_PORT=//p' <<<"$start_out")
+  [[ $tls_port =~ ^[0-9]+$ ]] || { echo "invalid TLS port '$tls_port'"; printf '%s\n' "$start_out"; return 1; }
   trap 'tls_server_stop; ew_rm_box tlsbox; trap - RETURN' RETURN
 
-  # Open the server port so the rootless box can reach host.containers.internal:$port.
-  config_ew "Part { open_ports: [$port] }" || return
+  # Open the server port so the rootless box can reach host.containers.internal:$tls_port.
+  config_ew "Part { open_ports: [$tls_port] }" || return
 
   # Before adding the certificate: every client inside and outside a box refuses the server.
-  tls_check_all refuse "$port" || return
+  tls_check_all refuse "$tls_port" || return
 
   # Add the CA certificate.
   ca_pem=$(in_vm cat /tmp/ew-tls/ca.crt </dev/null) || return
   cert_blood=$(blood_str "$ca_pem")
-  config_ew "Part { open_ports: [$port], certificates: [$cert_blood] }" || return
+  config_ew "Part { open_ports: [$tls_port], certificates: [$cert_blood] }" || return
 
   # Check env vars and chromium policy exist.
   in_vm 'bash -se' <<'SH' || return
@@ -183,13 +181,13 @@ echo CERTS_WIRED
 SH
 
   # With the certificate: every client inside and outside a box trusts the server.
-  tls_check_all trust "$port" || return
+  tls_check_all trust "$tls_port" || return
 
   # A damaged certificate is refused before switching and nothing changes.
   before=$(system) || return
   [[ -n $before ]] || return
   damaged_pem=$(blood_str $'-----BEGIN CERTIFICATE-----\nNOT_VALID_BASE64!!!\n-----END CERTIFICATE-----\n')
-  if config_ew "Part { open_ports: [$port], certificates: [$damaged_pem] }" >"$state/refused" 2>&1; then
+  if config_ew "Part { open_ports: [$tls_port], certificates: [$damaged_pem] }" >"$state/refused" 2>&1; then
     echo "damaged certificate should have been refused"
     return 1
   fi
@@ -202,7 +200,7 @@ SH
 
   # After undo: every client inside and outside a new box refuses the server again.
   undo_within 1 || return
-  tls_check_all refuse "$port" || return
+  tls_check_all refuse "$tls_port" || return
 }
 
 tests() {
