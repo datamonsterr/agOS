@@ -81,8 +81,8 @@ cp $peer_dir/client_ed25519.pub $peer_dir/auth/authorized_keys
 chown -R agent:users $peer_dir/auth $peer_dir/repo
 chmod 0600 $peer_dir/auth/authorized_keys $peer_dir/host_ed25519 $peer_dir/client_ed25519
 
-sftp_server=\$(readlink -f "\$(command -v sshd)")
-sftp_server=\${sftp_server%/bin/sshd}/libexec/sftp-server
+sshd_bin=\$(readlink -f "\$(command -v sshd)")
+sftp_server=\${sshd_bin%/bin/sshd}/libexec/sftp-server
 [[ -x \$sftp_server ]] || { echo "missing sftp-server at \$sftp_server"; exit 1; }
 
 cat >$peer_dir/sshd_config <<CFG
@@ -99,7 +99,7 @@ AllowUsers agent
 Subsystem sftp \$sftp_server
 CFG
 
-ip netns exec $peer_ns sshd -f $peer_dir/sshd_config
+ip netns exec $peer_ns "\$sshd_bin" -f $peer_dir/sshd_config
 for ((i = 0; i < 30; i++)); do
   if ip netns exec $peer_ns ss -Hltn 'sport = :22' | grep -q .; then break; fi
   sleep 0.1
@@ -171,6 +171,7 @@ unit_journal() { # NAME
 check_restored_file() { # NAME INCLUDE_PATH EXPECTED_FILE_CONTENT
   local name=$1 include=$2 want=$3
   local got
+  [[ -n $want ]] || { echo "expected content for $name:$include is empty"; return 1; }
   got=$(in_vm "bash -se -- '$name' '$include'" <<'SH'
 set -euo pipefail
 name=$1 include=$2
@@ -286,24 +287,25 @@ check_missing_repo_with_marker() { # NAME REPO_DIR
 check_silent_server_ends() { # NAME
   local name=$1 start end elapsed rc=0
   start=$(in_vm date +%s) || return
-  # Pause sshd handling packets inside peer_ns after TCP starts so ssh sends ServerAlive probes.
+  # Freeze only children of the peer sshd (via its pidfile) so our VM SSH session is untouched.
   in_vm "sudo bash -se -- '$name'" <<SH || rc=$?
 set -euo pipefail
 name=\$1
+peer_pid=\$(cat $peer_dir/sshd.pid)
 (
-  for ((i = 0; i < 100; i++)); do
-    child=\$(ip netns exec $peer_ns pgrep -f 'sshd-session|sshd: agent' | head -n 1 || true)
+  for ((i = 0; i < 200; i++)); do
+    child=\$(pgrep -P "\$peer_pid" | head -n 1 || true)
     if [[ -n \$child ]]; then
       kill -STOP "\$child" 2>/dev/null || true
       exit 0
     fi
     sleep 0.05
   done
-  echo "never saw sshd child to silence" >&2
+  echo "never saw peer sshd child to silence" >&2
   exit 2
 ) &
 freezer=\$!
-trap 'ip netns exec $peer_ns pkill -CONT -f "sshd-session|sshd: agent" 2>/dev/null || true' EXIT
+trap 'pkill -CONT -P "\$peer_pid" 2>/dev/null || true' EXIT
 start_s=\$(date +%s)
 rc=0
 timeout 170 systemctl start "backup-\$name.service" || rc=\$?
@@ -329,11 +331,12 @@ set -euo pipefail
 name=$1 phase=$2 repo=$3
 systemctl reset-failed "backup-$name.service" 2>/dev/null || true
 find_restic_in_phase() {
-  local p cmd
+  local p exe cmd
   for p in /proc/[0-9]*; do
     [[ -r $p/cmdline ]] || continue
+    exe=$(readlink -f "$p/exe" 2>/dev/null || true)
+    [[ $exe == */restic ]] || continue
     cmd=$(tr '\0' ' ' <"$p/cmdline" 2>/dev/null || true)
-    [[ $cmd == *restic* ]] || continue
     if [[ $phase == backup && $cmd == *" backup "* ]]; then
       echo "${p#/proc/}"
       return 0
