@@ -190,7 +190,7 @@ steps_async_change_refused_and_undo() {
   check_vm UNDO_STEP_1 'set -eu; for _ in $(seq 1 40); do [[ -s ~/.local/state/undo-step ]] && break; sleep 0.1; done; [[ $(paste -sd"," ~/.local/state/undo-step) == old ]]; echo UNDO_STEP_1' || return
   apply_session "$(user_svc_body '' '' "$s_new")" || return
   check_vm UNDO_STEP_2 'set -eu; for _ in $(seq 1 40); do [[ $(wc -l <~/.local/state/undo-step) == 2 ]] && break; sleep 0.1; done; [[ $(paste -sd"," ~/.local/state/undo-step) == old,new ]]; echo UNDO_STEP_2' || return
-  in_vm 'agos undo' </dev/null || return
+  undo_within 1 || return
   check_vm UNDO_STEP_3 'set -eu; for _ in $(seq 1 40); do [[ $(wc -l <~/.local/state/undo-step) == 3 ]] && break; sleep 0.1; done; [[ $(paste -sd"," ~/.local/state/undo-step) == old,new,old ]]; echo UNDO_STEP_3'
 }
 

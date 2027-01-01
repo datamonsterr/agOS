@@ -86,6 +86,11 @@ user_services_sockets_timers_and_restart() {
     echo "unexpected reload or restart on H5 change: pids $pids_before -> $pids_after, reloads $reloads_before -> $reloads_after"
     return 1
   }
+  check_vm H5_UPDATED '
+    set -eu
+    [[ $(systemd-run --user --quiet --wait --collect --pipe printenv AGOS_H5_VAR) == v2 ]]
+    echo H5_UPDATED
+  ' || return
 
   reloads_before=$reloads_after
   apply_session "$(user_svc_body 'EnvVar { name: "AGOS_H5_VAR", value: "v2" }' "$svc_a_two, $svc_b, $tick, $sock")" "" 'File { path: "/etc/agos-session-bump", text: "1\n" }' || return
@@ -280,6 +285,19 @@ user_service_refusals() {
   done
 }
 
+invalid_user_unit() {
+  local before invalid='Service { name: "typo", run: "sleep 60", more: "[Service]\nBadSetting=yes\n" }'
+  before=$(system) || return
+  if apply_session "$(user_svc_body '' "$invalid")" >"$state/refused" 2>&1; then
+    echo "systemd warning accepted"
+    return 1
+  fi
+  if ! grep -q BadSetting "$state/refused" || grep -q "so this machine is back on" "$state/refused" || [[ $(system) != "$before" ]]; then
+    cat "$state/refused"
+    return 1
+  fi
+}
+
 user_manager_exit_and_stop() {
   local svc_v1='Service { name: "svc-a", run: "echo mgr-v1 >~/.local/state/mgr; sleep infinity" }'
   local svc_v2='Service { name: "svc-a", run: "echo mgr-v2 >~/.local/state/mgr; sleep infinity" }'
@@ -397,7 +415,7 @@ undo_removes_user_services() {
     fi
     echo UNDO_CLEAN
   ' || return
-  in_vm 'agos undo' </dev/null || return
+  undo_within 1 || return
   check_vm UNDO_RESTORED 'set -eu; systemctl --user is-active boot-svc.service; echo UNDO_RESTORED'
 }
 
@@ -409,6 +427,7 @@ tests() {
   expect - "H10 user on_fail runs once an hour with journal output and not during a switch" user_service_on_fail
   expect - "H10 user service failures refuse change and restore old text; previously broken or activating services are named" user_service_failure_and_broken
   expect - "H10 refuses agos- prefix, base user unit, user!=Agent, open_ports, files and empty run" user_service_refusals
+  expect - "H10 a warning from systemd about a user unit refuses the change before switching" invalid_user_unit
   expect - "H10 systemctl --user exit is restarted, kill -STOP refuses service change while unrelated change and undo go on" user_manager_exit_and_stop
   expect - "H10 after restart without login: user service runs with zero user sessions" survives_restart_without_login
   expect - "H10 undo removes user services" undo_removes_user_services

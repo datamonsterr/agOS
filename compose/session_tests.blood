@@ -258,6 +258,14 @@ test "H10 compose includes home service package paths and refuses unknown home s
         bad.home.services = [fleet.Service { name: "worker", run: "true", packages: ["no-such-pkg"] }]
         let found = problems(BASE, bad, machine([]), index(), Map.new())?
         assert found.len() == 1 && found[0] is .UnknownPackage { machine: "box", name: "no-such-pkg", .. }
+
+        // The CLI also runs compose after the schema reported a pasted token.
+        let token = "gho_1234567890abcdefghij"
+        bad.home.services[0].packages = [token.clone()]
+        assert fleet.problems(bad).any({ p => p is .SecretInHome { .. } })
+        for problem in problems(BASE, bad, machine([]), index(), Map.new())? {
+            assert !explain(problem).contains(token)
+        }
     }
 }
 
@@ -396,5 +404,24 @@ test "H14 step reading .gitconfig hashes git/folder-N leaves and .config/git/ign
         assert h_cfg_ign == h_cfg_0
         assert h_ign_ign != h_ign_0
         assert h_plain_ign == h_plain_0
+    }
+}
+
+test "H14 step tracks folder snapshots and merged settings even when only their contents change" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.home.folders = [fleet.Folder { path: ".themes", from: "theme" }]
+        m.home.settings = [fleet.Settings { path: ".config/prefs", format: .Json, keep: true, value: std.json.Value.parse("{\"k\":1}")? }]
+        m.home.steps = [fleet.Step { name: "update", run: "true", reads: [".themes", ".config/prefs"] }]
+        let folders: Map<str, str> = Map.new()
+        folders.insert("theme", RG)
+        let .Some(first) = find_step_hash(step_leaves(tree(BASE, m, index(), [], folders)?), "update") else { assert false; return }
+        folders.insert("theme", FD)
+        let .Some(next) = find_step_hash(step_leaves(tree(BASE, m, index(), [], folders)?), "update") else { assert false; return }
+        assert first != next
+        m.home.settings[0].value = std.json.Value.parse("{\"k\":2}")?
+        let .Some(last) = find_step_hash(step_leaves(tree(BASE, m, index(), [], folders)?), "update") else { assert false; return }
+        assert next != last
     }
 }
