@@ -53,13 +53,12 @@ same_files() {
 same_unit() {
   [[ -f $1/units/$3 && -f $2/units/$3 && $(<"$1/units/$3") == "$(<"$2/units/$3")" ]]
 }
-# A cut can leave an unchecked drop-in running. Only a difference for this
-# service makes its earlier failure evidence against the candidate.
-checked_dropin() { # UNIT SYSTEMS...
+# Use the systems from before the switch, even on rollback. The candidate we
+# just rejected cannot explain a failure that was already there.
+checked_dropin() { # UNIT
   local file=$1.d/zz-agos.conf from
-  shift
-  for from in "$@"; do
-    [[ $from == "$default" ]] && continue
+  for from in "${ran[@]}"; do
+    [[ $from == "$default" || $from -ef /run/booted-system ]] && continue
     [[ -e $from/units/$file || -e $default/units/$file ]] || continue
     same_unit "$from" "$default" "$file" || return 1
   done
@@ -79,8 +78,8 @@ remember_stops() {
   # ExecStopPost reads this as the service's user. The IDs are public systemd properties.
   ((${#hooks[@]} == 0)) || (umask 022; exec systemctl show -P InvocationID "${!hooks[@]}" >>/run/agos-stopped)
 }
-# Keep these through a rollback. A failed restart can leave a formerly active service stopped.
-declare -A running_base=()
+# Keep the original state through rollback, even if a drop-in repairs a broken daemon.
+declare -A base_state=() running_base=()
 deferred=()
 report_deferred() {
   ((${#deferred[@]} == 0)) || say "changes to ${deferred[*]} take effect after a restart"
@@ -135,6 +134,12 @@ switch() {
     gone[agos-proxy@${unit%.socket}.service]=1
   done
   ((${#gone[@]} + ${#restart[@]} == 0)) || units=
+  # daemon-reload can apply RuntimeMaxSec to a running service immediately.
+  for unit in "${!dropins[@]}"; do
+    [[ -e $new/etc/systemd/system/$unit && -z ${base_state[$unit]-} ]] || continue
+    base_state[$unit]=$(systemctl show -P ActiveState "$unit") || failed=1
+  done
+  ((failed == 0)) || [[ -n $back ]] || return 1
   echo "$new" >>"$live"
   # Only what systemd has: it refuses the whole list when it does not know one of them.
   ((${#gone[@]} == 0)) || mapfile -t loaded < <(systemctl list-units --all --full --plain --no-legend "${!gone[@]}" |
@@ -173,7 +178,7 @@ switch() {
   fi
   # On the way back each step still has to run, even if a previous one failed.
   ((failed == 0)) || [[ -n $back ]] || return 1
-  local state source recover=() retry=()
+  local policy source recover=() retry=()
   for unit in "${!dropins[@]}"; do
     # NixOS writes these policies in the unit or in overrides.conf, including for aliases.
     source=$new/etc/systemd/system/$unit
@@ -183,33 +188,30 @@ switch() {
       continue
     elif (($? != 1)); then failed=1; continue; fi
     # Ask after daemon-reload so a drop-in can set or clear the policy too.
-    state=$(systemctl show -p ActiveState -p RefuseManualStop -p Type "$unit") || { failed=1; continue; }
-    if [[ $state == *RefuseManualStop=yes* ]]; then
+    policy=$(systemctl show -p RefuseManualStop -p Type -p RemainAfterExit "$unit") || { failed=1; continue; }
+    if [[ $policy == *RefuseManualStop=yes* ]]; then
       deferred+=("$unit")
       continue
     fi
-    if [[ -n ${running_base[$unit]-} ]]; then
-      # A failed restart can leave a formerly active service stopped.
-      recover+=("$unit")
-    else
-      case $state in
-        *ActiveState=active* | *ActiveState=reloading*) ;;
-        *ActiveState=failed* | *ActiveState=activating*)
-          # A running oneshot is activating. Leave it and any failed job to their trigger.
-          [[ $state != *Type=oneshot* ]] || continue
-          recover+=("$unit")
-          if checked_dropin "$unit" "${systems[@]}"; then
-            # The new settings may repair it. A fault that predates this
-            # change must still allow the operator to apply or undo it.
-            retry+=("$unit")
-            known+=$'\n'$unit
-            continue
-          fi
-          ;;
-        *) continue ;; # Leave an idle service to its trigger.
-      esac
-      running_base[$unit]=1
-    fi
+    case ${base_state[$unit]} in
+      active | reloading)
+        # A failed restart can leave a formerly active service stopped.
+        [[ -z ${running_base[$unit]-} ]] || recover+=("$unit")
+        ;;
+      failed | activating | deactivating)
+        # Leave a job to its trigger unless it should stay active after it exits.
+        [[ $policy != *Type=oneshot* || $policy == *RemainAfterExit=yes* ]] || continue
+        recover+=("$unit")
+        if checked_dropin "$unit"; then
+          # Try to repair an old fault, but let the switch or rollback proceed.
+          retry+=("$unit")
+          known+=$'\n'$unit
+          continue
+        fi
+        ;;
+      *) continue ;; # Leave an idle service to its trigger.
+    esac
+    running_base[$unit]=1
     restart[$unit]=1
   done
   ((failed == 0)) || [[ -n $back ]] || return 1
@@ -272,8 +274,11 @@ keep() { # SYSTEM NIX-ENV-ARGUMENTS...
 
 mapfile -t ran <"$live"
 # A cut during agos-check leaves only the unchecked candidate in agos-live.
-# Even a different change must go back to the last system that passed.
-if [[ -e $default/agos && ( $old == "$new" || " ${ran[*]} " != *" $default "* ) ]]; then old=$default; fi
+# An older system chosen in the boot menu can also be there on its own.
+if [[ -e $default/agos && ( $old == "$new" ||
+      ( " ${ran[*]} " != *" $default "* && ! $old -ef /run/booted-system ) ) ]]; then
+  old=$default
+fi
 ran+=("$default")
 # Check the candidate units together while reading the old system's state.
 verify=() verifier=
