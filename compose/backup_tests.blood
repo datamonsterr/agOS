@@ -37,15 +37,19 @@ test "a machine without backups has no backup units, keys, or etc entries" {
     }
 }
 
-test "local backup composes a root timer service, 0755 file in agos/etc, and one key with no agos/live line" {
+test "local backup composes a root timer service, tools/bin/restic, 0755 file in agos/etc, and optional on_fail" {
     provide { std.sys.MemFs } {
         backup_store()?
         let m = machine([])
-        m.parts = [fleet.backup("data", ["/var/lib/app"], "/mnt/backups", "Mon 03:00", "echo prep")]
+        m.parts = [
+            fleet.backup("data", ["/var/lib/app"], "/mnt/backups", "Mon 03:00", "echo prep", "", "--keep-daily 7", "cat >/run/data-fail"),
+            fleet.backup("plain", ["/var/lib/plain"], "/mnt/plain"),
+        ]
         let t = tree(BASE, m, backup_index(), [], Map.new())?
         let own = self_path("agos-box")
 
         assert package_paths(m, backup_index()).contains(RESTIC)
+        assert leaf_of(t, "tools/bin/restic")? == .Link { to: "$RESTIC/bin/restic" }
 
         let svc = text_of(t, "units/backup-data.service")?
         assert unit_section_of(svc, "ConditionPathExists=/run/agos/keys/backup-data") == "Unit"
@@ -54,10 +58,13 @@ test "local backup composes a root timer service, 0755 file in agos/etc, and one
         assert unit_section_of(svc, "StateDirectory=backup-data") == "Service"
         assert !svc.contains("User=agent")
         assert !svc.contains("DynamicUser=yes")
-        assert svc.contains("$RESTIC/bin")
         assert svc.contains("/etc/backup/data")
         assert svc.contains("OnFailure=agos-failed@backup-data.service")
         assert t.leaves.contains("units/agos-failed@backup-data.service")
+
+        let plain_svc = text_of(t, "units/backup-plain.service")?
+        assert !plain_svc.contains("OnFailure=")
+        assert !t.leaves.contains("units/agos-failed@backup-plain.service")
 
         let timer = text_of(t, "units/backup-data.timer")?
         assert unit_section_of(timer, "OnCalendar=Mon 03:00") == "Timer"
@@ -66,13 +73,14 @@ test "local backup composes a root timer service, 0755 file in agos/etc, and one
         assert !timer.contains("LoadCredential=")
         assert leaf_of(t, "units/timers.target.wants/backup-data.timer")? == .Link { to: "../backup-data.timer" }
 
-        assert text_of(t, "agos/services")? == "backup-data.timer\n"
-        assert text_of(t, "agos/keys")? == "backup-data backup-data\n"
+        assert text_of(t, "agos/services")? == "backup-data.timer\nbackup-plain.timer\n"
+        assert text_of(t, "agos/keys")? == "backup-data backup-data\nbackup-plain backup-plain\n"
 
         let wrapper = text_of(t, "files/backup/data")?
         assert wrapper.contains("/mnt/backups")
         assert wrapper.contains("/run/agos/keys/backup-data")
-        assert wrapper.contains("echo prep") || svc.contains("echo prep")
+        assert wrapper.contains("/run/current-system/tools/bin/restic")
+        assert svc.contains("echo prep")
         assert leaf_of(t, "etc/backup/data")? == .Link { to: "$own/files/backup/data" }
         assert text_of(t, "etc/backup/data.mode")? == "0755"
         assert text_of(t, "etc/backup/data.uid")? == "root"
@@ -84,7 +92,7 @@ test "local backup composes a root timer service, 0755 file in agos/etc, and one
     }
 }
 
-test "sftp backup composes two keys, known_hosts, and SSH keepalive settings" {
+test "sftp backup composes two keys, known_hosts, ConnectTimeout=30, and SSH keepalive settings" {
     provide { std.sys.MemFs } {
         backup_store()?
         let hk = "backup.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
@@ -101,9 +109,13 @@ test "sftp backup composes two keys, known_hosts, and SSH keepalive settings" {
 
         let wrapper = text_of(t, "files/backup/offsite")?
         assert wrapper.contains("/run/agos/keys/backup-offsite-ssh")
+        assert wrapper.contains("/run/current-system/tools/bin/restic")
         assert wrapper.contains("BatchMode=yes")
+        assert wrapper.contains("ConnectTimeout=30")
         assert wrapper.contains("ServerAliveInterval=30")
         assert wrapper.contains("ServerAliveCountMax=4")
+        assert wrapper.contains("StrictHostKeyChecking=yes")
+        assert !wrapper.contains("StrictHostKeyChecking=no")
         let has_hk = wrapper.contains(hk)
         if !has_hk {
             let found = false
@@ -131,6 +143,6 @@ test "s3 backup composes only one key and keeps custom keep flags" {
 
         let wrapper = text_of(t, "files/backup/s3copy")?
         assert wrapper.contains("s3:https://s3.example/b")
-        assert wrapper.contains("--keep-daily 2") || svc.contains("--keep-daily 2")
+        assert svc.contains("--keep-daily 2")
     }
 }
