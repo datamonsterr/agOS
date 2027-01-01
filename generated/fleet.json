@@ -74,7 +74,9 @@
         "codex": {},
         "codex_rules": "",
         "opencode": {}
-      }
+      },
+      "services": [],
+      "steps": []
     }
   }
 ]

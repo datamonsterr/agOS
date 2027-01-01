@@ -1,0 +1,88 @@
+namespace fleet
+
+priv fn service_secret(s: Service) -> bool {
+    if secret(s.name) || secret(s.run) || secret(s.more) || secret(s.on_fail) { return true }
+    if s.user is .Named { name } && secret(name) { return true }
+    if s.packages.any({ p => secret(p) }) || s.keys.any({ k => secret(k) }) { return true }
+    if s.env.any({ v => secret(v.name) || secret(v.value) }) || s.ports.any({ p => secret(p.from) }) { return true }
+    for f in s.files {
+        if secret(f.path) || secret(f.text) || secret(f.mode) || secret(f.owner) || secret(f.group) { return true }
+    }
+    match s.when {
+        .At { calendar } => secret(calendar)
+        .OnConnect { to } => secret(to)
+        .OnChange { path } => secret(path)
+        _ => false
+    }
+}
+
+priv fn low_port(key: str, address: str) -> bool {
+    if key != "ListenStream" && key != "ListenDatagram" && key != "ListenSequentialPacket" { return false }
+    if address.is_empty() || address.starts_with("/") || address.starts_with("@") || address.starts_with("%") { return false }
+    let parts = address.split(":")
+    let port = parts[parts.len() - 1].split("%")[0]
+    (std.num.parse_u64(port) ?? std.u64.MAX) < 1024
+}
+
+priv fn check_home_services(mut found: Vec<Invalid>, name: str, services: Vec<Service>) {
+    let seen: Set<str> = Set.new()
+    for s in services {
+        if service_secret(s) {
+            found.push(.SecretInHome { name: name.clone(), path: "home.services" })
+            continue
+        }
+        let service = s.name.clone()
+        if service.starts_with("agos-") {
+            found.push(SessionInvalid.ReservedHomeServiceName { name: name.clone(), service: service.clone() }.to_invalid())
+        } else if !label(service, 26) {
+            found.push(SessionInvalid.BadHomeServiceName { name: name.clone(), service: service.clone() }.to_invalid())
+        } else if !seen.insert(service.clone()) {
+            found.push(SessionInvalid.DuplicateHomeService { name: name.clone(), service: service.clone() }.to_invalid())
+        }
+        for (field, bad) in [
+            ("user", !(s.user is .Agent)), ("open_ports", !s.open_ports.is_empty()), ("ports", !s.ports.is_empty()),
+            ("keys", !s.keys.is_empty()), ("files", !s.files.is_empty()), ("run", s.run.trim().is_empty()),
+        ] {
+            if bad { found.push(SessionInvalid.MachineService { name: name.clone(), service: service.clone(), field: field.clone() }.to_invalid()) }
+        }
+        check_service(name, s, mut found, true)
+    }
+}
+
+priv fn check_steps(mut found: Vec<Invalid>, m: Machine, paths: Set<str>) {
+    if m.home.steps.is_empty() { return }
+    let name = m.name.clone()
+    let seen: Set<str> = Set.new()
+    let git = m.home.git.clone()
+    git.ignore = []
+    let has_git = git != empty_home().git
+    for s in m.home.steps {
+        if secret(s.name) || secret(s.run) || s.reads.any({ p => secret(p) }) {
+            found.push(.SecretInHome { name: name.clone(), path: "home.steps" })
+            continue
+        }
+        let step = s.name.clone()
+        if step.starts_with("agos-") {
+            found.push(SessionInvalid.ReservedStepName { name: name.clone(), step: step.clone() }.to_invalid())
+        } else if !label(step, 26) {
+            found.push(SessionInvalid.BadStepName { name: name.clone(), step: step.clone() }.to_invalid())
+        } else if !seen.insert(step.clone()) {
+            found.push(SessionInvalid.DuplicateStep { name: name.clone(), step: step.clone() }.to_invalid())
+        }
+        if s.run.trim().is_empty() {
+            found.push(SessionInvalid.EmptyStepRun { name: name.clone(), step: step.clone() }.to_invalid())
+        } else if s.run.contains("\u{0}") {
+            found.push(SessionInvalid.NulInStep { name: name.clone(), step: step.clone() }.to_invalid())
+        }
+        for read in s.reads {
+            let file = match read {
+                ".gitconfig" => has_git
+                ".config/git/config" | ".local/state/agos/home" => false
+                _ => paths.contains(read)
+            }
+            if !file && !m.packages.contains(read) {
+                found.push(SessionInvalid.BadStepRead { name: name.clone(), step: step.clone(), read: read.clone() }.to_invalid())
+            }
+        }
+    }
+}
