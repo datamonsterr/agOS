@@ -411,9 +411,48 @@ if [[ $what == --back ]]; then
   ((failed)) || say "back on $new"
   exit "$failed"
 fi
+# Check home/ssh/config before switching: /etc/ssh/ssh_config includes it, so one bad
+# keyword or value breaks every outgoing ssh and Git-over-SSH command on the machine.
+validate_ssh_config() {
+  local cfg=$1 err line n agent_home agent_uid rc=0
+  [[ -f $cfg ]] || return 0
+  # Override options that make ssh -G resolve DNS or fail without a command, and set agent's
+  # environment so ${HOME}/${XDG_RUNTIME_DIR} expand deterministically (including in agos-update).
+  agent_home=~agent
+  agent_uid=$(id -u agent) || return 1
+  err=$(HOME="$agent_home" XDG_RUNTIME_DIR="/run/user/$agent_uid" \
+    timeout 10 ssh -T -G \
+    -o CanonicalizeHostname=no \
+    -o CanonicalizePermittedCNAMEs=none \
+    -o ForkAfterAuthentication=no \
+    -F "$cfg" agos-validate 2>&1 >/dev/null) || rc=$?
+  ((rc != 0)) || return 0
+  err=${err//$'\r'/}
+  if ((rc == 124)); then
+    say "timed out validating home/ssh/config"
+  else
+    say "invalid home/ssh/config"
+  fi
+  printf '%s\n' "$err" >&2 || true
+  local -a lines=()
+  mapfile -t lines <"$cfg"
+  local -A shown=()
+  while IFS= read -r line; do
+    if [[ $line =~ line\ ([0-9]+): ]]; then
+      n=${BASH_REMATCH[1]}
+      if [[ -z ${shown[$n]-} ]] && ((n >= 1 && n <= ${#lines[@]})); then
+        shown[$n]=1
+        printf '  line %d: %s\n' "$n" "${lines[n - 1]}" >&2 || true
+      fi
+    fi
+  done <<<"$err"
+  return 1
+}
+
 # Check the candidate units together while reading the old system's state.
 verify=() verifier=
 if [[ $what != --undo ]]; then
+  validate_ssh_config "$new/home/ssh/config" || exit 1
   for path in "$new"/units/*.{service,timer,socket,path,mount} "$new"/units/*.d/zz-agos.conf; do
     unit=${path#"$new/units/"}
     # sshd with "ssh: false". systemd has nothing to read there, also not when it has a drop-in.

@@ -172,6 +172,7 @@ rec {
       guard
       loadPorts
       nix
+      openssh
       systemd
       util-linux
     ];

@@ -57,16 +57,19 @@ take_lock() {
 compose() { "$from/agos/compose" "$from" "$(</proc/sys/kernel/hostname)" "$@" <<<"$fleet" || return 1; }
 # What the cache may not have, such as Claude Code, has a recipe here: a download from its maker.
 realise() { # NAME OF THE ROOT, PATHS...
-  local root=$1 path recipe missing inputs=()
+  local root=$1 path recipe missing inputs=() options=()
   shift
   (($#)) || return 0
   for path in "$@"; do
     recipe=$from/agos/downloads/${path##*/}
-    [[ ! -e $recipe ]] || path=$(readlink -e "$recipe")
+    # Only this process may run a recipe. What was live and is gone now ends the apply, and the next one gets it.
+    [[ $root != own ]] || path=$(readlink -e "$recipe")
     inputs+=("$path")
   done
+  # No cache has these, and who asks one has a thread for it when Nix forks, see below.
+  [[ $root != own ]] || options=(--option substitute false)
   # Keep Nix's exit code. A failed build or a wrong hash gets 100 or more.
-  nix-store --add-root "$work/$root" --realise "${inputs[@]}" >/dev/null || {
+  nix-store --add-root "$work/$root" --realise "${inputs[@]}" "${options[@]}" >/dev/null || {
     [[ $? == 1 ]] || exit 1
     missing=$(nix-store --check-validity --print-invalid "$@") || exit 1
     [[ -n $missing ]] || exit 1
@@ -75,6 +78,11 @@ realise() { # NAME OF THE ROOT, PATHS...
     done <<<"$missing"
     exit 3
   }
+}
+# The live system links to it: in the tools, or in the programs of a service. Only these links count. A config can name
+# it in a comment too. And that a file is there proves nothing: a download with a wrong hash stays in the store.
+is_live() {
+  [[ -n $(find "$now/tools/bin/" "$now/programs/" \( -lname "$1" -o -lname "$1/*" \) -print -quit 2>/dev/null) ]]
 }
 # Downloads what the machine does not have yet, and keeps it from a cleanup until the end.
 get_packages() {
@@ -86,9 +94,8 @@ get_packages() {
   [[ $fleet != '{"problems":['* ]] || { echo "agos apply: the config is wrong, see agos evaluate" >&2; exit 1; }
   mapfile -t paths <"$work/packages"
   for path in "${paths[@]}"; do
-    # What the live system has needs no download, and no second process. That the file is there proves nothing: a
-    # download with a wrong hash stays in the store too.
-    if [[ ! -e $from/agos/downloads/${path##*/} || -n $(find "$now/tools/bin/" -maxdepth 1 -lname "$path*" -print -quit 2>/dev/null) ]]; then
+    # What is live needs no download, and no second process.
+    if [[ ! -e $from/agos/downloads/${path##*/} ]] || is_live "$path"; then
       others+=("$path")
     else
       own+=("$path")
