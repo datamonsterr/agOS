@@ -36,8 +36,6 @@ PRESETS = json.loads(pathlib.Path("installer/presets.json").read_text())
 START = {start["id"]: start["items"] for start in PRESETS["start"]}
 # "ssh" installs almost nothing, for a quick look. The default is what an owner gets.
 CHOICE = os.environ.get("AGOS_BUNDLE", "default")
-# In the small letters of a console, some words are hard to read.
-FIRST_START = ("with your SSH key", "to see this again")
 broken = set()
 results = []
 
@@ -310,15 +308,24 @@ COMMANDS = {
 }  # fmt: skip
 
 
+def servers_of(chosen):
+    """The machine downloads these itself, at its first start."""
+    return [i["id"] for g in BUNDLE for i in g["items"] if i["id"] in chosen and "first_start_mb" in i]
+
+
+def first_start(chosen):
+    """What the console says. Only some words: others are hard to read in its small letters."""
+    return ("with your SSH key", "to see how the servers are now" if servers_of(chosen) else "to see this again")
+
+
 def works(machine, name, chosen):
     """The installed system: its name, its own check, its configuration, and what was chosen for it."""
     machine.wait_for_ssh()
     done = machine.ssh("hostname; sudo -n id -u; ls -l /home/agent/agos /home/agent/agos/config")
     assert done.stdout.startswith(f"{name}\n0\n"), done
     items = {i["id"]: i for g in BUNDLE for i in g["items"]}
-    servers = [i for i in chosen if "first_start_mb" in items[i]]
+    servers = servers_of(chosen)
     if servers:
-        # The machine downloads these itself, at its first start.
         states = " ".join(f"/var/lib/{s}/agos-state" for s in servers)
         machine.wait_until(lambda: machine.ssh(f"cat {states}").stdout.split() == ["running"] * len(servers), 600)
     check = machine.ssh("agos-check")
@@ -502,7 +509,7 @@ def first():
         # The stick is still in, so the firmware has to choose the disk by itself.
         works(machine, "lab-1", chosen)
         (WORK / "identity").write_text("\n".join(identity(machine)))
-        machine.picture("first-start", *FIRST_START)
+        machine.picture("first-start", *first_start(chosen))
         machine.switch_off()
     assert fingerprint(other) == before, "the other disk is not the same any more"
     other.unlink()
@@ -543,7 +550,7 @@ def second():
         works(machine, "lab-2", saved("answers.json")["bundle"])
         minutes = (time.monotonic() - powered_on) / 60
         print(f"--    second: from power on to a machine that passes its check in {minutes:.1f} minutes")
-        machine.picture("first-start", *FIRST_START)
+        machine.picture("first-start", *first_start(saved("answers.json")["bundle"]))
         same = set(identity(machine)) & set((WORK / "identity").read_text().split())
         assert not same, f"both machines have {same}"
         assert minutes <= 15, f"{minutes:.1f} minutes"
@@ -574,7 +581,7 @@ def data():
         machine.wait_for("screen done", 1500, also=["screen failed"])
         machine.picture("done", f"{name} is ready", "Pull out the stick")
         works(machine, name, bundle)
-        machine.picture("first-start", *FIRST_START)
+        machine.picture("first-start", *first_start(bundle))
     remove_disk("data")
     # The criterion is about all kinds of machines. A result counts only for the same code.
     others = [pathlib.Path(f".agos/vm-stick-{part}") for part in ("again", "second")]
