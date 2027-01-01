@@ -172,7 +172,10 @@ disallowed_nix_settings_and_bypasses_refused() {
   refuse_nix "store override" '["hello", "git"]' 'Part { nix: "store = /tmp/other-store\n" }' 'store =|"store"' || return
   refuse_nix "flake-registry override" '["hello", "git"]' 'Part { nix: "flake-registry = /tmp/empty.json\n" }' 'flake-registry' || return
   refuse_nix "substitute false" '["hello", "git"]' 'Part { nix: "substitute = false\n" }' 'substitute' || return
-  refuse_nix "ssl-cert-file override" '["hello", "git"]' 'Part { nix: "ssl-cert-file = /etc/ssl/certs/ca-certificates.crt\n" }' 'ssl-cert-file' || return
+  # /etc/ssl/certs/ca-certificates.crt is already the base value in the VM.
+  in_vm 'cert=$(nix config show ssl-cert-file) && echo "--    base ssl-cert-file: $cert" &&
+    cp "$cert" /tmp/agos-other-certificates.crt' </dev/null || return
+  refuse_nix "ssl-cert-file override" '["hello", "git"]' 'Part { nix: "ssl-cert-file = /tmp/agos-other-certificates.crt\n" }' 'ssl-cert-file' || return
   refuse_nix "extra-experimental-features" '["hello", "git"]' 'Part { nix: "extra-experimental-features = ca-derivations\n" }' 'experimental-features' || return
 
   # Ways around Part.nix: File overrides and NIX_CONFIG on nix-daemon.
