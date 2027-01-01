@@ -231,14 +231,19 @@ def sysctl():
 def tmpfiles():
     files = sorted((new / "files/tmpfiles.d").glob("*.conf"))
     writes = set()
+    directories = set()
     for line in records(files):
         words = shlex.split(line)
         if len(words) < 2:
             continue  # systemd-tmpfiles gives the line number
         kind, name = words[:2]
         path = Path(name)
-        if kind.startswith("d") and path.exists() and not path.is_dir():
-            raise ValueError(f"{path}: expected a directory")
+        if kind.startswith("d"):
+            if path in directories:
+                raise ValueError(f"{path}: duplicate directory in tmpfiles.d")
+            directories.add(path)
+            if path.exists() and not path.is_dir():
+                raise ValueError(f"{path}: expected a directory")
         if kind.startswith("w") and name.startswith("/sys/"):
             remember(path)
             writes.add(path)
