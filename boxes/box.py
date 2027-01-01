@@ -79,7 +79,7 @@ def prepare():
 
 def profile_environment(system):
     # Pass one argument per value. An env-file cannot represent a quoted value with line breaks.
-    profile = f"{system}/home/shell/box.json"
+    profile = os.path.join(system, "home/shell/box.json")
     if not os.path.isfile(profile):
         return
     with open(profile, encoding="utf-8") as file:

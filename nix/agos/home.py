@@ -614,7 +614,7 @@ try:
     each(sorted(later - desired, reverse=True), remove)
     each(sorted(wanted), add)
     # Claude Code takes a Bash snapshot only when this file exists. Never replace a user's file or link.
-    if os.path.isdir(system + "/home/shell/rc"):
+    if os.path.isdir(os.path.join(system, "home/shell/rc")):
         try:
             open(".bashrc", "x").close()
         except FileExistsError:
