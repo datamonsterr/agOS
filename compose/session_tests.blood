@@ -415,9 +415,9 @@ test "H14 step tracks folder snapshots and merged settings even when only their 
         m.home.settings = [fleet.Settings { path: ".config/prefs", format: .Json, keep: true, value: std.json.Value.parse("{\"k\":1}")? }]
         m.home.steps = [fleet.Step { name: "update", run: "true", reads: [".themes", ".config/prefs"] }]
         let folders: Map<str, str> = Map.new()
-        folders.insert("theme", RG)
+        folders.insert("theme", RG.clone())
         let .Some(first) = find_step_hash(step_leaves(tree(BASE, m, index(), [], folders)?), "update") else { assert false; return }
-        folders.insert("theme", FD)
+        folders.insert("theme", FD.clone())
         let .Some(next) = find_step_hash(step_leaves(tree(BASE, m, index(), [], folders)?), "update") else { assert false; return }
         assert first != next
         m.home.settings[0].value = std.json.Value.parse("{\"k\":2}")?
