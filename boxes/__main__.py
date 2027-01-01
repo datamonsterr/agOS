@@ -20,10 +20,11 @@ import time
 
 import mcp
 from apps import add
-from box import UID, Box, boxes, clean, prepare
+from box import UID, Box, active_profile, boxes, clean, prepare
+from forward import cdp, list_forwards, start_forward, stop_forward
 from screen import ACTIONS, Failed, parameters
 
-COMMANDS = {"add": add, **ACTIONS}
+COMMANDS = {"add": add, "cdp": cdp, **ACTIONS}
 
 
 def size(text):
@@ -47,17 +48,21 @@ def show():
                 memory = f"{used} MB of {most} MB" + (f", {killed} programs ended for lack of memory" if killed else "")
             except OSError:
                 memory = "ended"
-            print(f"{box.name}\t{memory}\tused {minutes} min ago\t{box.folder or '-'}")
+            profile = active_profile(box)
+            tail = f"\tprofile:{profile}" if profile else ""
+            print(f"{box.name}\t{memory}\tused {minutes} min ago\t{box.folder or '-'}{tail}")
 
 
 def arguments():
     parser = argparse.ArgumentParser(prog="agos box", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--name", help="a second box for this worktree, or a box without a worktree")
+    parser.add_argument("--profile", help="persist Chromium profile under ~/.local/share/agos-box-profiles/NAME")
     commands = parser.add_subparsers(dest="action", required=True, metavar="COMMAND")
 
     def command(name, text):
         new = commands.add_parser(name, help=text, description=text)
         new.add_argument("--name", default=argparse.SUPPRESS, help=argparse.SUPPRESS)  # agents write it here too
+        new.add_argument("--profile", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
         return new
 
     run = command("run", "run a command in the box: agos box run -- npm test")
@@ -76,6 +81,12 @@ def arguments():
             new.add_argument(argument, type=types[argument], **optional)
         if has_subtitle:
             new.add_argument("--say", default="", metavar="TEXT", help="what happens here, as a subtitle for agos box record")
+    forward = command("forward", "forward a box TCP port to 127.0.0.1 on the host")
+    forward.add_argument("--stay", action="store_true", help="run in the foreground until Ctrl+C or the box stops")
+    forward.add_argument("--stop", action="store_true", help="stop forwarding this port")
+    forward.add_argument("--list", action="store_true", help="list active forwards for this box")
+    forward.add_argument("port", nargs="?", type=int, help="TCP port inside the box")
+    forward.add_argument("host_port", nargs="?", type=int, default=None, help="host port on 127.0.0.1 (0 for ephemeral)")
     watch = command("watch", "look at the screen and take over the mouse, for people")
     watch.add_argument("--stay", action="store_true", help=argparse.SUPPRESS)
     watch.add_argument("box", nargs="?", help="any box that agos box list shows")
@@ -88,11 +99,12 @@ def arguments():
 
 def main():
     args = vars(arguments())
-    do, extra = args.pop("action"), args.pop("name")
+    do = args.pop("action")
+    extra, profile = args.pop("name"), args.pop("profile")
     if UID == 0:
         raise Failed("run this without sudo: a box belongs to the user of the agent")
     if do == "mcp":
-        return mcp.serve(lambda: Box.here(extra))
+        return mcp.serve(lambda: Box.here(extra), profile=profile)
     prepare()
     if do == "list":
         return show()
@@ -102,14 +114,24 @@ def main():
         for box in boxes() if args["all"] else [Box.here(extra)]:
             box.remove()
         return
-    if do == "watch" and args["box"]:
+    if do == "forward" and (args["list"] or args["stop"]):
+        box = Box.here(extra)
+        if not box.alive():
+            if args["list"]:
+                print("no forwards")
+            elif args["port"] is None:
+                raise Failed("give a port to stop, or use --list")
+            else:
+                stop_forward(box, args["port"])
+            return
+    elif do == "watch" and args["box"]:
         found = [box for box in boxes() if box.name == args["box"]]
         if not found:
             raise Failed(f"there is no box {args['box']}. See: agos box list")
         box = found[0]
     else:
         box = Box.here(extra)
-        box.ensure(args.pop("memory", None))
+        box.ensure(args.pop("memory", None), profile=profile)
     with box.in_use():
         if do == "run" and not args["detach"]:
             return box.run(args["command"], args["root"])
@@ -117,6 +139,16 @@ def main():
             text = box.launch(args["command"], root=args["root"])
         elif do == "shot":
             text = box.shot(args["file"])
+        elif do == "forward":
+            if args["list"]:
+                text = list_forwards(box)
+            elif args["port"] is None:
+                raise Failed("give a port to forward, or use --list")
+            elif args["stop"]:
+                stop_forward(box, args["port"])
+                text = None
+            else:
+                text = start_forward(box, args["port"], host_port=args["host_port"], stay=args["stay"])
         elif do == "watch":
             text = box.watch(args["stay"])
         else:

@@ -80,7 +80,9 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 | `agos box run -- COMMAND` | Run in the worktree’s box, creating it if needed |
 | `agos box add NAME` | Install a package from the official NixOS cache in the box |
 | `agos box shot [FILE]` | Write a PNG and print its path |
-| `agos box open URL` | Open a page in the box’s Chromium profile |
+| `agos box open URL` | Open a page in the box’s Chromium profile (CDP listens on box loopback port 9222) |
+| `agos box cdp [HOST_PORT]` | Forward the box’s Chromium CDP endpoint to `127.0.0.1` and print its JSON URLs |
+| `agos box forward PORT [HOST_PORT]` | Forward a box TCP port to `127.0.0.1`. `--stay` runs in the foreground, `--stop` stops it, `--list` shows active forwards |
 | `agos box windows` | List x, y, width, height and title for each window |
 | `agos box move X Y` | Move the pointer without clicking |
 | `agos box click X Y [BUTTON] [COUNT]` | Click once with the left button by default. Use `left 2` for a double click, or choose `middle` or `right` |
@@ -97,4 +99,4 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 | `agos box clean` | Remove unused boxes |
 | `agos box rm` | Discard the selected box |
 
-For [boxes](/agOS/guides/boxes/), `--name` accepts 1–20 ASCII letters, digits or hyphens. `run --root` selects root inside the box. Files that it writes into the worktree belong to another user outside. Launch the CLI without sudo.
+For [boxes](/agOS/guides/boxes/), `--name` accepts 1–20 ASCII letters, digits or hyphens. `--profile NAME` persists Chromium’s user data under `~/.local/share/agos-box-profiles/NAME` across box restarts (1–32 ASCII letters, digits, underscores or hyphens). `run --root` selects root inside the box. Files that it writes into the worktree belong to another user outside. Launch the CLI without sudo.

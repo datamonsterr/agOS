@@ -8,7 +8,7 @@ run=${1:-$(gh run list --workflow ci.yml --branch "$(git branch --show-current)"
 [[ $run =~ ^[0-9]+$ ]] || { echo "This branch has no CI run"; exit 2; }
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-gh run download "$run" --pattern 'results-*' --dir "$dir" >/dev/null 2>&1 || true
+setup/results.sh "$run" "$dir" >/dev/null 2>&1 || true
 mapfile -t failed < <(gh run view "$run" --json jobs --jq '.jobs[] | select(.conclusion | IN("failure", "timed_out", "cancelled")) | "\(.databaseId) \(.name)"' 2>/dev/null)
 ((${#failed[@]} > 0)) || { echo "Nothing failed in run $run"; exit; }
 for job in "${failed[@]}"; do

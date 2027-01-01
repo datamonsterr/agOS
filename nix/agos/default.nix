@@ -155,6 +155,7 @@ rec {
       kmod
       loadPorts
       nix
+      openssh
       python3
       systemd
       util-linux
