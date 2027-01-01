@@ -33,6 +33,7 @@ priv fn variables(s: fleet.Shell) -> Vec<fleet.EnvVar> {
     if !s.projects.is_empty() {
         vars.push(fleet.EnvVar { name: "DIRENV_CONFIG", value: "/run/current-system/home/shell/direnv" })
         vars.push(fleet.EnvVar { name: "BASH_ENV", value: "/etc/agos/bash-env" })
+        vars.push(fleet.EnvVar { name: "CLAUDE_ENV_FILE", value: "/run/current-system/home/shell/claude-env" })
     }
     vars
 }
@@ -116,6 +117,7 @@ priv fn add_shell(mut t: Tree, s: fleet.Shell) {
     t.put_text("home/shell/env.fish", shell_env(s, .Fish))
     t.put_text("home/shell/environment.conf", env_d(s))
     if !s.projects.is_empty() {
+        t.put_text("home/shell/claude-env", "[[ -z $${__agos_project_path-} ]] || export PATH=\"$$__agos_project_path\"\n")
         t.put_text("home/shell/direnv/direnv.toml", direnv_whitelist(s, "/home/agent"))
         t.put_text("home/shell/direnv/direnvrc", direnv_rc(s))
     }

@@ -14,6 +14,9 @@ while [[ -n $__agos_dir ]]; do
         [[ $line == *'is blocked. Run '* ]] || printf '%s\n' "$line" >&2
       done
     ))"
+    # Claude Code restores its startup PATH after BASH_ENV, then sources CLAUDE_ENV_FILE.
+    # shellcheck disable=SC2034
+    [[ -z ${DIRENV_DIR-} ]] || __agos_project_path=$PATH
     break
   fi
   __agos_dir=${__agos_dir%/*}
