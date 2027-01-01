@@ -5,6 +5,7 @@ namespace fleet
 @derive(std.Json, Eq, Show)
 pub struct Home {
     pub git: Git
+    pub ssh: Ssh = empty_ssh()
     pub files: Vec<HomeFile>
     pub settings: Vec<Settings> = []
     pub folders: Vec<Folder> = []
@@ -79,11 +80,18 @@ pub struct Git {
 }
 
 @derive(std.Json, Eq, Show)
-pub struct GitFolder { pub folder: str, pub name: str, pub email: str, pub settings: Vec<GitSetting> }
+pub struct GitFolder {
+    pub folder: str
+    pub name: str
+    pub email: str
+    pub signing: Signing = .Off
+    pub settings: Vec<GitSetting>
+}
 
 pub fn empty_home() -> Home {
     Home {
         git: Git { name: "", email: "", signing: .Off, ignore: [], lfs: false, settings: [], folders: [] }
+        ssh: empty_ssh()
         files: []
         settings: []
         folders: []

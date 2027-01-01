@@ -1,0 +1,186 @@
+namespace fleet
+
+priv fn ssh_sample() -> Machine {
+    Machine {
+        name: "box"
+        role: .Test
+        boot: .Uefi
+        state_version: "26.11"
+        ssh_keys: []
+        open_ports: []
+        packages: []
+        watchdog_secs: 0
+        auto_update: false
+        agent_memory_percent: 80
+    }
+}
+
+priv fn valid_known_host() -> str {
+    "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+}
+
+priv fn work_host() -> SshHost {
+    SshHost {
+        host: "github-work"
+        hostname: "github.com"
+        user: "git"
+        port: 22
+        identity_file: "/home/agent/.ssh/id_work"
+        identities_only: true
+        extra: [SshOption { key: "StrictHostKeyChecking", value: "yes" }]
+    }
+}
+
+priv fn ssh_with_byte(b: u8) -> str {
+    let raw: Vec<u8> = ['a', b, 'b']
+    std.text.from_utf8(raw) ?? ""
+}
+
+test "valid outbound ssh config with aliases, options, and known_hosts passes" {
+    let m = ssh_sample()
+    m.home.ssh = Ssh {
+        hosts: [
+            work_host(),
+            SshHost {
+                host: "github-personal"
+                hostname: "github.com"
+                user: "git"
+                port: 0
+                identity_file: "/home/agent/.ssh/id personal"
+                identities_only: true
+                extra: [SshOption { key: "ProxyCommand", value: "ssh -W %h:%p bastion" }]
+            },
+        ]
+        known_hosts: [
+            valid_known_host(),
+            "[127.0.0.1]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+            "@cert-authority *.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+        ]
+    }
+    assert problems(m) == []
+}
+
+test "old home JSON without ssh still decodes" {
+    let old = "{\"git\":{\"name\":\"\",\"email\":\"\",\"signing\":\"Off\",\"ignore\":[],\"lfs\":false,\"settings\":[],\"folders\":[]},\"files\":[]}"
+    let h = std.json.decode<Home>(old)?
+    assert h.ssh == empty_ssh()
+}
+
+test "bad and duplicate ssh host patterns are refused" {
+    for bad in ["", " ", " work", "work ", "a\nb", "a\rb", "a\tb", ssh_with_byte(0), "work#comment", "a\"b", "a\\b"] {
+        let m = ssh_sample()
+        m.home.ssh.hosts = [SshHost { host: bad.clone() }]
+        let found = problems(m)
+        assert found.len() == 1 && explain(found[0]).contains("ssh host")
+    }
+    let m = ssh_sample()
+    m.home.ssh.hosts = [SshHost { host: "GitHub-Work" }, SshHost { host: "github-work" }]
+    let found = problems(m)
+    assert found.len() == 1 && explain(found[0]).contains("twice")
+}
+
+test "ssh port accepts 0 to 65535 and refuses larger values" {
+    let ports: Vec<u64> = [0, 22, 2222, 65535]
+    for port in ports {
+        let m = ssh_sample()
+        m.home.ssh.hosts = [SshHost { host: "gh", port }]
+        assert problems(m) == []
+    }
+    let m = ssh_sample()
+    m.home.ssh.hosts = [SshHost { host: "gh", port: 65536 }]
+    let found = problems(m)
+    assert found.len() == 1 && explain(found[0]).contains("65536")
+}
+
+test "ssh host fields refuse control chars, quotes, backslashes, comments, and spaces in hostname or user" {
+    let m = ssh_sample()
+    for bad in ["a\nb", "a b", "host ", "a#b", "a\"b", "a\\b", ssh_with_byte(0)] {
+        m.home.ssh.hosts = [SshHost { host: "gh", hostname: bad.clone() }]
+        assert problems(m).len() == 1
+        m.home.ssh.hosts = [SshHost { host: "gh", user: bad.clone() }]
+        assert problems(m).len() == 1
+    }
+    for bad in ["a\nb", " path", "a#b", "a\"b", "a\\b", ssh_with_byte(0)] {
+        m.home.ssh.hosts = [SshHost { host: "gh", identity_file: bad.clone() }]
+        assert problems(m).len() == 1
+    }
+}
+
+test "ssh extra options refuse bad keywords, block directives, and bad values" {
+    let m = ssh_sample()
+    for bad_key in ["", "123", "Bad-Key", "Bad_Key", "Host", "match", "INCLUDE", "a b", "a\nb"] {
+        m.home.ssh.hosts = [SshHost { host: "gh", extra: [SshOption { key: bad_key.clone(), value: "yes" }] }]
+        let found = problems(m)
+        assert found.len() == 1 && explain(found[0]).contains("option")
+    }
+    for bad_val in ["", " yes", "yes ", "a\nb", "a\rb", "a\tb", ssh_with_byte(0)] {
+        m.home.ssh.hosts = [SshHost { host: "gh", extra: [SshOption { key: "ForwardAgent", value: bad_val.clone() }] }]
+        let found = problems(m)
+        assert found.len() == 1 && explain(found[0]).contains("extra.ForwardAgent")
+    }
+}
+
+test "ssh known_hosts refuses comments, newlines, and malformed lines" {
+    for bad in [
+        "",
+        " #comment",
+        "#comment",
+        "github.com ssh-ed25519",
+        "github.com badtype AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+        "github.com ssh-ed25519 short",
+        "${valid_known_host()}\nother.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+        "@cert-authority github.com ssh-ed25519",
+    ] {
+        let m = ssh_sample()
+        m.home.ssh.known_hosts = [bad.clone()]
+        let found = problems(m)
+        assert found.len() == 1 && explain(found[0]).contains("known_hosts")
+    }
+}
+
+test "private keys and tokens are refused in all ssh fields without printing them" {
+    let secret_text = "PRIVATE KEY-----"
+    let token = "ghp_1234567890abcdefghij"
+    let cases: Vec<Ssh> = [
+        Ssh { hosts: [SshHost { host: secret_text.clone() }], known_hosts: [] },
+        Ssh { hosts: [SshHost { host: "gh", hostname: token.clone() }], known_hosts: [] },
+        Ssh { hosts: [SshHost { host: "gh", user: token.clone() }], known_hosts: [] },
+        Ssh { hosts: [SshHost { host: "gh", identity_file: token.clone() }], known_hosts: [] },
+        Ssh { hosts: [SshHost { host: "gh", extra: [SshOption { key: token.clone(), value: "v" }] }], known_hosts: [] },
+        Ssh { hosts: [SshHost { host: "gh", extra: [SshOption { key: "User", value: token.clone() }] }], known_hosts: [] },
+        Ssh { hosts: [], known_hosts: [secret_text.clone()] },
+    ]
+    for cfg in cases {
+        let m = ssh_sample()
+        m.home.ssh = cfg.clone()
+        let found = problems(m)
+        assert found.len() == 1
+        let msg = explain(found[0])
+        assert msg.contains("private key or token") && !msg.contains(secret_text) && !msg.contains(token)
+    }
+}
+
+test "home files, settings, and folders refuse .ssh and .ssh/config symlinks" {
+    for path in [".ssh", ".ssh/config", ".ssh/config/extra"] {
+        let m = ssh_sample()
+        m.home.files = [HomeFile { path: path.clone(), text: "Host x\n", run: false }]
+        let found = problems(m)
+        assert found.len() == 1 && explain(found[0]).contains("home.ssh.hosts")
+    }
+    let m = ssh_sample()
+    m.home.files = [HomeFile { path: ".ssh/config", text: "PRIVATE KEY-----", run: false }]
+    assert problems(m).len() == 2
+
+    let m2 = ssh_sample()
+    m2.home.folders = [Folder { path: ".ssh/config", from: "ssh" }]
+    assert problems(m2).len() == 1 && explain(problems(m2)[0]).contains("home.ssh.hosts")
+
+    let m3 = ssh_sample()
+    m3.home.settings = [Settings { path: ".ssh/config", format: .Lines { between: " " }, keep: false, value: std.json.Value.parse("{\"Host\":\"x\"}")? }]
+    assert problems(m3).len() == 1 && explain(problems(m3)[0]).contains("home.ssh.hosts")
+
+    // Other files under ~/.ssh (like allowed_signers) remain allowed.
+    let ok = ssh_sample()
+    ok.home.files = [HomeFile { path: ".ssh/allowed_signers", text: "a@example.com ssh-ed25519 AAAA\n", run: false }]
+    assert problems(ok) == []
+}
