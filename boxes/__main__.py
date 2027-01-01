@@ -69,6 +69,8 @@ def arguments():
     run.add_argument("--detach", action="store_true", help="do not wait for it. For servers and apps with a window")
     run.add_argument("--root", action="store_true", help="as root of the box")
     run.add_argument("--memory", type=size, metavar="SIZE", help="the most that the box may use, such as 4G. 2G without this")
+    run.add_argument("--device", action="append", default=[], choices=("kvm", "gpu", "usbmux", "adb"),
+                     help="pass a host device or socket into the box (repeatable): kvm, gpu, usbmux, adb")
     run.add_argument("command", nargs="+", metavar="-- COMMAND")
     shot = command("shot", "take a picture of the screen (1440x900) and print its path")
     shot.add_argument("file", nargs="?", help="a .png. Without it, a file that goes away with the box")
@@ -131,7 +133,7 @@ def main():
         box = found[0]
     else:
         box = Box.here(extra)
-        box.ensure(args.pop("memory", None), profile=profile)
+        box.ensure(args.pop("memory", None), devices=args.pop("device", ()), profile=profile)
     with box.in_use():
         if do == "run" and not args["detach"]:
             return box.run(args["command"], args["root"])

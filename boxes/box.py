@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -129,6 +130,7 @@ class Box:
         self.folder = folder
         self.dir = f"{LIVE}/{name}"
         self.unit = f"agos-box-{name}.service"
+        self.adb_unit = f"agos-box-{name}-adb.service"
         self.screen = f"{self.dir}/x/X1"
 
     @classmethod
@@ -159,16 +161,17 @@ class Box:
                 return False
         return True
 
-    def ensure(self, memory=None, profile=None):
+    def ensure(self, memory=None, devices=(), profile=None):
         """Starts it when it is not there. Says whether it did."""
         if profile is not None:
             check_profile(profile)
+        devices = tuple(dict.fromkeys(devices))
         prepare()
         with self.lock():
             new = not self.alive()
             if new:
                 try:
-                    self.start(memory or "2G", profile=profile)
+                    self.start(memory or "2G", devices=devices, profile=profile)
                 except BaseException:
                     if not os.path.exists(self.dir):
                         with contextlib.suppress(FileNotFoundError):
@@ -182,6 +185,10 @@ class Box:
                             f"box {self.name} is running with profile {current or 'ephemeral'!r}, "
                             f"not {profile!r}. Run 'agos box rm' first or use --name"
                         )
+                missing = [device for device in devices if device not in self.devices()]
+                if missing:
+                    flags = " ".join(f"--device {device}" for device in missing)
+                    raise Failed(f"the box is already running without {flags}. Run 'agos box rm' first, or use --name NAME")
                 if memory:
                     systemctl("set-property", "--runtime", self.unit, f"MemoryMax={memory}")
             self.touch()
@@ -191,18 +198,19 @@ class Box:
         with contextlib.suppress(FileNotFoundError):  # somebody removed the box
             os.utime(f"{self.dir}/used")
 
-    def start(self, memory, profile=None):
+    def start(self, memory, devices=(), profile=None):
         if profile is not None:
             check_profile(profile)
             with locked(f"{LOCKS}/profile_{profile}.lock"):
-                return self._start_unlocked(memory, profile=profile)
-        return self._start_unlocked(memory, profile=None)
+                return self._start_unlocked(memory, devices=devices, profile=profile)
+        return self._start_unlocked(memory, devices=devices, profile=None)
 
-    def _start_unlocked(self, memory, profile=None):
+    def _start_unlocked(self, memory, devices=(), profile=None):
         if profile is not None:
             for other in boxes():
                 if other.name != self.name and active_profile(other) == profile and other.alive():
                     raise Failed(f"profile {profile!r} is already in use by box {other.name}")
+        device_args, adb_target = self._device_args(devices)
         if os.path.exists(self.dir):  # it ended without us
             self.stop()
         try:
@@ -211,6 +219,26 @@ class Box:
             open(f"{self.dir}/used", "w").close()
             with open(f"{self.dir}/folder", "w") as file:
                 file.write(self.folder or "")
+            if devices:
+                with open(f"{self.dir}/devices", "w") as file:
+                    file.write("\n".join(devices) + "\n")
+            extra_unit = []
+            if adb_target:
+                sock = f"{self.dir}/adb.sock"
+                bridge = quiet(
+                    "@systemd@/systemd-run", "--user", "--quiet", "--collect",
+                    f"--unit={self.adb_unit}", "--slice=agos-box.slice", "--expand-environment=no",
+                    f"--description=ADB bridge for {self.folder or self.name}",
+                    "-p", f"PartOf={self.unit}", "-p", "MemoryMax=64M", "-p", "TimeoutStopSec=3",
+                    "@tools@/socat", f"UNIX-LISTEN:{sock},fork,mode=0600,unlink-early", adb_target)
+                if bridge.returncode != 0:
+                    raise Failed(f"could not start adb bridge:\n{bridge.stderr.strip()}")
+                deadline = time.monotonic() + 2.0
+                while not os.path.exists(sock):
+                    if time.monotonic() >= deadline or systemctl("is-active", "--quiet", self.adb_unit).returncode != 0:
+                        raise Failed("the adb bridge did not create /run/box/adb.sock")
+                    time.sleep(0.01)
+                extra_unit = ["-p", f"ExecStopPost=-@systemd@/systemctl --user stop {self.adb_unit}"]
             # The Nix daemon of the machine installs for the box, and deletes what no profile names. It finds
             # the profiles of the box at the same path outside, until the box is gone.
             same = ["/nix/var/nix/daemon-socket", f"{self.dir}/nix", *self.git_folders()]
@@ -241,6 +269,7 @@ class Box:
                 "-p", f"StandardOutput={log}", "-p", f"StandardError={log}",
                 # Also after a failure: Podman keeps a mount of a box that did not start.
                 "-p", f"ExecStopPost={' '.join(PODMAN)} rm --force --ignore --time 0 {self.name}",
+                *extra_unit,
                 *PODMAN, "run", "--detach", "--replace", "--name", self.name, "--hostname", "box",
                 "--log-driver=passthrough", "--sdnotify=container", "--cgroups=split", "--init", "--shm-size=256m",
                 "--userns=keep-id:uid=1000,gid=100", "--env-file=@environment@",
@@ -248,6 +277,7 @@ class Box:
                 # Nix keeps what the environment of a running program names. So an update and a cleanup of the
                 # machine do not delete the system that this box started from.
                 "--env", f"AGOS_SYSTEM={system}", "--env", f"NIX_STATE_HOME={self.dir}/nix",
+                *device_args,
                 *(arg for mount in mounts for arg in ("--volume", mount)),
                 "--rootfs", f"{root_folder()}:O", "/start")
             if started.returncode != 0:
@@ -342,8 +372,11 @@ class Box:
     def stop(self):
         """Ends the box and deletes all of it. The caller has the lock."""
         self._stop_persistent_browser()
+        has_adb = "adb" in self.devices()
         systemctl("stop", self.unit)
         self._stop_forwards()
+        if has_adb:
+            systemctl("stop", self.adb_unit)
         if os.path.exists(f"{BASE}/storage"):
             quiet(*PODMAN, "rm", "--force", "--ignore", "--time", "0", self.name)
         shutil.rmtree(self.dir, ignore_errors=True)

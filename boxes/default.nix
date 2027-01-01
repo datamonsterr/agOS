@@ -199,6 +199,7 @@ let
     ln -s ${fonts} $out/etc/fonts/fonts.conf
     # "agos box add mesa" makes this a real one, for apps that draw with OpenGL.
     ln -s ${later "${mesa}"} $out/run/opengl-driver
+    ln -s /run $out/var/run
     ln -s /run/current-system/etc/nix $out/etc/nix
     printf 'root:x:0:0::/root:/bin/sh\nagent:x:1000:100::/home/box:/bin/sh\n' >$out/etc/passwd
     printf 'root:x:0:\nusers:x:100:\n' >$out/etc/group
