@@ -17,6 +17,18 @@ each_vm_runs_its_own_code() {
   wait "$theirs" || { cat "$state/copy.log"; return 1; }
   in_copy dev/vm ssh 'sudo iptables -S | grep -w 4242' && ! in_vm 'sudo iptables -S | grep -w 4242'
 }
+# QEMU can end before its launcher, and then the next VM may get its port. Here the file says so at once.
+only_its_own_vm_gets_a_command() {
+  local folder pid since session port before status=0
+  folder=$(in_copy dev/vm state)
+  running && before=$(in_vm readlink /run/current-system) || return
+  cp "$folder/process" "$state/process.copy"
+  sed -i "s/[0-9]*$/$port/" "$folder/process"
+  if in_copy dev/vm ssh true; then echo "ssh reached the other VM"; status=1; fi
+  if in_copy dev/vm edit; then echo "edit changed the other VM"; status=1; fi
+  cp "$state/process.copy" "$folder/process"
+  in_copy dev/vm ssh true && [[ $(in_vm readlink /run/current-system) == "$before" ]] && return "$status"
+}
 # "dev/vm" after an edit of Nix code: a new base system, and not only the config.
 base_edit_is_live() {
   sed -i '$i\  environment.etc."agos/edit".text = "new";' "$copy/nix/machine.nix"
@@ -46,6 +58,7 @@ each_check_reports_its_own_code() {
 
 tests() {
   expect S1.5 "two copies, two VMs" each_vm_runs_its_own_code
+  expect S1.5 "another VM on its port gets no command" only_its_own_vm_gets_a_command
   expect S1.2 "an edit of the base system is live" base_edit_is_live
   expect S1.2 "a new setting is live" new_setting_is_live
   expect S1.5 "two copies, two checks" each_check_reports_its_own_code

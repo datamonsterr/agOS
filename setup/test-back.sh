@@ -63,7 +63,7 @@ for path in entries.iterdir():
         path.rename(root / "gone" / path.name)
 PYTHON
 } >"$dir/builder"
-for name in systemctl nix-env sync agos-load-ports agos-check agos-guard; do ln -s command "$dir/commands/$name"; done
+for name in systemctl nix-env sync agos-load-ports agos-check agos-guard unshare; do ln -s command "$dir/commands/$name"; done
 
 # Everything that it reaches on a machine is below $root instead.
 machine() { # ROOT BASE [LOADER]
@@ -97,6 +97,10 @@ machine() { # ROOT BASE [LOADER]
   # shellcheck disable=SC2016
   { echo 'set -euo pipefail'; cat nix/agos/live.sh 2>/dev/null || true; cat nix/agos/activate.sh; } |
     sed -E "/EUID == 0/d; s#~agent/#$root/home/agent/#g; s#(^|[^A-Za-z0-9_}/.])/(run|etc|boot|home|nix/var)/#\1$root/\2/#g" >"$root/activate"
+}
+apply() { # ROOT SYSTEM BAD: what fails
+  status=0
+  ROOT=$1 BAD=$3 HOW=fails AGOS_LOCKED=1 PATH=$dir/commands:$PATH timeout 25 bash "$1/activate" "$1/$2" >"$1/said" 2>&1 9>"$1/lock" || status=$?
 }
 back() { # ROOT BAD HOW
   local start=$EPOCHREALTIME
@@ -231,13 +235,39 @@ fi
 # The guard refuses a change. That says nothing about the release, so the updater must try it again: 3.
 root=$dir/refuses
 machine "$root" same
-status=0
-ROOT=$root BAD=agos-guard HOW=fails AGOS_LOCKED=1 PATH=$dir/commands:$PATH timeout 25 bash "$root/activate" "$root/good" >"$root/said" 2>&1 9>"$root/lock" || status=$?
+apply "$root" good agos-guard
 if ((status == 3)) && is "$root/run/current-system" "$root/bad" && grep -q "nothing has changed" "$root/said"; then echo "ok: the guard refuses, and nothing changes"; else
   echo "wrong: the guard refuses, and it ends with $status"
   cat "$root/said"
   failed=1
 fi
+# systemd refuses the units before the switch. With a trial of them, the guard would take back the change before this one too.
+root=$dir/units
+machine "$root" same
+apply "$root" good unshare
+if ((status == 1)) && is "$root/run/current-system" "$root/bad" && grep -q "cannot load" "$root/said" && ! grep -qx agos-guard "$root/ran"; then echo "ok: units that cannot load begin no trial"; else
+  echo "wrong: units that cannot load, and it ends with $status"
+  cat "$root/said" "$root/ran"
+  failed=1
+fi
+# The guard went back, and the good system could not become the default. Then a change is refused. The default is what
+# locked us out, so nobody goes there. Without the guard, the default is the last one that passed its check.
+for who in guard nobody; do
+  root=$dir/refused-after-$who
+  machine "$root" same
+  cp -a "$root/good" "$root/next"
+  ln -s "$dir/commands/command" "$root/next/sw/bin/agos-check"
+  ln -sfn "$root/good" "$root/run/current-system"
+  echo "$root/good" >"$root/run/agos-live"
+  mkdir -p "$root/nix/var/agos-guard"
+  if [[ $who == guard ]]; then want=good; printf '{"good": "%s", "want": "%s"}' "$root/good" "$root/good" >"$root/nix/var/agos-guard/trial.json"; else want=bad; fi
+  apply "$root" next agos-check
+  if ((status == 1)) && is "$root/run/current-system" "$root/$want" && grep -q "so this machine is back on $root/$want" "$root/said"; then echo "ok: a refused change goes back to the $want system, after $who"; else
+    echo "wrong: a refused change goes to $(realpath "$root/run/current-system") and ends with $status, after $who"
+    cat "$root/said"
+    failed=1
+  fi
+done
 # So that no step is forgotten when somebody gives it another name here.
 for step in "systemctl stop" "systemctl daemon-reload" "systemctl try-restart" agos-load-ports setup-etc "agos-home link" nix-env; do
   grep -qx "$step" "$dir/same-all" || { echo "wrong: this test does not see the step \"$step\""; failed=1; }
