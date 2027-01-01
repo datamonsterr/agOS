@@ -322,7 +322,7 @@ test "an empty run is possible for a base drop-in or a socket forward" {
     let daemon = Service { name: "nix-daemon", run: "", more: "[Service]\nMemoryMax=512M" }
     let slice = Service { name: "user-1000.slice", run: "", more: "[Slice]\nMemoryMax=4G" }
     let proxy = Service { name: "forward", run: "", when: .OnConnect { to: "[::1]:8080" }, open_ports: [8888] }
-    assert problems(svc_machine([daemon, slice, proxy])) == []
+    assert problems(svc_machine([daemon, slice.clone(), proxy])) == []
     for bad in ["user-x.slice", "user-.slice", "user-1/2.slice", "user-4294967295.slice"] {
         let other = slice.clone()
         other.name = bad.clone()
@@ -348,7 +348,7 @@ test "unit text cannot hide a directive or a section boundary" {
     }
     let s = svc("app")
     s.on_fail = "echo first\ncat"
-    assert problems(svc_machine([s])) == []
+    assert problems(svc_machine([s.clone()])) == []
     s.on_fail = "echo first\u{0}cat"
     assert !problems(svc_machine([s])).is_empty()
 }
