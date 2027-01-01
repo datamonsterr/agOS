@@ -56,10 +56,10 @@ same_base() {
 live=/run/agos-live
 [[ -e $live ]] || realpath /run/booted-system >"$live"
 shopt -s nullglob
-# Goes on when a step fails: on the way back, the other steps are still right. It compares with bash alone
+# Goes on when a step fails or hangs: on the way back, the other steps are still right. It compares with bash alone
 # where it can: a change of the tools comes here too, and 45 processes made it 10% slower.
 switch() {
-  local new=$1 from unit systems base=same etc=same ports=same units=same home=${AGOS_REPAIR_HOME:-} jobs=() job failed=0
+  local new=$1 from unit state listed systems base=same etc=same ports=same units=same home=${AGOS_REPAIR_HOME:-} jobs=() job failed=0
   local start=("$1"/units/*.wants/*) loaded=()
   local -A gone=() restart=()
   start=("${start[@]##*/}")
@@ -80,15 +80,20 @@ switch() {
   done
   echo "$new" >>"$live"
   # Only what systemd has: it refuses the whole list when it does not know one of them.
-  ((${#gone[@]} == 0)) || mapfile -t loaded < <(systemctl list-units --all --full --plain --no-legend "${!gone[@]}" |
-    while read -r unit state _; do [[ $state != loaded ]] || echo "$unit"; done)
+  if ((${#gone[@]})); then
+    if listed=$(timeout "$limit" systemctl list-units --all --full --plain --no-legend "${!gone[@]}"); then
+      while read -r unit state _; do [[ $state != loaded ]] || loaded+=("$unit"); done <<<"$listed"
+    else
+      failed=1 loaded=("${!gone[@]}")
+    fi
+  fi
   ((${#loaded[@]} == 0)) || timeout "$limit" systemctl stop "${loaded[@]}" || {
     failed=1
     # Going back does not wait for one that does not want to end.
-    [[ $what != --back ]] || systemctl kill --signal=KILL "${loaded[@]}" || true
+    [[ $what != --back ]] || timeout "$limit" systemctl kill --signal=KILL "${loaded[@]}" || true
   }
   # A job that a timer started counts as failed when we stop it, and agos-check would refuse the new system.
-  ((${#loaded[@]} == 0)) || systemctl reset-failed "${loaded[@]}" 2>/dev/null || true
+  ((${#loaded[@]} == 0)) || timeout "$limit" systemctl reset-failed "${loaded[@]}" 2>/dev/null || true
   if [[ -n $base ]]; then
     # Only what we made can differ, so NixOS has nothing to look for.
     ln -sfn "$new" /run/current-system.new && mv -T /run/current-system.new /run/current-system || failed=1
@@ -97,9 +102,9 @@ switch() {
     etc=same
   fi
   # At once, because they do not need each other. This is half of the time of a switch.
-  [[ -n $etc ]] || { "$new/agos/setup-etc" "$new/etc" & jobs+=($!); }
-  [[ -n $units ]] || { systemctl daemon-reload & jobs+=($!); }
-  [[ -n $ports ]] || { agos-load-ports "$new/agos/ports" & jobs+=($!); }
+  [[ -n $etc ]] || { timeout "$limit" "$new/agos/setup-etc" "$new/etc" & jobs+=($!); }
+  [[ -n $units ]] || { timeout "$limit" systemctl daemon-reload & jobs+=($!); }
+  [[ -n $ports ]] || { timeout "$limit" agos-load-ports "$new/agos/ports" & jobs+=($!); }
   # Services can read their settings from the home folder as soon as they start.
   home_errors=
   if [[ -n $home ]]; then
@@ -126,13 +131,13 @@ keep() { # SYSTEM NIX-ENV-ARGUMENTS...
   shift
   if ! same_base "$(realpath "$profile")" "$system" || ! grep -qs "init=$profile/init" /boot/grub/grub.cfg /boot/loader/entries/*.conf; then
     timeout "$limit" "$system/bin/switch-to-configuration" boot &&
-      nix-env --profile "$profile" "$@" &&
+      timeout "$limit" nix-env --profile "$profile" "$@" &&
       timeout "$limit" "$system/bin/switch-to-configuration" boot || return
   else
-    nix-env --profile "$profile" "$@" || return
+    timeout "$limit" nix-env --profile "$profile" "$@" || return
   fi
   # On the disk now: a power cut in the next seconds must not take it back.
-  sync "${profile%/*}"
+  timeout "$limit" sync "${profile%/*}"
 }
 
 if [[ $what == --back ]]; then

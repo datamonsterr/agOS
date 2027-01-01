@@ -156,7 +156,8 @@ def keep(trial):
     """A cleanup must not delete what we may need: both systems, and our tools."""
     ROOTS.mkdir(parents=True, exist_ok=True)
     paths = {trial["good"], trial["want"], *(os.path.realpath(tool) for tool in TOOLS.iterdir())}
-    names = {Path(path).parts[3]: Path(*Path(path).parts[:4]) for path in paths}
+    # No cleanup comes to what is not in the store.
+    names = {Path(path).parts[3]: Path(*Path(path).parts[:4]) for path in paths if path.startswith("/nix/store/")}
     for name, path in names.items():
         if not (ROOTS / name).is_symlink():
             (ROOTS / name).symlink_to(path)
@@ -205,9 +206,12 @@ def decide(trial, wrong, ours, there, free, at, seen, whole, tried, repaired):
     wants_restart = not was_restarted(trial) and lost_for >= trial["ours"] + 15 and (ours or not there or at - trial["since"] >= TRIAL)
     if not there:
         return "restart" if wants_restart and tried else "go" if not tried or at - tried >= STEP else "wait"
-    if repaired <= seen:
-        return "repair"
-    return "restart" if wants_restart else "repair" if at - repaired >= OURS else "wait"
+    if repaired > seen and wants_restart:
+        return "restart"
+    # A card that going back has turned on needs some seconds for its connection.
+    if tried and at - tried < STEP:
+        return "wait"
+    return "repair" if repaired <= seen or at - repaired >= OURS else "wait"
 
 
 # Who can log in?
@@ -750,7 +754,9 @@ def watch():
             if end_at is not None and end_at < at + 10:
                 end_at = at + 30
             if step == "repair":
-                repair(trial["before"], trial["ways"])
+                # Without the lock too: who has it may never end.
+                with lock(SWITCH_LOCK, wait=False):
+                    repair(trial["before"], trial["ways"])
                 repaired = uptime()
             elif step == "restart":
                 if restart(trial):

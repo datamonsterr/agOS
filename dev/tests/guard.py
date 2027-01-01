@@ -216,6 +216,8 @@ def every_decision():
                 check("no login: back", step == "back", case)
             if wrong and home and not there and free and tried is None:
                 check("an undo that was cut off goes on at once", step == "go", case)
+            if step == "repair":
+                check("a card that was just turned on has 6 s to connect", tried is None or tried >= 6, case)
             if wrong and home and by == "guard":
                 check("always does something for the old system", step != "wait" or tried in (0,) or repaired in (0,), case)
             if not wrong and not there and free and whole >= 30 and tried is None:
@@ -363,6 +365,34 @@ def no_change_without_a_watcher():
     check("a repair is possible when nobody can log in", not g.STATE.exists() and "nobody can log in here now" in SAID[-1], SAID[-1])
 
 
+def system_outside_the_store():
+    """dev/tests/firewall.sh makes one below /run. The cleanup of the store cannot delete it."""
+    m = Machine(current="/run/agos-test")
+    m.until = m.now + 100
+    m.begin(BAD)
+    check("it has a trial", (g.load() or {}).get("good") == "/run/agos-test", SAID[-1:])
+    names = sorted(os.readlink(path) for path in g.ROOTS.iterdir())
+    check("and the new one is kept", BAD in names and not any(name.startswith("/run") for name in names), names)
+
+
+def repair_has_the_lock():
+    """Another switch must not check the firewall while it is made again."""
+    seen = []
+    m = Machine(refuses=[BAD], dead=True)
+    m.dead = False
+    trial_of(m, BAD)
+    m.dead = True
+    def repair(before, ways):
+        with g.lock(g.SWITCH_LOCK, wait=False) as free:
+            seen.append(bool(free))
+    real, g.repair = g.repair, repair
+    try:
+        m.watch(300)
+    finally:
+        g.repair = real
+    check("nobody else can have it", seen and not any(seen), seen)
+
+
 def changes_go_back_together():
     m = Machine(refuses=[OTHER])
     trial_of(m, BAD)
@@ -441,7 +471,7 @@ def firewall():
 
 
 TESTS = (every_decision, old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
-         no_change_without_a_watcher, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall)
+         no_change_without_a_watcher, system_outside_the_store, repair_has_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)

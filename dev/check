@@ -77,6 +77,7 @@ if [[ $what != nix && $what != docs ]]; then
   start - alarm setup/test-alarm.sh
   start - slower-in-each-round-fails setup/test-compare.sh
   start S1.5 each-worktree-has-its-own-port setup/test-port.sh
+  start S5.1 going-back-does-every-step setup/test-back.sh
   # It runs this script on a broken copy.
   [[ -n ${AGOS_NO_NESTING:-} ]] || start S1.3 every-failure-at-once setup/test-refuse.sh
   mapfile -t scripts < <(grep -slE '^#!.*(sh|bash)$' dev/* setup/* nix/agos/*; ls dev/tests/*.*sh boxes/*.sh)
@@ -91,7 +92,7 @@ if [[ $what != config && $what != docs ]]; then
   start - nixfmt bash -c 'nixfmt --check flake.nix $(find nix boxes -name "*.nix")'
   start - actionlint actionlint .github/workflows/*.yml
   start - zizmor zizmor --offline --quiet .github
-  start - python pyflakes boxes/*.py nix/agos/*.py dev/tests/guard.py
+  start - python pyflakes boxes/*.py nix/agos/guard.py dev/tests/guard.py
   start S5.1 every-state-of-a-trial python3 dev/tests/guard.py
   start S2.1 core-same-as-upstream same_as_upstream
   start S2.2 packages-are-ready packages_are_ready
