@@ -180,16 +180,18 @@ run_backup_unit() { # NAME -> exit status of systemctl start backup-NAME.service
 unit_journal() { # NAME [SINCE_EPOCH]
   local since=${2:-}
   if [[ -n $since ]]; then
-    in_vm "sudo journalctl -b --since '@$since' -u 'backup-$1.service' -u 'agos-failed@backup-$1.service' -o cat --no-pager -n 80"
+    in_vm "sudo journalctl -b --since '@$since' -u 'backup-$1.service' -u 'agos-failed@backup-$1.service' -o cat --no-pager"
   else
-    in_vm "sudo journalctl -b -u 'backup-$1.service' -u 'agos-failed@backup-$1.service' -o cat --no-pager -n 80"
+    in_vm "sudo journalctl -b -u 'backup-$1.service' -u 'agos-failed@backup-$1.service' -o cat --no-pager -n 120"
   fi
 }
 
 check_restored_file() { # NAME INCLUDE_PATH EXPECTED_FILE_CONTENT
-  local name=$1 include=$2 want=$3 got
+  local name=$1 include=$2 want=$3 got q_name q_include
   [[ -n $want ]] || { echo "expected content for $name:$include is empty"; return 1; }
-  got=$(in_vm "bash -se -- '$name' '$include'" <<'SH'
+  printf -v q_name '%q' "$name"
+  printf -v q_include '%q' "$include"
+  got=$(in_vm "bash -se -- $q_name $q_include" <<'SH'
 set -euo pipefail
 name=$1 include=$2
 out=$(mktemp -d)
@@ -199,6 +201,13 @@ sudo cat "$out$include"
 SH
   ) || { echo "restore failed for $name:$include"; return 1; }
   [[ $got == "$want" ]] || { echo "restored $include mismatch: got '$got' (want '$want')"; return 1; }
+}
+
+# Format a Blood call to backup(...).
+backup_part() { # NAME FOLDERS_BLOOD TO [AT] [BEFORE] [HOST_KEY] [KEEP] [ON_FAIL]
+  local name=$1 folders=$2 to=$3 at=${4:-daily} before=${5:-} hk=${6:-} keep=${7:---keep-daily 7 --keep-weekly 5 --keep-monthly 12} on_fail=${8:-}
+  printf 'backup("%s", %s, %s, %s, %s, %s, %s, %s)' \
+    "$name" "$folders" "$(blood_str "$to")" "$(blood_str "$at")" "$(blood_str "$before")" "$(blood_str "$hk")" "$(blood_str "$keep")" "$(blood_str "$on_fail")"
 }
 
 check_restored_dir() { # NAME SRC_DIR
