@@ -94,6 +94,11 @@ sudo ip -n agos-bld addr add "$builder_ip/24" dev bld-peer
 sudo ip -n agos-bld link set bld-peer up
 sudo ip -n agos-bld link set lo up
 
+# The requesting machine disables local builds. The builder needs its own nix.conf too.
+sudo mkdir "$bld_dir/nix"
+sudo cp -L /etc/nix/nix.conf "$bld_dir/nix/nix.conf"
+printf '\nmax-jobs = 2\nsubstitute = false\n' | sudo tee -a "$bld_dir/nix/nix.conf" >/dev/null
+
 # Start sshd + an isolated nix-daemon inside a mount namespace with its own Nix store overlay and DB.
 sshd_bin=$(command -v sshd)
 nix_daemon_bin=$(command -v nix-daemon)
@@ -101,6 +106,7 @@ sudo tee "$bld_dir/ns-start.sh" >/dev/null <<NS
 set -euo pipefail
 export PATH=/run/current-system/sw/bin:/run/wrappers/bin
 bld_dir=$bld_dir sshd_bin=$sshd_bin nix_daemon_bin=$nix_daemon_bin
+mount --bind "\$bld_dir/nix" /etc/nix
 mount -t overlay overlay -o "lowerdir=/nix/store,upperdir=\$bld_dir/upper-store,workdir=\$bld_dir/work-store" /nix/store
 cp -a /nix/var/nix/db/. "\$bld_dir/db/"
 mount --bind "\$bld_dir/db" /nix/var/nix/db
@@ -206,6 +212,9 @@ SH
 
   out=$(remote_bash "$builder_ip" "$bld_dir" <<'SH'
 builder_ip=$1 bld_dir=$2
+[[ $(nix config show max-jobs) == 0 ]]
+daemon_pid=$(sudo cat "$bld_dir/daemon.pid")
+[[ $(sudo nsenter --mount="/proc/$daemon_pid/ns/mnt" nix config show max-jobs) == 2 ]]
 
 # Verify root gets ALL locked SSH options via sudo ssh -T -G, and agent does NOT.
 root_cfg=$(sudo ssh -T -G "$builder_ip")
