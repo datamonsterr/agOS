@@ -309,7 +309,7 @@ SH
   grep -qx agos-builder-build-ok <<<"$out" || { echo "remote build check ended early" >&2; return 1; }
 }
 
-wrong_host_key_refused() {
+wrong_host_key_refused() (
   local wrong_key real_key accepted_before accepted_after out home_blood
   wrong_key=$(in_vm "sudo cat $bld_dir/wrong_ed25519.pub" </dev/null) || return
   real_key=$(in_vm "sudo awk '{print \$1 \" \" \$2}' $bld_dir/host_ed25519.pub" </dev/null) || return
@@ -319,12 +319,23 @@ wrong_host_key_refused() {
   # Even with StrictHostKeyChecking no in home.ssh AND the real key in known_hosts, wrong host_key must be refused.
   home_blood="Home { git: Git { name: \"\", email: \"\", signing: .Off, ignore: [], lfs: false, settings: [], folders: [] }, ssh: Ssh { hosts: [SshHost { host: \"*\", extra: [SshOption { key: \"StrictHostKeyChecking\", value: \"no\" }] }], known_hosts: [\"$builder_ip $real_key\"] }, files: [] }"
   apply_builder "Part { nix: \"max-jobs = 0\\n\" }, build_on([Builder { host: \"$builder_ip\", host_key: \"$wrong_key\", jobs: 2 }])" "$home_blood" || return
+  # Later tests need the good key, even if this check fails.
+  trap 'undo_within 1 || exit 1' EXIT
 
   out=$(remote_bash "$builder_ip" <<'SH'
 builder_ip=$1
 root_cfg=$(sudo ssh -T -G "$builder_ip")
 grep -Fx 'stricthostkeychecking true' <<<"$root_cfg" >/dev/null || { echo "missing stricthostkeychecking true in sudo ssh -T -G $builder_ip" >&2; exit 1; }
 grep -Fx 'globalknownhostsfile /dev/null' <<<"$root_cfg" >/dev/null || { echo "missing globalknownhostsfile /dev/null in sudo ssh -T -G $builder_ip" >&2; exit 1; }
+
+# Nix reports only "failed to start SSH connection". Ask SSH about the very same pin.
+pin=$(mktemp)
+trap 'rm -f "$pin"' EXIT
+{ printf '%s ' "$builder_ip"; awk '/^builders = / { print $NF }' /etc/nix/agos.conf | base64 -d; echo; } >"$pin"
+diagnostic=$(sudo timeout 10 ssh -T -o BatchMode=yes -o UserKnownHostsFile="$pin" \
+  -i /etc/ssh/ssh_host_ed25519_key "agent@$builder_ip" true </dev/null 2>&1) && exit 1
+grep -Eqi 'host key verification failed|remote host identification has changed|host key for .* has changed' <<<"$diagnostic" ||
+  { echo "$diagnostic" >&2; exit 1; }
 
 bash_pkg=$(readlink -f "$(command -v bash)")
 bash_pkg=${bash_pkg%/bin/*}
@@ -341,7 +352,7 @@ in derivation {
   args = [\"-c\" \"export PATH=\${coreutils}/bin; printf wrong >\$out\"];
 }" >/tmp/agos-wrong-hk.out 2>&1 || r=$?
 cat /tmp/agos-wrong-hk.out
-grep -Eqi 'host key verification failed|remote host identification has changed|host key for .* has changed' /tmp/agos-wrong-hk.out
+grep -Fq "failed to start SSH connection to '$builder_ip'" /tmp/agos-wrong-hk.out
 rm -f /tmp/agos-wrong-hk.out
 if [[ $r == 0 || $r == 124 ]]; then
   echo "build with wrong host key unexpectedly exited $r" >&2
@@ -358,9 +369,7 @@ SH
     return 1
   fi
 
-  # Undo back to the valid host key for the silent builder tests.
-  undo_within 1 || return
-}
+)
 
 silent_builder_fails_in_30s() {
   local start elapsed rc=0
@@ -394,13 +403,13 @@ SH
   in_vm 'sudo ip netns exec agos-bld iptables -D INPUT -p tcp --dport 22 -j DROP' </dev/null || true
   echo "--    silent builder (before connect): exit=$rc after $elapsed ms"
   cat "$state/bld-silent"
-  grep -Eqi 'timed out|timeout' "$state/bld-silent" || return
+  grep -Fq "failed to start SSH connection to '$builder_ip'" "$state/bld-silent" || return
   if ((rc == 0 || rc == 124)); then
     echo "silent builder (before connect) failed with wrong exit=$rc" >&2
     return 1
   fi
-  if ((elapsed > 30000)); then
-    echo "silent builder (before connect) took ${elapsed} ms (limit 30000 ms)" >&2
+  if ((elapsed < 5000 || elapsed > 30000)); then
+    echo "silent builder (before connect) took ${elapsed} ms (expected 5000 to 30000 ms)" >&2
     return 1
   fi
 }
