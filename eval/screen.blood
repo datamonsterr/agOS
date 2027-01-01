@@ -1,0 +1,193 @@
+namespace eval
+
+/// The web server of an app. Its page has the word and the colour of its worktree, and nobody else's. A
+/// click gives the button a random colour, and the page tells it to the server, which writes it down for
+/// the eval. So neither an old picture nor a made-up one can pass.
+const SERVER: str = r#"import http.server, sys
+word, colour = sys.argv[1:]
+page = f"""<!doctype html><title>{word}</title><body style="margin:0;background:#fff"><button
+style="position:fixed;left:300px;top:200px;width:400px;height:300px;background:#{colour};border:0" onclick="
+const c = Math.floor(Math.random() * 0x1000000).toString(16).padStart(6, '0'); this.style.background = '#' + c; fetch('/new/' + c)">{word}</button>""".encode()
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def do_GET(self):
+        body = page
+        if self.path.startswith("/new/"):
+            body = b""
+            with open("eval-colours", "a") as file: file.write(self.path[5:] + "\n")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *_): pass
+open("eval-colours", "w").close()
+http.server.ThreadingHTTPServer(("127.0.0.1", 3000), Handler).serve_forever()"#
+
+/// An app that answers in the box of a worktree.
+pub struct Site { pub cwd: str, pub word: str, pub colour: u64 }
+
+/// Starts it, and waits until port 3000 in this box has the word of this worktree.
+pub fn serve(cwd: str) -> Site needs { std.sys.Process } fails { Broken } {
+    let word = random_word()?
+    // Not white and not grey: the browser itself has those.
+    let colour = number_of(sh("echo $((0x100080 + RANDOM * RANDOM % 0xc00000 / 256 * 256 + RANDOM % 64))", "/")?)?
+    let _ = sh_with(r#"agos box run --detach -- python3 -c "$1" "$2" "$3" >/dev/null &&
+        agos box run -- timeout 30 sh -c 'until curl -fs localhost:3000 | grep -q "$1"; do sleep 0.02; done' sh "$2""#, [SERVER.clone(), word.clone(), hex(colour)], cwd)?
+    Site { cwd: cwd.clone(), word, colour }
+}
+
+/// A colour as in CSS.
+pub fn hex(colour: u64) -> str {
+    let out = ""
+    let part: u64 = 0x100000
+    while part > 0 {
+        let digit = colour / part % 16
+        out.push("0123456789abcdef"[digit..digit + 1])
+        part /= 16
+    }
+    out
+}
+
+/// The button of the page: a place on it, its colour now, and how often it was clicked.
+@derive(Copy)
+pub struct Button { priv x: u64, priv y: u64, priv colour: u64, priv clicks: u64 }
+
+/// Takes pictures until the page of this site is there, and looks that the window has its word.
+pub fn open_site(mut t: Tools, site: Site) -> Button fails { Broken } {
+    let _ = t.use("open", "{\"url\":\"http://localhost:3000\"}")?
+    let start = std.perf.now_ns()
+    while since(start) < 30000.0 {
+        let p = picture_in(t.use("screenshot", "{}")?)?
+        if p.find([site.colour])? is .Some((x, y)) {
+            let windows = std.text.from_utf8_lossy(t.use("windows", "{}")?.view_of())
+            if !windows.contains(site.word) { fail Broken { text: "the browser shows another page than ${site.word}: $windows" } }
+            return Button { x: x + 50, y: y + 50, colour: site.colour, clicks: 0 }
+        }
+    }
+    fail Broken { text: "the page of ${site.cwd} did not come in 30 s" }
+}
+
+/// Opens the page of a site, and leaves it there.
+pub fn show(site: Site) needs { std.sys.Process } fails { Broken } {
+    let t = Tools.start(site.cwd)?
+    errdefer t.end()
+    let _ = open_site(mut t, site)?
+    t.end()
+}
+
+/// Clicks, and takes pictures until one shows the colour that the page has picked. Gives the milliseconds
+/// from the request of the click until that picture was here. Reading the picture and asking the server is
+/// work of the eval, and does not count.
+pub fn click_and_see(mut t: Tools, mut b: Button, site: Site) -> f64 needs { std.sys.Process } fails { Broken } {
+    b.clicks += 1
+    let start = std.perf.now_ns()
+    let reading: f64 = 0.0
+    t.click(b.x, b.y)?
+    while since(start) < 30000.0 {
+        let answer = t.use("screenshot", "{}")?
+        let ms = since(start) - reading
+        let read = std.perf.now_ns()
+        let p = picture_in(answer)?
+        let seen = p.colour(b.x, b.y)?
+        if seen != b.colour {
+            if hex(seen) != picked(site, b.clicks)? { fail Broken { text: "the picture shows a colour that the page did not pick" } }
+            b.colour = seen
+            return ms
+        }
+        reading += since(read)
+    }
+    fail Broken { text: "the click changed nothing in 30 s" }
+}
+
+/// The colour of a click, from the server of the page.
+priv fn picked(site: Site, click: u64) -> str needs { std.sys.Process } fails { Broken } {
+    sh_with(r#"for ((i = 0; i < 500; i++)); do line=$(sed -n "$1p" eval-colours); [[ -z $line ]] || { printf %s "$line"; exit; }; sleep 0.01; done
+        echo "the page said nothing of a click" >&2; exit 1"#, ["$click"], site.cwd)?
+}
+
+/// An old picture is fast, and no number.
+pub fn time_if_new(ms: f64, seen: u64, picked: str) -> f64 fails { Broken } {
+    if hex(seen) != picked { fail Broken { text: "the picture does not show the last click" } }
+    ms
+}
+
+/// G2: five clicks or five pictures in one session, in a new box.
+pub fn act_and_see(key: str) -> Vec<f64> needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { Broken } {
+    let site = serve(app()?)?
+    let t = Tools.start(app()?)?
+    errdefer t.end()
+    let b = open_site(mut t, site)?
+    // The browser goes on with its start for a while after the page is there.
+    pause(2000)
+    let out: Vec<f64> = []
+    for _ in 0..5 {
+        pause(300)
+        if key == "see" { out.push(click_and_see(mut t, mut b, site)?) } else {
+            // Something new to see, so that the picture before this one cannot pass. Only the picture is timed.
+            b.clicks += 1
+            t.click(b.x, b.y)?
+            let colour = picked(site, b.clicks)?
+            pause(300)
+            let start = std.perf.now_ns()
+            let answer = t.use("screenshot", "{}")?
+            let ms = since(start)
+            let p = picture_in(answer)?
+            out.push(time_if_new(ms, p.colour(b.x, b.y)?, colour)?)
+        }
+    }
+    t.end()
+    out
+}
+
+/// G3: one test of an app by hand, from nothing to nothing. The parts, and all of it.
+pub fn by_hand(k: u64) -> Vec<Raw> needs { std.sys.Env, std.sys.Process } fails { Broken } {
+    let parts: Vec<Raw> = []
+    let name = if k == 0 { "one" } else { "three" }
+    let cwd = "${home()?}/eval/hand$k"
+    let all = std.perf.now_ns()
+    let last = std.perf.now_ns()
+    let _ = timed("git worktree add -q --detach $cwd", app()?)?
+    end_part(mut parts, "$name: worktree", mut last)
+    let _ = timed("agos box run -- true", cwd)?
+    end_part(mut parts, "$name: box", mut last)
+    let site = serve(cwd)?
+    end_part(mut parts, "$name: server", mut last)
+    try_out(mut parts, name, site, mut last)?
+    let _ = timed("agos box rm", cwd)?
+    end_part(mut parts, "$name: delete the box", mut last)
+    let _ = timed("git worktree remove --force $cwd", app()?)?
+    end_part(mut parts, "$name: delete the worktree", mut last)
+    parts.push(raw("G3", "one", [since(all)]))
+    parts
+}
+
+priv fn try_out(mut parts: Vec<Raw>, name: str, site: Site, mut last: u64) needs { std.sys.Process } fails { Broken } {
+    let t = Tools.start(site.cwd)?
+    errdefer t.end()
+    let b = open_site(mut t, site)?
+    end_part(mut parts, "$name: page in Chromium", mut last)
+    let _ = click_and_see(mut t, mut b, site)?
+    t.end()
+    end_part(mut parts, "$name: click and see", mut last)
+}
+
+priv fn end_part(mut parts: Vec<Raw>, name: str, mut last: u64) {
+    parts.push(part("G3", name, since(last)))
+    last = std.perf.now_ns()
+}
+
+/// The time until the last of three is done. Each has its own worktree and page, and all have port 3000.
+pub fn three_by_hand() -> Vec<Raw> needs { std.sys.Env, std.sys.Process } fails { Broken } {
+    let all: Vec<std.sys.Command> = []
+    for k in 1..4 { all.push(command("${me()?} hand $k", home()?)) }
+    let start = std.perf.now_ns()
+    let done = at_once(all)?
+    let out = [raw("G3", "three", [since(start)])]
+    nothing_left()?
+    for d in done {
+        let parts = read_lines<Raw>(d.stdout, "a test by hand") catch { Wrong { text } => fail Broken { text } }
+        for p in parts { if p.part { out.push(p.clone()) } }
+    }
+    out
+}

@@ -1,0 +1,101 @@
+namespace eval
+
+@derive(Copy)
+priv struct Clocks { idle: u64, processors: u64 }
+
+/// What `busy_percent` reads. Linux only guesses the busy times there: who runs at a tick gets all of it, so a program
+/// that wakes up just with the ticks looks much bigger, and one between them like nothing. But it measures how long a
+/// processor did nothing ("idle" and "iowait"), from the moment when its last task ended until the next one or an
+/// interrupt. The rest is work, of tasks that still run too, and nothing counts twice.
+const CLOCKS: str = "grep '^cpu' /proc/stat"
+
+/// How much of the time of all processors was work, between two times that CLOCKS ran. The idle times have steps of
+/// 10 ms: 0.002 points for 4 processors in 120 s. The two looks are some milliseconds more or less apart, and time that the
+/// host took away counts as work. Together that can be some hundredths, so near its target one run can show either side.
+pub fn busy_percent(before: str, after: str, ms: f64) -> f64 fails { Broken } {
+    let a = clocks_of(before)?
+    let b = clocks_of(after)?
+    let all = ms / 10.0 * a.processors.to_f64()
+    let idle = b.idle.to_f64() - a.idle.to_f64()
+    if b.processors != a.processors || idle <= 0.0 || idle > all {
+        fail Broken { text: "the processors were idle for $idle of $all hundredths of a second" }
+    }
+    100.0 * (all - idle) / all
+}
+
+priv fn clocks_of(said: str) -> Clocks fails { Broken } {
+    let c = Clocks { idle: 0, processors: 0 }
+    for line in said.trim().lines() {
+        let words = line.split_whitespace()
+        if words.len() < 6 { fail Broken { text: "the clocks of this kernel are new to this eval: $line" } }
+        if words[0] == "cpu" { c.idle = number_of(words[4])? + number_of(words[5])? } else { c.processors += 1 }
+    }
+    if c.idle == 0 || c.processors == 0 { fail Broken { text: "this kernel does not say how long it did nothing" } }
+    c
+}
+
+/// MiB in use, without what the kernel keeps of files and gives back when somebody needs it.
+pub fn used_memory(meminfo: str) -> f64 fails { Broken } {
+    let sum: i64 = 0
+    let found: u64 = 0
+    for line in meminfo.lines() {
+        let words = [w.clone() for w in line.split(" ") if w.len() > 0]
+        if words.len() < 2 { continue }
+        let sign: i64 = match words[0] {
+            "MemTotal:" | "Shmem:" => 1
+            "MemFree:" | "Buffers:" | "Cached:" | "SReclaimable:" => -1
+            _ => 0
+        }
+        if sign != 0 { found += 1 }
+        sum += sign * number_of(words[1])?.to_i64()
+    }
+    if found != 6 || sum <= 0 { fail Broken { text: "/proc/meminfo is new to this eval" } }
+    sum.to_f64() / 1024.0
+}
+
+/// Waits for the last job of systemd. When systemd does not answer, that is not "no jobs".
+const NO_JOBS: str = r#"while :; do jobs=$(systemctl list-jobs --no-legend) || exit 1; [[ -n $jobs ]] || exit 0; sleep 0.5; done"#
+
+/// G7: call it in a VM that has just started, with nobody logged in. One start gives one value.
+pub fn idle() -> Vec<Raw> needs { std.sys.Clock, std.sys.Process } fails { Broken } {
+    right_size("G7")?
+    // Fast or small and broken is no number. The check takes time and memory too, so it comes before the pause.
+    let _ = sh(NO_JOBS, "/")?
+    let _ = sh("agos-check", "/")?
+    let _ = sh(NO_JOBS, "/")?
+    pause(30_000)
+    let memory = used_memory(sh("cat /proc/meminfo", "/")?)?
+    let start = std.sys.Clock.now()
+    let before = sh(CLOCKS, "/")?
+    // 30 s gave 0.06, 0.17 and 0.22 % in three starts.
+    pause(120_000)
+    let ms = (std.sys.Clock.now() - start).to_f64() / 1_000_000.0
+    let cpu = busy_percent(before, sh(CLOCKS, "/")?, ms)?
+    // Somebody who logs in takes memory and time.
+    let _ = sh("pgrep -f '[s]shd-session: agent'; [[ $? == 1 ]]", "/") catch { _ => fail Broken { text: "somebody logged in while the VM had to be idle" } }
+    [raw("G7", "memory", [memory]), raw("G7", "cpu", [cpu])]
+}
+
+/// G8: call it with the first login after a start. Linux counts its time from the start of the kernel.
+pub fn boot_to_work() -> Vec<Raw> needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { Broken } {
+    let login = since(0)
+    let (ms, box) = usable_box(app()?, "G8", "first box")?
+    // The rest of this function is work of the eval, and does not count.
+    right_size("G8")?
+    let _ = timed("agos box rm", app()?)?
+    no_box()?
+    let _ = sh("agos-check", "/")?
+    let said = sh("systemctl show -p InitRDTimestampMonotonic -p UserspaceTimestampMonotonic --value", "/")?.split_whitespace()
+    if said.len() != 2 { fail Broken { text: "systemd does not say when it started" } }
+    let initrd = number_of(said[0])?.to_f64() / 1000.0
+    let userspace = number_of(said[1])?.to_f64() / 1000.0
+    let out = [
+        raw("G8", "ready", [login + ms])
+        part("G8", "kernel", if initrd > 0.0 { initrd } else { userspace })
+        part("G8", "initrd", if initrd > 0.0 { userspace - initrd } else { 0.0 })
+        part("G8", "services and login, until our program runs", login - userspace)
+        part("G8", "first box", ms)
+    ]
+    for p in box { out.push(p.clone()) }
+    out
+}

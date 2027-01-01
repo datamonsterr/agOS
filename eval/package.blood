@@ -1,0 +1,7 @@
+/// Measures how far agOS is from the goals in docs/goals/goals.json. dev/eval runs it, see there.
+Package {
+    name: "eval"
+    version: "0.1.0"
+    entry: "eval.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]
+}

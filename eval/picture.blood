@@ -1,0 +1,84 @@
+namespace eval
+
+/// A picture that is read from the top, row by row, as far as somebody asks.
+pub struct Picture { pub width: u64, pub height: u64, priv channels: u64, priv data: Vec<u8>, priv done: u64 }
+
+priv fn big_endian(b: [u8], at: u64) -> u64 {
+    b[at].to_u64() * 16777216 + b[at + 1].to_u64() * 65536 + b[at + 2].to_u64() * 256 + b[at + 3].to_u64()
+}
+
+/// Reads a PNG with 8 bits for each colour, as "agos box shot" makes it.
+pub fn Picture.of(png: [u8]) -> Picture fails { Broken } {
+    if png.len() < 33 || big_endian(png, 0) != 0x89504e47 { fail Broken { text: "the screenshot is not a PNG" } }
+    let width = big_endian(png, 16)
+    let height = big_endian(png, 20)
+    let channels: u64 = match png[25] { 2 => 3, 6 => 4, _ => 0 }
+    if channels == 0 || png[24] != 8 || png[28] != 0 {
+        fail Broken { text: "the eval cannot read this kind of PNG (${png[24]} bits, colour type ${png[25]})" }
+    }
+    let packed = std.bytes.Bytes.with_capacity(png.len())
+    let at: u64 = 8
+    while at + 12 <= png.len() {
+        let size = big_endian(png, at)
+        if at + 12 + size > png.len() { fail Broken { text: "the screenshot ends too early" } }
+        if big_endian(png, at + 4) == 0x49444154 { packed.push_bytes(png[at + 8..at + 8 + size]) }
+        at += 12 + size
+    }
+    let size = height * (width * channels + 1)
+    let options = std.compress.deflate.Options { max_out: size, size_hint: size, max_blocks: std.compress.deflate.DEFAULT_MAX_BLOCKS }
+    let data = std.compress.deflate.inflate_zlib(packed.view_of(), options) catch {
+        _ => fail Broken { text: "the screenshot is damaged" }
+    }
+    if data.len() != size { fail Broken { text: "the screenshot has a wrong size" } }
+    Picture { width, height, channels, data, done: 0 }
+}
+
+/// Each row is stored as the difference to its neighbours, in one of five ways.
+priv fn Picture.read_to(mut p: Picture, last: u64) fails { Broken } {
+    let c = p.channels
+    let row = p.width * c + 1
+    while p.done <= last {
+        let start = p.done * row
+        let kind = p.data[start]
+        if kind > 4 { fail Broken { text: "the screenshot is damaged" } }
+        if kind != 0 {
+            for i in start + 1..start + row {
+                let a: u64 = if i > start + c { p.data[i - c].to_u64() } else { 0 }
+                let b: u64 = if p.done > 0 { p.data[i - row].to_u64() } else { 0 }
+                let d: u64 = if p.done > 0 && i > start + c { p.data[i - row - c].to_u64() } else { 0 }
+                let guess = match kind {
+                    1 => a
+                    2 => b
+                    3 => (a + b) / 2
+                    _ => paeth(a, b, d)
+                }
+                p.data[i] = ((p.data[i].to_u64() + guess) % 256).to_u8()
+            }
+        }
+        p.done += 1
+    }
+}
+
+priv fn paeth(a: u64, b: u64, d: u64) -> u64 {
+    let pa = apart(b, d)
+    let pb = apart(a, d)
+    let pc = apart(a + b, 2 * d)
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { d }
+}
+
+priv fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// The colour of one place, such as 0x12ab34.
+pub fn Picture.colour(mut p: Picture, x: u64, y: u64) -> u64 fails { Broken } {
+    p.read_to(y)?
+    let at = y * (p.width * p.channels + 1) + 1 + x * p.channels
+    p.data[at].to_u64() * 65536 + p.data[at + 1].to_u64() * 256 + p.data[at + 2].to_u64()
+}
+
+/// The first place from the top left that has one of these colours.
+pub fn Picture.find(mut p: Picture, colours: Vec<u64>) -> Option<(u64, u64)> fails { Broken } {
+    for y in 0..p.height {
+        for x in 0..p.width { if colours.contains(p.colour(x, y)?) { return .Some((x, y)) } }
+    }
+    .None
+}

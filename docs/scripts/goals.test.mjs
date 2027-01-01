@@ -82,8 +82,8 @@ test('the worst goal is first, and the table has the last 10 results', () => {
   assert.deepEqual(order(result(200), left(0)), ['G1', 'G2']);
   assert.deepEqual(order(result(90), left(3)), ['G2', 'G1']);
   assert.deepEqual(order(result(200), left(3)), ['G2', 'G1']);
-  const { recent } = summary('G1', ...Array.from({ length: 12 }, (_, i) => result(i)));
-  assert.deepEqual(recent.map(r => r.value), [11, 10, 9, 8, 7, 6, 5, 4, 3, 2]);
+  const { recent } = summary('G1', ...Array.from({ length: 12 }, (_, i) => result(i + 1)));
+  assert.deepEqual(recent.map(r => r.value), [12, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
 });
 
 test('two missed targets of 0 are both infinitely far, and are in order with the others', () => {
@@ -162,6 +162,15 @@ test('broken results are refused with their line', () => {
   refused({ value: '90' }, /must be a number/);
   assert.throws(() => parseResults(lines(result(90)) + '{"time":'), /line 2: /);
   refused({ eval: 'probe' }, /hash of eval/);
+});
+
+test('both readers take and refuse the same lines', () => {
+  // The program of dev/eval is the other reader, and its test has the same list.
+  const list = readFileSync(new URL('../../eval/results_cases_tests.blood', import.meta.url), 'utf8').match(/const CASES: str = r#"\n(.*?)"#/s)[1];
+  const cases = [...list.matchAll(/^(good|bad) (.*?): (.*)$/gm)];
+  assert.ok(cases.length > 40);
+  const taken = line => { try { return parseResults(line).length === 1; } catch { return false; } };
+  assert.deepEqual(cases.filter(([, kind, , line]) => taken(line) !== (kind === 'good')).map(([, , name]) => name), []);
 });
 
 test('a result with another definition is no error and does not count', () => {

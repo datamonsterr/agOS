@@ -1,0 +1,28 @@
+namespace eval
+
+/// 5x6 pixels, made with Python. Each of the five ways to store a row is in it, and two parts of data.
+const SMALL: str = "iVBORw0KGgoAAAANSUhEUgAAAAUAAAAGCAIAAACEmcMcAAAAFElEQVR4nGNgYGDQYGYIYGOo4GRYwMPAyKSsnscAAABCSURBVG4E5HPCEROQz27EyW4kxG4kzW6kwsyXwiAhLSQhLS4hLS0hrcACkmfmXPvgHwPDYxBS/sXg/VdXaLUJBAEABGoP3WOZGZsAAAAASUVORK5CYII="
+
+priv fn small() -> Picture fails { Broken, std.Malformed } {
+    Picture.of(std.enc.base64_decode_vec(SMALL, .Standard)?)?
+}
+
+test "a picture has the colours that were put in" {
+    let p = small()?
+    assert p.width == 5 && p.height == 6
+    assert p.colour(4, 1)? == 0xa73e24
+    assert p.colour(1, 2)? == 0x366712
+    assert p.colour(3, 3)? == 0x8d9f51
+    assert p.colour(1, 4)? == 0x44cb24
+    assert p.colour(0, 0)? == 0x000000
+}
+
+test "the first place with a colour" {
+    let p = small()?
+    assert p.find([0xab1234, 0x12ab34])? == .Some((2, 4))
+    assert p.find([0xab1234])? == .None
+}
+
+test "something else is no picture" {
+    assert (try Picture.of(std.bytes.of_str("P6 1440 900 255 and more text than the start of a PNG"))) is .Err(_)
+}
