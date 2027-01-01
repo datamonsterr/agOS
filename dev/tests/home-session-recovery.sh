@@ -178,6 +178,54 @@ user_manager_exit_and_stop() {
   '
 }
 
+job_ends_during_switch() {
+  # Machine services start after the snapshot and before the user manager reloads.
+  # Release the timer's job then and wait for it to exit.
+  local job='Service {
+        name: "tick"
+        when: .At { calendar: "2099-01-01" }
+        more: "[Timer]\nOnActiveSec=1ms\n"
+        run: "until test -e /tmp/finish-tick; do sleep 0.02; done"
+    }'
+  local peer='Service { name: "peer", run: "sleep infinity" }'
+  local wait_job='Service {
+        name: "wait-for-tick"
+        run: "touch /tmp/finish-tick; export XDG_RUNTIME_DIR=/run/user/1000; until test \"$$(systemctl --user show -P ActiveState tick.service)\" = inactive; do sleep 0.02; done"
+        more: "[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\nTimeoutStartSec=5s\n"
+    }'
+  apply_session "$(user_svc_body '' "$job, $peer")" || return
+  check_vm TICK_RUNNING '
+    set -eu
+    for _ in {1..50}; do
+      [[ $(systemctl --user show -P ActiveState tick.service) == activating ]] && break
+      sleep 0.1
+    done
+    [[ $(systemctl --user show -P ActiveState tick.service) == activating ]]
+    echo TICK_RUNNING
+  ' || return
+  apply_session "$(user_svc_body '' '')" "$wait_job" || return
+  check_vm TICK_REMOVED '
+    set -eu
+    test -e /tmp/finish-tick
+    [[ $(systemctl --user show -P ActiveState tick.timer) == inactive ]]
+    [[ $(systemctl --user show -P ActiveState peer.service) == inactive ]]
+    [[ /run/current-system -ef /nix/var/nix/profiles/system ]]
+    echo TICK_REMOVED
+  '
+}
+
+refused_stop_goes_back() {
+  local before svc='Service { name: "stay", run: "sleep infinity" }'
+  local manual='Service { name: "stay", run: "sleep infinity", when: .OnDemand, more: "[Unit]\nRefuseManualStop=yes\n" }'
+  apply_session "$(user_svc_body '' "$svc")" || return
+  before=$(system) || return
+  if apply_session "$(user_svc_body '' "$manual")" >"$state/refused" 2>&1; then return 1; fi
+  cat "$state/refused"
+  grep -Fq "user manager failed or timed out on stop" "$state/refused" &&
+    grep -Fq "so this machine is back on $before" "$state/refused" &&
+    [[ $(system) == "$before" ]] && in_vm 'systemctl --user is-active stay.service'
+}
+
 slow_stop_on_undo() {
   local old='Service { name: "restored", run: "sleep infinity" }'
   local slow='Service { name: "slow", run: "trap '\''sleep 7; exit 0'\'' TERM; sleep infinity & wait" }'
@@ -263,6 +311,8 @@ tests() {
   expect - "H14 full disk prevents step from running; cut mid-step lets it run again" steps_full_disk_and_cut
   expect - "H14 the same apply starts steps missed after keeping a change" steps_after_missed_start
   expect - "H10 systemctl --user exit is restarted, kill -STOP refuses service change while unrelated change and undo go on" user_manager_exit_and_stop
+  expect - "H10 a removed timer stops even when its job ends during the switch" job_ends_during_switch
+  expect - "H10 a refused stop still takes the machine back" refused_stop_goes_back
   expect - "H10 undo restores other services while a slow one is still stopping" slow_stop_on_undo
   expect - "H10 after restart without login: user service runs with zero user sessions" survives_restart_without_login
   expect - "H10 undo removes user services" undo_removes_user_services
