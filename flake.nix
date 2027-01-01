@@ -206,6 +206,8 @@
         dev-key = dev.testKey;
         dev-index = dev.agosIndex;
         dev-system = dev.toplevel;
+        # Only the three agent profile tests need OpenCode in their VM.
+        dev-opencode = pkgs.opencode;
         # For the tests of agos-activate: a good change, and one that locks you out.
         dev-good = (devVm { environment.etc."agos/good".text = ""; }).toplevel;
         # For the tests of agos-update: the next release, and the key that signs it.

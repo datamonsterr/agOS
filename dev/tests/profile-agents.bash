@@ -1,5 +1,6 @@
-# shellcheck shell=bash disable=SC2154
+# shellcheck shell=bash disable=SC2034,SC2154
 # Shared helpers for Claude Code, Codex and OpenCode VM tests.
+builds=(dev-opencode)
 system() { in_vm readlink /run/current-system; }
 
 try=$state/try
@@ -22,6 +23,8 @@ apply_agents() { # BODY [SKILL_DIR_NAME] [SKILL_MD_CONTENT]
 }
 
 setup_fakes() {
+  # Like Claude Code and Codex, use the host store instead of downloading in every new VM.
+  know "${built[@]}" || return
   in_vm bash -s -- "$test_key" <<'SH'
     set -eu
     test_key=$1
