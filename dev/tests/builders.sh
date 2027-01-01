@@ -55,6 +55,7 @@ sudo chown agent:users "$bld_dir/authorized_keys"
 # Log every command invoked by the remote builder client.
 sudo tee "$bld_dir/force.sh" >/dev/null <<'EOF'
 #!/bin/sh
+export PATH=/run/current-system/sw/bin:/run/wrappers/bin
 printf '%s\n' "${SSH_ORIGINAL_COMMAND:-}" >>/run/agos-builder/commands.log
 exec /bin/sh -c "${SSH_ORIGINAL_COMMAND:-}"
 EOF
@@ -92,6 +93,7 @@ sshd_bin=$(command -v sshd)
 nix_daemon_bin=$(command -v nix-daemon)
 sudo tee "$bld_dir/ns-start.sh" >/dev/null <<NS
 set -euo pipefail
+export PATH=/run/current-system/sw/bin:/run/wrappers/bin
 bld_dir=$bld_dir sshd_bin=$sshd_bin nix_daemon_bin=$nix_daemon_bin
 mount -t overlay overlay -o "lowerdir=/nix/store,upperdir=\$bld_dir/upper-store,workdir=\$bld_dir/work-store" /nix/store
 cp -a /nix/var/nix/db/. "\$bld_dir/db/"
