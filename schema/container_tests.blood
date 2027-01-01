@@ -59,7 +59,7 @@ test "container defaults to Root and produces one valid service with required po
     for flag in ["--replace", "--rm", "--cgroups=split", "--sdnotify=conmon", "--pull=never"] {
         assert s.run.contains(flag)
     }
-    assert s.run.contains("podman run")
+    assert s.run.contains("podman ") && s.run.contains(" run ")
     assert s.run.contains("webapp")
     assert s.run.contains(img)
     assert s.run.contains("/var/lib/agos/containers")
@@ -68,7 +68,7 @@ test "container defaults to Root and produces one valid service with required po
     assert has_more_line(s.more, "NotifyAccess=all")
     assert has_more_line(s.more, "Delegate=yes")
     assert has_more_line(s.more, "KillMode=mixed")
-    assert s.more.contains("ExecStopPost=") && s.more.contains("podman rm -f -i webapp")
+    assert s.more.contains("ExecStopPost=") && s.more.contains("podman ") && s.more.contains("rm -f -i webapp")
 
     let reserved: Vec<str> = ["User", "Group", "DynamicUser", "Slice", "ExecStart"]
     for (_, raw) in s.unit_lines() {

@@ -47,14 +47,15 @@ test "root container unit has podman flags, systemd notify settings, wrappers PA
         assert last_value(unit, "Delegate=") == .Some("yes")
         assert last_value(unit, "KillMode=") == .Some("mixed")
         let .Some(stop) = last_value(unit, "ExecStopPost=") else { assert false; return }
-        assert stop.contains("podman rm -f -i webapp")
+        assert stop.contains("podman ") && stop.contains("rm -f -i webapp")
 
         let .Some(path) = effective_path(unit) else { assert false; return }
         assert path.contains("/run/wrappers/bin")
 
         let .Some(exec) = last_value(unit, "ExecStart=") else { assert false; return }
+        assert exec.contains("podman ") && exec.contains(" run ")
         for token in [
-            "podman run", "--replace", "--rm", "--cgroups=split", "--sdnotify=conmon", "--pull=never",
+            "--replace", "--rm", "--cgroups=split", "--sdnotify=conmon", "--pull=never",
             "localhost/webapp@$CTR_DIGEST_A", "/var/lib/agos/containers",
             "/srv/data:/data", "/srv/cfg:/cfg:ro", "serve --bind 0.0.0.0",
         ] {

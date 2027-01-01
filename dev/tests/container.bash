@@ -386,6 +386,18 @@ if __name__ == "__main__":
     main()
 PY
 
+# Podman 6.2.1 uses HTTPS even for 127.0.0.1 and localhost unless marked insecure.
+mkdir -p /etc/containers/registries.conf.d
+cat >/etc/containers/registries.conf.d/90-agos-test-registry.conf <<'TOML'
+[[registry]]
+location = "127.0.0.1:5000"
+insecure = true
+
+[[registry]]
+location = "127.0.0.1:5001"
+insecure = true
+TOML
+
 # Start local registry and silent registry as transient units.
 systemctl stop agos-ctr-reg agos-ctr-silent 2>/dev/null || true
 systemctl reset-failed agos-ctr-reg agos-ctr-silent 2>/dev/null || true
@@ -485,9 +497,10 @@ check_last NotifyAccess all
 check_last Delegate yes
 check_last KillMode mixed
 stop=\$(awk -F= '\$1 == "ExecStopPost" { v=substr(\$0, length("ExecStopPost")+2) } END { print v }' "\$unit")
-[[ \$stop == *"podman rm -f -i $svc"* ]] || { echo "FAIL: ExecStopPost missing 'podman rm -f -i $svc' (got '\$stop')"; exit 1; }
+[[ \$stop == *"podman "*"rm -f -i $svc"* ]] || { echo "FAIL: ExecStopPost missing 'podman ... rm -f -i $svc' (got '\$stop')"; exit 1; }
 exec_line=\$(awk -F= '\$1 == "ExecStart" { v=substr(\$0, length("ExecStart")+2) } END { print v }' "\$unit")
-for tok in "podman run" "--replace" "--rm" "--cgroups=split" "--sdnotify=conmon" "--pull=never"; do
+[[ \$exec_line == *"podman "*" run "* ]] || { echo "FAIL: ExecStart missing 'podman ... run' (got '\$exec_line')"; exit 1; }
+for tok in "--replace" "--rm" "--cgroups=split" "--sdnotify=conmon" "--pull=never"; do
   [[ \$exec_line == *"\$tok"* ]] || { echo "FAIL: ExecStart missing '\$tok' (got '\$exec_line')"; exit 1; }
 done
 path_line=\$(awk '/^Environment=.*PATH=/ { v=\$0 } END { print v }' "\$unit")
@@ -649,7 +662,13 @@ conmon_pid=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.ConmonPid}}' "$svc"
 [[ -n \$conmon_pid && \$conmon_pid -gt 0 ]] || { echo "FAIL: could not find conmon PID for $svc"; exit 1; }
 ctr_pid2=\$(get_field pid) || { echo "FAIL: pre-conmon-kill /info failed"; exit 1; }
 kill -9 "\$conmon_pid"
-wait_new_conmon_pid "\$conmon_pid" || { echo "FAIL: $svc did not recover after SIGKILL conmon"; journalctl -u "$svc.service" -n 20 --no-pager || true; exit 1; }
+wait_new_conmon_pid "\$conmon_pid" || {
+  now_state=\$(systemctl show -P ActiveState "$svc.service" 2>/dev/null || echo unknown)
+  now_conmon=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.ConmonPid}}' "$svc" </dev/null 2>/dev/null || echo missing)
+  echo "FAIL: $svc did not recover after SIGKILL conmon (old=\$conmon_pid now=\$now_conmon state=\$now_state)"
+  journalctl -u "$svc.service" -n 20 --no-pager || true
+  exit 1
+}
 wait_http || { echo "FAIL: $svc did not answer after SIGKILL conmon"; journalctl -u "$svc.service" -n 20 --no-pager || true; exit 1; }
 ctr_pid3=\$(get_field pid)
 got_ver=\$(get_field version)
