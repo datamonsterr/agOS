@@ -183,7 +183,7 @@ switch() {
       continue
     elif (($? != 1)); then failed=1; continue; fi
     # Ask after daemon-reload so a drop-in can set or clear the policy too.
-    state=$(systemctl show -p ActiveState -p RefuseManualStop "$unit") || { failed=1; continue; }
+    state=$(systemctl show -p ActiveState -p RefuseManualStop -p Type "$unit") || { failed=1; continue; }
     if [[ $state == *RefuseManualStop=yes* ]]; then
       deferred+=("$unit")
       continue
@@ -195,6 +195,8 @@ switch() {
       case $state in
         *ActiveState=active* | *ActiveState=reloading*) ;;
         *ActiveState=failed* | *ActiveState=activating*)
+          # A running oneshot is activating. Leave it and any failed job to their trigger.
+          [[ $state != *Type=oneshot* ]] || continue
           recover+=("$unit")
           if checked_dropin "$unit" "${systems[@]}"; then
             # The new settings may repair it. A fault that predates this

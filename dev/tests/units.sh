@@ -190,6 +190,33 @@ UNIT
   in_vm 'systemctl is-failed nix-daemon && [[ /nix/var/nix/profiles/system -ef /run/current-system ]]'
 )
 
+# Let only the first run fail or wait. A second run would finish successfully
+# and be inactive, so checking a job like a daemon would refuse the switch.
+base_job_untouched() ( # failed | activating
+  local name=systemd-tmpfiles-clean mark=/run/agos-job-runs first='exit 23'
+  local rule=/run/systemd/system/$name.service.d/00-test-job.conf
+  [[ $1 == failed ]] || first='exec /run/current-system/sw/bin/sleep infinity'
+  in_vm "sudo mkdir -p '${rule%/*}' && test ! -e '$rule' && sudo tee '$rule' >/dev/null" <<UNIT || return
+[Service]
+ExecStart=
+ExecStart=/bin/sh -c 'if test -e $mark; then echo again >>$mark; exit 0; fi; echo first >$mark; $first'
+UNIT
+  trap 'in_vm "sudo systemctl stop $name; sudo systemctl reset-failed $name; sudo rm -f $mark $rule; sudo systemctl daemon-reload"' EXIT
+  in_vm "sudo systemctl daemon-reload && [[ \$(systemctl show -P Type $name) == oneshot ]] &&
+    sudo systemctl start --no-block $name || exit 1
+    for i in {1..50}; do
+      if [[ -s $mark && \$(systemctl show -P ActiveState $name) == $1 ]]; then exit 0; fi
+      sleep 0.05
+    done
+    systemctl status $name
+    exit 1" || return
+  config_units "$steady, Service { name: \"$name\", run: \"\", env: [EnvVar { name: \"TEST_JOB\", value: \"yes\" }] }" &&
+    in_vm "test -f /run/current-system/units/$name.service.d/zz-agos.conf && [[ \$(systemctl show -P ActiveState $name) == $1 ]]" &&
+    undo_within 1 &&
+    in_vm "[[ \$(systemctl show -P ActiveState $name) == $1 && \$(sudo cat $mark) == first ]]" ||
+    { in_vm "systemctl show -p ActiveState -p Result $name; sudo cat $mark"; return 1; }
+)
+
 # The hash order of these particular names happens to put the socket first even
 # in a single invocation. Check the two actual calls, independently of that order.
 socket_before_daemon() {
@@ -496,6 +523,8 @@ tests() {
   expect - "a base service that loops after startup also comes back" broken_dropin_goes_back "RuntimeMaxSec=150ms"
   expect - "hitting a service start limit also restores its socket" broken_dropin_goes_back "RuntimeMaxSec=150ms\\n[Unit]\\nStartLimitIntervalSec=30s\\nStartLimitBurst=2"
   expect - "an unrelated base failure does not block a change of tools" unrelated_base_failure
+  expect - "a drop-in leaves a failed base job for its next run" base_job_untouched failed
+  expect - "a drop-in leaves a running base job alone" base_job_untouched activating
   expect - "a lasting base failure allows a new drop-in" failed_before_dropin add
   expect - "a lasting base failure allows undo of a drop-in" failed_before_dropin undo
   expect - "a lasting base failure allows removing a drop-in" failed_before_dropin remove
