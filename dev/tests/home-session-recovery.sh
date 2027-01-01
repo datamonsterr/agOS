@@ -228,7 +228,15 @@ undo_removes_user_services() {
     echo UNDO_CLEAN
   ' || return
   undo_within 1 || return
-  check_vm UNDO_RESTORED 'set -eu; systemctl --user is-active boot-svc.service; echo UNDO_RESTORED' || return
+  check_vm UNDO_RESTORED '
+    set -eu
+    for _ in {1..50}; do systemctl --user is-active --quiet boot-svc.service && break; sleep 0.1; done
+    if ! systemctl --user is-active --quiet boot-svc.service; then
+      echo "boot-svc.service did not become active within 5 s after undo ($(systemctl --user show -P ActiveState boot-svc.service 2>/dev/null || echo unknown))"
+      exit 1
+    fi
+    echo UNDO_RESTORED
+  ' || return
   after=$(in_vm 'systemctl show -P InvocationID boot-probe.service' </dev/null) || return
   [[ $before == "$after" ]] || { echo "boot-probe.service changed: $before -> $after"; return 1; }
 }

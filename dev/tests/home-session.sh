@@ -266,7 +266,19 @@ user_service_failure_and_broken() {
     cat "$state/refused"
     return 1
   fi
-  check_vm OLD_TEXT_OK 'set -eu; systemctl --user is-active svc-a.service; grep -Fxq old-good ~/.local/state/svc-a-text; echo OLD_TEXT_OK' || return
+  check_vm OLD_TEXT_OK '
+    set -eu
+    for _ in {1..50}; do
+      systemctl --user is-active --quiet svc-a.service && grep -Fxq old-good ~/.local/state/svc-a-text 2>/dev/null && break
+      sleep 0.1
+    done
+    if ! systemctl --user is-active --quiet svc-a.service; then
+      echo "svc-a.service did not become active within 5 s after undo ($(systemctl --user show -P ActiveState svc-a.service 2>/dev/null || echo unknown))"
+      exit 1
+    fi
+    grep -Fxq old-good ~/.local/state/svc-a-text
+    echo OLD_TEXT_OK
+  ' || return
 
   local flaky='Service { name: "flaky", run: "test ! -e /tmp/agos-flaky-fail || exit 3; sleep infinity", more: "[Service]\nRestart=no\n" }'
   local flaky_act='Service { name: "flaky-act", run: "test ! -e /tmp/agos-flaky-fail || exit 3; sleep infinity" }'
