@@ -156,7 +156,28 @@ survives_restart() {
   outside 8092/version >/dev/null && closed 8093
 }
 
+base_key_follows_base_settings() {
+  local key field edit changed
+  key=$(base_key <generated/fleet.json) || return
+  # Check each setting both on the machine and inside one part.
+  for field in 'packages=["hello"]' 'services=[{name:"app",run:"true"}]' 'files=[{path:"/etc/app.conf",text:"hi"}]' 'open_ports=[8090]'; do
+    for edit in ".[0].$field" ".[0].parts=[{}] | .[0].parts[0].$field"; do
+      echo "$edit"
+      changed=$(jq "$edit" generated/fleet.json | base_key) || return
+      [[ $changed == "$key" ]] || return 1
+    done
+  done
+  changed=$(jq '.[0].home.git.name="Agent"' generated/fleet.json | base_key) || return
+  [[ $changed == "$key" ]] || return 1
+  for field in name role boot state_version ssh_keys watchdog_secs auto_update agent_memory_percent; do
+    echo "$field"
+    changed=$(jq --arg field "$field" 'del(.[0][$field])' generated/fleet.json | base_key) || return
+    [[ $changed != "$key" ]] || return 1
+  done
+}
+
 tests() {
+  expect - "only settings of the base change the VM base key" base_key_follows_base_settings
   make_outside
   expect - "only a port change runs the firewall, and a tools change runs no step" only_ports_run_firewall
   expect - "a part with a service, a file and a port goes live, away, and undo brings it back" part_goes_live_and_away_and_undo
