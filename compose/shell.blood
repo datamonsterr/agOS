@@ -113,9 +113,14 @@ priv fn add_shell(mut t: Tree, s: fleet.Shell) {
         if !s.path.is_empty() { box.insert("PATH", path_prefix(s)) }
         t.put_text("home/shell/box.json", std.json.encode(box))
     } else if s.projects.is_empty() { return }
-    t.put_text("home/shell/env", shell_env(s, .Bash))
-    t.put_text("home/shell/env.fish", shell_env(s, .Fish))
-    t.put_text("home/shell/environment.conf", env_d(s))
+    // A child inherits the profile and any changes a project made after it.
+    let env = env_d(s)
+    let id = nix_hash(env)
+    let once = "[ \"$${__AGOS_ENV-}\" != $id ] || return 0\nexport __AGOS_ENV=$id\n"
+    let once_fish = "test \"$$__AGOS_ENV\" != $id; or return 0\nset -gx __AGOS_ENV $id\n"
+    t.put_text("home/shell/env", "$once${shell_env(s, .Bash)}")
+    t.put_text("home/shell/env.fish", "$once_fish${shell_env(s, .Fish)}")
+    t.put_text("home/shell/environment.conf", env)
     if !s.projects.is_empty() {
         t.put_text("home/shell/claude-env", "[[ -z $${__agos_project_path-} ]] || export PATH=\"$$__agos_project_path\"\n")
         t.put_text("home/shell/direnv/direnv.toml", direnv_whitelist(s, "/home/agent"))
