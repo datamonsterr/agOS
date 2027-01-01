@@ -63,9 +63,8 @@ priv fn service_problems(m: Machine, services: Vec<str>, paths: Vec<str>, mut fo
         else if m.services.find_index({ o => o.name == s.name }) is .Some(j) && j != i {
             found.push(PartInvalid.DuplicateService { name, service, first: services[j].clone(), second: services[i].clone() }.to_invalid())
         }
-        else if s.run.trim() == "" && !s.is_drop_in() && !(s.run.is_empty() && s.forwards()) {
-            found.push(.NothingToRun { name, service })
-        }
+        // Only compose knows whether an empty command names a unit of the base.
+        else if !s.run.is_empty() && s.run.trim() == "" { found.push(.NothingToRun { name, service }) }
         check_service(m.name, s, mut found)
         if s.when is .At { calendar } && (calendar.trim() == "" || !only_has(calendar, " *:-/.,~")) {
             found.push(.BadCalendar { name: m.name.clone(), service: s.name.clone(), calendar: calendar.clone() })
