@@ -205,7 +205,15 @@ switch() {
       [[ $result != service-start-limit-hit ]] || restart[$unit]=1
     done
   fi
-  ((${#restart[@]} == 0)) || timeout 60 systemctl restart "${!restart[@]}" || failed=1
+  # systemctl submits a job per unit. A service started first can keep its
+  # socket from starting, so wait for the sockets before starting the rest.
+  local sockets=() others=()
+  for unit in "${!restart[@]}"; do
+    if [[ $unit == *.socket ]]; then sockets+=("$unit"); else others+=("$unit"); fi
+  done
+  ((${#sockets[@]} == 0)) || timeout 60 systemctl restart "${sockets[@]}" || failed=1
+  ((failed == 0)) || [[ -n $back ]] || return 1
+  ((${#others[@]} == 0)) || timeout 60 systemctl restart "${others[@]}" || failed=1
   # Someone stopped an unchanged service. Try it again, but its failure is not new.
   local start=()
   for unit in "${stopped[@]}"; do

@@ -165,14 +165,34 @@ unrelated_base_failure() {
   config_units "$steady" hello && in_vm systemctl is-failed nix-daemon.service && daemon_ready
 }
 
+# The hash order of these particular names happens to put the socket first even
+# in a single invocation. Check the two actual calls, independently of that order.
+socket_before_daemon() {
+  in_vm sudo bash -se <<'TRACE'
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+strace -f -s 512 -e trace=execve -o "$log" agos undo
+awk '
+  /execve\(.*\["systemctl", "(start|restart)"/ && / = 0$/ {
+    print
+    if (/"nix-daemon\.socket"/) socket = NR
+    if (/"nix-daemon\.service"/) service = NR
+  }
+  END { exit !(socket && socket < service) }
+' "$log"
+TRACE
+}
+
 # Let the drop-in pass its check, then fail each new start until the socket fails too.
-repair_after_limit() { # undo | apply
+repair_after_limit() { # undo | order | apply, [TOOL]
   local dropin='Service { name: "nix-daemon", run: "", more: "[Unit]\nStartLimitIntervalSec=60s\nStartLimitBurst=3\n[Service]\nRestart=always\nRestartSec=50ms\nExecStartPre=/bin/sh -c '\''test ! -e /run/deny-daemon'\''\n" }'
-  daemon_ready && config_units "$steady, $dropin" || return
+  daemon_ready && config_units "$steady, $dropin" "${2:-}" || return
   in_vm 'sudo touch /run/deny-daemon && ! sudo systemctl restart nix-daemon' || return
   daemon_at_limit || return
   if [[ $1 == undo ]]; then
     undo_within 1 || return
+  elif [[ $1 == order ]]; then
+    socket_before_daemon || return
   else
     # An existing failure must not veto an unrelated change of tools.
     config_units "$steady, $dropin" hello && daemon_at_limit || return
@@ -438,6 +458,7 @@ tests() {
   expect - "hitting a service start limit also restores its socket" broken_dropin_goes_back "RuntimeMaxSec=150ms\\n[Unit]\\nStartLimitIntervalSec=30s\\nStartLimitBurst=2"
   expect - "an unrelated base failure does not block a change of tools" unrelated_base_failure
   expect - "undo repairs a daemon and its socket after a late start limit" repair_after_limit undo
+  expect - "undo starts the socket in its own call before the daemon" repair_after_limit order strace
   expect - "removing a drop-in repairs a daemon and its socket after a late start limit" repair_after_limit apply
   expect - "retry after a cut in agos-check rejects the broken drop-in and restores the daemon and socket" retry_cut_dropin
   expect - "retry after a cut also rejects a drop-in between automatic restarts" retry_cut_dropin loop
