@@ -53,6 +53,19 @@ same_files() {
 same_unit() {
   [[ -f $1/units/$3 && -f $2/units/$3 && $(<"$1/units/$3") == "$(<"$2/units/$3")" ]]
 }
+# A job we end can fail after the switch releases its lock. Ignore just that invocation,
+# whether it was the old or the new unit that named the hook.
+remember_stops() {
+  local unit from
+  local -A hooks=()
+  (($#)) || return 0
+  while read -r from; do
+    for unit in "$@"; do
+      [[ ! -e $from/units/agos-failed@$unit ]] || hooks[$unit]=1
+    done
+  done <"$live"
+  ((${#hooks[@]} == 0)) || systemctl show -P InvocationID "${!hooks[@]}" >>/run/agos-stopped
+}
 # Keep these through a rollback. A failed restart can leave a formerly active service stopped.
 declare -A running_base=()
 # Compare with Bash alone. A change of the tools comes here too, and 45 processes made it 10% slower.
@@ -74,7 +87,7 @@ switch() {
       same_unit "$from" "$new" "$unit" && continue
       units=
       if [[ -n ${wanted[$unit]-} ]]; then restart[$unit]=1
-      elif [[ -e $from/units/$unit ]]; then changed[$unit]=1
+      elif [[ $unit != agos-failed@* && -e $from/units/$unit ]]; then changed[$unit]=1
       fi
     done
     for path in "$from"/units/*.d/zz-agos.conf "$new"/units/*.d/zz-agos.conf; do
@@ -116,6 +129,8 @@ switch() {
   # Only what systemd has: it refuses the whole list when it does not know one of them.
   ((${#gone[@]} == 0)) || mapfile -t loaded < <(systemctl list-units --all --full --plain --no-legend "${!gone[@]}" |
     while read -r unit state _; do [[ $state != loaded ]] || echo "$unit"; done)
+  remember_stops "${loaded[@]}" || failed=1
+  ((failed == 0)) || [[ -n $back ]] || return 1
   ((${#loaded[@]} == 0)) || timeout 60 systemctl stop "${loaded[@]}" || failed=1
   # A job that a timer started counts as failed when we stop it, and agos-check would refuse the new system.
   ((${#loaded[@]} == 0)) || systemctl reset-failed "${loaded[@]}" 2>/dev/null || true
@@ -147,6 +162,8 @@ switch() {
     report_home
   fi
   # On the way back each step still has to run, even if a previous one failed.
+  ((failed == 0)) || [[ -n $back ]] || return 1
+  remember_stops "${!changed[@]}" "${!restart[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
   # A timer or socket owns the start of its service. An idle one must stay idle.
   # A failed run belongs to the old command. try-restart alone leaves it failed.

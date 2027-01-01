@@ -4,6 +4,7 @@ namespace compose
 /// one stamp per service until the next boot.
 priv fn failure_unit(s: fleet.Service, path: str) -> str {
     let gate = "PATH=/run/current-system/sw/bin; exec 8>>/run/agos-activate.lock; flock -sn 8 || exit 1; stamp=/run/agos-hour-${s.name}; "
+    gate.push("if test -n \"$$MONITOR_INVOCATION_ID\" && grep -qsxF \"$$MONITOR_INVOCATION_ID\" /run/agos-stopped; then exit 1; fi; ")
     gate.push("if test -e $$stamp && test $$(( $$(date +%s) - $$(stat -c%Y $$stamp) )) -lt 3600; then exit 1; fi; touch $$stamp")
 
     // Only root can read the journal. Finish the file in /run before giving it to the helper.
