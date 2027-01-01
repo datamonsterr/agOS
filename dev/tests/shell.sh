@@ -402,12 +402,19 @@ pub fn test_home() -> Home {
 
   check_vm __UNDO_OK__ '
     set -eu
+    v2=$(readlink /run/current-system)
     agos undo
     [[ -f ~/.bashrc && ! -s ~/.bashrc && ! -L ~/.bashrc ]]
     cmd=$(live-cmd) || { echo "live-cmd missing after undo"; exit 1; }
     [[ $cmd == CMD_V1 ]] || { echo "expected CMD_V1 after undo, got: $cmd"; exit 1; }
     got=$(bash -ic "printf \"%s|%s\" \"\$(live-hi)\" \"\${LIVE_START:-UNSET}\"" </dev/null 2>/dev/null)
     [[ $got == "LIVE_V1|v1" ]] || { echo "expected LIVE_V1|v1 after undo, got: $got"; exit 1; }
+    for change in edit replace; do
+      if [[ $change == edit ]]; then echo "# mine" >~/.bashrc; else rm ~/.bashrc; : >~/.bashrc; fi
+      status=0
+      agos-home check "$v2" 2>refusal || status=$?
+      [[ $status == 3 ]] && grep -Fq "~/.bashrc" refusal || { echo "accepted a user file after $change"; exit 1; }
+    done
     echo __UNDO_OK__
   ' || return
 

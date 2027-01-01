@@ -81,13 +81,18 @@ def warn(message):
 
 def kind(path, name=None):
     try:
-        mode = os.lstat(path).st_mode
+        info = os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
         return None
+    mode = info.st_mode
     if stat.S_ISDIR(mode):
         return "folder"
     if stat.S_ISLNK(mode) and os.readlink(path) == live + (name or path):
         return "link"
+    # Only our untouched empty file can give way to home.files, even after a rename.
+    if (name or path) == ".bashrc" and stat.S_ISREG(mode) and not info.st_size:
+        if "user.agos-" + stage_id(info) in os.listxattr(path, follow_symlinks=False):
+            return "empty"
     return "other"
 
 
@@ -205,7 +210,7 @@ def gives_way(path):
         target = os.readlink(path)
         name = target.removeprefix(live)
         return target.startswith(live) and name in old and path == beside(name, old)
-    return k is None or (k == "link" and path in old)
+    return k in (None, "empty") or (k == "link" and path in old)
 
 
 def beside(path, layout):
@@ -229,7 +234,7 @@ def take(path, tmp):
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error), tmp)
     # An editor may have saved a file in place of the link since we looked.
-    if kind(tmp, path) != "link":
+    if kind(tmp, path) not in ("link", "empty"):
         # A second save must survive as well.
         os.link(tmp, path, follow_symlinks=False)
     os.unlink(tmp)
@@ -239,7 +244,7 @@ def interrupted(path):
     if path.endswith("/") or obstruction(path):
         return
     tmp = beside(path, old)
-    if kind(tmp, path) == "link":
+    if kind(tmp, path) in ("link", "empty"):
         os.unlink(tmp)
     elif path in wanted and kind(path) is None and kind(tmp):
         warn(f"Check ~/{tmp} for a file saved during the removal of ~/{path}")
@@ -281,6 +286,9 @@ def remove(item):
 def add(path):
     bad = obstruction(path)
     k = None if bad else kind(path)
+    if k == "empty":
+        take(path, beside(path, journal))
+        k = kind(path)
     if bad or k in ("other", "folder"):
         warn(f"Move ~/{bad or path} aside and run agos apply again to link ~/{path}")
     elif k is None:
@@ -319,7 +327,7 @@ def plan(path):
                 raise
             # The merge reports inaccessible settings, including ones it will retry.
             return
-        if k == "other" or (k == "link" and folder not in old):
+        if k in ("other", "empty") or (k == "link" and folder not in old):
             if check and link:
                 blocked_link(path, folder)
             return
@@ -616,7 +624,8 @@ try:
     # Claude Code takes a Bash snapshot only when this file exists. Never replace a user's file or link.
     if os.path.isdir(os.path.join(system, "home/shell/rc")):
         try:
-            open(".bashrc", "x").close()
+            with open(".bashrc", "x") as rc:
+                os.setxattr(rc.fileno(), "user.agos-" + stage_id(os.fstat(rc.fileno())), b"")
         except FileExistsError:
             pass
     if journal != desired and not pending:
