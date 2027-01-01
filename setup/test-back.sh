@@ -13,7 +13,9 @@ cat >"$dir/commands/command" <<'STUB'
 name=${0##*/}
 for word; do [[ $word == -* || $word == */* ]] || { [[ $name != systemctl && $name != switch-to-configuration && $name != agos-home ]] || name+=" $word"; break; }; done
 echo "$name" >>"$ROOT/ran"
-if [[ $name == "$BAD" ]]; then
+if [[ $name == "$BAD" && $HOW == slow ]]; then
+  sleep 9
+elif [[ $name == "$BAD" ]]; then
   [[ $HOW == fails ]] || exec sleep 60
   echo "$name does not work" >&2
   exit 1
@@ -180,6 +182,19 @@ menu() { # NAME LOADER COMMANDS, in the folder of the machine
   sed 's/^/  /' "$root/said"
   return 1
 }
+# Writing the menu takes longer than a step has in the first attempt. In a later one, agos-guard gives each step more.
+for step in 8 13; do
+  root=$dir/slow-$step
+  machine "$root" other
+  (
+    AGOS_STEP=$step back "$root" "switch-to-configuration boot" slow
+    if arrived "$root"; then got=13; else got=8; fi
+    if ((got == step)); then echo "ok: a menu that takes 9 s, with $step s for it"; exit; fi
+    echo "wrong: a menu that takes 9 s, with $step s for it"
+    sed 's/^/  /' "$root/said"
+    exit 1
+  ) & jobs+=($!)
+done
 # The power went after the menu got the bad system, and before the profile had it.
 menu "GRUB is ahead" grub "ln -sfn system-1-link $p/system; echo \"linux /kernel init=\$root/bad/init quiet\" >boot/grub/grub.cfg" & jobs+=($!)
 menu "UEFI is ahead" systemd-boot "ln -sfn system-1-link $p/system" & jobs+=($!)
@@ -189,6 +204,7 @@ menu "UEFI has an empty menu" systemd-boot "ln -sfn system-1-link $p/system; : >
 menu "UEFI has an entry that was cut" systemd-boot "ln -sfn system-1-link $p/system; for f in boot/loader/entries/*; do echo title >\$f; done" & jobs+=($!)
 menu "the power went while loader.conf was written" systemd-boot "touch boot/loader/loader.tmp boot/loader/entries/nixos-x.confabc.tmp" & jobs+=($!)
 menu "the good entry has no starts left" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); mv \$f \${f%.conf}+0-3.conf" & jobs+=($!)
+menu "an entry of the profile has no starts left" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); sed -i s#init=\$root/good/#init=\$root/$p/system/# \$f; mv \$f \${f%.conf}+0-3.conf" & jobs+=($!)
 menu "the good entry still has starts" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); mv \$f \${f%.conf}+2-1.conf" & jobs+=($!)
 # The good system is not in the menu any more. The next undo still goes to the one before it, which has number 1.
 many="ln -sfn ../../../../base $p/system-1-link; mv $p/system-2-link gone; ln -s \$root/good $p/system-3-link
@@ -209,6 +225,16 @@ chmod a-w "$root"/run/agos-{live,activate.log}
 back "$root" none works
 if is "$root/run/current-system" "$root/good" && grep -q "systemctl restart" "$root/ran" && is "$root/$p/system" "$root/good"; then echo "ok: /run is full"; else
   echo "wrong: a full /run stops the way back"
+  cat "$root/said"
+  failed=1
+fi
+# The guard refuses a change. That says nothing about the release, so the updater must try it again: 3.
+root=$dir/refuses
+machine "$root" same
+status=0
+ROOT=$root BAD=agos-guard HOW=fails AGOS_LOCKED=1 PATH=$dir/commands:$PATH timeout 25 bash "$root/activate" "$root/good" >"$root/said" 2>&1 9>"$root/lock" || status=$?
+if ((status == 3)) && is "$root/run/current-system" "$root/bad" && grep -q "nothing has changed" "$root/said"; then echo "ok: the guard refuses, and nothing changes"; else
+  echo "wrong: the guard refuses, and it ends with $status"
   cat "$root/said"
   failed=1
 fi

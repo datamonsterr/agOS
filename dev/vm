@@ -167,7 +167,7 @@ up() { # VM KEY, or only VM to start the same disk again, from the default syste
   # and one that keeps file 8 open would hold the lock for as long as the VM runs.
   # It writes down who it is and then becomes the VM, so there is never a VM that nobody knows.
   # The file of QEMU is for a dev/vm before 0.3, after a switch to an older branch.
-  (cd "$state" && me=$BASHPID && since=$(began "$me") && echo "$me $since $port" >process && TMPDIR=$state NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid" QEMU_KERNEL_PARAMS="$params agos.vm=$state:" \
+  (cd "$state" && me=$BASHPID && since=$(began "$me") && echo "$me $since $port" >process && TMPDIR=$state NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid -qmp unix:qmp,server=on,wait=off" QEMU_KERNEL_PARAMS="$params agos.vm=$state:" \
     QEMU_NET_OPTS="hostfwd=tcp:127.0.0.1:$port-:22" exec setsid "${as[@]}" "$vm"/bin/run-*-vm) \
     </dev/null >"$state/console.log" 2>&1 8>&- &
   local starting=$SECONDS

@@ -11,6 +11,8 @@ The trial is one file, and each write replaces all of it. It says what somebody 
   good, before, ways   the way back, what ran there, and the logins that worked there. They never change
   want, by, since      the system that must be live, who wants it (apply, undo, guard), and since when
   changes              every system since "good", because they all go back together
+  attempts             how often we went to "want". Each time may take twice as long
+  keyed                when the keys of now came, if an earlier change brought them. Who came since then has one of them
   holder               who had the lock of the switch then. Only that one works on what we may take back
   waits                an install over SSH is not confirmed yet, so nobody may log in to test, and nobody goes back
   boot, restarted      the start of the machine that "since" belongs to, and the one that we ended with a restart
@@ -428,7 +430,7 @@ def ask(name, ours, known=()):
         lines = done.stdout.split("\n")
         level = None
         if "asked" in lines:
-            level = 2 if number and done.returncode == 0 and f"got {number}" in lines else 1 if "Permission denied (" in done.stdout else None if done.stderr == LATE else 0
+            level = 2 if number and done.returncode == 0 and f"got {number}" in lines else 1 if "Permission denied (" in done.stdout else None if done.returncode == 124 else 0
         results.append((level, re.findall(r"\binet6? ([0-9a-f.:]+)/", done.stdout)))
 
     together(*(lambda to=to: one(to) for to in (name, *known)))
@@ -475,7 +477,8 @@ def look_now(before):
         """What the last login from outside says, see logins()."""
         came = [] if before else logins(None)[0]
         address = before["client"] if before else came[-1][2] if came else ""
-        now["client"] = address if address and run("ip", "route", "get", address).returncode in (0, 124) else ""
+        way = run("ip", "route", "get", address).returncode if address else 2
+        now["client"] = address if way == 0 else None if way in (124, 127) else ""
         if not before:
             now["keys"] = known_to_work(now["keys"], {key for _, key, _ in came}) or now["keys"]
 
@@ -548,18 +551,18 @@ def judge(before, now, working=(), entered=False):
         # What nobody could test is no login.
         if not machine and not network and not any(yes(level) and level >= enough(max(had[name].values())) for level in logins.values()):
             network.append(f"the address of {name} that let somebody in is gone")
+    # A router that starts again takes the link, the address and the routes with it. The old system cannot bring them back.
+    lost = [name for name in had if name not in connected and now["cards"].get(name, {}).get("up")]
     if had and not connected:
-        up = [name for name in had if now["cards"].get(name, {}).get("up")]
-        (network if up else machine).append("the network card has no connection" if up else "no network card is on")
+        (network if lost else machine).append("the network card has no connection" if lost else "no network card is on")
     if yes(before["own"]) and now["own"] is not None and now["own"] < enough(before["own"]):
         machine.append("SSH does not let the agent in" if now["own"] else "SSH does not answer")
     for family in before["default"]:
         if family not in now["default"] and (family == "4" or not now["default"]):
-            # A router that starts again takes the address too, and a lease that is renewed takes neither. So with an
-            # address it is this machine, and a service that asks for the route again needs the time.
-            (machine if any(family in now["cards"][name]["addresses"] for name in connected) else network).append(f"there is no default route for IPv{family}")
+            # A lease that is renewed takes neither the address nor the route. So with all addresses it is this machine.
+            (machine if not lost and any(family in now["cards"][name]["addresses"] for name in connected) else network).append(f"there is no default route for IPv{family}")
     if before["client"] and not now["client"]:
-        machine.append("there is no route to the last one who logged in")
+        (network if lost or now["client"] is None else machine).append("there is no route to the last one who logged in" if now["client"] == "" else "nobody could test the route to the last one who logged in")
     if before["routers"] and now["default"] and not now["routers"]:
         network.append("the router does not answer")
     if not machine and not network and before["keys"] and not (set(before["keys"]) | set(working)) & set(now["keys"]):
@@ -572,7 +575,10 @@ def logins(cursor):
     this key works, and at that moment somebody could log in. It says nothing about now, and never makes a test good that fails."""
     done = run("journalctl", "--quiet", "--output=short-unix", "--show-cursor", "--identifier=sshd", "--identifier=sshd-session", "_UID=0",
                *([f"--after-cursor={cursor}"] if cursor else ["--since=-7d", "--lines=20000"]))
-    own = {a["local"] for card in ip("addr") for a in card["addr_info"]} | {THERE, THERE6}
+    own = {a["local"] for card in ip("addr") for a in card["addr_info"]}
+    if not own:
+        return [], cursor
+    own |= {THERE, THERE6, "127.0.0.1", "::1"}
     found = re.search(r"(?m)^-- cursor: (.*)$", done.stdout)
     lines = re.findall(r"(?m)^(\d+\.\d+) \S+ \S+: Accepted \S+ for agent from (\S+) port \d+(?:.*?(SHA256:\S+))?", done.stdout)
     return [(float(at), key, address) for at, address, key in lines if address not in own], found[1] if found else cursor
@@ -683,7 +689,8 @@ def begin(new, by):
     # Only what was made since the last good one.
     changes = [] if new == trial["good"] else [*(c for c in trial["changes"] if c != new), new]
     wait = os.environ.get("AGOS_GUARD_WAIT")
-    trial.update(want=new, by=by, since=uptime(), boot=read(BOOT), changes=changes, last=current, restarted="", why="", waits=installing(),
+    had, stay = named_keys(current), named_keys(new)
+    trial.update(want=new, attempts=0, keyed=(old.get("keyed") or CURRENT.lstat().st_mtime) if old and set(had) == set(stay) else 0, by=by, since=uptime(), boot=read(BOOT), changes=changes, last=current, restarted="", why="", waits=installing(),
                  holder=owner("/proc/self/fd/9"), ours=int(wait or OURS), network=int(wait or NETWORK), key=int(wait or KEY))
     try:
         if not old:
@@ -703,11 +710,12 @@ def begin(new, by):
         sys.exit(f"agos-guard: nobody would look after this change: {error}")
     if trial["waits"]:
         say("the install over SSH is not confirmed yet. Until then, nothing goes back. After it, SSH must let the agent in through one of the network cards")
-    stay = named_keys(new)
+    soon = f" within {trial['key']} seconds after this change, or it goes back"
     if trial["ways"]["keys"] and not set(trial["ways"]["keys"]) & set(stay):
         names = ", ".join(name or fingerprint(key) for key, name in stay.items())
-        say((f"of the SSH keys that stay, none was used here in 7 days: {names}. Log in with one of them" if stay else "no SSH key stays. Log in") +
-            f" within {trial['key']} seconds after this change, or it goes back")
+        say((f"of the SSH keys that stay, none was used here in 7 days: {names}. Log in with one of them" if stay else "no SSH key stays. Log in") + soon)
+    elif trial["ways"]["others"] and set(had) - set(stay):
+        say(f"an SSH key goes away. If it is the only one of another machine ({', '.join(trial['ways']['others'])}), log in with a key that stays{soon}")
 
 
 def baseline(current):
@@ -819,21 +827,24 @@ def alone(judged, patience):
         FIRST.unlink(missing_ok=True)
 
 
-def go(step, trial, file, why, again, spare):
+def go(step, trial, file, why, spare):
     """To the system that must be live. "back": from now on that is the good one. "spare": seconds for what comes after the switch."""
     RESERVE.unlink(missing_ok=True)
     if step == "back":
-        trial.update(want=trial["good"], by="guard", since=uptime(), why=why)
+        trial.update(want=trial["good"], by="guard", since=uptime(), why=why, attempts=0)
         save(trial)
         say(f"going back to {trial['good']}: {why}")
         try_to(explain, trial)
     if not arrived(trial["want"], trial["menu"]):
+        # The first one must fit into the 90 s. What failed then can be slow, and no restart helps before "good" is the default.
+        most = min(BACK * 2 ** trial["attempts"], TRIAL)
+        trial["attempts"] += 1
+        save(trial)
         # The number that agos-activate expects when somebody has the lock for it.
         os.dup2(file.fileno(), 9)
         try:
-            # A slow machine gets more time in the second attempt: the 90 s are over by then.
-            done = run(str(TOOLS / "agos-activate"), "--back", trial["want"], seconds=60 if again else BACK,
-                       env={**os.environ, "AGOS_LOCKED": "1", "AGOS_MENU": "1" if trial["menu"] else ""}, pass_fds=(9,))
+            done = run(str(TOOLS / "agos-activate"), "--back", trial["want"], seconds=most,
+                       env={**os.environ, "AGOS_LOCKED": "1", "AGOS_STEP": str(max(8, most // 3)), "AGOS_MENU": "1" if trial["menu"] else ""}, pass_fds=(9,))
         finally:
             if file.fileno() != 9:
                 os.close(9)
@@ -952,7 +963,7 @@ def watch():
                 home = trial["want"] == trial["good"]
                 ways, new, cursor = one_look(trial, cursor, LOOK if home else min(LOOK, max(4, (due or seen + trial["network"]) - at)))
                 for when, key, _ in new:
-                    if when > now[-1] >= came.get(key, 0):
+                    if when > CURRENT.lstat().st_mtime >= came.get(key, 0):
                         say(f"somebody logged in to this system with {key or 'something else than a key'}")
                     came[key] = max(when, came.get(key, 0))
                     # When even we get nothing after the login, nobody does.
@@ -970,7 +981,7 @@ def watch():
                 if trial["since"] != since or switch_of(trial) != now:
                     continue
                 working = known_to_work(ways["keys"], came)
-                entered = any(came[fingerprint(key)] > CURRENT.lstat().st_mtime for key in working)
+                entered = any(came[fingerprint(key)] > (trial["keyed"] or CURRENT.lstat().st_mtime) for key in working)
                 wrong, fault = judge(trial["ways"], ways, working, entered)
                 there = arrived(trial["want"], trial["menu"])
                 if wrong:
@@ -1020,8 +1031,8 @@ def watch():
                         repair(trial["before"], trial["ways"])
                     repaired = uptime()
                 else:
-                    again, tried = tried, uptime()
-                    go(step, trial, file, wrong or "the switch to it was cut off", again, seen + OURS_END if fault == "machine" else 0)
+                    tried = uptime()
+                    go(step, trial, file, wrong or "the switch to it was cut off", seen + OURS_END if fault == "machine" else 0)
             if step == "restart":
                 nap(5)
 

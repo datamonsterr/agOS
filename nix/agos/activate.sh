@@ -34,7 +34,7 @@ generations() { find /nix/var/nix/profiles -name 'system-*-link' -printf '%f\n' 
 current=$(readlink "$profile" | cut -d- -f2 || true)
 limit=60
 if [[ $what == --back ]]; then
-  new=$(realpath "$2") limit=8
+  new=$(realpath "$2") limit=${AGOS_STEP:-8}
 elif [[ $what == --undo ]]; then
   new=$default
   if [[ $old == "$default" ]]; then
@@ -284,7 +284,8 @@ try() {
   [[ -z $undone ]] || nix-env --profile "$profile" --delete-generations $undone || return
   keep "$new" --set "$new"
 }
-wait "$guarded" || { say "nothing has changed"; exit 1; }
+# 3: the updater tries it again later. This says nothing about the new system.
+wait "$guarded" || { say "nothing has changed"; exit 3; }
 if try >>"$log" 2>&1; then
   report_home
   say "now on $new"

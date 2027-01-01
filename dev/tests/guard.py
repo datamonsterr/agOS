@@ -51,16 +51,17 @@ class Sysrq:
 class Machine:
     """What the guard sees. "refuses": the systems that let nobody in. "sticky": going back does not help, and a restart
     does. "dead": nothing helps. "fail": the number of the write or command that fails. "slow": each step takes all the time
-    that it may have, and then works. "breaks": seconds from now until "refuses" begins. "fault": what the look sees then. "hangs": so many switches back do nothing."""
+    that it may have, and then works. "breaks": seconds from now until "refuses" begins. "fault": what the look sees then. "hangs": so many switches back do nothing.
+    "needs": seconds until a switch back has made its system the default. It runs before that."""
 
-    def __init__(self, current=GOOD, default=GOOD, refuses=(), ours=True, sticky=False, dead=False, fail=None, how="error", full=False, slow=False, breaks=0, keys=None, fault="machine", hangs=0):
+    def __init__(self, current=GOOD, default=GOOD, refuses=(), ours=True, sticky=False, dead=False, fail=None, how="error", full=False, slow=False, breaks=0, keys=None, fault="machine", hangs=0, needs=0):
         Machine.last = self
         self.folder = Path(tempfile.mkdtemp(dir=root))
         self.refuses, self.ours, self.sticky, self.dead, self.full = set(refuses), ours, sticky, dead, full
         self.fail, self.how, self.calls = fail, how, 0
         self.now, self.restarts, self.boots, self.lost_at, self.back_at, self.activations = 1000.0, 0, 0, None, None, 0
         self.stuck, self.slow, self.fault_is, self.keys, self.events, self.looks = sticky, slow, fault if ours else "network", keys or {}, [], 0
-        self.until, self.held, self.hangs = float("inf"), None, hangs
+        self.until, self.held, self.hangs, self.needs = float("inf"), None, hangs, needs
         self.breaks_at, self.epoch, self.ran = self.now + breaks, time.time() - self.now, []
         f = self.folder
         g.HOME, g.RUN, g.ROOTS = f / "home", f / "run", f / "roots"
@@ -153,6 +154,9 @@ class Machine:
             self.sleep(seconds - 0.1 if self.slow else 4)
             if not bad and self.activations > self.hangs:
                 self.link(g.CURRENT, command[2])
+                if seconds < self.needs:
+                    self.live(f"{g.read(g.LIVE)}\n{command[2]}")
+                    return subprocess.CompletedProcess(command, 124, "", "no answer")
                 self.link(g.DEFAULT, command[2])
                 self.live(command[2])
                 g.GRUB.write_text(f"init={g.DEFAULT}/init\n")
@@ -259,6 +263,12 @@ def every_decision():
             step = g.decide(*args)
             answers.add(step)
             case = (step, home, by, wrong, ours, sure, there, free, restarted, lost, age, whole, tried, repaired)
+            # The look began some seconds ago. What it says is as old as that.
+            if g.decide(*args[:7], at - 6, *args[8:]) != step:
+                check("an older look changes only the end of a trial", step == "end" and age < 306, case)
+            # A new key has more time: until "due", and not a moment less.
+            if wrong and not home and not ours and lost > 52:
+                check("a new key has its time", g.decide(*args[:9], at + 7, *args[10:]) == "wait" and g.decide(*args[:9], at + 5, *args[10:]) == "back", case)
             due = lost > 52 or ours and sure and lost >= 24
             if step == "end":
                 check("ends only when it is there", not wrong and there and free and (home or age >= 300), case)
@@ -368,6 +378,77 @@ def slowest():
     check("and that has an end too", twice <= 150, twice)
     print("     longest time without a login: " + ", ".join(f"{fault} {seconds:.0f} s" for fault, seconds in longest.items()))
     check("in 90 s", max(longest.values()) <= 90, longest)
+
+
+def slow_way_back():
+    """Making the old system the default takes longer than the first attempt may. Only then can the machine restart into it."""
+    for needs, sticky in itertools.product((15, 25, 55, 100), (False, True)):
+        m = Machine(refuses=[BAD], needs=needs, sticky=sticky)
+        trial_of(m, BAD)
+        end = m.watch(1500)
+        check("it is the default in the end, and somebody can log in", m.system() == GOOD == os.path.realpath(g.DEFAULT) and m.back_at and end == "over", (needs, sticky, end, m.activations, m.back_at, SAID[-4:]))
+        check("with few attempts", m.activations <= 4, (needs, sticky, m.activations))
+
+
+def router_takes_the_link():
+    """A router that starts again turns the link off: no carrier, no address, no routes. The old system cannot help, and a restart would
+    only end the work of the agents."""
+    for away, stays in ((20, True), (35, True), (45, True), (90, False), (180, False)):
+        m = Machine()
+        gone, real = [], m.ways
+        m.ways = lambda can, real=real, gone=gone: {**real(can), **({"client": "", "default": [], "routers": [], "cards": {"eth0": {"up": True, "carrier": False, "addresses": {}, "logins": {}}}} if gone else {"client": "192.0.2.9"})}
+        trial_of(m, BAD)
+        m.events += [(m.now + 60, lambda gone=gone: gone.append(1)), (m.now + 60 + away, gone.clear)]
+        end = m.watch(1500)
+        check("a good change stays for 45 s, and nothing restarts", m.system() == (BAD if stays else GOOD) and not m.restarts and end == "over", (away, m.system(), m.restarts, end, SAID[-4:]))
+
+
+def keys_of_a_fleet():
+    """"b" is another machine, which has only the old key. Its owner has both."""
+    def machine(**systems):
+        m = Machine(keys={at: [KEYS[name] for name in names] for at, names in ((GOOD, systems["good"]), (BAD, systems["first"]), (OTHER, systems.get("second", ())))})
+        real = m.ways
+        m.ways = lambda can: {**real(can), "others": {"b": (2 if KEYS["old"] in m.keys[m.system()] else 1, [])}}
+        g.named_keys = lambda system="": {key: "" for key in m.keys[system or m.system()]}
+        m.until = m.now + 2000
+        SAID.clear()
+        return m
+
+    # The key that stays was used lately. Only "b" can lose its way in, so somebody must know it before.
+    for comes in (False, True):
+        m = machine(good=["old", "new"], first=["new"])
+        m.enter("old")
+        m.enter("new")
+        m.now += 1000
+        m.begin(BAD)
+        check("it warns before the switch, and names the machine", any(" b" in s and "within 45 seconds after this change" in s for s in SAID), SAID)
+        m.switch(BAD)
+        if comes:
+            m.events.append((m.now + 20, lambda m=m: m.enter("new")))
+        end = m.watch(1000)
+        check("the key goes only after a login", m.system() == (BAD if comes else GOOD) and end == "over", (comes, m.system(), end, SAID[-4:]))
+    # Another change after the login, with the same keys. The login still counts.
+    m = machine(good=["old"], first=["new"], second=["new"])
+    m.enter("old")
+    trial_of(m, BAD)
+    m.events.append((m.now + 5, lambda: m.enter("new")))
+    m.watch(40)
+    m.until = m.now + 2000
+    m.begin(OTHER)
+    m.switch(OTHER)
+    end = m.watch(1000)
+    check("the next change does not ask for a login again", m.system() == OTHER and end == "over" and not m.activations, (m.system(), end, SAID[-4:]))
+    # But a change of the keys does.
+    m = machine(good=["old"], first=["old", "new"], second=["new"])
+    m.enter("old")
+    trial_of(m, BAD)
+    m.events.append((m.now + 5, lambda: m.enter("old")))
+    m.watch(40)
+    m.until = m.now + 2000
+    m.begin(OTHER)
+    m.switch(OTHER)
+    end = m.watch(1000)
+    check("other keys need a new login", m.system() == GOOD and end == "over", (m.system(), end, SAID[-4:]))
 
 
 def faults():
@@ -514,12 +595,18 @@ def who_came_from_outside():
     print_ = "SHA256:iK0/x+y"
     for how, user, who, rest, want in (
         ("publickey", "agent", "192.0.2.9", f": ED25519 {print_}", [(100.5, print_, "192.0.2.9")]), ("publickey", "agent", "2001:db8::9", f": ED25519 {print_}", [(100.5, print_, "2001:db8::9")]),
-        ("publickey", "agent", "192.0.2.1", f": ED25519 {print_}", []), ("publickey", "agent", g.THERE, f": ED25519 {print_}", []), ("publickey", "root", "192.0.2.9", f": ED25519 {print_}", []),
+        ("publickey", "agent", "192.0.2.1", f": ED25519 {print_}", []), ("publickey", "agent", g.THERE, f": ED25519 {print_}", []),
+        ("publickey", "agent", "127.0.0.1", f": ED25519 {print_}", []), ("publickey", "agent", "::1", f": ED25519 {print_}", []), ("publickey", "root", "192.0.2.9", f": ED25519 {print_}", []),
         # That proves no key, only the moment.
         ("password", "agent", "192.0.2.9", "", [(100.5, "", "192.0.2.9")]),
     ):
         said[:] = [line.format(how, user, who, rest)]
         check("a login", g.logins("c") == (want, "s=1;i=2"), (how, user, who, g.logins("c")))
+    # Without its own addresses, nobody knows who came from outside. The next look reads the same lines again.
+    said[:] = [line.format("publickey", "agent", "192.0.2.1", f": ED25519 {print_}")]
+    real = g.run
+    g.run = lambda *c, **k: real(*c, **k) if c[0] == "journalctl" else subprocess.CompletedProcess(c, 124, "", g.LATE)
+    check("no answer about the addresses", g.logins("c") == ([], "c"), g.logins("c"))
     # ssh-keygen -l says the same.
     key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
     check("the name of a key", g.fingerprint(key) == "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU", g.fingerprint(key))
@@ -645,6 +732,7 @@ def only_a_key_that_was_used():
         m.ways = lambda can, real=real, m=m: {**real(can), "others": {"b": (2 if m.system() == GOOD else 1, [])}}
         m.enter()
         m.until = m.now + 1000
+        SAID.clear()
         m.begin(BAD)
         g.load()["ways"]["others"] == {"b": []} or check("the other machine counts", False, g.load()["ways"]["others"])
         with g.lock(g.SWITCH_LOCK):
@@ -884,7 +972,7 @@ def parts_of_a_look():
     cards = [{"ifname": name, "flags": ["UP", "LOWER_UP"], "addr_info": [{"family": "inet", "scope": "global", "local": address}]} for name, address in (("eth0", "192.0.2.5"), ("eth1", "203.0.113.5"))]
     routes = [{"dst": "default", "gateway": "192.0.2.1", "dev": name, "flags": []} for name in ("eth0", "eth1")]
 
-    def look(fails=lambda command: False, before=None):
+    def look(fails=lambda command: False, before=None, ends={}):
         Machine()
         g.look, g.logins = real_look, lambda cursor: ([], "c")
         filters = []
@@ -895,7 +983,7 @@ def parts_of_a_look():
             if c[:2] == ("tc", "filter") and "add" in c:
                 filters.append(c[c.index("dst_ip") + 1])
             said = {("ip", "-j", "addr"): json.dumps(cards), ("ip", "-j", "-4"): json.dumps(routes), ("tc", "filter", "show"): " ".join(f"dst_ip {f}" for f in filters)}.get(c[:3], "")
-            return subprocess.CompletedProcess(c, 0, g.SPACE if "ssh" in c else said, "")
+            return subprocess.CompletedProcess(c, ends.get(c[:3], 0), g.SPACE if "ssh" in c else said, "")
 
         g.run = run
         return g.look(before)
@@ -908,6 +996,9 @@ def parts_of_a_look():
     for name, fails in (("no redirect at all", lambda c: c[0] == "tc"), ("only the list of them fails", lambda c: c[:3] == ("tc", "filter", "show"))):
         check(name, levels(look(fails)) == {"eth0": None, "eth1": None}, name)
     check("in the trial, that is not a login", g.judge(fine, one)[1] == "network", g.judge(fine, one))
+    for status, want in ((0, "192.0.2.9"), (2, ""), (124, None), (127, None)):
+        ways = look(lambda c: False, {**fine, "client": "192.0.2.9", "others": {}}, {("ip", "route", "get"): status})
+        check("the way to the last client", ways["client"] == want, (status, ways["client"]))
     for name, fails in (("no network for the test", lambda c: "netns" in c and "add" in c), ("no key", lambda c: c[0] == "ssh-keygen")):
         ways = look(fails)
         check(name, not ways["measured"] and "it failed" in ways["why"] and not g.works(ways), ways)
@@ -985,6 +1076,11 @@ def who_can_log_in():
         ("only the one of IPv4 is gone", ways({"a": card(2, 2)}, default="46"), ways({"a": card(2, 2)}, default="6"), wrong),
         ("another router answers", ways({"a": card(2)}, routers=[["a", "r"]]), ways({"a": card(2)}, routers=[["a", "s"]]), fine),
         ("no way to the last client", ways({"a": card(2)}, client="192.0.2.9"), ways({"a": card(2)}), wrong),
+        ("the cable is out, and the way to the last client went with it", ways({"a": card(2)}, client="192.0.2.9"), ways({"a": card(2, carrier=False)}, default=()), silent),
+        ("the change turned the card off", ways({"a": card(2)}, client="192.0.2.9"), ways({"a": card(2, up=False)}, default=()), wrong),
+        ("the cable of the card with the routes is out, and another card works", ways({"a": card(2), "b": card(2)}, client="192.0.2.9"),
+         ways({"a": card(2, carrier=False), "b": card(2)}, default=()), silent),
+        ("nobody could test the way to the last client", ways({"a": card(2)}, client="192.0.2.9"), ways({"a": card(2)}, client=None), silent),
         ("after an install, any card is enough", ways({"a": card(2), "b": card(2)}, guessed=True), ways({"a": card(2), "b": card(0)}), fine),
         ("after an install, no card", ways({"a": card(2), "b": card(2)}, guessed=True), ways({"a": card(0), "b": card(0)}), wrong),
         ("one key is new", ways({"a": card(2)}, keys=["k", "l"]), ways({"a": card(2)}, keys=["l", "new"]), fine),
@@ -1000,7 +1096,7 @@ def who_can_log_in():
 def other_machine_brings_the_number():
     Machine()
     real_write(g.NONCE, "number")
-    for said, status, want in (("asked\ngot number\n", 0, 2), ("asked\ngot number\n", 255, 0), ("asked\nyes\ngot \n", 0, 0), ("asked\n", 124, 0), ("", 255, None), ("", 124, None), ("yes", 0, None),
+    for said, status, want in (("asked\ngot number\n", 0, 2), ("asked\ngot number\n", 255, 0), ("asked\nyes\ngot \n", 0, 0), ("asked\n", 124, None), ("asked\ngot ssh: connect to host 192.0.2.5 port 22: Connection timed out\n", 0, 0), ("", 255, None), ("", 124, None), ("yes", 0, None),
                                ("asked\ngot agent@192.0.2.5: Permission denied (publickey).\n", 0, 1), ("asked\ngot agent@a: Permission denied (publickey).\ngot number\n", 0, 2)):
         g.run = lambda *c, **k: subprocess.CompletedProcess(c, status, said, "")
         check("another machine", g.ask("b", ["a"])[0] is want, (said, status, want))
@@ -1027,7 +1123,7 @@ def firewall():
     check("the last step takes away a jump to a new chain", "-D INPUT -j ts-input" in done and "-D INPUT -j old" not in done, done)
 
 
-TESTS = (every_decision, each_bad_state_ends, slowest, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, who_came_while_it_waited,
+TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
          always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall)

@@ -184,20 +184,38 @@ away() { # SECONDS
     done
     tc qdisc del dev eth0 clsact"
 }
+# As when the router at the other end of it has no power: no connection, and soon no address and no route.
+cable() { # true or false
+  python3 - "$state/qmp" "$1" <<'PYTHON'
+import json, socket, sys
+with socket.socket(socket.AF_UNIX) as line:
+    line.settimeout(10)
+    line.connect(sys.argv[1])
+    answers = line.makefile()
+    answers.readline()
+    for command in ({"execute": "qmp_capabilities"}, {"execute": "set_link", "arguments": {"name": "user.0", "up": sys.argv[2] == "true"}}):
+        line.sendall(json.dumps(command).encode())
+        while "event" in (answer := json.loads(answers.readline())):
+            pass
+        if "error" in answer:
+            sys.exit(str(answer))
+PYTHON
+}
 router_starts_again() {
   local now
   trusted
   config "$(root other "true")"
   tar -C "$try" -c workspace.blood config schema compose | in_vm 'rm -rf agos && mkdir agos && tar -C agos -xm && agos apply agos/config' || return
   now=$(system)
-  away 40
+  cable false || return
+  (sleep 40; cable true) &
   sleep 3
   ! timeout 4 "$0" ssh true || { echo "the router was not away"; return 1; }
   comes_back 60 && ((gone >= 30)) && stays "$now" && saw_it
 }
 # It was the guard that decided, and it did not only sleep.
 saw_it() {
-  in_vm 'for i in $(seq 20); do sudo journalctl -q -b -o cat -t agos-guard | tail -n 30 | grep -x "somebody can log in again" && break; sleep 0.5; done; sudo journalctl -q -b -o cat -t agos-guard | tail -n 30 | grep "^nobody can log in since .*: .*the router does not answer"'
+  in_vm 'for i in $(seq 20); do sudo journalctl -q -b -o cat -t agos-guard | tail -n 30 | grep -x "somebody can log in again" && break; sleep 0.5; done; sudo journalctl -q -b -o cat -t agos-guard | tail -n 30 | grep "^nobody can log in since .*: .*the network card has no connection"'
 }
 
 
