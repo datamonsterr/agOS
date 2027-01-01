@@ -47,13 +47,12 @@ setup_local_cache() {
 cache_port=$1 silent_port=$2 cache_dir=$3 key_dir=$4
 sudo rm -rf "$cache_dir" "$key_dir"
 sudo mkdir -p "$cache_dir" "$key_dir"
-sudo chmod 755 "$cache_dir"
-sudo chmod 700 "$key_dir"
+sudo chmod 755 "$cache_dir" "$key_dir"
 
 # Generate signing keys strictly inside the disposable VM.
-sudo sh -c "nix key generate-secret --key-name good-1 >'$key_dir/good.sec' &&
-  nix key convert-secret-to-public <'$key_dir/good.sec' >'$key_dir/good.pub' &&
-  nix key generate-secret --key-name wrong-1 >'$key_dir/wrong.sec' &&
+sudo sh -c "umask 077; nix key generate-secret --key-name good-1 >'$key_dir/good.sec' &&
+  nix key generate-secret --key-name wrong-1 >'$key_dir/wrong.sec'"
+sudo sh -c "nix key convert-secret-to-public <'$key_dir/good.sec' >'$key_dir/good.pub' &&
   nix key convert-secret-to-public <'$key_dir/wrong.sec' >'$key_dir/wrong.pub'"
 sudo chmod 644 "$key_dir/good.pub" "$key_dir/wrong.pub"
 
@@ -91,7 +90,14 @@ for narinfo in "$cache_dir"/*.narinfo; do
 done
 
 # Delete both from the VM's local store so only the cache has them.
-sudo nix-store --delete "$pkg1" "$pkg2" >/dev/null
+# nix-build outputs are built derivations; also check roots/referrers if delete fails.
+if ! sudo nix-store --delete "$pkg1" "$pkg2" >/dev/null; then
+  echo "roots:" >&2
+  sudo nix-store --query --roots "$pkg1" "$pkg2" >&2 || true
+  echo "referrers:" >&2
+  sudo nix-store --query --referrers "$pkg1" "$pkg2" >&2 || true
+  exit 1
+fi
 for p in "$pkg1" "$pkg2"; do
   if nix-store --check-validity "$p" 2>/dev/null; then
     echo "expected $p to be deleted from local store" >&2
@@ -102,8 +108,6 @@ done
 printf '%s\n' "$pkg1" | sudo tee "$key_dir/pkg1" >/dev/null
 printf '%s\n' "$pkg2" | sudo tee "$key_dir/pkg2" >/dev/null
 sudo chmod 644 "$key_dir/pkg1" "$key_dir/pkg2"
-sudo chmod 755 "$key_dir"
-sudo chmod 600 "$key_dir/good.sec" "$key_dir/wrong.sec"
 
 sudo systemctl stop agos-test-cache agos-test-silent 2>/dev/null || true
 sudo systemctl reset-failed agos-test-cache agos-test-silent 2>/dev/null || true
