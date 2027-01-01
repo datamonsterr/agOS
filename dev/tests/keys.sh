@@ -494,6 +494,36 @@ key_update_with_trap_term_skips_on_fail() {
   in_vm 'sudo systemctl reset-failed trapsig 2>/dev/null || true' || return
 }
 
+waiting_during_base_switch() {
+  # Ask the real switch program what it would do if the watcher command changed.
+  in_vm 'sudo bash -s' <<'SH'
+set -euo pipefail
+next=$(mktemp -d)
+trap 'rm -rf "$next"' EXIT
+cur=/run/current-system
+units=$next/etc/systemd/system
+mkdir -p "$units"
+ln -s "$cur/init-interface-version" "$next"
+ln -s "$cur/etc/fstab" "$next/etc"
+ln -s "$cur/etc/systemd/system.conf" "$next/etc/systemd"
+ln -s "$cur"/etc/systemd/system/* "$units"
+rm "$units/agos-keys.service"
+sed 's|^ExecStart=|ExecStart=/run/current-system/sw/bin/env |' "$cur/etc/systemd/system/agos-keys.service" >"$units/agos-keys.service"
+sed "s|^export TOPLEVEL=.*|export TOPLEVEL=$next|" "$cur/bin/switch-to-configuration" >"$next/switch"
+exec 9>/run/agos-activate.lock
+flock 9
+systemctl --no-block start agos-keys.service
+for ((i = 0; i < 50; i++)); do
+  [[ $(systemctl show -P MainPID agos-keys.service) == 0 ]] || break
+  sleep 0.1
+done
+[[ $(systemctl show -P ActiveState agos-keys.service) == activating ]]
+plan=$(bash "$next/switch" dry-activate 9>&- 2>&1) || { echo "$plan"; exit 1; }
+grep -F agos-keys.service <<<"$plan"
+grep -q '^would NOT stop .*agos-keys\.service' <<<"$plan"
+SH
+}
+
 key_arrives_during_switch_waits_for_shared_lock() {
   require_keys_dir || return
   put_key demo.key harbor-lantern-lock-0 || return
@@ -657,6 +687,7 @@ tests() {
   expect - "a socket that failed with its key gone listens again when the key returns" failed_socket_resumes
   expect - "a key restart of a service that exits 1 on TERM does not call on_fail" key_update_with_trap_term_skips_on_fail
   expect - "a key arriving during a switch waits for the lock shared" key_arrives_during_switch_waits_for_shared_lock
+  expect - "switching to a changed base leaves a waiting key watcher alone" waiting_during_base_switch
   expect - "removing a key keeps the service running, and its next start waits" removed_key_keeps_running_next_start_waits
   expect - "a restart without the key waits, then runs when the key arrives" restart_without_key_then_with_it
   expect - "an undo leaves the newest key value" undo_leaves_newest_value
