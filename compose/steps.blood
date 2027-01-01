@@ -22,7 +22,7 @@ priv fn step_hash(t: Tree, m: fleet.Machine, index: Index, step: fleet.Step) -> 
 }
 
 /// The same unit reads each new list after the system becomes the default.
-priv fn add_steps(mut t: Tree, m: fleet.Machine, index: Index) {
+priv fn add_steps(mut t: Tree, base: str, m: fleet.Machine, index: Index) {
     if m.home.steps.is_empty() { return }
     let list = ""
     for step in m.home.steps {
@@ -32,7 +32,7 @@ priv fn add_steps(mut t: Tree, m: fleet.Machine, index: Index) {
     t.put_text("home/steps", list)
     let unit = "[Unit]\nDescription=Steps of the home profile\nStartLimitIntervalSec=0\n"
     unit.push("[Service]\nType=oneshot\nTimeoutStartSec=infinity\n")
-    unit.push("ExecStart=/run/current-system/agos/run-steps %h/.local/state/agos/steps\n")
+    unit.push("ExecStart=$base/agos/run-steps %h/.local/state/agos/steps\n")
     unit.push("Restart=on-failure\nRestartSec=60\nRestartSteps=5\nRestartMaxDelaySec=3600\n")
     t.put_text("home/units/agos-steps.service", unit)
     t.put("home/units/default.target.wants/agos-steps.service", .Link { to: "../agos-steps.service" })

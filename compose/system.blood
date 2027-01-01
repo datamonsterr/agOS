@@ -215,7 +215,7 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
         if path.starts_with("files/") { links.push(path["files/".len()..].clone()) }
         t.put("home/$path", .File { bytes: std.bytes.of_str(text), run })
     }
-    add_steps(mut t, m, index)
+    add_steps(mut t, base, m, index)
     if !links.is_empty() {
         links.sort()
         t.put_text("agos/home", "${std.text.join(links, "\n")}\n")
