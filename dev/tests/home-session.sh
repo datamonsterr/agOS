@@ -100,6 +100,13 @@ user_services_sockets_timers_and_restart() {
     echo "unexpected reload or restart on unrelated change: pids $pids_before -> $pids_after, reloads $reloads_before -> $reloads_after"
     return 1
   }
+  apply_session "$(user_svc_body '' "$svc_a_two, $svc_b, $tick, $sock")" || return
+  [[ $(user_pids svc-a.service svc-b.service) == "$pids_after" ]] || return
+  check_vm H5_REMOVED '
+    set -eu
+    systemd-run --user --quiet --wait --collect --pipe bash -c '\''[[ ! -v AGOS_H5_VAR ]]'\''
+    echo H5_REMOVED
+  '
 }
 
 agent_stop_journal_and_disable() {

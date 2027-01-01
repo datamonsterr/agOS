@@ -3,6 +3,31 @@
 # shellcheck source=dev/tests/home-session.bash
 . dev/tests/home-session.bash
 
+profile_example() {
+  local body
+  body=$(cat <<'EOF'
+namespace fleet
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.shell.env = [EnvVar { name: "SSH_AUTH_SOCK", value: "~/.local/state/agent.sock" }]
+    h.services = [Service { name: "key-agent", run: "exec ssh-agent -D -a \"$$SSH_AUTH_SOCK\"" }]
+    h.git.email = "agent@example.com"
+    h.steps = [Step { name: "git-email", run: "git config user.email >~/.local/state/git-email", reads: [".gitconfig"] }]
+    h
+}
+EOF
+)
+  apply_session "$body" || return
+  check_vm PROFILE_EXAMPLE '
+    set -eu
+    systemctl --user is-active key-agent.service
+    [[ -S $SSH_AUTH_SOCK && $SSH_AUTH_SOCK == "$HOME/.local/state/agent.sock" ]]
+    for _ in {1..40}; do [[ -s ~/.local/state/agos/steps/git-email ]] && break; sleep 0.1; done
+    grep -Fxq agent@example.com ~/.local/state/git-email
+    echo PROFILE_EXAMPLE
+  '
+}
+
 step_runs_once_and_reports_failure() {
   local s1='Step { name: "count-step", run: "test -e /tmp/agos-step-ok || { echo STEP_FAIL_LINE; exit 1; }; echo run >>~/.local/state/step-count", reads: [".config/step-input"] }'
   local s2=${s1/echo run/echo run2}
@@ -279,6 +304,7 @@ steps_survive_restart_without_login() {
 }
 
 tests() {
+  expect - "H10 H14 an SSH agent and a step that reads Git settings" profile_example
   expect H14 "runs a program once after a change of the profile, and says so when it fails" step_runs_once_and_reports_failure
   expect - "H14 step reading .gitconfig reruns when git folder email changes; .config/git/ignore stays separate" step_reads_git_folder_and_ignore
   expect - "H14 two steps run in order without overlap even when the first fails" steps_order_and_no_overlap
