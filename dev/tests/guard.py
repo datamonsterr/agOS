@@ -575,6 +575,34 @@ def nobody_stays_blocked():
         check("sshd has started since", end == "over" and m.system() == GOOD and started[0] > blocked, (how, n, end, started))
 
 
+def sshd_starts_again_only_after_a_lockout():
+    """It refuses everybody for a moment then. So once when somebody could not log in, or when nobody could test it, and
+    never when only a switch is finished that was cut off."""
+    for what, by, before, times in (("an undo that was cut off", "undo", (), 0), ("a change that was cut off", "apply", (), 0), ("a lockout", "apply", (BAD,), 1),
+                                    ("a cut-off undo in a lockout", "undo", (BAD,), 1), ("nobody could test it", "undo", None, 1)):
+        m = Machine(refuses=before or ())
+        real, look, started = m.run, m.look, [1.0]
+
+        def run(*c, **k):
+            if c[:2] == ("systemctl", "list-units"):
+                return subprocess.CompletedProcess(c, 0, "sshd.service loaded active running\n", "")
+            if "--property=ActiveEnterTimestampMonotonic" in c:
+                return subprocess.CompletedProcess(c, 0, f"{started[-1] * 1e6:.0f}\n", "")
+            if c[:2] == ("systemctl", "restart") and "sshd.service" in c:
+                started.append(m.now)
+            return real(*c, **k)
+
+        g.run = run
+        trial_of(m, BAD)
+        if by == "undo":
+            m.begin(GOOD, "undo")
+        m.live(f"{GOOD}\n{BAD}")
+        if before is None:
+            g.look = lambda b=None: look(b) | ({"measured": False, "why": "no answer", "own": None} if m.system() == BAD else {})
+        end = m.watch(1000)
+        check(f"{what}: sshd starts {times} times", end == "over" and m.system() == GOOD and len(started) - 1 == times, (end, m.system(), started))
+
+
 def who_came_long_ago():
     """The service was killed while nobody can log in, and its journal has somebody from before that."""
     m = Machine(refuses=[BAD])
@@ -1187,7 +1215,7 @@ def firewall():
 
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
-         no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
+         no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
          always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall)
 if not WANTED:
     # They do not need each other.

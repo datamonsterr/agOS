@@ -17,6 +17,7 @@ wrong_key() {
   ! in_vm true || { echo "the old key still opens it"; return 1; }
   comes_back 90 || return
   echo "--    the old key works $((EPOCHSECONDS - start)) s after the start of the change"
+  sshd_starts || return
   after=$(in_vm 'echo $(($(date +%s) - $(sudo journalctl -q -b -o short-unix -t agos-guard | grep "agos-activate: back on" | tail -n 1 | cut -d. -f1)))')
   echo "--    the first login came $after s after the way back"
   in_vm 'sudo journalctl -q -b -o short-monotonic -u sshd | grep -i penalt | tail -n 5'

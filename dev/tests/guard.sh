@@ -52,6 +52,20 @@ comes_back() { # LIMIT [MAYBE]: with MAYBE, it can be too short to see
 # What was on trial before is good. Else the way back is older than the system before this change.
 trusted() { in_vm 'agos guard accept; sudo rm -f /nix/var/agos-guard/went-back; date >work'; }
 went_back() { in_vm sudo cat /nix/var/agos-guard/went-back; }
+# Only after a real lockout: the guard starts sshd again, so that it forgets the logins that failed. Until it listens, it
+# refuses everybody. That may take 2 s, and another reason is a failure. Also "Connection closed": sshd was there.
+sshd_starts() {
+  local from=${EPOCHREALTIME/./} now='' said
+  until said=$(in_vm 'sudo flock /run/agos-activate.lock true
+    for i in $(seq 50); do [[ -n $(systemctl list-jobs --no-legend sshd.service) ]] || exit 0; sleep 0.1; done; echo "sshd does not start"; exit 1' 2>&1); do
+    now=${EPOCHREALTIME/./}
+    if [[ $said != *"Connection reset by"* && $said != *"Connection refused"* ]] || ((now - from > 2000000)); then
+      echo "$said"
+      return 1
+    fi
+  done
+  [[ -z $now ]] || echo "--    sshd refused logins for $(((now - from) / 1000)) ms, because it started again"
+}
 as_before() { # SYSTEM
   in_vm 'for i in $(seq 50); do sudo flock /run/agos-activate.lock true; [[ $(readlink /run/current-system) == '"$1"' ]] && break; sleep 0.2; done
     sudo journalctl -q -o short-monotonic -t agos-guard | tail -n 25; test -s work && agos-check >/run/user/$UID/check || { cat /run/user/$UID/check; exit 1; }' || return
@@ -64,10 +78,29 @@ stays() { # SYSTEM
   echo "live $(system), and it was $1"
   [[ $(system) == "$1" && $(default) == "$1" ]]
 }
+# Why it refused a login, right after that. With too many logins that are not done, it closes new ones by chance.
+sshd_says() {
+  local i
+  for i in {1..10}; do
+    in_vm 'echo "sshd, $(cut -d" " -f1 /proc/uptime) s after the start of the machine: $(ss -Htn state established "sport = :22" | wc -l) connections are open, with this one."
+      echo "It started at $(($(systemctl show --property=ActiveEnterTimestampMonotonic --value sshd) / 1000000)) s. Why it refused somebody in the last minute, and then its last lines:"
+      said=$(sudo journalctl -q -b -o short-monotonic --since=-60s -t sshd -t sshd-session | grep -vE "Accepted|pam_unix|Received disconnect|Disconnected from")
+      why="MaxStartups|penalt|drop connection"
+      if grep -qiE "$why" <<<"$said"; then grep -iE "$why" <<<"$said" | tail -n 6; else echo "no reason"; fi
+      grep -ivE "$why" <<<"$said" | tail -n 6' 2>/dev/null && return
+    sleep 1
+  done
+  echo "sshd lets nobody in to say why"
+}
 # systemd starts a guard again that has ended, so the machine comes back also then, and only this sees it. No case ends
 # it on purpose.
 whole() { # CASE...
-  "$@" || return
+  # Else ssh says nothing when sshd closes a connection at once.
+  local ssh_says=INFO
+  "$@" || {
+    ! grep -qE "Connection (closed|reset) by|Connection refused" "$state/out" || sshd_says
+    return 1
+  }
   in_vm 'sudo journalctl -q -o short-monotonic _PID=1 | grep -E "agos-guard[^ ]*\.service: (Main process exited|Failed with|Scheduled restart)" || exit 0
     echo "the guard ended by itself:"; sudo journalctl -q -o short-monotonic -t agos-guard | grep -A 20 Traceback | tail -n 25; exit 1'
 }
@@ -87,7 +120,7 @@ goes_back() { # SECONDS TO WAIT, SERVICES
   job=$!
   comes_back 90 || { wait "$job"; return 1; }
   wait "$job"
-  as_before "$before" && went_back | tee -a /dev/stderr | grep -q " went back to $before: "
+  sshd_starts && as_before "$before" && went_back | tee -a /dev/stderr | grep -q " went back to $before: "
 }
 
 card_down() { goes_back 30 "$(root cut "ip link set eth0 down")"; }
@@ -135,7 +168,7 @@ killed() {
   before=$(system)
   later "while systemctl is-active --quiet sshd; do sleep 0.05; done; pkill -KILL -f [a]gos-activate && touch /run/killed" &&
     in_vm "sudo systemd-run --quiet --collect --setenv=AGOS_GUARD_WAIT=$short --unit=switch agos-activate ${built[0]}" || return
-  comes_back 90 && as_before "$before" && in_vm test -e /run/killed && went_back | tee -a /dev/stderr | grep "^${built[0]} went back to $before: "
+  comes_back 90 && sshd_starts && as_before "$before" && in_vm test -e /run/killed && went_back | tee -a /dev/stderr | grep "^${built[0]} went back to $before: "
 }
 # The default is the old system already, and the one that runs is not.
 undo_killed() {
@@ -179,7 +212,7 @@ restart_in_the_trial() {
   halt
   up "$(<"$state/vm")" || return
   [[ $(system) != "$before" ]] || { echo "the change is gone after a restart"; return 1; }
-  comes_back 90 && as_before "$before" && went_back | tee -a /dev/stderr | grep " went back to $before: "
+  comes_back 90 && sshd_starts && as_before "$before" && went_back | tee -a /dev/stderr | grep " went back to $before: "
 }
 
 # A command that lets nothing out, as if the router was away, and writes down how long the system stays that runs now.

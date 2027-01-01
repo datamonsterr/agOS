@@ -96,7 +96,7 @@ login() { # FILE WITH THE HOST KEY, WHAT TO DO WITH ANOTHER KEY, COMMAND...
   shift 2
   ssh -F none -i "$state/key" -o IdentitiesOnly=yes -o IdentityAgent=none -p "${port:-$first_port}" -o BatchMode=yes -o ConnectTimeout=2 -o ServerAliveInterval=2 -o ServerAliveCountMax=10 \
     -o HostKeyAlias="$host_name" -o UserKnownHostsFile="$file" -o StrictHostKeyChecking="$other" -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no \
-    -o LogLevel=ERROR agent@127.0.0.1 "$@"
+    -o LogLevel="${ssh_says:-ERROR}" agent@127.0.0.1 "$@"
 }
 in_vm() {
   local pid since session new status=0
