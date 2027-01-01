@@ -101,7 +101,7 @@ test "container forwards ports, folders, env, command and uses separate storage 
         ["/srv/in:/in:ro", "/srv/out:/out"],
         env,
         "serve --port 8080",
-        [],
+        ["API_KEY"],
         .Agent,
     )
     assert p.services.len() == 1
@@ -110,6 +110,7 @@ test "container forwards ports, folders, env, command and uses separate storage 
     assert s.open_ports == []
     assert ctr_all_ports(p) == ports
     assert s.env == env
+    assert s.keys == ["API_KEY"]
     assert s.run.contains("/srv/in:/in:ro")
     assert s.run.contains("/srv/out:/out")
     assert s.run.contains("serve --port 8080")
@@ -228,5 +229,14 @@ test "container reuses service, env and port validation" {
         [],
         [],
         ctr_with_ctl("echo ", 13, "hi"),
+    )])).len() == 1
+    assert problems(ctr_machine([container(
+        "badkey",
+        "localhost/app@$DIGEST_A",
+        [],
+        [],
+        [],
+        "",
+        [".BAD"],
     )])).len() == 1
 }
