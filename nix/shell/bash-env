@@ -9,13 +9,27 @@ fi
 __agos_dir=$PWD
 while [[ -n $__agos_dir ]]; do
   if [[ -f $__agos_dir/.envrc ]]; then
-    eval "$(BASH_ENV='' DIRENV_LOG_FORMAT='' /run/current-system/tools/bin/direnv export bash 2> >(
-      # A background task may keep stderr open. Let the command substitution finish anyway.
-      exec >/dev/null
-      while IFS= read -r line; do
-        [[ $line == *'is blocked. Run '* ]] || printf '%s\n' "$line" >&2
-      done
-    ))"
+    eval "$(
+      __agos_done=__agos_done_$BASHPID
+      {
+        BASH_ENV='' DIRENV_LOG_FORMAT='' /run/current-system/tools/bin/direnv export bash
+        printf '%s\n' "$__agos_done" >&2
+      } 2> >(
+        # A background job can keep writing. Release both of the caller's pipes
+        # when direnv finishes, even if the last diagnostic had no newline.
+        exec >/dev/null
+        while IFS= read -r line; do
+          case $line in
+            *"$__agos_done")
+              printf '%s' "${line%"$__agos_done"}" >&2
+              exec 2>/dev/null
+              ;;
+            *'is blocked. Run '*) ;;
+            *) printf '%s\n' "$line" >&2 ;;
+          esac
+        done
+      )
+    )"
     # Claude Code restores its startup PATH after BASH_ENV, then sources CLAUDE_ENV_FILE.
     # shellcheck disable=SC2034
     [[ -z ${DIRENV_DIR-} ]] || __agos_project_path=$PATH
