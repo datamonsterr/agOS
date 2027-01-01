@@ -19,17 +19,32 @@ def ready(services):
 def refresh(changed, wanted):
     units = {name + ".service" for name in changed}
     units.update(wanted[name] for name in changed if name in wanted)
-    fields = "Id,ActiveState,ConditionResult,InactiveExitTimestampMonotonic,InvocationID"
+    fields = "Id,Type,ActiveState,ConditionResult,InactiveExitTimestampMonotonic,InvocationID"
+    fields += ",Result,StateChangeTimestampMonotonic"
     states = subprocess.check_output(["systemctl", "show", "--all", "-p", fields, *units], text=True)
     boot = time.time_ns() - time.monotonic_ns()
     start, restart, stops = [], [], []
+    retry = 0
     for block in states.strip().split("\n\n"):
         state = dict(line.split("=", 1) for line in block.splitlines())
         unit = state["Id"]
         name, kind = unit.split(".")
-        if state["ActiveState"] == "inactive" and state["ConditionResult"] == "no" and wanted.get(name) == unit:
+        active = state["ActiveState"]
+        waiting = active == "inactive" and state["ConditionResult"] == "no"
+        failed_trigger = active == "failed" and kind in ("socket", "path")
+        if wanted.get(name) == unit and (waiting or failed_trigger):
+            # systemd keeps the two-second trigger limit even across a restart.
+            if failed_trigger and state["Result"] == "trigger-limit-hit":
+                until = int(state["StateChangeTimestampMonotonic"]) / 1e6 + 2
+                if until > time.monotonic():
+                    retry = max(retry, until)
+                    continue
             start.append(unit)
-        if kind != "service" or state["ActiveState"] != "active":
+        if kind != "service":
+            continue
+        # A process can already have read its key, or be waiting to retry. Let jobs finish.
+        starting = active == "activating" and state["Type"] != "oneshot"
+        if active != "active" and not starting:
             continue
         # Activation begins before systemd reads the credentials.
         if changed[name] > boot + int(state["InactiveExitTimestampMonotonic"]) * 1000:
@@ -42,18 +57,19 @@ def refresh(changed, wanted):
         with open("/run/agos-stopped", "a") as f:
             for invocation in stops:
                 print(invocation, file=f)
-    # A failed job must not prevent the other users from getting their keys.
-    failed = False
+    # Queue the jobs under the lock. A start can itself need the switch lock.
     for action, batch in (("try-restart", restart), ("start", start)):
-        if batch and subprocess.run(["systemctl", action, *batch]).returncode:
-            failed = True
-    return failed
+        if batch:
+            subprocess.run(["systemctl", "--no-block", action, *batch])
+    return retry
 
 
-with open("/run/agos-activate.lock", "a") as lock:
-    fcntl.flock(lock, fcntl.LOCK_SH)
-    os.chdir("/run/current-system")
-    if os.path.exists("agos/keys"):
+def check():
+    with open("/run/agos-activate.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        os.chdir("/run/current-system")
+        if not os.path.exists("agos/keys"):
+            return
         wanted = {}
         if os.path.exists("agos/services"):
             with open("agos/services") as f:
@@ -64,5 +80,10 @@ with open("/run/agos-activate.lock", "a") as lock:
             services = {name: keys for name, *keys in map(str.split, f) if wanted.get(name) != name + ".timer"}
 
         changed = ready(services)
-        if changed and refresh(changed, wanted):
-            raise SystemExit(1)
+        if changed:
+            return refresh(changed, wanted)
+
+
+# A switch can change the list of services while we wait without the lock.
+while retry_at := check():
+    time.sleep(max(0, retry_at - time.monotonic()))

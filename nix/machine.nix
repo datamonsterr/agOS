@@ -131,7 +131,6 @@ in
   systemd.services.agos-keys = refreshKeys // {
     description = "Start services with their new keys";
     onSuccess = [ "agos-keys-check.service" ];
-    onFailure = [ "agos-keys-check.service" ];
   };
   # PathChanged can miss a rename between the last stat and the exit of the service.
   # Check once with the path watching again, before handling the next notification.
