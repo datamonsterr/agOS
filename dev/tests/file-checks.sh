@@ -102,16 +102,10 @@ real_base=$(readlink "$now/base")
 real_etc=$(readlink -f "$real_base/etc")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir "$work/etc" "$work/etc/tmpfiles.d"
-for entry in "$real_etc"/* "$real_etc"/.*; do
-  name=${entry##*/}
-  [[ $name == . || $name == .. || $name == tmpfiles.d ]] && continue
-  ln -s "$entry" "$work/etc/$name"
-done
-for entry in "$real_etc/tmpfiles.d"/*; do
-  [[ -e $entry || -L $entry ]] || continue
-  ln -s "$entry" "$work/etc/tmpfiles.d/${entry##*/}"
-done
+mkdir "$work/etc"
+tar -C "$real_etc" -c . | tar -C "$work/etc" -x
+find "$work/etc" -type d -exec chmod u+w {} +
+mkdir -p "$work/etc/tmpfiles.d"
 [[ -z $extra ]] || printf '%s\n' "$extra" >"$work/etc/tmpfiles.d/99-agos-reserved.conf"
 fake_etc=$(nix store add "$work/etc")
 mkdir "$work/base"
@@ -135,13 +129,16 @@ SH
 }
 
 base_update_with_gone_device() {
-  local next
+  local orig next
   in_vm 'sudo ip link del agosmtu0 2>/dev/null || true; sudo ip link add agosmtu0 type dummy' || return
   config_files 'sys_value("/sys/class/net/agosmtu0/mtu", "1400"), folder("/srv/agos-base-keep", "agent", "0755")' || return
   in_vm '[[ $(</sys/class/net/agosmtu0/mtu) == 1400 && -d /srv/agos-base-keep ]]' || return
   in_vm 'sudo ip link del agosmtu0 && { sudo modprobe -r dummy 2>/dev/null || true; } && ! test -e /sys/class/net/agosmtu0/mtu' || return
+  orig=$(system) || return
   next=$(stage_with_base "") || return
-  in_vm "sudo agos-activate '$next'" && [[ $(system) == "$next" ]]
+  in_vm "sudo agos-activate '$next'" && [[ $(system) == "$next" ]] || return
+  # Leave the real base active for the following tests.
+  in_vm "sudo agos-activate '$orig'" && [[ $(system) == "$orig" ]]
 }
 
 base_update_reserving_folder_is_refused() {
