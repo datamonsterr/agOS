@@ -128,7 +128,7 @@ test "container keys wire ConditionPathExists, LoadCredential, agos/keys and pri
         assert unit.contains("LoadCredential=API_KEY:/run/agos/keys/API_KEY\n")
         assert last_value(unit, "RuntimeDirectory=") == .Some("secretapp")
         assert last_value(unit, "RuntimeDirectoryMode=") == .Some("0700")
-        assert unit.contains("0444") && unit.contains("/run/secrets:ro")
+        assert unit.contains("0755") && unit.contains("0444") && unit.contains("/secrets:/run/secrets:ro")
         assert text_of(t, "agos/keys")? == "secretapp API_KEY\n"
     }
 }
