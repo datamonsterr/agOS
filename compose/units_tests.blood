@@ -339,3 +339,13 @@ test "repeated sections keep their order and a watched percent is literal" {
         assert text_of(t, "units/watch.service")?.contains("After=local-fs.target")
     }
 }
+
+test "an unchanged service from the previous release keeps its unit text" {
+    // agos-activate compares bytes to decide which services to restart.
+    let s = fleet.Service { name: "steady", run: "sleep infinity" }
+    let old = "[Unit]\nDescription=steady, from the config\nAfter=network.target\nStartLimitIntervalSec=0\nAfter=agos-home.service\n"
+    old.push("X-Files=9nmi5vg5rcz9l6h2aq8imfq4n0k7fhn1\n[Service]\nSlice=agos.slice\nStateDirectory=steady\nWorkingDirectory=%S/steady\n")
+    old.push("Environment=\"PATH=/run/current-system/sw/bin\"\nExecStart=/bin/sh -c \"sleep infinity\"\nUser=agent\n")
+    old.push("Type=exec\nRestart=always\nRestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=60\n")
+    assert service_unit(s, "/run/current-system/sw/bin") == old
+}
