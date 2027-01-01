@@ -218,7 +218,9 @@ List only names in the config. As root, rename each finished file into `/run/ago
 
 The program and its `on_fail` hook read `$CREDENTIALS_DIRECTORY/NAME`. If a key is missing when the program fails, the hook skips that failure.
 
-To set variables, use a file of `NAME=value` lines with `EnvironmentFile`. This example compares a file called `token` (no final newline) with `TOKEN` from `client.env` without printing either value. Run it with `sudo systemctl start key-check`.
+To set variables, use a file of `NAME=value` lines with `EnvironmentFile`. Omit `export` and use only ASCII letters, digits and `_` in names, with no leading digit, because systemd logs rejected assignments with their values.
+
+This example compares a file called `token` (no final newline) with `TOKEN` from `client.env` without printing either value. Run it with `sudo systemctl start key-check`.
 
 ```blood
 Service {
