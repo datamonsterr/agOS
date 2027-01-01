@@ -25,7 +25,7 @@ case $name in
 esac
 STUB
 chmod +x "$dir/commands/command"
-for name in systemctl nix-env sync agos-load-ports agos-home agos-check agos-guard; do ln -s command "$dir/commands/$name"; done
+for name in systemctl nix-env sync agos-load-ports agos-check agos-guard; do ln -s command "$dir/commands/$name"; done
 
 # Everything that it reaches on a machine is below $root instead.
 machine() { # ROOT BASE
@@ -36,12 +36,15 @@ machine() { # ROOT BASE
   for system in good bad; do
     # Nothing wants "quiet": a timer would start it.
     mkdir -p "$root/$system"/{etc,agos,bin,sw/bin,units/multi-user.target.wants,files}
-    if [[ $2 == same ]]; then ln -s "$root/base" "$root/$system/base"; fi
+    if [[ $2 != other ]]; then ln -s "$root/base" "$root/$system/base"; fi
     echo "$system" | tee "$root/$system"/{agos/{ports,home},etc/file,files/"$system",units/{both,quiet,$system}.service} >/dev/null
     echo "ports $system" >"$root/$system/agos/live"
     for n in both "$system"; do ln -s "../$n.service" "$root/$system/units/multi-user.target.wants/"; done
-    for n in agos/setup-etc bin/switch-to-configuration; do ln -s "$dir/commands/command" "$root/$system/$n"; done
+    # Each system has its own linker, see agos-activate.
+    for n in agos/setup-etc bin/switch-to-configuration sw/bin/agos-home; do ln -s "$dir/commands/command" "$root/$system/$n"; done
   done
+  # The same links in the home folder, and the settings of a program that only the bad one changes.
+  if [[ $2 == settings ]]; then echo links | tee "$root"/{good,bad}/agos/home >/dev/null; mkdir -p "$root/bad/home/merge"; fi
   ln -s "$root/good" "$root/nix/var/nix/profiles/system-1-link"
   ln -s "$root/bad" "$root/nix/var/nix/profiles/system-2-link"
   ln -s system-2-link "$root/nix/var/nix/profiles/system"
@@ -49,7 +52,7 @@ machine() { # ROOT BASE
   echo "$root/bad" >"$root/run/agos-live"
   # shellcheck disable=SC2016
   { echo 'set -euo pipefail'; cat nix/agos/live.sh 2>/dev/null || true; cat nix/agos/activate.sh; } |
-    sed -E "/EUID == 0/d; s#(^|[^A-Za-z0-9_}/.])/(run|etc|boot|home|nix/var)/#\1$root/\2/#g" >"$root/activate"
+    sed -E "/EUID == 0/d; s#~agent/#$root/home/agent/#g; s#(^|[^A-Za-z0-9_}/.])/(run|etc|boot|home|nix/var)/#\1$root/\2/#g" >"$root/activate"
 }
 back() { # ROOT BAD HOW
   local start=$EPOCHREALTIME
@@ -99,6 +102,9 @@ for base in same other; do
     for how in fails hangs; do one "$base" "$how" "$bad" & jobs+=($!); done
   done <"$dir/$base-all"
 done
+# An agent takes the settings of a program from the config: they go back too, and cannot use up the time.
+cp "$dir/same-all" "$dir/settings-all"
+for how in fails hangs; do one settings "$how" "agos-home link" & jobs+=($!); done
 # The power went after GRUB got the bad system by its own path, and before the profile had it.
 for loader in grub systemd-boot; do
   root=$dir/menu-$loader

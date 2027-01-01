@@ -66,5 +66,17 @@ pub fn home_leaves(h: fleet.Home) -> Vec<(str, str, bool)> {
         leaves.push(("files/.config/git/ignore", "${std.text.join(h.git.ignore, "\n")}\n", false))
     }
     for file in h.files { leaves.push(("files/${file.path}", file.text.clone(), file.run)) }
+    for s in h.settings {
+        // The config has passed the same checks as the renderers.
+        let .Ok(text) = try render(s) else {
+            assert false
+            continue
+        }
+        let folder = if s.keep { "merge" } else { "files" }
+        leaves.push(("$folder/${s.path}", text, false))
+    }
     leaves
 }
+
+@derive(Eq, Show)
+pub struct RenderError { pub key: str }

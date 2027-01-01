@@ -8,6 +8,7 @@ pub enum Problem {
     NeedsNewBase { machine: str, setting: str }
     ServiceOfBase { machine: str, name: str }
     FileOfBase { machine: str, path: str, base: str }
+    BadFolder { machine: str, from: str }
 }
 
 pub fn explain(problem: Problem) -> str {
@@ -20,6 +21,7 @@ pub fn explain(problem: Problem) -> str {
         .NeedsNewBase { machine, setting } => "machine \"$machine\": $setting is part of the base system, and \"agos apply\" cannot change it yet"
         .ServiceOfBase { machine, name } => "machine \"$machine\": service \"$name\": the base system has a service with this name, take another one"
         .FileOfBase { machine, path, base } => "machine \"$machine\": file \"$path\": $base is part of the base system"
+        .BadFolder { machine, from } => "machine \"$machine\": folder from \"$from\": choose a readable file or folder under the config. Use only relative links that stay inside it. Fix any errors above and run agos apply again"
     }
 }
 
@@ -31,7 +33,7 @@ priv fn all_packages(m: fleet.Machine) -> Vec<str> {
 }
 
 /// Everything that is wrong, so one run is enough to fix all of it.
-pub fn problems(base: str, machine: fleet.Machine, built_for: fleet.Machine, index: Index) -> Vec<Problem> needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn problems(base: str, machine: fleet.Machine, built_for: fleet.Machine, index: Index, folders: Map<str, str>) -> Vec<Problem> needs { std.sys.Fs } fails { std.sys.IoError } {
     let m = fleet.join_parts(machine)
     let found: Vec<Problem> = []
     for name in all_packages(m) {
@@ -40,6 +42,12 @@ pub fn problems(base: str, machine: fleet.Machine, built_for: fleet.Machine, ind
         }
     }
     check_base(base, m, built_for, mut found)?
+    for f in m.home.folders {
+        // The schema already reported a pasted secret without printing it.
+        if !folders.contains(f.from) && !fleet.secret(f.from) {
+            found.push(.BadFolder { machine: m.name.clone(), from: f.from.clone() })
+        }
+    }
     found
 }
 
@@ -85,7 +93,7 @@ pub fn package_paths(machine: fleet.Machine, index: Index) -> Vec<str> {
 pub struct Source { pub path: str, pub text: str }
 
 /// The heart: the new system from the base system, one machine of the config and the package index.
-pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>) -> Tree needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>, folders: Map<str, str>) -> Tree needs { std.sys.Fs } fails { std.sys.IoError } {
     let m = fleet.join_parts(machine)
     let t = Tree.new()
     let own = self_path("agos-${m.name}")
@@ -125,10 +133,16 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
     }
     // An update applies it to the next base system.
     for file in source { t.put_text("agos/config/${file.path}", file.text) }
+    if !folders.is_empty() { t.put_text("agos/folders", std.json.encode(folders)) }
     t.put_text("agos/tools", programs)
     add_services(mut t, m, index)?
     // The links follow /run/current-system. A change of text alone needs no work in the home folder.
     let links: Vec<str> = []
+    for folder in m.home.folders {
+        let .Some(path) = folders.get_cloned(folder.from) else { continue }
+        t.put("home/files/${folder.path}", .Link { to: path })
+        links.push(folder.path.clone())
+    }
     for (path, text, run) in home_leaves(m.home) {
         if path.starts_with("files/") { links.push(path["files/".len()..].clone()) }
         t.put("home/$path", .File { bytes: std.bytes.of_str(text), run })
@@ -141,10 +155,11 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
 }
 
 /// The same, ready for the store. `others` are the machines that agos-guard asks whether they can log in here.
-pub fn system(base: str, m: fleet.Machine, index: Index, source: Vec<Source>, others: Vec<str>) -> Ready needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn system(base: str, m: fleet.Machine, index: Index, source: Vec<Source>, folders: Map<str, str>, others: Vec<str>) -> Ready needs { std.sys.Fs } fails { std.sys.IoError } {
     let known = package_paths(m, index)
     known.push(base.clone())
-    let t = tree(base, m, index, source)?
+    known.append_cloned(folders.values())
+    let t = tree(base, m, index, source, folders)?
     if !others.is_empty() { t.put_text("agos/others", "${std.text.join(others, "\n")}\n") }
     ready(t, "agos-${m.name}", known)
 }

@@ -69,12 +69,13 @@ rec {
       activate
       evaluate
       guard
-      home
       coreutils
       findutils
       nix
+      python3
       util-linux
     ];
+    runtimeEnv.HOME_FOLDERS = "${./folders.py}";
     text = builtins.readFile ./apply.sh;
   };
   evaluate = writeShellApplication {
@@ -87,7 +88,13 @@ rec {
       jq
       util-linux
     ];
-    runtimeEnv.SCHEMA = lib.sourceFilesBySuffices ../../schema [ ".blood" ];
+    # Blood reads the schema on each apply. Its own tests run in dev/check.
+    runtimeEnv.SCHEMA = lib.fileset.toSource {
+      root = ../../schema;
+      fileset = lib.fileset.fileFilter (
+        f: f.hasExt "blood" && !lib.hasSuffix "_tests.blood" f.name
+      ) ../../schema;
+    };
     text = builtins.readFile ./evaluate.sh;
   };
   home = writeScriptBin "agos-home" ''
@@ -151,7 +158,6 @@ rec {
       findutils
       gnugrep
       guard
-      home
       loadPorts
       nix
       systemd

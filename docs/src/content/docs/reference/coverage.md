@@ -113,7 +113,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | H4 | sets the shell: aliases, functions and start lines, the same in Bash, Zsh and Fish | 1,210 | ⬜ |
 | H5 | sets environment variables and the search path, also for the user's services and commands over SSH | 1,020 | ⬜ |
 | H6 | writes the settings of any tool as JSON, TOML, YAML, INI or lines of key and value from Blood values, and starts it in each shell | 1,081 | ⬜ |
-| H7 | sets keys in a file that a program also changes itself: ours win, and the others stay | 461 | ⬜ |
+| H7 | sets keys in a file that a program also changes itself: ours win, and the others stay | 461 | ✅ |
 | H8 | sets the SSH client: hosts, order, keys, and known hosts | 852 | ⬜ |
 | H9 | loads the environment of a project when a shell enters its folder, without a question | 957 | ⬜ |
 | H10 | runs services, sockets and timers of the user, and starts them again when their settings change | 960 | ⬜ |
@@ -121,6 +121,6 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | H12 | gives each of them the same MCP servers in its own format, with keys by name and never as text | 407 | ⬜ |
 | H13 | sets the model, permissions, hooks and status line of each agent, and keeps what the agent changes | 502 | ⬜ |
 | H14 | runs a program once after a change of the profile, and says so when it fails | 906 | ⬜ |
-| H15 | puts a large file, a binary file or a whole folder next to the config into the home folder | 501 | ⬜ |
+| H15 | puts a large file, a binary file or a whole folder next to the config into the home folder | 501 | ✅ |
 | H16 | gives an agent a plugin or a folder of skills from a repository, at a fixed version | 480 | ⬜ |
 | H17 | chooses which program opens a web address, a file type or the address scheme of an app, on the machine and in a box | 507 | ⬜ |

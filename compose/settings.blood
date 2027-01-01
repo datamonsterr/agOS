@@ -1,0 +1,115 @@
+namespace compose
+
+priv fn render(s: fleet.Settings) -> str fails { RenderError } {
+    match s.format {
+        .Json | .Yaml => render_json(s.value)?
+        .Toml => render_toml(s.value)?
+        .Ini => render_ini(s.value)?
+        .Lines { between } => render_lines(s.value, between)?
+    }
+}
+
+priv fn check_format(value: std.json.Value, format: fleet.Format) fails { RenderError } {
+    let errors: Vec<fleet.Invalid> = []
+    fleet.check_settings(mut errors, "", "", format, value)
+    for error in errors {
+        match error {
+            .DuplicateSettingKey { key, .. } | .BadSettingValue { key, .. } => fail RenderError { key: key.clone() }
+            _ => fail RenderError { key: "" }
+        }
+    }
+}
+
+priv fn render_json(value: std.json.Value) -> str fails { RenderError } {
+    check_format(value, .Json)?
+    value.encode()
+}
+
+priv fn quote(text: str) -> str {
+    let writer = std.json.Writer.new()
+    writer.str_with(text, escape_del: true)
+    std.json.Writer.finish(move writer)
+}
+
+priv fn toml_key(key: str) -> str {
+    if key.is_empty() { return quote(key) }
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' { return quote(key) }
+    }
+    key.clone()
+}
+
+// A table in a list has no header of its own.
+priv fn toml_value(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => quote(value)
+        .List { items } => {
+            let parts = [toml_value(items.get(i)) for i in 0..items.len()]
+            "[${std.text.join(parts, ", ")}]"
+        }
+        .Object { keys, values } => {
+            let parts = ["${toml_key(keys.get(i))} = ${toml_value(values.get(i))}" for i in 0..keys.len()]
+            "{${std.text.join(parts, ", ")}}"
+        }
+        _ => v.encode()
+    }
+}
+
+priv fn toml_table(mut out: str, table: std.json.Value, prefix: str) {
+    let .Object { keys, values } = table else { return }
+    // A plain value written after a header would belong to the wrong table.
+    for i in 0..keys.len() {
+        if !values.get(i).is_object() { out.push("${toml_key(keys.get(i))} = ${toml_value(values.get(i))}\n") }
+    }
+    for i in 0..keys.len() {
+        if !values.get(i).is_object() { continue }
+        let name = "$prefix${toml_key(keys.get(i))}"
+        out.push("[$name]\n")
+        toml_table(mut out, values.get(i), "$name.")
+    }
+}
+
+priv fn render_toml(value: std.json.Value) -> str fails { RenderError } {
+    check_format(value, .Toml)?
+    let out = ""
+    toml_table(mut out, value, "")
+    out
+}
+
+priv fn line(mut out: str, key: str, between: str, v: std.json.Value) {
+    out.push(key)
+    out.push(between)
+    if v is .Str { value } { out.push(value) } else { out.push(v.encode()) }
+    out.push("\n")
+}
+
+priv fn lines(mut out: str, table: std.json.Value, between: str) {
+    let .Object { keys, values } = table else { return }
+    for i in 0..keys.len() {
+        if values.get(i) is .List { items } {
+            for j in 0..items.len() { line(mut out, keys.get(i), between, items.get(j)) }
+        } else {
+            line(mut out, keys.get(i), between, values.get(i))
+        }
+    }
+}
+
+priv fn render_ini(value: std.json.Value) -> str fails { RenderError } {
+    check_format(value, .Ini)?
+    let out = ""
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() {
+            out.push("[${keys.get(i)}]\n")
+            lines(mut out, values.get(i), "=")
+        }
+    }
+    out
+}
+
+priv fn render_lines(value: std.json.Value, between: str) -> str fails { RenderError } {
+    check_format(value, .Lines { between: between.clone() })?
+    let out = ""
+    lines(mut out, value, between)
+    out
+}
