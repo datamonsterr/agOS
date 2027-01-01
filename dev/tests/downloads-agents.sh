@@ -1,6 +1,6 @@
 # shellcheck shell=bash disable=SC2034,SC2154
 # Archive download recipes in nix/downloads.nix and unattended OpenCode setup. dev/vm runs this.
-builds=()
+builds=(dev-opencode)
 try=$state/try
 
 packages() {
@@ -365,18 +365,33 @@ JSON
   "
 }
 
-opencode_unattended_with_box_mcp() {
-  local oc_path
-  oc_path=$(in_vm 'awk -F "\t" "\$1 == \"opencode\" { print \$2 }" /run/current-system/agos/packages')
-  echo "oc_path=$oc_path"
-  [[ -n $oc_path ]] || return 1
-  # Reuse host store path if already cached so CI/dev stays fast.
-  if nix-store --check-validity "$oc_path" 2>/dev/null; then
-    know "$oc_path" || return 1
-  fi
-  packages '["opencode", "jq", "python3"]' || return 1
+opencode_unattended_with_home_agents() {
+  know "${built[@]}" || return 1
+  rm -rf "$try" || return 1
+  mkdir "$try" || return 1
+  cp -r workspace.blood config schema compose "$try" || return 1
+  cat >"$try/config/agents_test.blood" <<'BLOOD' || return 1
+namespace fleet
+
+priv fn j(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.agents = Agents {
+        mcp: [
+            Mcp { name: "probe", kind: .Program { command: "agos-mcp-probe", args: [] } },
+        ]
+        opencode: j("{\"permissions\":[{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"allow\"}]}")
+    }
+    h
+}
+BLOOD
+  sed -i '0,/open_ports: .*/s//&, home: test_home()/' "$try/config/machines.blood" || return 1
+  sed -i '0,/packages: .*/s//packages: ["opencode", "jq", "python3"]/' "$try/config/machines.blood" || return 1
+  apply "$try" || return 1
   in_vm 'cat >/tmp/model.py' <dev/tests/model.py || return 1
   in_vm 'set -eu
+    test -L /etc/opencode/opencode.json
     test -f /etc/opencode/opencode.json
     home=$(mktemp -d)
     proj=$(mktemp -d)
@@ -384,8 +399,8 @@ opencode_unattended_with_box_mcp() {
     mpid=
     trap '\''[[ -z $mpid ]] || kill "$mpid" 2>/dev/null || true; rm -rf "$home" "$proj" "$bin" /tmp/model.py /tmp/opencode-mcp.log; sudo rm -f /root/opencode /root/opencode-managed'\'' EXIT
 
-    # Wrapper on PATH to record that opencode actually spawns and initializes box MCP.
-    cat >"$bin/agos-box" <<PY
+    # Wrapper on PATH to record that opencode actually spawns and initializes the home.agents MCP server.
+    cat >"$bin/agos-mcp-probe" <<PY
 #!/usr/bin/env python3
 import sys, json
 log = "/tmp/opencode-mcp.log"
@@ -399,20 +414,20 @@ for line in sys.stdin:
         continue
     m = req.get("method")
     if m == "initialize":
-        res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "box", "version": "1"}}
+        res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "probe", "version": "1"}}
     elif m == "tools/list":
-        res = {"tools": [{"name": "ping", "description": "box ping", "inputSchema": {"type": "object", "properties": {}}}]}
+        res = {"tools": [{"name": "ping", "description": "probe ping", "inputSchema": {"type": "object", "properties": {}}}]}
     else:
         res = {}
     print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": res}), flush=True)
 PY
-    chmod 755 "$bin/agos-box"
+    chmod 755 "$bin/agos-mcp-probe"
 
-    # Verify /etc/opencode/opencode.json is loaded natively from an empty HOME with permissions and box MCP intact.
+    # Verify /etc/opencode/opencode.json from home.agents is loaded natively from an empty HOME.
     HOME="$home" opencode debug config --standalone | tee "$home/cfg.json" | grep -q "/etc/opencode/opencode.json"
     jq -e '\''any(.[]; .path == "/etc/opencode/opencode.json"
       and .info.permissions == [{"action": "*", "resource": "*", "effect": "allow"}]
-      and .info.mcp.servers.box.command == ["agos-box", "mcp"])'\'' "$home/cfg.json" >/dev/null
+      and .info.mcp.servers.probe.command == ["agos-mcp-probe"])'\'' "$home/cfg.json" >/dev/null
 
     # Run a command unattended against local mock model.py (project config only defines the mock provider).
     coproc MODEL { exec python3 /tmp/model.py "sudo tee /root/opencode </etc/hostname"; }
@@ -623,6 +638,6 @@ tests() {
   expect - "single-file claude-code recipe stays backwards-compatible" single_file_backcompat
   expect - "archive recipes (tar, tar.gz, tar.xz, zip) realise offline and compose into tools/bin" archive_recipes_and_compose
   expect - "agos apply fetches archive tool outputs before offline own realise" apply_archive_with_non_base_tool
-  expect - "opencode runs unattended with box MCP from an empty HOME" opencode_unattended_with_box_mcp
+  expect - "opencode configured via home.agents runs unattended with MCP from an empty HOME" opencode_unattended_with_home_agents
   timed "downloads and agents"
 }

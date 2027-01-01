@@ -10,7 +10,7 @@ The agent account can become root without a prompt. Any key on the machine is wi
 
 ## Do the agents ask?
 
-Claude Code, Codex and OpenCode run commands without a question, because nobody is there to answer. `nix/machine.nix` sets this in `/etc/claude-code/managed-settings.json`, `/etc/codex/config.toml` and `/etc/opencode/opencode.json`. Claude Code refuses to start as root with this setting, so run it as `agent`. For Claude Code and Codex, a session can still choose a stricter mode with `claude --permission-mode` or `codex --ask-for-approval`. OpenCode treats `/etc/opencode/opencode.json` as managed config, which overrides user and project settings.
+Claude Code and Codex run commands without a question, because nobody is there to answer. `nix/machine.nix` sets this in `/etc/claude-code/managed-settings.json` and `/etc/codex/config.toml`. Claude Code refuses to start as root with this setting, so run it as `agent`. A session can still choose a stricter mode with `claude --permission-mode` or `codex --ask-for-approval`.
 
 ## Why four memory limits?
 
