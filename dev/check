@@ -87,7 +87,7 @@ if [[ $what != nix && $what != docs ]]; then
   start - shellcheck shellcheck --format=gcc "${scripts[@]}"
   # Nix adds the first line to these.
   mapfile -t scripts < <(grep -LE '^#!' nix/agos/*.sh)
-  start - shellcheck-agos shellcheck --format=gcc -s bash "${scripts[@]}" nix/shell/bashrc nix/shell/bash-env
+  start - shellcheck-agos shellcheck --format=gcc -s bash "${scripts[@]}" nix/shell/{bashrc,bash-env,user-environment}
 fi
 if [[ $what != config && $what != docs ]]; then
   start - nixfmt bash -c 'nixfmt --check flake.nix $(find nix boxes -name "*.nix")'

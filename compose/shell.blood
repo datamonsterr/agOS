@@ -56,7 +56,7 @@ priv fn shell_env(s: fleet.Shell, kind: fleet.ShellKind) -> str {
     text
 }
 
-// environment.d expands $ after it reads double quotes. A newline inside quotes is literal.
+// The user environment generator expands $$ and a final $PATH. Newlines inside quotes are literal.
 priv fn env_value(text: str) -> str { text.replace("\\", "\\\\").replace("\"", "\\\"").replace("$$", "$$$$") }
 
 priv fn env_d(s: fleet.Shell) -> str {

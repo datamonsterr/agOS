@@ -1,0 +1,13 @@
+# shellcheck shell=bash
+# systemd's environment.d generator turns a newline into the two characters \n.
+# Give the manager quoted values directly, before it reads the user's own environment.d.
+file=/run/current-system/home/shell/environment.conf
+if [[ $HOME == /home/agent && -f $file ]]; then
+  text=$(<"$file")
+  # env_d doubles literal dollars. Only the final PATH assignment refers to the old PATH.
+  path_ref=":\$PATH\""
+  if [[ $text == *"$path_ref" ]]; then
+    text=${text%"$path_ref"}:$PATH'"'
+  fi
+  printf '%s\n' "${text//'$$'/'$'}"
+fi
