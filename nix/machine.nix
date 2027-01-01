@@ -62,6 +62,8 @@ let
   # A bad list fails activation, but must leave firewall.service running with closedPorts.
   loadPorts = "-${lib.getExe agos.loadPorts} /run/current-system/agos/ports";
   refreshKeys = {
+    # The watcher can be waiting for the lock held by the switch itself.
+    restartIfChanged = false;
     startLimitIntervalSec = 0;
     path = [ pkgs.systemd ];
     serviceConfig = {
