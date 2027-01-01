@@ -215,7 +215,7 @@ nix_daemon_dropin() {
 broken_dropin_goes_back() { # SERVICE SETTINGS
   local before status=0
   before=$(system) || return
-  in_vm 'sudo systemctl start nix-daemon && systemctl is-active nix-daemon' || return
+  in_vm 'sudo systemctl start nix-daemon && systemctl is-active nix-daemon && systemctl is-active nix-daemon.socket' || return
   config_units "$steady, Service { name: \"nix-daemon\", run: \"\", more: \"[Service]\\nRestart=always\\nRestartSec=1\\n$1\\n\" }" >"$state/dropin" 2>&1 || status=$?
   cat "$state/dropin"
   if ((status == 0)); then
@@ -224,7 +224,8 @@ broken_dropin_goes_back() { # SERVICE SETTINGS
     return 1
   fi
   grep -F "so this machine is back on $before" "$state/dropin" &&
-    [[ $(system) == "$before" ]] && in_vm 'systemctl is-active nix-daemon && ! test -e /run/current-system/units/nix-daemon.service.d/zz-agos.conf'
+    [[ $(system) == "$before" ]] && in_vm 'systemctl is-active nix-daemon && systemctl is-active nix-daemon.socket &&
+      ! test -e /run/current-system/units/nix-daemon.service.d/zz-agos.conf'
 }
 
 program_in_same_change() {
@@ -324,7 +325,7 @@ on_fail_not_called_on_stop_switch_undo() {
   quiet='Service { name: "quiet", run: "exec sleep infinity", on_fail: "echo AGOS_HOOK_QUIET id=$$MONITOR_INVOCATION_ID" }'
   quiet_v2='Service { name: "quiet", run: "exec sleep 999", on_fail: "echo AGOS_HOOK_QUIET id=$$MONITOR_INVOCATION_ID" }'
   # The second job fails after undo has released its lock. Both commands really start.
-  quietjob='Service { name: "quietjob", run: "trap '\''exit 11'\'' TERM; echo $$INVOCATION_ID >> starts; sleep 999", when: .At { calendar: "2099-01-01 00:00:00" }, on_fail: "echo AGOS_HOOK_QUIET undo-job" }'
+  quietjob='Service { name: "quietjob", run: "trap '\''exit 11'\'' TERM; echo $$INVOCATION_ID >> starts; sleep 999", when: .At { calendar: "2099-01-01 00:00:00" }, on_fail: "echo AGOS_HOOK_QUIET undo-job id=$$MONITOR_INVOCATION_ID" }'
   quietjob_v2=${quietjob/exit 11/sleep 0.8; exit 12}
   config_units "$steady, $quiet, $quietjob" || return
   hook=$(in_vm systemctl show -P OnFailure quiet) || return
@@ -338,7 +339,11 @@ on_fail_not_called_on_stop_switch_undo() {
   job_started 3 || return
   in_vm sleep 0.5 || return
   hits=$(in_vm 'sudo journalctl -b -o cat --no-pager | grep -c "^AGOS_HOOK_QUIET " || true') || return
-  [[ $hits == 0 ]] || { echo "on_fail ran during stop/switch/undo: hits=$hits"; return 1; }
+  [[ $hits == 0 ]] || {
+    echo "on_fail ran during stop/switch/undo: hits=$hits"
+    in_vm 'sudo journalctl -b -o cat --no-pager --grep "^AGOS_HOOK_QUIET "'
+    return 1
+  }
   # Prove this same service does call on_fail when it crashes outside the activation lock.
   in_vm 'sudo systemctl kill -s KILL quiet
     for i in $(seq 1 20); do
