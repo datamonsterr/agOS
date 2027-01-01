@@ -280,29 +280,74 @@ PY
   "
 }
 
+user_codex_only_warns() {
+  in_vm 'bash -se' <<'SH'
+set -eu
+mkdir -p ~/.codex
+test ! -e ~/.codex/config.toml
+trap 'rm -f ~/.codex/config.toml' EXIT
+echo 'model = PRIVATE_USER_LINE' >~/.codex/config.toml
+! type -P hello || exit 1
+sed -i 's/"uv",/"uv", "hello",/' agos/config/machines.blood
+agos apply agos/config >/tmp/agos-agents/change 2>&1 || { echo "a user typo stopped the tool change"; exit 1; }
+hello
+agos check >/tmp/agos-agents/check 2>&1
+for log in /run/agos-activate.log /tmp/agos-agents/check; do
+  [[ $(sudo grep -Fc '~/.codex/config.toml' "$log") == 1 ]]
+  if sudo grep -q PRIVATE_USER_LINE "$log"; then echo "the check printed the user file"; exit 1; fi
+done
+grep -q PRIVATE_USER_LINE ~/.codex/config.toml
+SH
+}
+
+codex_check_stays_offline() {
+  # A server that accepts connections without answering costs five seconds with mcp list.
+  in_vm python3 - <<'PY'
+from pathlib import Path
+import select, socket, subprocess
+config = Path.home() / ".codex/config.toml"
+config.parent.mkdir(exist_ok=True)
+with socket.socket() as server:
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    with config.open("x") as f:
+        f.write(f'[mcp_servers.idle]\nurl="http://127.0.0.1:{server.getsockname()[1]}/mcp"\n')
+    try:
+        subprocess.run(["agos", "check"], check=True, stdout=subprocess.DEVNULL)
+        assert not select.select([server], [], [], 0)[0], "agos check connected to an MCP server"
+    finally:
+        config.unlink()
+PY
+}
+
 bad_codex_reverts_system() {
-  local before
-  before=$(system)
-  if apply_agents 'namespace fleet
-priv fn j(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+  local before setting=$1 command=$2 problem=$3
+  before=$(system) || return
+  if apply_agents "namespace fleet
 pub fn test_home() -> Home {
     let h = empty_home()
-    h.agents.codex = j("{\"model_reasoning_summary\":\"nonsense\"}")
+    h.agents.$setting
     h
-}' >"$state/err" 2>&1; then
-    echo "expected apply_agents to fail on invalid codex setting model_reasoning_summary=nonsense"
+}" >"$state/err" 2>&1; then
+    echo "expected $command to refuse $problem"
     return 1
   fi
   cat "$state/err"
-  grep -qE 'codex mcp list|failed to load bootstrap configuration' "$state/err" || { echo "error did not come from codex mcp list check"; return 1; }
+  grep -qF "$command" "$state/err" && grep -qF "$problem" "$state/err" &&
+    grep -qF "so this machine is back on $before" "$state/err" || return 1
   [[ $(system) == "$before" ]] || { echo "system did not revert to $before"; return 1; }
 }
 
 tests() {
   setup_fakes || return
+  expect - "a broken user Codex config warns once without quoting it or blocking another tool" user_codex_only_warns
+  expect - "checking the Codex config never calls an MCP server" codex_check_stays_offline
   expect H13 "hooks run, status line runs in a terminal, model and refused command work, and subagent tools are limited" h13_hooks_status_model_deny_and_subagent_tools
   expect H13 "agent edits survive reapply and undo, and a project model overrides ours for all three" h13_user_edits_project_model_and_undo
-  expect H13 "a bad codex value is refused by codex mcp list in agos check and restores the previous system" bad_codex_reverts_system
+  expect H13 "a bad Codex value is refused by codex features list and restores the previous system" bad_codex_reverts_system \
+    'codex = std.json.Value.parse("{\"model_reasoning_summary\":\"nonsense\"}") ?? .Null' 'codex features list' nonsense
+  expect H13 "a bad profile rule is refused by codex execpolicy check and restores the previous system" bad_codex_reverts_system \
+    'codex_rules = "prefix_rule(pattern=[\"touch\"], decision=\"forbiden\")"' 'codex execpolicy check' forbiden
   stop_server
   timed "profile agents settings"
 }
