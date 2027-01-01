@@ -14,7 +14,6 @@ pub enum ServiceInvalid {
     ReservedDirective { name: str, service: str, key: str }
     RetargetedUnit { name: str, service: str, section: str, key: str }
     RestartModeWithOnFail { name: str, service: str }
-    LoadCredentialWithKeys { name: str, service: str }
     UnexpectedSection { name: str, service: str, section: str }
     TrailingBackslash { name: str, service: str, field: str }
 }
@@ -43,8 +42,6 @@ pub fn ServiceInvalid.explain(s: ServiceInvalid) -> str {
             "machine \"$name\": service \"$service\": \"$key\" in [$section] of more is not allowed"
         .RestartModeWithOnFail { name, service } =>
             "machine \"$name\": service \"$service\": RestartMode in more cannot be used with on_fail"
-        .LoadCredentialWithKeys { name, service } =>
-            "machine \"$name\": service \"$service\": LoadCredential in more cannot be used with keys"
         .UnexpectedSection { name, service, section } =>
             "machine \"$name\": service \"$service\": section [$section] in more has no unit for this service"
         .TrailingBackslash { name, service, field } =>
