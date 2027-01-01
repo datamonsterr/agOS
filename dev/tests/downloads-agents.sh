@@ -20,7 +20,7 @@ base_closure_clean() {
     expected=$(for r in "$base"/agos/downloads/*; do readlink -f "$r"; done | sort -u)
     matches=$(nix path-info -r "$base" | grep -E "/[^-]+-(claude-code|opencode|unzip)-" | sort -u || true)
     leaked=$(comm -23 <(printf "%s\n" "$matches" | sed "/^$/d") <(printf "%s\n" "$expected" | sed "/^$/d") || true)
-    [[ -z $leaked ]] || { echo "leaked into base: $leaked"; return 1; }
+    [[ -z $leaked ]] || { echo "leaked into base: $leaked"; exit 1; }
     ((size > 500 && size <= 1800))'
 }
 
@@ -29,19 +29,19 @@ single_file_backcompat() {
   # nix/downloads.nix still works when called with only { inherit lib; } for single-file entries.
   drv_no_pkgs=$(nix eval --raw --impure --expr "
     let f = builtins.getFlake \"path:$PWD\";
-    in (import ./nix/downloads.nix { inherit (f.inputs.nixpkgs) lib; }).\"claude-code\".drvPath")
+    in (import ./nix/downloads.nix { inherit (f.inputs.nixpkgs) lib; }).\"claude-code\".drvPath") || return 1
   drv_with_pkgs=$(nix eval --raw --impure --expr "
     let f = builtins.getFlake \"path:$PWD\";
         pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
-    in (import ./nix/downloads.nix { inherit (f.inputs.nixpkgs) lib; inherit pkgs; }).\"claude-code\".drvPath")
-  [[ $drv_no_pkgs == "$drv_with_pkgs" ]]
+    in (import ./nix/downloads.nix { inherit (f.inputs.nixpkgs) lib; inherit pkgs; }).\"claude-code\".drvPath") || return 1
+  [[ $drv_no_pkgs == "$drv_with_pkgs" ]] || { echo "drvPath mismatch: $drv_no_pkgs vs $drv_with_pkgs"; return 1; }
   # The base recipe link for claude-code stays a single fetchurl derivation (~1 KB).
   new=$(in_vm 'file=$(awk -F "\t" "\$1 == \"claude-code\" { print \$2 }" /run/current-system/agos/packages)
     recipe=$(readlink -e "/run/current-system/agos/downloads/${file##*/}")
     echo "$recipe"
-    nix path-info -r "$recipe" | wc -l')
+    nix path-info -r "$recipe" | wc -l') || return 1
   echo "$new"
-  [[ $(tail -n 1 <<<"$new") == 1 ]]
+  [[ $(tail -n 1 <<<"$new") == 1 ]] || return 1
 }
 
 archive_fx=
@@ -76,12 +76,12 @@ expect_realise_error() {
 
 archive_recipes_and_compose() {
   local drv_json bad_json port
-  archive_fx=$(mktemp -d /tmp/agos-archive-fixtures.XXXXXX)
+  archive_fx=$(mktemp -d /tmp/agos-archive-fixtures.XXXXXX) || return 1
   trap cleanup_archive_fx RETURN
 
   # Build fixtures for tar, tar.gz (read-only 0555 dirs + ./ nested bin), tar.xz (flat binary), zip (0644 -> +x),
   # and negative fixtures (2 top-level entries, top-level symlink, escaping symlink).
-  python3 - "$archive_fx" <<'PY'
+  python3 - "$archive_fx" <<'PY' || return 1
 import io, os, sys, tarfile, zipfile
 
 fx = sys.argv[1]
@@ -150,20 +150,20 @@ with tarfile.open(os.path.join(fx, "escape.tar"), "w") as tf:
 PY
 
   local h_tar h_tgz h_txz h_zip h_two h_sym h_esc
-  h_tar=$(nix hash file --sri "$archive_fx/plain.tar")
-  h_tgz=$(nix hash file --sri "$archive_fx/tgz.tar.gz")
-  h_txz=$(nix hash file --sri "$archive_fx/txz.tar.xz")
-  h_zip=$(nix hash file --sri "$archive_fx/zip.zip")
-  h_two=$(nix hash file --sri "$archive_fx/two.tar")
-  h_sym=$(nix hash file --sri "$archive_fx/symroot.tar")
-  h_esc=$(nix hash file --sri "$archive_fx/escape.tar")
+  h_tar=$(nix hash file --sri "$archive_fx/plain.tar") || return 1
+  h_tgz=$(nix hash file --sri "$archive_fx/tgz.tar.gz") || return 1
+  h_txz=$(nix hash file --sri "$archive_fx/txz.tar.xz") || return 1
+  h_zip=$(nix hash file --sri "$archive_fx/zip.zip") || return 1
+  h_two=$(nix hash file --sri "$archive_fx/two.tar") || return 1
+  h_sym=$(nix hash file --sri "$archive_fx/symroot.tar") || return 1
+  h_esc=$(nix hash file --sri "$archive_fx/escape.tar") || return 1
 
   # Serve fixtures over loopback HTTP inside the VM so nix-daemon fetches them cleanly regardless of PrivateTmp.
+  archive_srv_started=1
   tar -C "$archive_fx" -c plain.tar tgz.tar.gz txz.tar.xz zip.zip two.tar symroot.tar escape.tar | in_vm 'set -eu
     rm -rf /tmp/agos-archive-srv
     mkdir -p /tmp/agos-archive-srv
-    tar -C /tmp/agos-archive-srv -xm'
-  archive_srv_started=1
+    tar -C /tmp/agos-archive-srv -xm' || return 1
   port=$(in_vm 'set -eu
     cat >/tmp/agos-archive-srv/srv.py <<"PY"
 import functools, http.server, os, sys
@@ -180,8 +180,8 @@ PY
     setsid python3 /tmp/agos-archive-srv/srv.py /tmp/agos-archive-srv </dev/null >/dev/null 2>&1 &
     echo $! >/tmp/agos-archive-srv/pid
     for _ in $(seq 50); do [[ -s /tmp/agos-archive-srv/port ]] && break; sleep 0.05; done
-    cat /tmp/agos-archive-srv/port')
-  [[ -n $port ]]
+    cat /tmp/agos-archive-srv/port') || return 1
+  [[ -n $port ]] || return 1
 
   cat >"$archive_fx/entries.json" <<EOF
 {
@@ -231,19 +231,19 @@ EOF
         entries = builtins.fromJSON (builtins.readFile \"$archive_fx/entries.json\");
       };
     in builtins.mapAttrs (_: d: { drv = d.drvPath; out = d.outPath; program = d.program; }) ds
-  ")
+  ") || return 1
 
   # Eval-time validation errors must report the expected reason.
   expect_eval_error "unsupported archive format" "
     let f = builtins.getFlake \"path:$PWD\"; pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
     in (import ./nix/downloads.nix { inherit (f.inputs.nixpkgs) lib; inherit pkgs;
       entries = { bad = { version = \"1\"; url = \"http://127.0.0.1:$port/tgz.tar.gz\"; hash = \"$h_tgz\"; program = \"bad\"; archive = \"rar\"; }; };
-    }).bad.drvPath"
+    }).bad.drvPath" || return 1
   expect_eval_error "invalid program name" "
     let f = builtins.getFlake \"path:$PWD\"; pkgs = f.inputs.nixpkgs.legacyPackages.x86_64-linux;
     in (import ./nix/downloads.nix { inherit (f.inputs.nixpkgs) lib; inherit pkgs;
       entries = { bad = { version = \"1\"; url = \"http://127.0.0.1:$port/tgz.tar.gz\"; hash = \"$h_tgz\"; program = \"../bad\"; archive = \"tar.gz\"; }; };
-    }).bad.drvPath"
+    }).bad.drvPath" || return 1
 
   # Build-time negative derivations.
   cat >"$archive_fx/bad.json" <<EOF
@@ -265,18 +265,18 @@ EOF
         entries = builtins.fromJSON (builtins.readFile \"$archive_fx/bad.json\");
       };
     in builtins.mapAttrs (_: d: d.drvPath) ds
-  ")
+  ") || return 1
 
   local drvs=()
-  mapfile -t drvs < <(jq -r '.[].drv' <<<"$drv_json"; jq -r '.[]' <<<"$bad_json")
+  mapfile -t drvs < <(jq -r '.[].drv' <<<"$drv_json"; jq -r '.[]' <<<"$bad_json") || return 1
   # Copy only the .drv graphs (not realised outputs) into the VM.
-  know "${drvs[@]}"
+  know "${drvs[@]}" || return 1
 
-  expect_realise_error traversal "invalid bin path" "$(jq -r .traversal <<<"$bad_json")"
-  expect_realise_error isdir "not a regular file" "$(jq -r .isdir <<<"$bad_json")"
-  expect_realise_error escape "escapes extraction root" "$(jq -r .escape <<<"$bad_json")"
-  expect_realise_error tworoots "single top-level directory" "$(jq -r .tworoots <<<"$bad_json")"
-  expect_realise_error symroot "single top-level directory" "$(jq -r .symroot <<<"$bad_json")"
+  expect_realise_error traversal "invalid bin path" "$(jq -r .traversal <<<"$bad_json")" || return 1
+  expect_realise_error isdir "not a regular file" "$(jq -r .isdir <<<"$bad_json")" || return 1
+  expect_realise_error escape "escapes extraction root" "$(jq -r .escape <<<"$bad_json")" || return 1
+  expect_realise_error tworoots "single top-level directory" "$(jq -r .tworoots <<<"$bad_json")" || return 1
+  expect_realise_error symroot "single top-level directory" "$(jq -r .symroot <<<"$bad_json")" || return 1
 
   # Realise inside the VM with nix-store (no Nix eval, no substituters) and compose into a system tree.
   in_vm "set -eu
@@ -338,7 +338,7 @@ opencode_unattended_with_box_mcp() {
     know "$oc_path" || return 1
   fi
   packages '["opencode", "jq", "python3"]' || return 1
-  in_vm 'cat >/tmp/model.py' <dev/tests/model.py
+  in_vm 'cat >/tmp/model.py' <dev/tests/model.py || return 1
   in_vm 'set -eu
     test -f /etc/opencode/opencode.json
     home=$(mktemp -d)

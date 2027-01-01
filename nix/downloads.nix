@@ -49,7 +49,7 @@ let
       echo "missing extraction root in $name" >&2
       exit 1
     fi
-    if ! target=$(readlink -f "$root/$binPath"); then
+    if ! target=$(readlink -e "$root/$binPath"); then
       echo "missing or dangling executable '$binPath' in $name" >&2
       exit 1
     fi
