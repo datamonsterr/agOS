@@ -281,17 +281,25 @@ def blocked_link(path, obstacle):
 
 def plan(path):
     # Trailing slashes mark only folders we create. Never take over an existing empty one.
+    link = path in wanted
     missing = False
     for folder in parents(path):
-        k = None if missing else kind(folder)
+        try:
+            k = None if missing else kind(folder)
+        except PermissionError:
+            if link:
+                raise
+            # The merge reports inaccessible settings, including ones it will retry.
+            return
         if k == "other" or (k == "link" and folder not in old):
-            if check:
+            if check and link:
                 blocked_link(path, folder)
             return
+        # Do not look through a link we are about to replace, even if its target has this subtree.
         missing = k != "folder"
         if missing or folder + "/" in old:
             desired.add(folder + "/")
-    if check and (missing or kind(path) != "link"):
+    if check and link and (missing or kind(path) != "link"):
         if missing or gives_way(path):
             writable(path)
         else:
@@ -452,6 +460,8 @@ def settings_changes(proc, todo, active, saved, writing):
             if path not in active:
                 message += f". Deleting ~/{settings} stops retries but discards the old values for all merged files"
             if path in saved:
+                # Keep the folders until we can restore this setting, even if it left the profile.
+                desired.update(p + "/" for p in parents(path) if p + "/" in old)
                 notice(message)
             else:
                 warn(message)
@@ -491,12 +501,10 @@ def publish_settings(changes, saved, writing):
 
 
 def merge_settings(path):
-    if not os.path.isdir(merge_root) and not kind(settings):
+    if not active and not kind(settings):
         return
     import subprocess
     from itertools import batched
-    active = {os.path.relpath(os.path.join(folder, name), merge_root)
-              for folder, _, names in os.walk(merge_root) for name in names}
     try:
         saved, writing = previous()
     except (ValueError, TypeError) as e:
@@ -543,6 +551,7 @@ try:
     wanted = names()
     system = os.getcwd()
     merge_root = os.path.join(system, "home/merge")
+    active = set(files(merge_root)) if os.path.isdir(merge_root) else set()
     os.fchdir(home)
     old = load()
     for name in wanted | {p.removesuffix("/") for p in old}:
@@ -555,7 +564,7 @@ try:
     if check:
         managed = set()
         each([settings], merge_settings)
-    each(sorted(wanted), plan)
+    each(sorted(wanted | active), plan)
     journal = old | desired
     removed = sorted(old - desired, reverse=True)
     if check:
@@ -567,12 +576,16 @@ try:
     # A restart must know both layouts before a link moves. Children go before their folders.
     if journal != old:
         save(journal)
-    each(removed, remove)
+    # Only folders in the way of a new setting must go before the merge.
+    # Leave the rest until the last setting inside them has been restored.
+    later = {p for p in removed if p.endswith("/") and active.isdisjoint(parents(p))}
+    each((p for p in removed if p not in later), remove)
     each([settings], merge_settings)
+    each(sorted(later - desired, reverse=True), remove)
     each(sorted(wanted), add)
     if journal != desired and not pending:
         # The journal repairs missing additions at boot. Removals must reach disk before we forget them.
-        settle(removed)
+        settle(old - desired)
         save(desired)
     sys.exit(int(failed))
 except OSError as e:

@@ -582,6 +582,48 @@ def intervene(op, args):
                 self.assertEqual(target.read_text(), '{"theme":1}')
                 self.apply(self.empty)
                 self.assertFalse(target.exists())
+                self.apply(original, "check")
+                self.apply(original)
+                self.assertTrue((self.home / link).is_symlink())
+                self.apply(self.empty)
+
+    def test_h7_undo_restores_a_folder_link_after_a_cut(self):
+        original = self.system("tool")
+        profile = self.merge_system({"tool/sub/prefs": '{"theme":1}'})
+        self.apply(original)
+        self.apply(profile)
+        # Cut the undo after the setting is gone, before forgetting its old values.
+        result = self.link_with_hook(original, """
+def intervene(op, args):
+    if op == "os.remove" and args[0] == ".local/state/agos/settings":
+        os._exit(77)
+""")
+        self.assertEqual(result.returncode, 77, result.stderr)
+        self.assertFalse((self.home / "tool/sub/prefs").exists())
+        self.assertEqual(self.apply(original), "")
+        self.assertTrue((self.home / "tool").is_symlink())
+        self.assertEqual(self.apply(original, "check"), "")
+
+    def test_h7_only_empty_folders_created_for_settings_go_away(self):
+        personal = self.home / "personal"
+        personal.mkdir()
+        profile = self.merge_system({"personal/sub/prefs": '{"a":1}', "tool/prefs": '{"b":2}'})
+        self.apply(profile)
+        other = self.merge_system({"tool/prefs": '{"b":3}'})
+        personal.chmod(0)
+        try:
+            for change in (profile, other):
+                self.assertIn("personal/sub/prefs", self.apply(change, "check"))
+                self.assertIn("personal/sub/prefs", self.apply(change))
+            self.assertEqual((self.home / "tool/prefs").read_text(), '{"b":3}')
+        finally:
+            personal.chmod(0o700)
+        note = self.home / "tool/note"
+        note.write_text("mine")
+        self.apply(self.empty)
+        self.assertEqual(list(personal.iterdir()), [])
+        self.assertEqual(note.read_text(), "mine")
+        self.assertIn("tool", self.apply(self.system("tool"), "check", False))
 
     def test_h7_switch_to_a_link_explains_how_to_keep_personal_settings(self):
         for path, link in (("prefs", "prefs"), ("tool/prefs", "tool"), ("file", "file/inside")):

@@ -363,6 +363,45 @@ assert d == {"theme": "light"}, d
 PY'
 }
 
+settings_folder_undo() {
+  rm -rf "$try"
+  mkdir "$try"
+  cp -r workspace.blood config schema compose "$try"
+  # The old snapshot already has a subfolder where the new profile will write.
+  mkdir -p "$try/config/tool/sub"
+  echo original >"$try/config/tool/sub/prefs"
+  cat >"$try/config/home_test.blood" <<'BLOOD'
+namespace fleet
+
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.folders = [Folder { path: "tool", from: "tool" }]
+    h
+}
+BLOOD
+  sed -i '0,/open_ports: .*/s//&, home: test_home()/' "$try/config/machines.blood"
+  apply "$try" || return
+  in_vm '[[ -L tool && $(cat tool/sub/prefs) == original ]]' || return
+  apply_home 'namespace fleet
+
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.settings = [
+        Settings { path: "tool/sub/prefs", format: .Json, keep: true, value: std.json.Value.parse("{\"theme\":1}") ?? .Null },
+    ]
+    h
+}' || return
+  in_vm '
+    set -eu
+    [[ ! -L tool ]]
+    jq -e ".theme == 1" tool/sub/prefs
+    agos undo
+    [[ -L tool && $(cat tool/sub/prefs) == original ]]
+    agos-home check /run/current-system
+    agos apply /run/current-system/agos/config
+  '
+}
+
 folder_contents_roundtrip() {
   rm -rf "$try"
   mkdir -p "$try"
@@ -575,6 +614,7 @@ tests() {
   expect H7 "the settings example in the reference keeps the editor's font size" settings_example
   expect H7 "npm sees the profile setting and its own edit survives undo" settings_npm
   expect H7 "a restart reapplies the settings of the booted system" settings_merge_on_boot
+  expect H7 "undo restores a folder link after a writable setting inside it" settings_folder_undo
   expect H15 "a folder preserves arbitrary bytes, run bits, empty folders, and internal links after GC" folder_contents_roundtrip
   expect - "a repeated apply with a large text file takes at most 2 s (S3.1)" large_text
   expect H15 "a missing folder, a path outside the config, and a link leading out are refused" folder_refusals
