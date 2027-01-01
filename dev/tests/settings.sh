@@ -411,6 +411,8 @@ folder_contents_roundtrip() {
   echo dark >"$try/config/Night Owl/Café.txt"
   # Programs that read PEM files have the marker in their binary.
   { printf '\x00\xffX'; printf '%200000s' '' | tr ' ' e; printf 'Y PRIVATE KEY-----\n'; } >"$asset/raw.bin"
+  printf '\0-----BEGIN %s-----\n%064d\n' 'PRIVATE KEY' 1 >"$asset/partial.bin"
+  printf '\0sk-%020d\n' 1 >"$asset/token.bin"
   printf '#!/bin/sh\necho folder-ok\n' >"$asset/run.sh"
   chmod 755 "$asset/run.sh"
   echo hello >"$asset/plain.txt"
@@ -439,6 +441,8 @@ import os, pathlib, subprocess
 p = pathlib.Path.home() / ".config/agos-test/asset"
 assert p.is_symlink(), "folder must be one symlink"
 assert (p / "raw.bin").read_bytes() == b"\x00\xffX" + b"e" * 200000 + b"Y PRIVATE KEY-----\n"
+assert (p / "partial.bin").read_bytes() == b"\x00-----BEGIN " + b"PRIVATE KEY-----\n" + b"%064d\n" % 1
+assert (p / "token.bin").read_bytes() == b"\x00sk-%020d\n" % 1
 assert p.with_name("raw").is_symlink()
 assert p.with_name("raw").read_bytes() == (p / "raw.bin").read_bytes()
 assert (p.with_name("theme") / "Café.txt").read_text() == "dark\n"
@@ -545,6 +549,7 @@ pub fn test_home() -> Home {
   ln -s nowhere "$try/config/dangling"
   ln -s cycle "$try/config/cycle"
   printf '%9000sPRIVATE KEY-----' '' >"$try/config/private"
+  printf '\0-----BEGIN %s-----\r\n%064d\r\n%064d\r\n' 'OPENSSH PRIVATE KEY' 1 2 >"$try/config/binary-key"
   printf 'task-list%9000s»ghp_%020d' '' 1 >"$try/config/token"
   cat >"$try/config/home_test.blood" <<'BLOOD'
 namespace fleet
@@ -556,6 +561,7 @@ pub fn test_home() -> Home {
         Folder { path: ".config/agos-test/dangling", from: "dangling" },
         Folder { path: ".config/agos-test/cycle", from: "cycle" },
         Folder { path: ".config/agos-test/private", from: "private" },
+        Folder { path: ".config/agos-test/binary-key", from: "binary-key" },
         Folder { path: ".config/agos-test/token", from: "token" },
         Folder { path: ".config/agos-test/pasted", from: "sample-PRIVATE KEY-----" },
     ]
@@ -565,10 +571,10 @@ BLOOD
   sed -i '0,/open_ports: .*/s//&, home: test_home()/' "$try/config/machines.blood"
   ! apply "$try" >"$state/err" 2>&1 || return
   local name
-  for name in esc dangling cycle private token; do
+  for name in esc dangling cycle private binary-key token; do
     grep -Fq "folder from \"$name\"" "$state/err" || { cat "$state/err"; return 1; }
   done
-  grep -Fq "private key or token" "$state/err" || return
+  grep -Fq "binary-key: remove the private key or token" "$state/err" || return
   grep -Fq ".config/agos-test/pasted" "$state/err" || return
   if grep -Fq "sample-PRIVATE KEY-----" "$state/err"; then echo "the diagnostic printed the secret"; return 1; fi
   [[ $(system) == "$before" ]]
@@ -617,7 +623,7 @@ tests() {
   expect H7 "undo restores a folder link after a writable setting inside it" settings_folder_undo
   expect H15 "a folder preserves arbitrary bytes, run bits, empty folders, and internal links after GC" folder_contents_roundtrip
   expect - "a repeated apply with a large text file takes at most 2 s (S3.1)" large_text
-  expect H15 "a missing folder, a path outside the config, and a link leading out are refused" folder_refusals
+  expect H15 "invalid folder paths and links, text secrets, and PEM blocks in binary files are refused" folder_refusals
   expect H15 "four machines sharing a 40 kB profile evaluate and apply" shared_large_profile_fits
   timed "settings and folders"
 }

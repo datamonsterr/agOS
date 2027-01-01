@@ -121,7 +121,9 @@ If a file still triggers warnings after it leaves the profile, fix it and run `a
 
 In a profile, set `h.folders = [Folder { path: ".config/editor/themes/night", from: "themes/night" }]` to link `~/.config/editor/themes/night` to a snapshot of `themes/night` in the config folder. Declare one `Folder` per theme or skill so an agent can add another beside it.
 
-`from` names a file or directory below the config folder. Spaces and accented letters are allowed. Relative links must resolve inside the copied directory. Bytes, executable bits and empty directories survive. Everybody can read the snapshot in the store, so keep credentials out of it. agOS checks text for private keys and tokens. It treats files with a NUL byte in the first 8,000 bytes as binary and skips that check. Run `agos apply` after editing the source. Updates and undo can reuse a generation's snapshot even after the source disappears.
+`from` names a file or directory below the config folder. Spaces and accented letters are allowed. Relative links must resolve inside the copied directory. Bytes, executable bits and empty directories survive. Run `agos apply` after editing the source. Updates and undo can reuse a generation's snapshot even after the source disappears.
+
+Everybody can read the snapshot in the store, so keep credentials out of it. agOS checks text for private key markers and tokens. A NUL byte in the first 8,000 bytes marks a file as binary. In binary files, agOS rejects a PEM private key header followed by two consecutive lines of at least 60 Base64 characters each. It skips the token check.
 
 ### Git
 

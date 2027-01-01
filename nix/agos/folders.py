@@ -11,11 +11,15 @@ import sys
 # Match schema/settings.blood. Search large files for literal prefixes first.
 token = re.compile(rb"[\w-]{20}")
 access_key = re.compile(rb"[A-Z0-9]{16}")
+pem = re.compile(rb"-----BEGIN [A-Z ]{0,20}PRIVATE KEY-----\r?\n(?:[A-Za-z0-9+/=]{60,}\r?\n){2}")
 
 
-def secret(data):
+def secret(data, binary=False):
     if data.find(b"PRIVATE KEY-----") >= 0:
-        return True
+        # Programs that read keys can contain the marker alone.
+        return not binary or pem.search(data) is not None
+    if binary:
+        return False
     for prefix in (b"sk-", b"ghp_", b"github_pat_", b"xoxb-", b"xoxp-", b"AKIA"):
         suffix = access_key if prefix == b"AKIA" else token
         start = 0
@@ -44,9 +48,8 @@ def check(path, root):
         raise ValueError(f"{path} is not a plain file")
     elif path.stat().st_size:
         with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            # Like Git, treat a NUL near the start as binary. Programs that read
-            # private keys often contain the marker as a literal string.
-            if b"\0" not in data[:8000] and secret(data):
+            # Like Git, treat a NUL near the start as binary.
+            if secret(data, binary=b"\0" in data[:8000]):
                 raise ValueError(f"remove the private key or token in {path} before putting it in the public store")
 
 
