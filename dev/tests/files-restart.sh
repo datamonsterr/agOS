@@ -26,6 +26,7 @@ survives_restart() {
     [[ \$(cat /proc/sys/vm/swappiness) == $target_swap ]] &&
     sudo grep -q 'vm/swappiness\\|vm\\.swappiness' /var/lib/agos/before &&
     [[ \$(cat /sys/block/vda/queue/read_ahead_kb) == 256 ]] &&
+    ! sudo grep -F 'module:' /var/lib/agos/before &&
     test -d /sys/module/dummy && ip link show dummy0 >/dev/null && ip link show dummy1 >/dev/null &&
     test -d /sys/module/br_netfilter && [[ \$(cat /proc/sys/net/bridge/bridge-nf-call-iptables) == 0 ]] &&
     [[ \$(stat -c '%U %a' /srv/agos-dir-test) == 'agent 750' ]] &&
@@ -40,6 +41,7 @@ survives_restart() {
   # Undo after restart restores the saved sysctl value and clears its line from disk.
   undo_within 1 || return
   [[ $(in_vm cat /proc/sys/vm/swappiness) == "$orig_swap" ]] &&
+    in_vm 'test -d /sys/module/br_netfilter && ip link show agosdev0 && ip link show dummy1' &&
     in_vm "! sudo grep -q 'vm/swappiness\\|vm\\.swappiness' /var/lib/agos/before 2>/dev/null"
 }
 

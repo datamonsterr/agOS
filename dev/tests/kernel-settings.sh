@@ -95,22 +95,27 @@ u7_module_with_its_sysctl_and_sys_value() {
 }
 
 u8_module_option_block_and_preloaded() {
-  local before out
+  local before out devices message='dummy stays loaded until a restart'
   in_vm '! test -d /sys/module/dummy && sudo modprobe dummy numdummies=0 && sudo modprobe -r dummy' || return
   config_files 'module("dummy", "numdummies=2")' || return
   in_vm 'test -d /sys/module/dummy && ip link show dummy0 >/dev/null && ip link show dummy1 >/dev/null' || return
-  # Changing options while loaded does not fail and says "after a restart".
+  devices=$(in_vm 'cat /sys/class/net/dummy{0,1}/ifindex') || return
+  out=$(in_vm 'agos undo' 2>&1) || return
+  [[ $(in_vm 'cat /sys/class/net/dummy{0,1}/ifindex') == "$devices" ]] && grep -F "$message" <<<"$out" || return
+  in_vm 'sudo modprobe -r dummy' || return
+  config_files 'module("dummy", "numdummies=2")' || return
+  devices=$(in_vm 'cat /sys/class/net/dummy{0,1}/ifindex') || return
+  in_vm 'sudo test -f /var/lib/agos/before && ! sudo grep -F "module:" /var/lib/agos/before' || return
   out=$(config_files 'module("dummy", "numdummies=3")' 2>&1) || return
-  grep -q 'after a restart' <<<"$out" && in_vm 'ip link show dummy1 && ! ip link show dummy2' || return
+  grep -F "$message" <<<"$out" && in_vm 'ip link show dummy1 && ! ip link show dummy2' || return
   out=$(config_files 'no_module("dummy")' 2>&1) || return
-  grep -q 'after a restart' <<<"$out" && in_vm 'test -d /sys/module/dummy' || return
+  grep -F "$message" <<<"$out" && in_vm 'test -d /sys/module/dummy' || return
   config_files "" || return
-  in_vm '! test -d /sys/module/dummy' || return
-  # A module loaded before us stays loaded after undo.
-  in_vm 'sudo modprobe dummy numdummies=1' || return
+  [[ $(in_vm 'cat /sys/class/net/dummy{0,1}/ifindex') == "$devices" ]] || return
+  in_vm 'sudo modprobe -r dummy && sudo modprobe dummy numdummies=1' || return
   config_files 'module("dummy")' || return
   out=$(config_files "" 2>&1) || return
-  grep -q 'after a restart' <<<"$out" || return
+  grep -F "$message" <<<"$out" || return
   in_vm 'test -d /sys/module/dummy && sudo modprobe -r dummy' || return
   config_files 'no_module("dummy")' || return
   in_vm '! sudo modprobe dummy 2>/dev/null && ! test -d /sys/module/dummy' || return
@@ -123,5 +128,5 @@ u8_module_option_block_and_preloaded() {
 tests() {
   expect U7 "sysctl goes live in 2 s, undo restores from disk, cut recovery cleans before, bad keys are refused" u7_sysctl_before_cut_and_refusals
   expect U7 "a module with its own sysctl works in one change, and /sys works now and via udev later" u7_module_with_its_sysctl_and_sys_value
-  expect - "a module loads with options, says after a restart while loaded, keeps preloaded ones, and blocks modprobe (U8)" u8_module_option_block_and_preloaded
+  expect - "module options and blocks work, and both undo and removal keep existing interfaces and preloaded modules (U8)" u8_module_option_block_and_preloaded
 }

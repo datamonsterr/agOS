@@ -144,13 +144,6 @@ def loaded(name):
     return Path("/sys/module", name).is_dir()
 
 
-def has_devices(name):
-    # A network driver can have a zero use count even while its device is in use.
-    drivers = Path("/sys/module", name, "drivers")
-    return any(link.is_symlink() and link.resolve().is_relative_to("/sys/devices")
-               for link in drivers.glob("*/*"))
-
-
 def check_modules(load, options, blocked):
     early = set(lines(new / "agos/initrd-modules"))
     directory = new / "etc/modprobe.d"
@@ -198,35 +191,17 @@ def modules():
     if checking:
         check_modules(load, options, blocked)
         return
-    previous = [settings(system) for system in old]
-    for name in options.keys() | blocked:
-        if loaded(name) and any(opts.get(name) != options.get(name) or (name in denied) != (name in blocked)
-                                for opts, denied in previous):
-            say(f"changes to {name} take effect after a restart")
+    changed = set()
+    for system in old:
+        opts, denied = settings(system)
+        changed.update(requested(system) - load, denied ^ blocked)
+        changed.update(name for name in opts.keys() | options.keys() if opts.get(name) != options.get(name))
+    for name in sorted(changed):
+        if loaded(name):
+            say(f"{name} stays loaded until a restart")
     for name in sorted(load):
         if not loaded(name) and run("modinfo", "-n", name).strip() != "(builtin)":
-            saved[f"module:{name}"] = None
-            save_additions()
             run("modprobe", name)
-    removed = set().union(*(requested(system) for system in old)) - load - blocked - options.keys()
-    for name in removed:
-        if loaded(name) and f"module:{name}" not in saved:
-            say(f"{name} was already loaded and will go away after a restart")
-    for key in list(saved):
-        if not key.startswith("module:"):
-            continue
-        name = key.removeprefix("module:")
-        if name in load or name in blocked or name in options:
-            continue
-        if has_devices(name):
-            say(f"{name} has devices in use and will go away after a restart")
-        elif loaded(name):
-            try:
-                # rmmod leaves dependencies alone and refuses a module still in use.
-                run("rmmod", name)
-            except ValueError as error:
-                say(f"{error}. {name} will go away after a restart")
-        del saved[key]
     reload_rules()
 
 
@@ -391,7 +366,7 @@ def sshd():
 
 actions = {step.__name__: step for step in (etc, modules, sysctl, tmpfiles, udev, dbus, sshd)}
 failed = False
-if not checking and set(steps.split()).intersection(("modules", "sysctl", "tmpfiles")):
+if not checking and set(steps.split()).intersection(("sysctl", "tmpfiles")):
     on_disk.update(json.loads(line) for line in lines(before))
     saved.update(on_disk)
 for name in steps.split():
