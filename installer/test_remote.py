@@ -766,6 +766,28 @@ class Live(unittest.TestCase):
                 self.assertEqual((done.returncode, done.stderr), (0, ""))
                 self.assertEqual(starts.read_text().strip(), before.strip())
 
+    def test_the_home_folder_belongs_to_agent(self):
+        """Without a server, the downloads leave nothing in ~/.local. A folder of root would stay there for ever, because
+        what comes back goes around what is there already."""
+        for there in (False, True):
+            with self.subTest(there=there):
+                home = self.folder / f"home-{there}"
+                (home / ".local/bin" if there else home).mkdir(parents=True)
+                (self.folder / "early.nar").unlink(missing_ok=True)
+                made = []
+
+                def run(*command, **_):
+                    if command[0] == "tar":
+                        REAL_RUN([word.replace("/home/agent", str(home)) for word in command], check=True)
+                        made.extend(REAL_RUN(["tar", "--list", f"--file={self.folder}/early.tar"], check=True, capture_output=True, text=True).stdout.split())
+
+                real = os.path.isdir
+                with mock.patch.multiple(live, wait_for_network=mock.DEFAULT, download=mock.DEFAULT, run=run), mock.patch.object(live.os, "listdir", return_value=[]), \
+                        mock.patch.object(live.os.path, "isdir", lambda path: real(str(path).replace("/home/agent", str(home)))), \
+                        mock.patch.object(live.os, "makedirs", lambda path, **_: os.mkdir(str(path).replace("/home/agent", str(home))) if not there else None):  # fmt: skip
+                    live.early()
+                self.assertEqual(made, [".local/", ".local/bin/"] if there else [])
+
     def test_it_says_that_it_leaves_for_agos(self):
         """Until the restart it still answers. Who asks then must not read that the installer is back."""
         starts = self.new_disk("bios") / "boot/grub/agos-starts"

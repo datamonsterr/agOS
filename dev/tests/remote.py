@@ -162,8 +162,12 @@ def vm(*args, **options):
         machine.stop()
 
 
+# As in installer/remote: a machine that restarts does not always end its connections, so this side does it after 20 s.
+SSH = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=4"]
+
+
 def ssh(user, command, data=None, seconds=300, check=True):
-    done = subprocess.run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "LogLevel=ERROR", "-l", user, "studio", command],
+    done = subprocess.run([*SSH, "-o", "LogLevel=ERROR", "-l", user, "studio", command],
                           input=data, stdin=subprocess.DEVNULL if data is None else None, capture_output=True, text=True, timeout=seconds)  # fmt: skip
     assert not check or done.returncode == 0, f"{user}: {command[:200]}\n{done.stdout[-2000:]}{done.stderr[-2000:]}"
     return done.stdout
@@ -447,7 +451,7 @@ def tailnet():
 def sign_in():
     key = headscale("preauthkeys", "create", "--user", "1").strip().splitlines()[-1]
     with open(TOOLS / "tailscale", "rb") as file:
-        subprocess.run(["ssh", "-T", "-l", "user", "studio", SIGN_IN], stdin=file, check=True, timeout=120)
+        subprocess.run([*SSH, "-l", "user", "studio", SIGN_IN], stdin=file, check=True, timeout=120)
     ssh("user", f"sudo tailscale up --login-server http://192.0.2.2:{TAILNET_PORT} --auth-key {key} --timeout 60s")
 
 
@@ -543,6 +547,9 @@ def installed(old):
         assert found[name][0] == (0 if name == "of-root" else 1000), f"{name} belongs to {found[name][0]}"
     assert [found[n][1] for n in ("script.sh", "shared", ".codex/auth.json", "of-root")] == ["0750", "2775", "0600", "0640"], f"files have other modes: {found}"
     assert not found.keys() & set(NOT_BACK), f"it is back, and the rules leave it out: {found.keys() & set(NOT_BACK)}"
+    others = ssh("agent", "sudo find /home/agent -not -user agent -printf '%u %P\\n'").splitlines()
+    assert others == ["root of-root"], f"the home folder has files that do not belong to agent: {others[:20]}"
+    ssh("agent", "mkdir -p ~/.local/share/new ~/.config/new ~/.cache/new && rmdir ~/.local/share/new ~/.config/new ~/.cache/new")
     # State has the paths of the old home folder in it: the worktree of Git, for example.
     assert ssh("agent", "git -C /home/user/code/app log --format=%s origin/main..main").strip() == "not pushed", "the commit that is not pushed is not there"
     if goat:
@@ -686,7 +693,7 @@ def hangs(machine):
         started = time.monotonic()
         # It can hang before it says that the command has ended. And an installer that has just started can refuse a login.
         try:
-            done = subprocess.run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-l", "root", "studio", HANG], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+            done = subprocess.run([*SSH, "-l", "root", "studio", HANG], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
             tried.append(f"ssh ended with {done.returncode}: {done.stdout}{done.stderr}")
         except subprocess.TimeoutExpired:
             tried.append("ssh did not end")
@@ -968,9 +975,7 @@ def stays(firmware):
         waits = ssh("agent", "systemctl show --property=RuntimeWatchdogUSec --value; cat /proc/cmdline")
         assert waits.startswith("1min\n"), f"the watchdog of an agOS that is not confirmed waits for {waits}"
         boot = ssh("agent", boot_id)
-        # Nothing ends this connection: the kernel that would do it is gone.
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            ssh("agent", "sudo sh -c 'echo c >/proc/sysrq-trigger'", seconds=20, check=False)
+        ssh("agent", "sudo sh -c 'echo c >/proc/sysrq-trigger'", check=False)
         new_boot("agent", 200, boot)
         assert starts() == before, "the installer has started"
         # confirm.sh has seen that somebody can reach this start, and does nothing more.

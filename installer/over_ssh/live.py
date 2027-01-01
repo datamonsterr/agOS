@@ -265,8 +265,9 @@ def early():
     valid = [p for p in new if subprocess.run(["nix-store", "--check-validity", p], capture_output=True).returncode == 0]
     with open(f"{WORK}/early.nar", "wb") as file:
         subprocess.run(["nix-store", "--export", *valid], check=True, stdout=file)
-    os.makedirs("/home/agent/.local", exist_ok=True)
-    run("tar", "--create", f"--file={WORK}/early.tar", "--numeric-owner", "--directory=/home/agent", ".local")
+    # Only a server puts something there, as agent. A folder that we make would be of root in the new home folder too.
+    there = [".local"] if os.path.isdir("/home/agent/.local") else ["--files-from=/dev/null"]
+    run("tar", "--create", f"--file={WORK}/early.tar", "--numeric-owner", "--directory=/home/agent", *there)
 
 
 def use_early():
