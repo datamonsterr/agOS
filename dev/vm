@@ -161,6 +161,8 @@ awake() {
 
 up() { # VM KEY for a new disk, VM alone for the default, VM "" SYSTEM for a boot menu entry
   local vm=$1 params='' free
+  # A test can reboot long after the previous timing line.
+  lap=${EPOCHREALTIME/./}
   down_orphans
   free=$(awk '/^MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
   ((free >= ${AGOS_FREE_MB:-3500})) ||
