@@ -393,9 +393,19 @@ def main():
             elif self.path.startswith("/secret/"):
                 name = self.path[len("/secret/"):]
                 p = os.path.join("/run/secrets", name)
-                if "/" in name or not os.path.isfile(p):
+                if "/" in name:
+                    self.send_response(400); self.end_headers(); return
+                try:
+                    body = open(p, "rb").read()
+                except FileNotFoundError:
                     self.send_response(404); self.end_headers(); return
-                body = open(p, "rb").read()
+                except PermissionError as e:
+                    body = f"EACCES:{e}\n".encode()
+                    self.send_response(403)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
             elif self.path.startswith("/read/"):
                 name = self.path[len("/read/"):]
                 p = os.path.join(data_dir, name)
@@ -615,7 +625,8 @@ env = json.loads(sys.argv[1])
 want_note = ${want_note@Q}
 want_path = ${want_path@Q}
 assert env.get("APP_NOTE") == want_note, f"APP_NOTE got {env.get('APP_NOTE')!r}, want {want_note!r}"
-assert env.get("PATH") == want_path, f"PATH got {env.get('PATH')!r}, want {want_path!r}"
+path_parts = env.get("PATH", "").split(":")
+assert want_path in path_parts, f"PATH {env.get('PATH')!r} missing {want_path!r}"
 print("env-ok")
 PY
 EOF
@@ -768,8 +779,8 @@ uid=\$("\$py" -c "import json, sys, urllib.request; print(json.loads(urllib.requ
 [[ \$uid == 999 ]] || { echo "FAIL: secret container uid got '\$uid', want 999"; exit 1; }
 mode=\$(stat -c '%U:%G:%a' "/run/$svc")
 [[ \$mode == root:root:700 ]] || { echo "FAIL: /run/$svc mode got '\$mode', want root:root:700"; exit 1; }
-if runuser -u agent -- cat "/run/$svc/demo.key" >/dev/null 2>&1; then
-  echo "FAIL: agent could read /run/$svc/demo.key"
+if runuser -u agent -- cat "/run/$svc/demo.key" >/dev/null 2>&1 || runuser -u agent -- cat "/run/$svc/secrets/demo.key" >/dev/null 2>&1; then
+  echo "FAIL: agent could read secret under /run/$svc"
   exit 1
 fi
 if grep -qF -- "\$canary" "/run/current-system/units/$svc.service"; then

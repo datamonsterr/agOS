@@ -116,7 +116,7 @@ test "container forwards ports to Service.ports, folders, env, command and keys 
     assert s.run.contains("-e APP_NOTE") || s.run.contains("--env APP_NOTE") || s.run.contains("--env=APP_NOTE")
     assert has_more_line(s.more, "RuntimeDirectory=worker")
     assert has_more_line(s.more, "RuntimeDirectoryMode=0700")
-    assert s.run.contains("0444") && s.run.contains("/run/secrets:ro")
+    assert s.run.contains("0755") && s.run.contains("0444") && s.run.contains("/secrets:/run/secrets:ro")
     assert problems(ctr_machine([p])) == []
 }
 
