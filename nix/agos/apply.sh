@@ -55,32 +55,49 @@ take_lock() {
   until flock 9 && [[ -z $(find /run/agos-guard/first -mmin -2 2>/dev/null) ]]; do flock -u 9; sleep 0.2; done
 }
 compose() { "$from/agos/compose" "$from" "$(</proc/sys/kernel/hostname)" "$@" <<<"$fleet" || return 1; }
-# Downloads what the machine does not have yet, and keeps it from a cleanup until the end.
-get_packages() {
-  local path recipe missing paths=() inputs=()
-  now=$(realpath /run/current-system)
-  from=${base:-$(readlink "$now/base" || echo "$now")}
-  compose >"$work/packages"
-  # An older base system does not know this field, and would go on.
-  [[ $fleet != '{"problems":['* ]] || { echo "agos apply: the config is wrong, see agos evaluate" >&2; exit 1; }
-  # What the cache may not have, such as Claude Code, has a recipe here: a download from its maker.
-  mapfile -t paths <"$work/packages"
-  ((${#paths[@]})) || return 0
-  for path in "${paths[@]}"; do
+# What the cache may not have, such as Claude Code, has a recipe here: a download from its maker.
+realise() { # NAME OF THE ROOT, PATHS...
+  local root=$1 path recipe missing inputs=()
+  shift
+  (($#)) || return 0
+  for path in "$@"; do
     recipe=$from/agos/downloads/${path##*/}
     [[ ! -e $recipe ]] || path=$(readlink -e "$recipe")
     inputs+=("$path")
   done
   # Keep Nix's exit code. A failed build or a wrong hash gets 100 or more.
-  nix-store --add-root "$work/root" --realise "${inputs[@]}" >/dev/null || {
+  nix-store --add-root "$work/$root" --realise "${inputs[@]}" >/dev/null || {
     [[ $? == 1 ]] || exit 1
-    missing=$(nix-store --check-validity --print-invalid "${paths[@]}") || exit 1
+    missing=$(nix-store --check-validity --print-invalid "$@") || exit 1
     [[ -n $missing ]] || exit 1
     while read -r path; do
       echo "agos apply: could not download $path, nothing changed on $(</proc/sys/kernel/hostname)" >&2
     done <<<"$missing"
     exit 3
   }
+}
+# Downloads what the machine does not have yet, and keeps it from a cleanup until the end.
+get_packages() {
+  local path paths=() others=() own=()
+  now=$(realpath /run/current-system)
+  from=${base:-$(readlink "$now/base" || echo "$now")}
+  compose >"$work/packages"
+  # An older base system does not know this field, and would go on.
+  [[ $fleet != '{"problems":['* ]] || { echo "agos apply: the config is wrong, see agos evaluate" >&2; exit 1; }
+  mapfile -t paths <"$work/packages"
+  for path in "${paths[@]}"; do
+    # What the live system has needs no download, and no second process. That the file is there proves nothing: a
+    # download with a wrong hash stays in the store too.
+    if [[ ! -e $from/agos/downloads/${path##*/} || -n $(find "$now/tools/bin/" -maxdepth 1 -lname "$path*" -print -quit 2>/dev/null) ]]; then
+      others+=("$path")
+    else
+      own+=("$path")
+    fi
+  done
+  # Not in one process: Nix runs a recipe in a fork of itself. What another thread has locked at that moment, for
+  # example to copy from the cache, stays locked in the fork, and it waits forever. So in Nix 2.34, 2.35 and 2.36.
+  realise others "${others[@]}"
+  realise own "${own[@]}"
 }
 get_packages
 got=$from
