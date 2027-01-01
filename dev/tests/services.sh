@@ -76,6 +76,25 @@ broken_service_goes_back() {
 }
 silent_port_goes_back() { goes_back "nothing listens on port 8085" 8090 "" "Service { name: \"deaf\", run: \"sleep 100\", open_ports: [8085] }"; }
 bad_time_goes_back() { goes_back "never" 8090 "" "Service { name: \"never\", run: \"true\", when: .At { calendar: \"99:99\" } }"; }
+
+failed_job_is_repaired() {
+  local job='Service { name: "repair", run: "exit 3", when: .At { calendar: "2099-01-01 00:00:00" } }'
+  config "" "" "$job" || return
+  in_vm '! sudo systemctl start repair.service && systemctl is-failed repair.service' || return
+  config "" "" "${job/exit 3/touch done}" || return
+  in_vm 'systemctl is-active repair.timer && [[ $(systemctl show -P ActiveState repair.service) == inactive ]] &&
+    ! sudo test -e /var/lib/repair/done && sudo systemctl start repair.service && sudo test -e /var/lib/repair/done'
+}
+
+restarting_service_allows_change() {
+  local loop='Service { name: "loop", run: "test ! -e /run/unavailable && exec sleep infinity" }'
+  config "" "" "$loop" || return
+  in_vm 'sudo touch /run/unavailable && sudo systemctl restart loop && timeout 10 bash -se' <<'SH' || return
+until [[ $(systemctl show -P NRestarts loop) -ge 2 && $(systemctl show -P SubState loop) == auto-restart ]]; do sleep 0.1; done
+SH
+  config "" "$file" "$loop" && in_vm cat /etc/app/app.conf
+}
+
 file_follows_switch() {
   config "" "$file" "" || return
   # An older base's switch left this link pointing at a single generation.
@@ -143,6 +162,8 @@ tests() {
   expect - "a time that systemd does not know goes back" bad_time_goes_back
   expect - "a switch that was cut off is finished by the next one (S3.5)" cut_off_switch_is_finished
   expect - "a change of text repairs an old link in /etc" file_follows_switch
+  expect - "a failed timer job can be repaired without running it" failed_job_is_repaired
+  expect - "a service that keeps restarting does not block a file change" restarting_service_allows_change
   timed "go back"
   expect S3.9 "your own function, on two machines, and a wrong value changes nothing" own_function_on_two_machines
   expect - "all of it is there after a power cut" all_there_after_a_power_cut

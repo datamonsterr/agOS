@@ -118,6 +118,8 @@ switch() {
   live_folders "$new" "${systems[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
   # A timer or socket owns the start of its service. An idle one must stay idle.
+  # A failed run belongs to the old command. try-restart alone leaves it failed.
+  ((${#changed[@]} == 0)) || systemctl reset-failed "${!changed[@]}" 2>/dev/null || true
   # A oneshot job can take hours. Only wait for systemd to accept the restart.
   ((${#changed[@]} == 0)) || timeout 60 systemctl --no-block try-restart "${!changed[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
@@ -162,7 +164,7 @@ while read -r unit _ state _; do
   elif [[ $state != failed ]]; then continue
   fi
   known+=$'\n'$unit
-done < <(systemctl list-units --all --state=inactive,failed --full --plain --no-legend)
+done < <(systemctl list-units --all --state=inactive,failed,activating --full --plain --no-legend)
 if ! firewall=$(agos-check --firewall); then
   say "firewall before the switch: $firewall"
   known+=$'\n'$firewall
