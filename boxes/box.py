@@ -130,7 +130,9 @@ class Box:
         self.folder = folder
         self.dir = f"{LIVE}/{name}"
         self.unit = f"agos-box-{name}.service"
-        self.adb_unit = f"agos-box-{name}-adb.service"
+        # Disjoint prefixes so a box named "<x>-adb" or "<x>-usbmux" cannot collide with bridges of "<x>".
+        self.adb_unit = f"agos-adb-{name}.service"
+        self.usbmux_unit = f"agos-usbmux-{name}.service"
         self.screen = f"{self.dir}/x/X1"
 
     @classmethod
@@ -161,12 +163,94 @@ class Box:
                 return False
         return True
 
+    def devices(self):
+        """The normalized opt-in host device specs persisted for this box."""
+        try:
+            with open(f"{self.dir}/devices") as file:
+                return tuple(line.strip() for line in file if line.strip())
+        except OSError:
+            return ()
+
+    def _device_args(self, devices):
+        """Validates opt-in devices on the host and returns (podman_args, specs, bridges)."""
+        args = []
+        specs = []
+        bridges = []
+        keep_groups = False
+        for device in devices:
+            if device == "kvm":
+                if not os.path.exists("/dev/kvm"):
+                    raise Failed("cannot pass --device kvm: /dev/kvm does not exist on this machine")
+                if not os.access("/dev/kvm", os.R_OK | os.W_OK):
+                    raise Failed("cannot pass --device kvm: no read/write access to /dev/kvm (add user to group kvm)")
+                args += ["--device", "/dev/kvm"]
+                specs.append("kvm")
+                keep_groups = True
+            elif device == "gpu":
+                if not os.path.isdir("/dev/dri"):
+                    raise Failed("cannot pass --device gpu: /dev/dri does not exist on this machine")
+                args += ["--device", "/dev/dri"]
+                specs.append("gpu")
+                keep_groups = True
+            elif device == "usbmux":
+                sock = next((p for p in ("/run/usbmuxd", "/var/run/usbmuxd")
+                             if os.path.exists(p) and stat.S_ISSOCK(os.stat(p).st_mode)), None)
+                if not sock:
+                    raise Failed("cannot pass --device usbmux: /run/usbmuxd socket not found (attach an iOS device or start usbmuxd)")
+                target = f"UNIX-CONNECT:{sock}"
+                bridge_sock = f"{self.dir}/usbmuxd.sock"
+                args += ["--volume", f"{bridge_sock}:/run/usbmuxd"]
+                specs.append(f"usbmux={target}")
+                bridges.append((self.usbmux_unit, "usbmux", bridge_sock, target))
+            elif device == "adb":
+                raw = os.environ.get("ADB_SERVER_SOCKET", "tcp:127.0.0.1:5037")
+                if raw.startswith(("localfilesystem:", "unix:")):
+                    path = raw.split(":", 1)[1]
+                    if not path:
+                        raise Failed(f"invalid ADB_SERVER_SOCKET {raw!r}: missing socket path")
+                    target = f"UNIX-CONNECT:{path}"
+                elif raw.startswith("tcp:"):
+                    rest = raw[4:]
+                    host, port = rest.rsplit(":", 1) if ":" in rest else ("127.0.0.1", rest)
+                    if not port.isdigit() or not (1 <= int(port) <= 65535):
+                        raise Failed(f"invalid ADB_SERVER_SOCKET {raw!r}: bad TCP port")
+                    host = host.strip("[]")
+                    target = f"TCP6:[{host}]:{port}" if ":" in host else f"TCP:{host}:{port}"
+                else:
+                    raise Failed(f"unsupported ADB_SERVER_SOCKET {raw!r}: expected tcp:HOST:PORT or localfilesystem:PATH")
+                args += ["--env", "ADB_SERVER_SOCKET=localfilesystem:/run/box/adb.sock"]
+                specs.append(f"adb={target}")
+                bridges.append((self.adb_unit, "adb", f"{self.dir}/adb.sock", target))
+            else:
+                raise Failed(f"unknown device {device!r}: expected kvm, gpu, usbmux or adb")
+        if keep_groups:
+            args.append("--group-add=keep-groups")
+        return args, tuple(specs), bridges
+
+    def _start_bridge(self, unit, label, sock, target):
+        bridge = quiet(
+            "@systemd@/systemd-run", "--user", "--quiet", "--collect",
+            f"--unit={unit}", "--slice=agos-box.slice", "--expand-environment=no",
+            f"--description={label.upper()} bridge for {self.folder or self.name}",
+            "-p", f"PartOf={self.unit}", "-p", "MemoryMax=64M", "-p", "TimeoutStopSec=3",
+            "@tools@/socat", f"UNIX-LISTEN:{sock},fork,mode=0600,unlink-early", target)
+        if bridge.returncode != 0:
+            raise Failed(f"could not start {label} bridge:\n{bridge.stderr.strip()}")
+        deadline = time.monotonic() + 2.0
+        while not os.path.exists(sock):
+            if time.monotonic() >= deadline or systemctl("is-active", "--quiet", unit).returncode != 0:
+                raise Failed(f"the {label} bridge did not create {sock}")
+            time.sleep(0.01)
+
     def ensure(self, memory=None, devices=(), profile=None):
         """Starts it when it is not there. Says whether it did."""
         if profile is not None:
             check_profile(profile)
         devices = tuple(dict.fromkeys(devices))
         prepare()
+        # Validate before creating a lock file when no box is running yet (S8.5).
+        if devices and not self.alive():
+            self._device_args(devices)
         with self.lock():
             new = not self.alive()
             if new:
@@ -185,10 +269,15 @@ class Box:
                             f"box {self.name} is running with profile {current or 'ephemeral'!r}, "
                             f"not {profile!r}. Run 'agos box rm' first or use --name"
                         )
-                missing = [device for device in devices if device not in self.devices()]
-                if missing:
-                    flags = " ".join(f"--device {device}" for device in missing)
-                    raise Failed(f"the box is already running without {flags}. Run 'agos box rm' first, or use --name NAME")
+                if devices:
+                    _, requested, _ = self._device_args(devices)
+                    current = set(self.devices())
+                    missing = [device for device, spec in zip(devices, requested) if spec not in current]
+                    if missing:
+                        flags = " ".join(f"--device {device}" for device in missing)
+                        raise Failed(
+                            f"the box is already running without {flags} (or with a different target). "
+                            "Run 'agos box rm' first, or use --name NAME")
                 if memory:
                     systemctl("set-property", "--runtime", self.unit, f"MemoryMax={memory}")
             self.touch()
@@ -210,7 +299,7 @@ class Box:
             for other in boxes():
                 if other.name != self.name and active_profile(other) == profile and other.alive():
                     raise Failed(f"profile {profile!r} is already in use by box {other.name}")
-        device_args, adb_target = self._device_args(devices)
+        device_args, specs, bridges = self._device_args(devices)
         if os.path.exists(self.dir):  # it ended without us
             self.stop()
         try:
@@ -219,26 +308,13 @@ class Box:
             open(f"{self.dir}/used", "w").close()
             with open(f"{self.dir}/folder", "w") as file:
                 file.write(self.folder or "")
-            if devices:
+            if specs:
                 with open(f"{self.dir}/devices", "w") as file:
-                    file.write("\n".join(devices) + "\n")
+                    file.write("\n".join(specs) + "\n")
             extra_unit = []
-            if adb_target:
-                sock = f"{self.dir}/adb.sock"
-                bridge = quiet(
-                    "@systemd@/systemd-run", "--user", "--quiet", "--collect",
-                    f"--unit={self.adb_unit}", "--slice=agos-box.slice", "--expand-environment=no",
-                    f"--description=ADB bridge for {self.folder or self.name}",
-                    "-p", f"PartOf={self.unit}", "-p", "MemoryMax=64M", "-p", "TimeoutStopSec=3",
-                    "@tools@/socat", f"UNIX-LISTEN:{sock},fork,mode=0600,unlink-early", adb_target)
-                if bridge.returncode != 0:
-                    raise Failed(f"could not start adb bridge:\n{bridge.stderr.strip()}")
-                deadline = time.monotonic() + 2.0
-                while not os.path.exists(sock):
-                    if time.monotonic() >= deadline or systemctl("is-active", "--quiet", self.adb_unit).returncode != 0:
-                        raise Failed("the adb bridge did not create /run/box/adb.sock")
-                    time.sleep(0.01)
-                extra_unit = ["-p", f"ExecStopPost=-@systemd@/systemctl --user stop {self.adb_unit}"]
+            for unit, label, sock, target in bridges:
+                self._start_bridge(unit, label, sock, target)
+                extra_unit += ["-p", f"ExecStopPost=-@systemd@/systemctl --user stop {unit}"]
             # The Nix daemon of the machine installs for the box, and deletes what no profile names. It finds
             # the profiles of the box at the same path outside, until the box is gone.
             same = ["/nix/var/nix/daemon-socket", f"{self.dir}/nix", *self.git_folders()]
@@ -372,11 +448,15 @@ class Box:
     def stop(self):
         """Ends the box and deletes all of it. The caller has the lock."""
         self._stop_persistent_browser()
-        has_adb = "adb" in self.devices()
+        specs = self.devices()
+        has_adb = any(spec == "adb" or spec.startswith("adb=") for spec in specs)
+        has_usbmux = any(spec == "usbmux" or spec.startswith("usbmux=") for spec in specs)
         systemctl("stop", self.unit)
         self._stop_forwards()
         if has_adb:
             systemctl("stop", self.adb_unit)
+        if has_usbmux:
+            systemctl("stop", self.usbmux_unit)
         if os.path.exists(f"{BASE}/storage"):
             quiet(*PODMAN, "rm", "--force", "--ignore", "--time", "0", self.name)
         shutil.rmtree(self.dir, ignore_errors=True)

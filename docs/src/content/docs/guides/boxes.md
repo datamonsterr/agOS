@@ -120,7 +120,7 @@ The extra name selects another box for the same files. A new box defaults to 2G.
 
 - `--device kvm` passes `/dev/kvm` for Android emulators or nested QEMU.
 - `--device gpu` passes `/dev/dri` for GPU acceleration.
-- `--device usbmux` bind-mounts `/run/usbmuxd` for iOS tooling (`usbmuxd` starts on demand via udev when an Apple USB device attaches).
+- `--device usbmux` bridges `/run/usbmuxd` (or `/var/run/usbmuxd`) into the box for iOS tooling, surviving `usbmuxd` restarts on reconnect (`usbmuxd` starts on demand via udev when an Apple USB device attaches).
 - `--device adb` bridges the host ADB server (`ADB_SERVER_SOCKET` or `127.0.0.1:5037`) into `/run/box/adb.sock` and sets `ADB_SERVER_SOCKET` inside the box.
 
 Boxes started without `--device` pass no extra devices, start no bridge process and incur no overhead. Adding a device to an already-running box requires `agos box rm` or `--name`.
