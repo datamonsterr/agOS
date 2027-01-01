@@ -155,6 +155,7 @@ pub fn test_home() -> Home {
                         SshOption { key: \"UserKnownHostsFile\", value: \"/dev/null\" },
                     ]
                 },
+                SshHost { host: \"gh-*\", port: 2222 },
             ]
             known_hosts: [
                 \"[127.0.0.1]:$ssh_port $host_pub\",
@@ -170,7 +171,8 @@ ssh_g_resolves_aliases() {
 set -eu
 port=$1
 test -f /run/current-system/home/ssh/config
-test -f /run/current-system/home/ssh/known_hosts
+read -r type key _ < ~/srv/host_ed25519.pub
+grep -Fxq "[127.0.0.1]:$port $type $key" /run/current-system/home/ssh/known_hosts
 test ! -e ~/.ssh/config
 
 check_alias() {
@@ -185,8 +187,11 @@ check_alias() {
   grep -qx "globalknownhostsfile /etc/ssh/ssh_known_hosts /run/current-system/home/ssh/known_hosts" <<<"$out"
 }
 
+# Both aliases match gh-* too. The first matching Port wins.
 check_alias gh-acct-a /home/agent/.ssh/id_acct_a
 check_alias gh-acct-b /home/agent/.ssh/id_acct_b
+other=$(ssh -G gh-other)
+grep -qx "port 2222" <<<"$other"
 SH
 }
 
@@ -480,17 +485,17 @@ pub fn test_home() -> Home {
 }
 
 tests() {
-  expect H1 "empty ssh profile creates no ssh directory and /etc/ssh/ssh_config includes it" empty_ssh_has_no_dir
-  expect H1 "OpenSSH rejects ~/.ssh/config symlinked to an untrusted owner" symlink_trap_fails_openssh
-  expect H1 "local unprivileged sshd starts for offline multi-account test" setup_local_sshd
-  expect H1 "multi-account SSH and per-folder Git signing apply cleanly" apply_multi_ssh
-  expect H1 "ssh -G resolves declarative aliases and GlobalKnownHostsFile" ssh_g_resolves_aliases
-  expect H1 "parallel git push and ls-remote use strictly matching keys and verified signatures" parallel_git_push_and_signing
-  expect H1 "user ~/.ssh/config overrides scalar options and accumulates IdentityFile" user_ssh_config_overrides
-  expect H1 "agos undo removes declarative ssh config atomically within 1 s" undo_rolls_back_ssh_atomically
-  expect H1 "agos-check --ssh ignores Host * port and ProxyCommand in profile" agos_check_ignores_host_wildcard
-  expect H1 "invalid extra SSH options and values are refused before switching while missing identity_file passes" invalid_ssh_option_refused
-  expect H1 "Canonicalize*, ForkAfterAuthentication, and HOME/XDG_RUNTIME_DIR env vars pass apply and envless activate" canonicalize_and_env_ssh_passes
+  expect H8 "empty ssh profile creates no ssh directory and /etc/ssh/ssh_config includes it" empty_ssh_has_no_dir
+  expect H8 "OpenSSH rejects ~/.ssh/config symlinked to an untrusted owner" symlink_trap_fails_openssh
+  expect H8 "local unprivileged sshd starts for offline multi-account test" setup_local_sshd
+  expect H8 "multi-account SSH and per-folder Git signing apply cleanly" apply_multi_ssh
+  expect H8 "ssh -G uses the first matching port, per-host keys and the declared known hosts" ssh_g_resolves_aliases
+  expect H8 "parallel git push and ls-remote use strictly matching keys and verified signatures" parallel_git_push_and_signing
+  expect H8 "user ~/.ssh/config overrides scalar options and accumulates IdentityFile" user_ssh_config_overrides
+  expect H8 "agos undo removes declarative ssh config atomically within 1 s" undo_rolls_back_ssh_atomically
+  expect H8 "agos-check --ssh ignores Host * port and ProxyCommand in profile" agos_check_ignores_host_wildcard
+  expect H8 "invalid extra SSH options and values are refused before switching while missing identity_file passes" invalid_ssh_option_refused
+  expect H8 "Canonicalize*, ForkAfterAuthentication, and HOME/XDG_RUNTIME_DIR env vars pass apply and envless activate" canonicalize_and_env_ssh_passes
   stop_local_sshd
   timed "multi-account ssh"
 }
