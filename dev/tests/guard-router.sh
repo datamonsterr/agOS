@@ -12,11 +12,9 @@ router_stays_away() {
   [[ $(system) != "$before" ]] && away 95 || return
   sleep 90
   for _ in {1..20}; do in_vm true 2>/dev/null && break; sleep 1; done
-  echo "the old system was live after $(in_vm cat /run/changed-after) s"
+  echo "--    the old system was live after $(in_vm cat /run/changed-after) s"
   (($(in_vm cat /run/changed-after) <= 90)) && as_before "$before" && in_vm 'uptime -s; [[ $(cut -d. -f1 /proc/uptime) -gt 95 ]]'
 }
-
-
 tests() {
   apply . >/dev/null
   expect S5.1 "the router stays away: the old system is live in 90 s, without a restart" router_stays_away

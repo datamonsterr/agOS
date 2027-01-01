@@ -50,9 +50,10 @@ while ((SECONDS < 150)); do
 done
 echo never
 SH
-  in_vm 'systemd-run --quiet --user --unit=look --property=StandardOutput=file:/home/agent/looked --setenv=PATH="$PATH" bash look'
+  in_vm 'systemd-run --quiet --user --unit=look --property=StandardOutput=file:/home/agent/looked --property=StandardError=journal --setenv=PATH="$PATH" bash look'
   sleep $((short + 40))
-  { for _ in {1..10}; do in_vm cat looked && break; sleep 2; done; } | tee "$state/looked"
+  { for _ in {1..10}; do in_vm test -s looked && break; sleep 2; done; in_vm cat looked; } >"$state/looked"
+  echo "--    the other machine could not log in for $(<"$state/looked") s"
   [[ $(<"$state/looked") =~ ^[0-9]+$ ]] && (($(<"$state/looked") <= 90)) && as_before "$before"
 }
 second_is_off() {

@@ -153,9 +153,10 @@ router_starts_again() {
 tests() {
   # Blood compiles for the first time.
   apply . >/dev/null
+  expect S5.1 "a change stays when the router is away for 40 s" router_starts_again
+  start_again
   expect S5.1 "the network card goes down: back in 90 s" card_down
   start_again
   expect - "undo after that does not go to what was taken back" undo_after_going_back
-  expect S5.1 "a change stays when the router is away for 40 s" router_starts_again
   timed "lock out and go back"
 }
