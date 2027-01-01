@@ -1,8 +1,7 @@
 # shellcheck shell=bash disable=SC2154
-# A failed daemon, a bad drop-in or a cut during activation.
-# shellcheck source=dev/tests/switch.bash
-. dev/tests/switch.bash
-steady='Service { name: "steady", run: "exec sleep infinity" }'
+# A failed daemon or a bad drop-in.
+# shellcheck source=dev/tests/dropins.bash
+. dev/tests/dropins.bash
 
 broken_dropin_goes_back() { # SERVICE SETTINGS
   local before status=0
@@ -20,60 +19,12 @@ broken_dropin_goes_back() { # SERVICE SETTINGS
       ! test -e /run/current-system/units/nix-daemon.service.d/zz-agos.conf'
 }
 
-daemon_ready() {
-  in_vm 'sudo systemctl reset-failed nix-daemon.service nix-daemon.socket &&
-    sudo systemctl start nix-daemon.socket && sudo systemctl start nix-daemon.service'
-}
-
-daemon_at_limit() {
-  in_vm 'for i in {1..60}; do
-      if [[ $(systemctl show -P Result nix-daemon.socket) == service-start-limit-hit ]] &&
-        [[ $(systemctl show -P Result nix-daemon.service) == start-limit-hit ]]; then exit 0; fi
-      sleep 0.05
-    done
-    systemctl show -p ActiveState -p Result nix-daemon.service nix-daemon.socket
-    exit 1'
-}
-
-daemon_restored() {
-  in_vm 'test ! -e /run/current-system/units/nix-daemon.service.d/zz-agos.conf &&
-    [[ /nix/var/nix/profiles/system -ef /run/current-system ]] &&
-    systemctl is-active nix-daemon.service && systemctl is-active nix-daemon.socket'
-}
-
 unrelated_base_failure() {
   daemon_ready || return
   in_vm 'sudo systemctl kill -s KILL nix-daemon.service || exit 1
     for i in {1..30}; do systemctl is-failed --quiet nix-daemon.service && exit 0; sleep 0.05; done
     exit 1' || return
   config_units "$steady" hello && in_vm systemctl is-failed nix-daemon.service && daemon_ready
-}
-
-reject_change() { # SERVICES
-  local before
-  before=$(system) || return
-  if config_units "$1, Service { name: \"refused\", run: \"exit 42\" }" >"$state/refused" 2>&1; then
-    echo "accepted a broken service"
-    return 1
-  fi
-  cat "$state/refused"
-  grep -Fq "refused.service does not run" "$state/refused" &&
-    grep -Fq "so this machine is back on $before" "$state/refused" &&
-    [[ $(system) == "$before" && $(in_vm cat /run/agos-live) == "$before" ]]
-}
-
-boot_menu_rollback() {
-  local older default
-  config_units "$steady" || return
-  older=$(system) || return
-  config_units "$steady, Service { name: \"nix-daemon\", run: \"\", more: \"[Service]\\nMemoryMax=512M\\n\" }" || return
-  default=$(system) || return
-  [[ $older != "$default" ]] || return 1
-  halt
-  up "$(<"$state/vm")" "" "$older" || return
-  in_vm "[[ /run/booted-system -ef $older && /run/current-system -ef $older && /nix/var/nix/profiles/system -ef $default ]]" &&
-    reject_change "$steady" &&
-    in_vm "[[ /nix/var/nix/profiles/system -ef $default ]] && systemctl is-active steady"
 }
 
 # A fault outside the agOS config survives every restart, even after rollback.
@@ -141,31 +92,6 @@ repair_after_limit() { # undo | order | apply, [TOOL]
   in_vm sudo rm /run/deny-daemon && daemon_restored
 }
 
-retry_cut_dropin() { # With a start limit, or between automatic restarts.
-  local before limit='StartLimitIntervalSec=60s\nStartLimitBurst=2' delay=50ms
-  if [[ ${1:-} == loop ]]; then limit=StartLimitIntervalSec=0; delay=1s; fi
-  before=$(system) || return
-  daemon_ready || return
-  write_units "$steady, Service { name: \"nix-daemon\", run: \"\", more: \"[Unit]\\n$limit\\n[Service]\\nRestart=always\\nRestartSec=$delay\\nRuntimeMaxSec=150ms\\n\" }" || return
-  cut_switch check || return
-  if [[ ${1:-} == loop ]]; then
-    in_vm 'for i in {1..50}; do [[ $(systemctl show -P SubState nix-daemon) == auto-restart ]] && exit 0; sleep 0.05; done; exit 1' || return
-  else daemon_at_limit || return; fi
-  if [[ ${1:-} == other ]]; then
-    write_units "$steady, Service { name: \"after-cut\", run: \"exit 42\" }" || return
-    tar -C "$try" -c config | in_vm "tar -C agos -xm" || return
-  fi
-  if in_vm agos apply agos/config >"$state/retry" 2>&1; then
-    cat "$state/retry"
-    echo "retry kept a broken drop-in"
-    return 1
-  fi
-  cat "$state/retry"
-  [[ ${1:-} != other ]] || grep -q "after-cut.service does not run" "$state/retry" || return 1
-  grep -F "so this machine is back on $before" "$state/retry" &&
-    [[ $(system) == "$before" ]] && daemon_restored
-}
-
 tests() {
   config_units "$steady" >/dev/null
   expect - "a base service that cannot start with its drop-in comes back" broken_dropin_goes_back "ExecStartPre=/bin/sh -c 'exit 42'"
@@ -179,8 +105,4 @@ tests() {
   expect - "undo repairs a daemon and its socket after a late start limit" repair_after_limit undo
   expect - "undo starts the socket in its own call before the daemon" repair_after_limit order strace
   expect - "removing a drop-in repairs a daemon and its socket after a late start limit" repair_after_limit apply
-  expect - "retry after a cut in agos-check rejects the broken drop-in and restores the daemon and socket" retry_cut_dropin
-  expect - "retry after a cut also rejects a drop-in between automatic restarts" retry_cut_dropin loop
-  expect - "a different bad config after a cut returns to the last default" retry_cut_dropin other
-  expect - "a refused change returns to the system chosen in the boot menu" boot_menu_rollback
 }
