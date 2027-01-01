@@ -53,7 +53,7 @@ after "no result in any attempt" "missing c n" "${others[@]}" 4,15,nix,check-nix
 after "an empty report" "missing c n" "${others[@]}" 3,11,vm-a,vm-a,
 after "a result without its report" "missing c log n" "${others[@]}" 3,11,vm-a,vm-loop,log
 after "the same for the checks" "missing log n ok" 1,10,config,check-nix,log 2,10,nix,check-nix,n 3,11,vm-a,vm-a,ok
-for PARTS in '' '[]' null; do after "\"$PARTS\" names no VM test" "missing c n ok" "${others[@]}" 3,11,vm-a,vm-a,ok; done
+for PARTS in '' '[]' null '["a"] bad' '{"x": "a"}'; do after "\"$PARTS\" names no VM test" "missing c n ok" "${others[@]}" 3,11,vm-a,vm-a,ok; done
 unset PARTS
 after "nobody names the VM tests" "missing c n ok" "${others[@]}" 3,11,vm-a,vm-a,ok
 exit "$failed"

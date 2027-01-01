@@ -94,9 +94,10 @@ vanished_program_is_refused() {
   in_vm 'mkdir maker/bin && cp -P /run/current-system/tools/bin/* maker/bin/ &&
     path=$(awk -F "\t" "\$1 == \"no-copy\" { print \$2 }" maker/packages) && ln -s "$path" maker/bin/no-copy &&
     ln -s "$(readlink -e maker/recipe)" "maker/downloads/${path##*/}" &&
-    sudo mount --bind maker/bin "$(realpath /run/current-system/tools/bin)"' || return
+    realpath /run/current-system/tools/bin >maker/tools && sudo mount --bind maker/bin "$(<maker/tools)"' || return
   missing_copy_is_refused && in_vm 'agos apply agos/config; [[ $? == 3 ]]' || status=1
-  in_vm 'sudo umount "$(realpath /run/current-system/tools/bin)" && rm maker/downloads/*-no-copy' && return "$status"
+  # Not where the tools are now: a switch that must not happen would leave the mount.
+  in_vm 'sudo umount "$(<maker/tools)" && rm maker/downloads/*-no-copy' && return "$status"
 }
 missing_download_is_refused() {
   refused_download '["hello", "git", "own-tool"]' 'could not download .*-own-tool, nothing changed' && in_vm '[[ -s maker/asked ]]'
