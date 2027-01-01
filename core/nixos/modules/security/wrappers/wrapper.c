@@ -20,8 +20,8 @@
 // imported from glibc
 #include "unsecvars.h"
 
-#ifndef SOURCE_PROG
-#error SOURCE_PROG should be defined via preprocessor commandline
+#if !defined(SOURCE_PROG) && !defined(AGOS_DYNAMIC_TARGET)
+#error SOURCE_PROG or AGOS_DYNAMIC_TARGET should be defined via preprocessor commandline
 #endif
 
 // aborts when false, printing the failed expression
@@ -210,22 +210,44 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    char *replacement_argv[2] = {SOURCE_PROG, NULL};
+#ifdef AGOS_DYNAMIC_TARGET
+    static char target_buf[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", target_buf, sizeof(target_buf) - 6);
+    if (n <= 0 || (size_t)n >= sizeof(target_buf) - 6) {
+        fprintf(stderr, "cannot read own path\n");
+        return 126;
+    }
+    memcpy(target_buf + n, ".real", 6);
+    struct stat st;
+    if (lstat(target_buf, &st) != 0 || !S_ISLNK(st.st_mode) || st.st_uid != 0) {
+        fprintf(stderr, "cannot run `%s': invalid target link\n", target_buf);
+        return 126;
+    }
+    char *target = target_buf;
+#else
+    char *target = SOURCE_PROG;
+#endif
+
+    char *replacement_argv[2] = {target, NULL};
     char *old_argv0;
     // Replace untrusted or missing argv[0] by the wrapped program path.
     // This mitigates vulnerabilities caused by incorrect handling in privileged code.
     if (argv[0]) {
         old_argv0 = argv[0];
-        argv[0] = SOURCE_PROG;
+        argv[0] = target;
     } else {
         old_argv0 = "«nullptr»";
         argv = replacement_argv;
     }
 
-    execve(SOURCE_PROG, argv, environ);
+    execve(target, argv, environ);
 
     fprintf(stderr, "%s: cannot run `%s': %s\n",
-        old_argv0, SOURCE_PROG, strerror(errno));
+        old_argv0, target, strerror(errno));
 
+#ifdef AGOS_DYNAMIC_TARGET
+    return 126;
+#else
     return 1;
+#endif
 }

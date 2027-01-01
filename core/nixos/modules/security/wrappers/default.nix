@@ -16,30 +16,27 @@ let
   # musl is security-focused and generally more minimal, so it's a better choice here.
   # The dynamic linker is still a fairly complex piece of code, and the wrappers are
   # quite small, so linking it statically is more appropriate.
+  unsecvars = lib.overrideDerivation (pkgs.srcOnly pkgs.glibc) (
+    { name, ... }:
+    {
+      name = "${name}-unsecvars";
+      installPhase = ''
+        mkdir $out
+        cp sysdeps/generic/unsecvars.h $out
+      '';
+    }
+  );
+
   securityWrapper =
     sourceProg:
     pkgs.pkgsStatic.callPackage ./wrapper.nix {
-      inherit sourceProg;
-
-      # glibc definitions of insecure environment variables
-      #
-      # We extract the single header file we need into its own derivation,
-      # so that we don't have to pull full glibc sources to build wrappers.
-      #
-      # They're taken from pkgs.glibc so that we don't have to keep as close
-      # an eye on glibc changes. Not every relevant variable is in this header,
-      # so we maintain a slightly stricter list in wrapper.c itself as well.
-      unsecvars = lib.overrideDerivation (pkgs.srcOnly pkgs.glibc) (
-        { name, ... }:
-        {
-          name = "${name}-unsecvars";
-          installPhase = ''
-            mkdir $out
-            cp sysdeps/generic/unsecvars.h $out
-          '';
-        }
-      );
+      inherit sourceProg unsecvars;
     };
+
+  agosWrapper = pkgs.pkgsStatic.callPackage ./wrapper.nix {
+    dynamicTarget = true;
+    inherit unsecvars;
+  };
 
   fileModeType =
     let
@@ -331,6 +328,7 @@ in
       conflicts = [ "shutdown.target" ];
       after = [ "systemd-sysusers.service" ];
       unitConfig.DefaultDependencies = false;
+      unitConfig.StartLimitIntervalSec = 0;
       unitConfig.RequiresMountsFor = [
         "/nix/store"
         "/run/wrappers"
@@ -346,11 +344,36 @@ in
 
         ${lib.concatStringsSep "\n" mkWrappedPrograms}
 
+        if [ -f /run/current-system/agos/rights ]; then
+          while read -r prog target caps; do
+            [ -n "$prog" ] || continue
+            case "$prog" in */*|.|..|-*|.*|*.real) echo "refusing bad rights name: $prog" >&2; exit 1 ;; esac
+            case "$target" in /nix/store/*) ;; *) echo "refusing non-store target: $target" >&2; exit 1 ;; esac
+            if [ -e "$wrapperDir/$prog" ] || [ -L "$wrapperDir/$prog" ]; then
+              echo "refusing to overwrite base wrapper: $prog" >&2
+              exit 1
+            fi
+            ln -s "$target" "$wrapperDir/$prog.real"
+            cp ${agosWrapper}/bin/security-wrapper "$wrapperDir/$prog"
+            chmod 0000 "$wrapperDir/$prog"
+            chown root:root "$wrapperDir/$prog"
+            if [ "$caps" = "setuid" ]; then
+              chmod u+s,u+rx,g+x,o+x "$wrapperDir/$prog"
+            else
+              caps_spec="cap_setpcap"
+              IFS=',' read -ra cap_list <<<"$caps"
+              for c in "''${cap_list[@]}"; do caps_spec="$caps_spec,$c"; done
+              ${pkgs.libcap.out}/bin/setcap "$caps_spec+ep" "$wrapperDir/$prog"
+              chmod u+rx,g+x,o+x "$wrapperDir/$prog"
+            fi
+          done </run/current-system/agos/rights
+        fi
+
         if [ -L ${wrapperDir} ]; then
           # Atomically replace the symlink
           # See https://axialcorps.com/2013/07/03/atomically-replacing-files-and-directories/
           old=$(readlink -f ${wrapperDir})
-          if [ -e "${wrapperDir}-tmp" ]; then
+          if [ -e "${wrapperDir}-tmp" ] || [ -L "${wrapperDir}-tmp" ]; then
             rm --force --recursive "${wrapperDir}-tmp"
           fi
           ln --symbolic --force --no-dereference "$wrapperDir" "${wrapperDir}-tmp"

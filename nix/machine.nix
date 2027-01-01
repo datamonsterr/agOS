@@ -166,6 +166,11 @@ in
       | sed 's/\.ko.*//;s/-/_/g' | sort -u >$out/agos/initrd-modules
     ln -s ${box.more}/lib $out/agos/more-libs
     ln -s ${box.desktop}/lib $out/agos/desktop-libs
+    printf '%s\n' ${
+      lib.escapeShellArgs (
+        lib.attrNames (lib.filterAttrs (_: v: v.enable) config.security.wrappers)
+      )
+    } | sort -u >$out/agos/wrappers
   '';
   environment.etc."udev/rules.d".enable = false;
   environment.etc."agos-rules" = entries "udev/rules.d";

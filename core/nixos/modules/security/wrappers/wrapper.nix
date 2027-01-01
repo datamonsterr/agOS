@@ -2,17 +2,18 @@
   stdenv,
   unsecvars,
   linuxHeaders,
-  sourceProg,
+  sourceProg ? null,
+  dynamicTarget ? false,
   debug ? false,
 }:
 # For testing:
 # $ nix-build -E 'with import <nixpkgs> {}; pkgs.callPackage ./wrapper.nix { sourceProg = "${pkgs.hello}/bin/hello"; debug = true; }'
 stdenv.mkDerivation {
-  name = "security-wrapper-${baseNameOf sourceProg}";
+  name = if dynamicTarget then "agos-security-wrapper" else "security-wrapper-${baseNameOf sourceProg}";
   buildInputs = [ linuxHeaders ];
   dontUnpack = true;
   CFLAGS = [
-    ''-DSOURCE_PROG="${sourceProg}"''
+    (if dynamicTarget then "-DAGOS_DYNAMIC_TARGET" else ''-DSOURCE_PROG="${sourceProg}"'')
   ]
   ++ (
     if debug then

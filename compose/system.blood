@@ -16,6 +16,7 @@ pub enum Problem {
     FileOfAgents { machine: str, path: str }
     BadFolder { machine: str, from: str }
     BadSkill { machine: str, skill: str }
+    BadRight { text: str }
 }
 
 pub fn explain(problem: Problem) -> str {
@@ -36,6 +37,7 @@ pub fn explain(problem: Problem) -> str {
         .FileOfAgents { machine, path } => "machine \"$machine\": file \"$path\" conflicts with home.agents. Choose another path"
         .BadFolder { machine, from } => "machine \"$machine\": folder from \"$from\": choose a readable file or folder under the config. Use only relative links that stay inside it. Fix any errors above and run agos apply again"
         .BadSkill { machine, skill } => "machine \"$machine\": skill \"$skill\": choose a folder under the config with a readable SKILL.md starting with name: $skill and a description in its frontmatter"
+        .BadRight { text } => text.clone()
     }
 }
 
@@ -78,6 +80,7 @@ pub fn problems(base: str, machine: fleet.Machine, built_for: fleet.Machine, ind
         }
     }
     check_base(base, m, built_for, folders, mut found)?
+    check_compose_rights(base, machine, index, mut found)?
     for f in m.home.folders {
         // The schema already reported a pasted secret without printing it.
         if !folders.contains(f.from) && !fleet.secret(f.from) {
@@ -203,6 +206,7 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
     add_services(mut t, base, m, m.services, index, false)?
     add_services(mut t, base, m, m.home.services, index, true)?
     add_ports(mut t, base, m, machine.parts)?
+    add_rights(mut t, machine, index)?
     add_live(mut t, rules)
     // The links follow /run/current-system. A change of text alone needs no work in the home folder.
     let links: Vec<str> = []
