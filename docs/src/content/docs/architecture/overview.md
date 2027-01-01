@@ -14,7 +14,7 @@ A machine starts as a Blood value. `agos evaluate config` runs the fleet in Bloo
 
 ## Why a tool change is faster
 
-The specification records 3.67 s for Nix input and 3.64 s for JSON. Both paths still evaluated the system. For a tool change, the Blood program in `compose/` now combines the base with indexed packages without evaluating Nix on the machine.
+The [decisions](/agOS/architecture/decisions-and-parts/#decisions) record 3.67 s for Nix input and 3.64 s for JSON. Both paths still evaluated the system. For a tool change, the Blood program in `compose/` now combines the base with indexed packages without evaluating Nix on the machine.
 
 `agos apply` uses the Nix store to fetch missing paths and import the result. A missing package can still cost a download. See [Apply and undo](/agOS/guides/apply-and-undo/) for the sequence.
 

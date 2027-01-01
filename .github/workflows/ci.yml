@@ -52,6 +52,14 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+      # Goldfish read the plan of each criterion and goal. The text is also read now.
+      - if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: gh pr view "$PR" --json body --jq .body | dev/goldfish line "$BRANCH"
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.head_ref }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
 
   docs:
     needs: rules

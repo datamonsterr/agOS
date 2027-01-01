@@ -152,6 +152,7 @@
           core = ./core;
         };
         remote-test-tools = import ./installer/over_ssh/test-tools.nix { inherit pkgs; };
+        stick-closure-test = pkgs.callPackage ./installer/stick/test-closure.nix { };
         install-tools = pkgs.buildEnv {
           name = "install-tools";
           paths = with pkgs; [

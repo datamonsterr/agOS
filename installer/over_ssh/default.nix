@@ -20,7 +20,9 @@ let
     ];
   };
   inherit (live.config.system.build) toplevel;
-  closure = import ../closure.nix { inherit pkgs; };
+  # What only its maker may give away is not in our files, as on the stick.
+  downloads = import ../../nix/downloads.nix { inherit lib; };
+  closure = pkgs.callPackage ../stick/closure.nix { } (lib.attrValues downloads);
   all = closure "agos-remote-paths" ([ toplevel ] ++ packages);
   store =
     pkgs.runCommand "agos-remote.squashfs"

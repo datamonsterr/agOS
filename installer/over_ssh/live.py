@@ -35,6 +35,8 @@ ADOPTED = f"{WORK}/adopted"
 TAILNET = "/run/agos-tailnet"
 RECOVERY = "agos.recovery" in open("/proc/cmdline").read().split() if os.path.exists("/proc/cmdline") else False
 SERVERS = ("goat2", "t3code", "orca")
+# The system that this runs in. Only the tests have another one.
+TOP = ""
 AGENT = (1000, 100)
 ARCHIVES = ("first", "home", "kept")
 BLOCK = 1 << 20
@@ -256,6 +258,18 @@ def wait_for_network(correct=True, seconds=90):
             time.sleep(2)
 
 
+def of_servers():
+    """What nix/server.sh has made here: the programs, and the list that says that all of their files are there. Nothing
+    without a server: a folder that we make ourselves would be of root in the new home folder too."""
+    return [path for path in ("home/agent/.local", *(f"var/lib/{name}" for name in SERVERS)) if os.path.isdir(f"{TOP}/{path}")]
+
+
+def put_servers(root):
+    for path in of_servers():
+        os.makedirs(os.path.dirname(f"{root}/{path}"), exist_ok=True)
+        run("cp", "--archive", f"{TOP}/{path}", os.path.dirname(f"{root}/{path}"))
+
+
 def early():
     """The same downloads, but on the old Linux, while the machine still does its work. See early.sh."""
     before = set(os.listdir("/nix/store"))
@@ -265,9 +279,7 @@ def early():
     valid = [p for p in new if subprocess.run(["nix-store", "--check-validity", p], capture_output=True).returncode == 0]
     with open(f"{WORK}/early.nar", "wb") as file:
         subprocess.run(["nix-store", "--export", *valid], check=True, stdout=file)
-    # Only a server puts something there, as agent. A folder that we make would be of root in the new home folder too.
-    there = [".local"] if os.path.isdir("/home/agent/.local") else ["--files-from=/dev/null"]
-    run("tar", "--create", f"--file={WORK}/early.tar", "--numeric-owner", "--directory=/home/agent", *there)
+    run("tar", "--create", f"--file={WORK}/early.tar", "--numeric-owner", f"--directory={TOP}/", *(of_servers() or ["--files-from=/dev/null"]))
 
 
 def use_early():
@@ -276,7 +288,7 @@ def use_early():
         return
     with open(f"{WORK}/early.nar", "rb") as file:
         run("nix-store", "--import", stdin=file)
-    run("tar", "--extract", f"--file={WORK}/early.tar", "--numeric-owner", "--same-owner", "--directory=/home/agent")
+    run("tar", "--extract", f"--file={WORK}/early.tar", "--numeric-owner", "--same-owner", f"--directory={TOP}/")
     for name in ("sha256", "nar", "tar"):
         os.remove(f"{WORK}/early.{name}")
 
@@ -333,7 +345,7 @@ def download():
             if time.monotonic() - said > 20:
                 said = time.monotonic()
                 for name in servers:
-                    with contextlib.suppress(OSError), open(f"/tmp/{name}/agos-state") as file:
+                    with contextlib.suppress(OSError), open(f"{TOP}/var/lib/{name}/agos-state") as file:
                         step(f"{name}: {file.read().strip()}")
         for one in each:
             one.result()
@@ -341,12 +353,15 @@ def download():
 
 def get_server(system, name):
     """nix/server.sh tries again by itself, and says how it is in this folder."""
-    folder = f"/tmp/{name}"
+    # As on agOS, which takes what is there.
+    folder = f"{TOP}/var/lib/{name}"
     os.makedirs(folder, exist_ok=True)
     os.chown(folder, *AGENT)
     run("setpriv", "--reuid=1000", "--regid=100", "--clear-groups", "env", "HOME=/home/agent", f"STATE_DIRECTORY={folder}",
         "timeout", "3600", "bash", f"{system}/etc/agos/server", name, "--only-get")  # fmt: skip
-    shutil.rmtree(folder)
+    for left in os.listdir(folder):
+        if not left.startswith("files-"):
+            os.remove(f"{folder}/{left}")
 
 
 def again(function, tries=3):
@@ -625,8 +640,7 @@ def more():
     os.makedirs(f"{root}/var/lib/agos", exist_ok=True)
     with contextlib.suppress(FileNotFoundError):
         os.remove(f"{root}/var/lib/agos/not-put-back")
-    if os.path.isdir("/home/agent/.local"):
-        run("cp", "--archive", "/home/agent/.local", home)
+    put_servers(root)
     extract("first", home, root)
     everything = archives.get("home", {}).get("in_memory", False)
     if everything:

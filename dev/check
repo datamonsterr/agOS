@@ -32,9 +32,6 @@ packages_are_ready() {
   grep -qx blood "$out/compiled" || { echo "The plan is not complete: $plan" | head -n 40; return 1; }
   if grep -vx blood "$out/compiled"; then echo "These packages are not in the official cache"; return 1; fi
 }
-slower_fails() {
-  printf '100 109\n100 90\n100 300\n' | dev/compare judge && ! printf '100 111\n100 90\n100 300\n' | dev/compare judge
-}
 eval_machine() { nix eval --raw "path:$PWD#nixosConfigurations.$1.config.system.build.toplevel.drvPath"; }
 
 what=${1:-all}
@@ -79,10 +76,13 @@ if [[ $what != nix && $what != docs ]]; then
   start S1.6 keep-only-faster-commits setup/test-try.sh
   start - stick-write-refuses setup/test-stick.sh
   start - installer-stick bash -c 'cd installer/stick && python3 -B -m unittest'
+  # CI always has it.
+  ! command -v node >/dev/null || start - installer-page node --test installer/stick/test_page.mjs
   start S9.1 docs-start-no-build setup/test-changed.sh
   start - goals setup/test-goals.sh
+  start - goldfish setup/test-goldfish.sh
   start - alarm setup/test-alarm.sh
-  start - speed-judge slower_fails
+  start - slower-in-each-round-fails setup/test-compare.sh
   # It runs this script on a broken copy.
   [[ -n ${AGOS_NO_NESTING:-} ]] || start S1.3 every-failure-at-once setup/test-refuse.sh
   mapfile -t scripts < <(grep -slE '^#!.*(sh|bash)$' dev/* setup/* nix/agos/*; ls dev/tests/*.*sh boxes/*.sh installer/over_ssh/*.sh nix/server.sh nix/tailscale.sh)
@@ -95,6 +95,7 @@ if [[ $what != nix && $what != docs ]]; then
 fi
 if [[ $what != config && $what != docs ]]; then
   start - installer-bundle setup/test-bundle.sh
+  start - stick-without-downloads nix build --quiet --no-link "path:$PWD#stick-closure-test"
   start - nixfmt bash -c 'nixfmt --check flake.nix $(find nix boxes installer -name "*.nix")'
   start - actionlint actionlint .github/workflows/*.yml
   start - zizmor zizmor --offline --quiet .github

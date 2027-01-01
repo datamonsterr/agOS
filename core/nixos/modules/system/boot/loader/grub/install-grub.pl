@@ -605,7 +605,9 @@ sub addGeneration {
 # Add default entries.
 $conf .= "$extraEntries\n" if $extraEntriesBeforeNixOS;
 
-addGeneration("@distroName@", "", $defaultConfig, $entryOptions, 1);
+# agOS: with its version, as in the other entries.
+my $defaultVersion = -e "$defaultConfig/nixos-version" ? " " . readFile("$defaultConfig/nixos-version") : "";
+addGeneration("@distroName@", $defaultVersion, $defaultConfig, $entryOptions, 1);
 
 $conf .= "$extraEntries\n" unless $extraEntriesBeforeNixOS;
 

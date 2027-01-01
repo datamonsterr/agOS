@@ -537,6 +537,10 @@ def installed(old):
     goat = bool(old["/home/user/.goat2/environment-id"])
     # A GOAT that finds no identity makes a new one, and then it is another host.
     assert ssh("agent", "systemctl is-active goat2", check=False).strip() == ("active" if goat else "inactive"), f"GOAT runs, or not: it was there: {goat}"
+    if goat:
+        # It came with the install: agOS has not downloaded it again at its first start.
+        newer = ssh("agent", "sudo find /var/lib/goat2 -name 'files-*' -newer /var/lib/agos/restored; sudo ls /var/lib/goat2")
+        assert newer.startswith("agos-state\nfiles-"), f"agOS got the GOAT server again: {newer}"
     names = [*FIRST, *REST, *NOT_BACK, "script.sh", "shared"]
     found = json.loads(ssh("agent", f"cd /home/user && sudo python3 -c {shlex.quote(LOOK)}", json.dumps(names)))
     for name, content in (FIRST | REST).items():
@@ -974,6 +978,9 @@ def stays(firmware):
         # A kernel with a problem. Nobody has confirmed this system yet, so the watchdog runs too.
         waits = ssh("agent", "systemctl show --property=RuntimeWatchdogUSec --value; cat /proc/cmdline")
         assert waits.startswith("1min\n"), f"the watchdog of an agOS that is not confirmed waits for {waits}"
+        # A new base would write a boot menu without the installer.
+        updates = ssh("agent", "sudo systemctl start agos-update; systemctl show -P ConditionResult agos-update").strip()
+        assert updates == "no", f"an agOS that is not confirmed updates itself: {updates}"
         boot = ssh("agent", boot_id)
         ssh("agent", "sudo sh -c 'echo c >/proc/sysrq-trigger'", check=False)
         new_boot("agent", 200, boot)

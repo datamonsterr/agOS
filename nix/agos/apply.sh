@@ -29,17 +29,33 @@ fi
 work=$(mktemp -d -p /run agos-apply.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 
-compose() { "$from/agos/compose" "$from" "$(</proc/sys/kernel/hostname)" "$@" <<<"$fleet"; }
+compose() { "$from/agos/compose" "$from" "$(</proc/sys/kernel/hostname)" "$@" <<<"$fleet" || return 1; }
 # Downloads what the machine does not have yet, and keeps it from a cleanup until the end.
 get_packages() {
+  local path recipe missing paths=() inputs=()
   now=$(realpath /run/current-system)
   from=${base:-$(readlink "$now/base" || echo "$now")}
   compose >"$work/packages"
   # An older base system does not know this field, and would go on.
   [[ $fleet != *'"problems":['* ]] || { echo "agos apply: the config is wrong, see agos evaluate" >&2; exit 1; }
   # What the cache may not have, such as Claude Code, has a recipe here: a download from its maker.
-  while read -r path; do readlink -e "$from/agos/downloads/${path##*/}" || echo "$path"; done <"$work/packages" |
-    xargs --no-run-if-empty nix-store --add-root "$work/root" --realise >/dev/null
+  mapfile -t paths <"$work/packages"
+  ((${#paths[@]})) || return 0
+  for path in "${paths[@]}"; do
+    recipe=$from/agos/downloads/${path##*/}
+    [[ ! -e $recipe ]] || path=$(readlink -e "$recipe")
+    inputs+=("$path")
+  done
+  # Keep Nix's exit code. A failed build or a wrong hash gets 100 or more.
+  nix-store --add-root "$work/root" --realise "${inputs[@]}" >/dev/null || {
+    [[ $? == 1 ]] || exit 1
+    missing=$(nix-store --check-validity --print-invalid "${paths[@]}") || exit 1
+    [[ -n $missing ]] || exit 1
+    while read -r path; do
+      echo "agos apply: could not download $path, nothing changed on $(</proc/sys/kernel/hostname)" >&2
+    done <<<"$missing"
+    exit 3
+  }
 }
 get_packages
 got=$from

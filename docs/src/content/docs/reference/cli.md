@@ -28,7 +28,9 @@ sidebar: { order: 1 }
 | `dev/coverage audit REGEX` | Print the verdicts of the matching modules |
 | `dev/vm` | Start or switch the worktree VM and check it |
 | `dev/vm ssh` | Open a guest shell or run the supplied command |
-| `dev/vm down` | Stop the VMs of this worktree and of deleted worktrees, and delete their disks |
+| `dev/vm off` | Cut the power of this worktree's VM. The next `dev/vm` starts a new one |
+| `dev/vm state` | Print the folder that holds the files of this worktree's VM |
+| `dev/vm down` | Stop the VMs of this worktree and of deleted worktrees, and delete their disks. `dev/vm down other` stops only the VM of the other version in `dev/compare` |
 | `dev/vm edit` | Time one change to the guest tools in milliseconds |
 | `dev/vm metric [N]` | Report the 95th percentile over N edits (default 20) |
 | `dev/vm test [PART]` | Run all parts in fresh VMs or select one file from `dev/tests/` by basename without the extension |
@@ -39,10 +41,14 @@ sidebar: { order: 1 }
 | `installer/remote USER@HOST --erase SERIAL` | [Install agOS over SSH](/agOS/start/install-over-ssh/) on that disk. Run it again to go on after a failure. `--config FOLDER` takes your own config |
 | `installer/remote USER@HOST --start-agos` | When the installer has come back and agOS had worked: start that agOS again. `--erase SERIAL --discard-agos` installs again and loses what is new on its disk |
 | `dev/vm test remote` | Do that to virtual machines with a stock Ubuntu. Takes some hours, so CI does not run it. `AGOS_PARTS="bios-install"` selects parts |
-| `dev/compare` | Alternate edits against the baseline prepared with `dev/compare prepare REF` |
+| `dev/compare` | Alternate edits against the baseline prepared with `dev/compare prepare REF`. With `PAIRS="5 10"`, a slower result needs a second one from new VMs |
 | `dev/try [HOST]` | Test the latest commit and take it back unless it passes and improves speed |
 | `dev/goals [M1]` | Compare specification marks with recorded test results. With a milestone, also list what is not built and which branch works on it |
 | `dev/goals code` | Print the hash that ties a result to the code it tested |
+| `dev/goldfish plan ID` | Start the plan for a criterion or a goal in `.agos/plan.md` |
+| `dev/goldfish ask [worker]` | Check the plan, name the open pull requests that change the same files, and print the GOAT tasks of its reviewers. `WITHOUT=terra` or `WITHOUT=helium` replaces a model that has no quota left |
+| `dev/goldfish same` | Fail when a file changed since `ask` |
+| `dev/goldfish line BRANCH` | Read the text of a pull request, and fail when a branch builds a criterion or a goal, or changes a criterion, without a review. A branch cannot do both. A new ✅ counts as building, whatever the name of the branch. CI runs it |
 | `dev/why [RUN]` | Print every failure of the last CI run of this branch |
 | `dev/changed [REF]` | Print whether a change needs the system tests and the docs build |
 | `dev/rules` | Check repository rules and look for private data. Set `BASE` to compare with another version than `origin/main` |
@@ -63,14 +69,14 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 | `agos-install-system --check CONFIG_FOLDER` | On the installer, say what is wrong with a config. Touches no disk and needs no root |
 | `agos-install-system ROOT CONFIG_FOLDER` | On the installer as root, fill a mounted disk and install its boot loader |
 | `agos-activate SYSTEM` | Test a system store path and make it the boot default on success |
-| `agos apply [FOLDER]` | Evaluate and switch the local machine. Use `--base SYSTEM` before the folder to replace the base. Exit 3 means the home check blocked the switch. Fix the reported path and try again |
+| `agos apply [FOLDER]` | Evaluate and switch the local machine. Use `--base SYSTEM` before the folder to replace the base. Exit 3 means a package download failed or a home file blocked the switch. Check the reported path and try again |
 | `agos undo` | Restore the previous system generation |
 | `agos search WORD` | Search the local index by package or program name |
 | `agos evaluate [FOLDER]` | Print fleet JSON from a config directory (default current directory) |
 | `agos-home check SYSTEM` | Report every path that blocks the home profile before a switch. `agos-home link SYSTEM` restores the links as `agent` at boot, after a switch and on undo |
 | `agos-check` | Print each check with status, ID, name and time |
 | `agos-check --all` | Also start a container and exercise memory exhaustion |
-| `sudo agos-update` | Check the latest release and switch if eligible |
+| `sudo agos-update` | Check the latest release and switch if eligible. After exit 3, the next run retries the same release |
 | `agos box run -- COMMAND` | Run in the worktree’s box, creating it if needed |
 | `agos box add NAME` | Install a package from the official NixOS cache in the box |
 | `agos box shot [FILE]` | Write a PNG and print its path |

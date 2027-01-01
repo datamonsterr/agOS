@@ -45,6 +45,7 @@ if selected tailscale; then
   fi
 fi
 # These say themselves how they are, see nix/server.sh.
+waits=
 for server in goat2 t3code orca; do
   selected "$server" || continue
   case $(systemctl is-active "$server" || true) in
@@ -52,6 +53,8 @@ for server in goat2 t3code orca; do
     *) state="stopped. Start it with sudo systemctl start $server" ;;
   esac
   printf '%-7s %s\n' "$server" "$state"
+  [[ $state == running ]] || waits=1
+  [[ $server != t3code || $state != running ]] || echo "        For the code that its web page asks for, run t3 pair"
 done
 login() {
   local command=$1
@@ -63,4 +66,9 @@ login() {
 login "gh auth login" gh auth status
 login "claude auth login" claude auth status
 login "codex login --device-auth" codex login status
-echo "Run agos hello to see this again."
+# The console shows this once, and a download takes minutes.
+if [[ -n $waits ]]; then
+  echo "This was at $(date +%T). Run agos hello to see how the servers are now."
+else
+  echo "Run agos hello to see this again."
+fi

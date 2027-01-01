@@ -303,6 +303,42 @@ test "ssh opens port 22 and runs sshd" {
     }
 }
 
+test "a new script of the base changes the unit of the service that runs it, and of no other" {
+    provide { std.sys.MemFs } {
+        store()?
+        std.sys.Fs.make_dir_all("$ETC/agos")?
+        let names = ["curl", "jq", "openssl", "gnutar", "gzip", "python3"]
+        let packages = Index { text: std.text.join(["$name\t$RG\t\n" for name in names], "") }
+        let m = machine([])
+        m.services = [fleet.goat2(), fleet.web_page(80, "x")]
+        std.sys.write_text("$ETC/agos/server", "one")?
+        let before = tree(BASE, m, packages, [])?
+        std.sys.write_text("$ETC/agos/server", "two")?
+        let after = tree(BASE, m, packages, [])?
+        assert text_of(before, "units/goat2.service")? != text_of(after, "units/goat2.service")?
+        assert text_of(before, "units/web-80.service")? == text_of(after, "units/web-80.service")?
+    }
+}
+
+test "an installed machine can turn updates on and off" {
+    provide { std.sys.MemFs } {
+        store()?
+        std.sys.write_text("$BASE/agos/installed", "uefi")?
+        std.sys.Fs.make_dir_all("$ETC/zoneinfo/Etc")?
+        std.sys.write_text("$ETC/zoneinfo/Etc/UTC", "TZif")?
+        let built = machine([])
+        built.name = ""
+        let m = machine([])
+        m.timezone = "Etc/UTC"
+        assert !tree(BASE, m, index(), [])?.leaves.contains("units/agos-update.timer")
+        m.auto_update = true
+        assert problems(BASE, m, built, index())? == []
+        let on = tree(BASE, m, index(), [])?
+        assert leaf_of(on, "units/timers.target.wants/agos-update.timer")? == .Link { to: "../agos-update.timer" }
+        assert text_of(on, "agos/services")? == "agos-update.timer\n"
+    }
+}
+
 test "an installed system gets its own name, zone and copied SSH keys" {
     provide { std.sys.MemFs } {
         store()?

@@ -17,7 +17,7 @@ core/ (our fork of NixOS) + packages from nixpkgs ─▶ base ────┘
 ```
 
 Tools, services, timers, files and open ports are live in seconds today. The rest of a config is still
-part of the base. [SPEC.md](SPEC.md) says what works, what comes when, and why.
+part of the base. [SPEC.md](SPEC.md) says what works, and [the milestones](docs/milestones.md) what comes when.
 
 ## Try it
 
@@ -37,7 +37,7 @@ No Nix here? `dev/remote HOST dev/vm` does the same on another computer that has
 ## Install it on a computer
 
 `dev/stick` makes an image for a USB stick, and `dev/stick write DEVICE` writes it. Start a computer from
-the stick and answer five short pages. After that, the same stick installs your next computers by itself.
+the stick and answer six short pages. After that, the same stick installs your next computers by itself.
 [How to install](https://datamonsterr.github.io/agOS/start/install/).
 
 `installer/remote USER@HOST` does it without a stick, on a computer that runs another Linux and answers SSH.

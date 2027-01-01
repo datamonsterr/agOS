@@ -5,6 +5,7 @@ import http.server
 import json
 import mimetypes
 import os
+import pathlib
 import socket
 import subprocess
 import threading
@@ -39,7 +40,7 @@ class Machine:
     def scan(self, say=lambda text: None):
         subprocess.run(["udevadm", "settle", "--timeout=10"], check=False)
         found = disks.scan(say)
-        return disks.internal(found), disks.raid_hides_disks(disks.pci_classes()), disks.sticks(found)
+        return disks.internal(found), disks.raid_hides_disks(disks.pci_classes()), disks.sticks(found), disks.no_choice(found)
 
     def zone(self):
         return net.zone_of_network(disks.read(ZONES))
@@ -187,10 +188,9 @@ def serve(run, counted, port=PORT):
 
 
 def main():
-    with open(f"{install.TOOLS}/bundle.json") as file:
-        bundle = json.load(file)
+    bundle, presets = (json.loads(pathlib.Path(install.TOOLS, name).read_text()) for name in ("bundle.json", "presets.json"))
     counted = sizes.Sizes(bundle, os.environ["AGOS_BASE"])
-    run = flow.Flow(Machine(counted), bundle)
+    run = flow.Flow(Machine(counted), bundle, presets)
     server = serve(run, counted)
     threading.Thread(target=run.start, daemon=True).start()
     if "NOTIFY_SOCKET" in os.environ:

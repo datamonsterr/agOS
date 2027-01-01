@@ -42,4 +42,4 @@ npm run dev
 
 Use Node 24. Stop the server, then run `npm run build && npm run preview`. Check the sidebar entry and filter a search by its tag. Full-text search needs the built index.
 
-`scripts/sync.mjs` runs before dev and build. Edit the root `SPEC.md`, `CHANGELOG.md` or `version.txt` to change generated project pages or progress data. Restart dev after changing a source. Never edit generated pages or JSON by hand.
+`scripts/sync.mjs` runs before dev and build. Edit the root `SPEC.md`, `CHANGELOG.md` or `version.txt`, or `docs/milestones.md`, to change generated project pages or progress data. Restart dev after changing a source. Never edit generated pages or JSON by hand.

@@ -8,6 +8,8 @@
   bases,
   packages,
   installer,
+  # What only its maker may give away.
+  forbidden,
   ...
 }:
 let
@@ -25,6 +27,18 @@ let
           + part(b"IDAT", zlib.compress(line * ${toString height})) + part(b"IEND", b""))
       PY
     '';
+  # Cage and Chromium both show an arrow in the middle of the screen, before there is a page, and it stays until
+  # somebody moves the mouse. So their arrow is one pixel without a color. The page has its own.
+  noArrow = pkgs.runCommand "no-arrow" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+    mkdir -p $out/default/cursors
+    python3 - <<'PY'
+    import os, struct
+    # The file format of Xcursor: a header, a list with one picture, and the picture.
+    numbers = [0x72756358, 16, 0x10000, 1, 0xFFFD0002, 24, 28, 36, 0xFFFD0002, 24, 1, 1, 1, 0, 0, 0, 0]
+    for name in ("default", "left_ptr"):
+        open(f"{os.environ['out']}/default/cursors/{name}", "wb").write(struct.pack(f"<{len(numbers)}I", *numbers))
+    PY
+  '';
   background = picture "background.png" 1024 768 "10201e";
   menuTheme = pkgs.writeText "theme.txt" ''
     title-text: ""
@@ -63,7 +77,7 @@ let
         mkfs.vfat --invariant -F 16 -n AGOS-STICK $out
         mcopy -s -m -i $out agos ::
       '';
-  closure = import ../closure.nix { inherit pkgs; };
+  closure = pkgs.callPackage ./closure.nix { } forbidden;
   # What stays the same after an edit of the installer or of the base system. It takes minutes to
   # compress, so it is in a file of its own.
   heavy = closure "agos-stick-heavy" (
@@ -118,6 +132,7 @@ in
       MENU TITLE agOS
       MENU RESOLUTION 800 600
       MENU CLEAR
+      MENU AUTOBOOT It starts by itself in # s
       MENU ROWS 6
       MENU MARGIN 8
       MENU VSHIFT 4
@@ -295,6 +310,7 @@ in
       WLR_RENDERER = "pixman";
       # Starts also when the keyboard comes later.
       WLR_LIBINPUT_NO_DEVICES = "1";
+      XCURSOR_PATH = noArrow;
       XDG_CACHE_HOME = "/run/agos-screen";
       XDG_CONFIG_HOME = "/run/agos-screen";
       HOME = "/run/agos-screen";

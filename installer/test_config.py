@@ -79,6 +79,30 @@ class Config(unittest.TestCase):
         self.assertEqual([s["name"] for s in machine["services"]],
                          ["tailscale", "goat2", "t3code", "orca"])
 
+    def test_presets(self):
+        """What the page of the stick offers as one key."""
+        presets = json.loads(Path("installer/presets.json").read_text())
+        groups = config.catalogue()
+        items = [item for g in groups for item in g["items"]]
+        starts, languages = presets["start"], presets["languages"]
+        self.assertEqual([list(languages)], [[i["id"] for i in g["items"]] for g in groups if g["title"] == "Languages"])
+        self.assertEqual(starts[0]["id"], "recommended")
+        self.assertEqual(starts[0]["items"], [i["id"] for i in items if i["default"]])
+        self.answers["ssh_keys"] = [KEY]
+        for start in starts:
+            self.assertEqual(len(start["items"]), len(set(start["items"])))
+            for language, needs in languages.items():
+                with self.subTest(start=start["id"], language=language):
+                    chosen = {*start["items"], language, *needs}
+                    self.assertLessEqual(chosen, {i["id"] for i in items})
+                    self.answers["bundle"] = sorted(chosen)
+                    run = self.generate()
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    text = (self.out / "config/machines.blood").read_text()
+                    for item in items:
+                        for package in item["packages"]:
+                            self.assertEqual(f'"{package}"' in text, item["id"] in chosen, package)
+
 
 if __name__ == "__main__":
     unittest.main()

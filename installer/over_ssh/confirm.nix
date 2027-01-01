@@ -7,6 +7,8 @@ let
   '';
 in
 {
+  # A new base writes a new boot menu, and the way back to the installer is in the one of now.
+  systemd.services.agos-update.unitConfig.ConditionPathExists = "!/.agos-remote/confirm";
   systemd.services.agos-way-in = {
     description = "Restart when nobody can get in, while the installer is still on the disk";
     wantedBy = [ "multi-user.target" ];

@@ -45,7 +45,7 @@ in December 2026. It reads text and evaluates nothing, so it is a hint and not a
 | N1 | It is for a person at a screen: looks, sound, games, a desktop. A box has its own screen (S8) |
 | N2 | It serves people and not a project: web apps, mail, chat, media. It can still run as a service (U2) or a container (U11) |
 | N3 | It only works on a machine that is not an agent machine: another processor or hypervisor, or a cloud and its agents. Drivers for parts that such a computer can have are not N3 |
-| N4 | SPEC.md decided against the result, or gives it in another way. Name the criterion or decision |
+| N4 | SPEC.md or [Decisions and parts](/agOS/architecture/decisions-and-parts/) decided against the result, or gives it in another way. Name the criterion or decision |
 | N5 | It is old or internal, a part that another module turns on, or another program for a result that a use case already gives. Name the module or the use case |
 
 "I do not know it" and "few people use it" are not reasons. When an agent could need a result that no use

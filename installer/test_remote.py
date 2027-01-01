@@ -766,27 +766,40 @@ class Live(unittest.TestCase):
                 self.assertEqual((done.returncode, done.stderr), (0, ""))
                 self.assertEqual(starts.read_text().strip(), before.strip())
 
-    def test_the_home_folder_belongs_to_agent(self):
-        """Without a server, the downloads leave nothing in ~/.local. A folder of root would stay there for ever, because
-        what comes back goes around what is there already."""
-        for there in (False, True):
-            with self.subTest(there=there):
-                home = self.folder / f"home-{there}"
-                (home / ".local/bin" if there else home).mkdir(parents=True)
-                (self.folder / "early.nar").unlink(missing_ok=True)
-                made = []
-
-                def run(*command, **_):
-                    if command[0] == "tar":
-                        REAL_RUN([word.replace("/home/agent", str(home)) for word in command], check=True)
-                        made.extend(REAL_RUN(["tar", "--list", f"--file={self.folder}/early.tar"], check=True, capture_output=True, text=True).stdout.split())
-
-                real = os.path.isdir
-                with mock.patch.multiple(live, wait_for_network=mock.DEFAULT, download=mock.DEFAULT, run=run), mock.patch.object(live.os, "listdir", return_value=[]), \
-                        mock.patch.object(live.os.path, "isdir", lambda path: real(str(path).replace("/home/agent", str(home)))), \
-                        mock.patch.object(live.os, "makedirs", lambda path, **_: os.mkdir(str(path).replace("/home/agent", str(home))) if not there else None):  # fmt: skip
+    def test_the_servers_travel_with_what_says_that_they_are_complete(self):
+        """From the old Linux into the memory, and from there on the disk. Without its list of files, agOS would get a server
+        again. And without a server, nothing may be there: a folder of root in ~ would stay there for ever."""
+        for name in ("old", "memory", "disk", "nothing", "empty"):
+            (self.folder / name / "home/agent").mkdir(parents=True)
+        for path in ("home/agent/.local/bin/goat2", "var/lib/goat2/files-1", "var/lib/goat2/log"):
+            (self.folder / "old" / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.folder / "old" / path).write_text(path)
+        found = lambda place: sorted(str(p.relative_to(self.folder / place)) for p in (self.folder / place).rglob("*") if p.is_file())  # noqa: E731
+        everywhere = lambda *command, **_: REAL_RUN(command, check=True)  # noqa: E731
+        (self.folder / "early.sha256").write_text("")
+        with mock.patch.multiple(live, run=everywhere, wait_for_network=mock.DEFAULT, download=mock.DEFAULT), mock.patch.object(live.os, "listdir", return_value=[]):
+            for place, memory, disk in (("old", "memory", "disk"), ("nothing", "empty", "empty")):
+                with mock.patch.object(live, "TOP", str(self.folder / place)):
                     live.early()
-                self.assertEqual(made, [".local/", ".local/bin/"] if there else [])
+                for name in ("sha256", "nar"):
+                    (self.folder / f"early.{name}").write_text("")
+                with mock.patch.object(live, "TOP", str(self.folder / memory)), \
+                        mock.patch.object(live, "run", lambda *command, **_: None if command[0] == "nix-store" else everywhere(*command)):  # fmt: skip
+                    live.use_early()
+                    live.put_servers(str(self.folder / disk))
+        self.assertEqual(found("memory"), found("old"))
+        self.assertEqual(found("disk"), ["home/agent/.local/bin/goat2", "var/lib/goat2/files-1", "var/lib/goat2/log"])
+        self.assertEqual([p.name for p in (self.folder / "empty/home/agent").iterdir()], [])
+
+    def test_a_server_leaves_only_the_list_of_its_files(self):
+        def run(*command, **_):
+            folder = Path(next(word for word in command if word.startswith("STATE_DIRECTORY=")).partition("=")[2])
+            for name in ("files-1", "log", "agos-state"):
+                (folder / name).write_text(name)
+
+        with mock.patch.multiple(live, run=run, TOP=str(self.folder)), mock.patch.object(live.os, "chown"):
+            live.get_server("/system", "goat2")
+        self.assertEqual(os.listdir(self.folder / "var/lib/goat2"), ["files-1"])
 
     def test_it_says_that_it_leaves_for_agos(self):
         """Until the restart it still answers. Who asks then must not read that the installer is back."""

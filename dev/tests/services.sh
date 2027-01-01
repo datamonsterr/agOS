@@ -22,9 +22,16 @@ EOF
   sed -i '0,/open_ports: .*/s//open_ports: ports(), files: files(), services: services()/' "$try/config/machines.blood"
   apply "$try"
 }
+# Says nothing, unless it fails. Then also what the services that failed said, because nobody can ask them later.
+quiet_config() {
+  if config "$@" >"$state/applied"; then return; fi
+  cat "$state/applied"
+  in_vm 'systemctl list-units --failed --plain --no-legend | while read -r unit _; do sudo journalctl -b -u "$unit" -n 8 --no-pager </dev/null; done'
+  return 1
+}
 # The time of "agos apply" on the machine.
 config_in_2s() {
-  config "$@" >"$state/applied" || return
+  quiet_config "$@" || return
   cat "$state/applied"
   (($(sed -nE 's/^--    agos apply: ([0-9]+) ms$/\1/p' "$state/applied") <= 20 * ${AGOS_TIME_PERCENT:-100}))
 }
@@ -80,7 +87,7 @@ bad_time_goes_back() { goes_back "never" 8090 "" "Service { name: \"never\", run
 # must not think that all is done.
 cut_off_switch_is_finished() {
   local before
-  config 8090 "$file" "$(page one), $steady" >/dev/null || return
+  quiet_config 8090 "$file" "$(page one), $steady" || return
   before=$(in_vm systemctl show -P MainPID web-8081)
   sed -i 's/"one"/"cut"/' "$try/config/mine.blood"
   tar -C "$try" -c config | in_vm "tar -C agos -xm"
@@ -111,9 +118,9 @@ EOF
   ! apply "$try" 2>"$state/err" && grep type_mismatch "$state/err" && [[ $(outside 8081) == "I am vm" ]]
 }
 all_there_after_a_power_cut() {
-  config 8090 "$file" "$(page last), $steady, $clock, $long" >/dev/null || return
+  quiet_config 8090 "$file" "$(page last), $steady, $clock, $long" || return
   halt
-  up "$(<"$state/vm")" && make_outside && [[ $(outside 8081) == last ]] && in_vm 'agos-check && cat /etc/app/app.conf && systemctl is-active clock.timer steady' &&
+  up "$(<"$state/vm")" && make_outside && [[ $(outside 8081) == last ]] && in_vm 'agos-check && cat /etc/app/app.conf && systemctl is-active clock.timer && systemctl is-active steady' &&
     in_vm 'systemd-run --quiet --user python3 -m http.server 8090 --directory /etc/agos' && outside 8090/version
 }
 nothing_is_left() {

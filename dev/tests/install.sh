@@ -92,6 +92,10 @@ installed() {
     git-lfs --version
     if grep NixOS /etc/issue; then exit 1; fi
     grep "agOS $(cat /etc/agos/version)" /etc/issue
+    menu=$(sudo find /boot \( -path "*/entries/*.conf" -o -name grub.cfg \) -exec grep -hE "^title |menuentry " {} +)
+    echo "$menu"
+    grep "agOS.* $(cat /etc/agos/version)" <<<"$menu"
+    if grep NixOS <<<"$menu" || grep "^PRETTY_NAME=.*NixOS" /etc/os-release; then exit 1; fi
     test "$(date +%Z)" = +07
     test "$(stat -c %a:%u:%g /etc/ssh/authorized_keys.d/agent)" = 444:0:0
     test -w ~/agos/config/machines.blood
@@ -112,7 +116,8 @@ installed() {
     again() { [[ -n $(console) && $(console) != "$first" ]]; }
     until_console again
     test -z "$(find ~/agos ! -user agent -print -quit)"
-    systemctl is-active systemd-timesyncd iwd
+    systemctl is-active systemd-timesyncd
+    systemctl is-active iwd
     test -e /dev/disk/by-label/agos-root
     systemctl --user is-active default.target
     agos-check
@@ -122,9 +127,49 @@ installed() {
     sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT'
 }
 
-made_space() {
-  in_vm 'sudo bash -c "grep \"/boot is full\" /run/agos-activate.log && [[ -z \$(find /boot -name junk.efi) ]]" ||
-    { sudo find /boot -type f -size +100k -exec ls -l {} +; sudo cat /run/agos-activate.log; exit 1; }'
+# Leaves 8 MB in /boot. No system needs the file, so what writes the menu has to remove it.
+fill='fill() {
+  local size=$(($(df -B1 --output=avail /boot | tail -n 1) - 8000000))
+  if [[ -d /boot/kernels ]]; then fallocate -l "$size" /boot/kernels/junk.efi; else head -c "$size" /dev/zero >/boot/EFI/nixos/junk.efi; fi
+  df -h /boot
+}
+'
+# With BIOS, the first menu of an update has the new system already, so it finds the partition full. With UEFI,
+# the first one only names the old system by its own path, needs no space, and removes the file. So here the next
+# try after an update that stopped finds it full: the new initrd is not there. The restart at the end needs it.
+made_space() { # MODE
+  in_vm 'sudo bash -es' <<<"mode=$1
+$fill"'set -o pipefail
+    find /boot -type f -size +100k -exec ls -l {} +
+    [[ -z $(find /boot -name junk.efi) ]]
+    if [[ $mode == bios ]]; then grep "/boot is full" /run/agos-activate.log; exit; fi
+    profile=/nix/var/nix/profiles/system
+    initrd=/boot$(sed -n "s/^initrd //p" "$(grep -l "init=$profile/init" /boot/loader/entries/nixos-*.conf)")
+    hash=$(sha256sum "$initrd")
+    rm "$initrd"
+    fill
+    "$(realpath "$profile")/bin/switch-to-configuration" boot </dev/null 2>&1 | tee /dev/stderr | grep "/boot is full"
+    sha256sum --check <<<"$hash"
+    [[ -z $(find /boot -name junk.efi) ]]'
+}
+# Two minutes after the start of the machine the timer fires at once, or up to a minute later. A real update must
+# not start here. systemd finds no "true" without its path.
+updates_alone() {
+  in_vm 'set -e
+    cd ~/agos/config
+    sudo mkdir -p /run/systemd/system/agos-update.service.d
+    printf "[Service]\nExecStart=\nExecStart=/run/current-system/sw/bin/true\n" | sudo tee /run/systemd/system/agos-update.service.d/test.conf
+    sudo systemctl daemon-reload
+    sed -i "s/auto_update: false/auto_update: true/" machines.blood
+    agos apply
+    systemctl is-active agos-update.timer
+    agos-check
+    systemctl list-timers agos-update.timer --no-pager | tee /dev/stderr | grep "agos-update.service"
+    sed -i "s/auto_update: true/auto_update: false/" machines.blood
+    agos apply
+    if systemctl is-active agos-update.timer; then exit 1; fi
+    sudo rm -r /run/systemd/system/agos-update.service.d
+    sudo systemctl daemon-reload'
 }
 # The next release has a base for each way to start. This machine takes its own, and keeps its edited config.
 # With BIOS it has the firmware already, and works without that file. With UEFI the next firmware is another one.
@@ -137,17 +182,14 @@ updates() { # MODE NEXT_BASE RELEASE_KEY
   if [[ $1 == bios ]]; then rm "$web/firmware.tar.zst" || return; fi
   send || return
   # The update has no space in /boot until it removes this file, which no system needs.
-  in_vm 'sudo bash -es' <<<"mode=$1
-"'size=$(($(df -B1 --output=avail /boot | tail -n 1) - 8000000))
-    if [[ $mode == bios ]]; then fallocate -l "$size" /boot/kernels/junk.efi; else head -c "$size" /dev/zero >/boot/EFI/nixos/junk.efi; fi
-    df -h /boot' || return
+  in_vm 'sudo bash -es' <<<"$fill"fill || return
   # The machine knows only the real key, which no test has.
   in_vm 'cat >key && sudo mount --bind key /etc/agos/release.pub && sudo AGOS_RELEASES="file://$HOME/web" agos-update' <"$3/public" >"$state/updated" || { cat "$state/updated"; return 1; }
   cat "$state/updated"
   news=$(grep -c "has new firmware" "$state/updated")
   [[ $1 == bios && $news == 0 || $1 == uefi && $news == 1 ]] &&
     [[ $(in_vm readlink /run/current-system/base) == "$2" ]] &&
-    made_space &&
+    made_space "$1" &&
     in_vm "test \$(cat /etc/agos/version) = $next && test \$(hostname) = desk && agos-check &&
       sudo iptables -C agos-ports -p tcp --dport 8181 -j ACCEPT && agos apply ~/agos/config | grep 'live already'"
 }
@@ -207,6 +249,7 @@ downloads_go_on() {
     file=/var/lib/t3code/download/t3-0.1.18-linux-x64.tar.gz
     for _ in {1..240}; do (($(stat -c %s "$file" 2>/dev/null || echo 0) < 20000000)) || break; sleep 0.5; done
     agos hello | tee /dev/stderr | grep "^t3code  *downloading, [0-9]* of 198 MB"
+    agos hello | grep "^This was at .* Run agos hello to see how the servers are now"
     agos-check | tee /dev/stderr | grep "t3code: downloading"
     before=$(stat -c %s "$file")
     sudo systemctl restart t3code
@@ -240,19 +283,24 @@ servers_answer() {
     curl -fsS --max-time 5 http://127.0.0.1:3773/ >/dev/null
     timeout 5 orca-ide status --json >/dev/null
     test "$(agos hello | grep -cE "^(goat2|t3code|orca)  *running$")" = 3
+    # Not its answer: that has the code.
+    agos hello | grep -F "run t3 pair"
+    timeout 20 t3 pair </dev/null >/dev/null
     test "$(agos-check | grep -cE "^ *(goat2|t3code|orca): running$")" = 3
     for port in 3773 6768; do ss -Hltn "sport = :$port" | grep "127.0.0.1:$port"; done
     for service in goat2 t3code orca; do
       # The server is the only child of the script that starts it.
       main=$(systemctl show -P MainPID "$service")
-      read -r pid _ <"/proc/$main/task/$main/children"
+      # This file ends without a new line, and then "read" says no.
+      read -r pid _ <"/proc/$main/task/$main/children" || [[ -n $pid ]]
       if ss -Hltn --cgroup | grep -F "/$service.service" | grep -vE "127\.0\.0\.1:|\[::1\]:"; then exit 1; fi
-      # Check the three values that a child of the server gets. Do not log the environment.
+      # Check the three values that a child of the server gets. Do not log the environment. As root: a program can
+      # hide it from its own user.
       (
         unset PATH XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
         while IFS= read -r -d "" value; do
           case $value in PATH=*|XDG_RUNTIME_DIR=*|DBUS_SESSION_BUS_ADDRESS=*) export "$value" ;; esac
-        done <"/proc/$pid/environ"
+        done < <(sudo cat "/proc/$pid/environ")
         test "$XDG_RUNTIME_DIR" = /run/user/1000
         for program in claude codex git; do type -P "$program" >/dev/null; done
         systemctl --user is-active default.target
@@ -261,6 +309,28 @@ servers_answer() {
     tailscale status --json | jq -e ".BackendState == \"NeedsLogin\" and (.AuthURL | startswith(\"https://login.tailscale.com/\"))"
     tailscale debug prefs | jq -e ".OperatorUser == \"agent\""
     agos-check'
+}
+
+# GOAT 2 can listen on the address that Tailscale gives. This is such an address without a tailnet behind it.
+goat_on_the_tailnet() {
+  in_vm 'set -e
+    address=100.$((64 + RANDOM % 64)).$((RANDOM % 256)).$((1 + RANDOM % 254))
+    listens() { ss -Hltn "sport = :47021" | grep -F "$address:47021"; }
+    sudo ip link add tailscale0 type dummy 2>/dev/null || true
+    sudo ip addr add "$address/32" dev tailscale0
+    sudo ip link set tailscale0 up
+    sudo systemctl restart goat2
+    for _ in {1..60}; do [[ $(</var/lib/goat2/agos-state) != running ]] || break; sleep 1; done
+    sleep 8
+    if listens; then echo "a new installation listens on the tailnet"; exit 1; fi
+    # It does when somebody asks for it, so this test would see it.
+    goat2 settings set directMode tailnet
+    for _ in {1..20}; do ! listens || break; sleep 0.5; done
+    listens
+    goat2 settings set directMode off
+    sleep 4
+    if listens; then exit 1; fi
+    sudo ip addr del "$address/32" dev tailscale0'
 }
 
 # Use a synthetic key in the disposable guest. Never expose a key or a login URL in test output.
@@ -277,10 +347,10 @@ install -m 600 "$probe" "$key"
 systemctl set-property --runtime tailscale.service IPAddressDeny=any
 systemctl start tailscale
 for _ in {1..80}; do
-  journalctl -bu tailscale -o cat | grep -q 'could not check the key' && break
+  journalctl -b -u tailscale -o cat | grep -q 'could not check the key' && break
   sleep 1
 done
-journalctl -bu tailscale -o cat | grep -q 'could not check the key'
+journalctl -b -u tailscale -o cat | grep -q 'could not check the key'
 cmp "$probe" "$key"
 systemctl set-property --runtime tailscale.service IPAddressDeny=
 systemctl restart tailscale
@@ -290,7 +360,7 @@ for _ in {1..60}; do
 done
 test ! -e "$key"
 test -e /run/tailscale/agos-key-refused
-if journalctl -bu tailscale -o cat | grep -Fq -f "$probe"; then exit 1; fi
+if journalctl -b -u tailscale -o cat | grep -Fq -f "$probe"; then exit 1; fi
 GUEST
   local status=$?
   ((status == 0)) || return "$status"
@@ -330,9 +400,11 @@ disk_tests() (
   if [[ ${AGOS_SERVERS:-} == 1 ]]; then
     expect - "a download says how far it is, and goes on after a restart" downloads_go_on
     expect - "the downloaded servers answer" servers_answer
+    expect - "GOAT 2 listens on the tailnet only when its owner wants it" goat_on_the_tailnet
   fi
   expect - "the $mode installation has its config and takes an edit" installed
   expect - "a new release brings its $mode base, and the config stays" updates "$mode" "$next_base" "$release_key"
+  expect - "auto_update turns the timer on and off" updates_alone
   expect - "another computer in the tailnet gets past the firewall" add_peer
   expect - "change SSH keys and access without a new base" rotate_key
   halt

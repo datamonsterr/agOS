@@ -25,9 +25,10 @@ def disk_text(disk):
 class Flow:
     """`machine` is the computer: see Machine in __main__.py, and the one in the tests."""
 
-    def __init__(self, machine, bundle):
+    def __init__(self, machine, bundle, presets):
         self.machine = machine
         self.bundle = bundle
+        self.presets = presets
         self.known = {item["id"] for group in bundle for item in group["items"]}
         self.titles = {item["id"]: item["title"] for group in bundle for item in group["items"]}
         self.lock = threading.RLock()
@@ -46,6 +47,7 @@ class Flow:
         self.writable = False
         self.disks = []
         self.raid = False
+        self.no_choice = {"disks": [], "removable": False}
         self.sticks = []
         self.notice = None  # why it asks again
         self.network = {"state": "waiting", "error": None}
@@ -77,10 +79,12 @@ class Flow:
                 "checks": self.checks(),
                 "disks": [{**d, "name": self.name(d)} for d in self.disks],
                 "raid": self.raid,
+                "no_choice": self.no_choice,
                 "notice": self.notice,
                 "name": self.name(),
                 "zone": answers.get("timezone") or self.zone,
                 "bundle": self.bundle,
+                "presets": self.presets,
                 "chosen": answers.get("bundle"),
                 "chosen_keys": answers.get("ssh_keys", []),
                 "stick_keys": self.keys,
@@ -127,7 +131,8 @@ class Flow:
     def warnings(self, bundle):
         """What works, and is probably not what somebody wants. For the last page before the install."""
         chosen = set(bundle)
-        servers = " and ".join(self.titles[i] for i in ("goat2", "t3code", "orca") if i in chosen and i in self.titles)
+        *first, last = [self.titles[i] for i in ("goat2", "t3code", "orca") if i in chosen] or [""]
+        servers = " and ".join(filter(None, (", ".join(first), last)))
         found = []
         if servers and "git" not in chosen:
             found.append(f"{servers} cannot work on code without Git.")
@@ -135,6 +140,8 @@ class Flow:
             found.append(f"Without SSH, you can use {servers} only at the machine itself.")
         if "tailscale" in chosen and "ssh" not in chosen:
             found.append("Without SSH, nobody can log in over Tailscale.")
+        for one, needs in self.presets["languages"].items():
+            found += [f"{self.titles[one]} cannot build programs without {self.titles[i]}." for i in needs if one in chosen and i not in chosen]
         return found
 
     def show(self, screen, **values):
@@ -198,9 +205,9 @@ class Flow:
 
     def look_at_disks(self):
         self.say("Looking at the disks")
-        found, raid, sticks = self.machine.scan(self.say)
+        found, raid, sticks, no_choice = self.machine.scan(self.say)
         with self.lock:
-            self.disks, self.raid, self.sticks = found, raid, sticks
+            self.disks, self.raid, self.sticks, self.no_choice = found, raid, sticks, no_choice
 
     def two_sticks(self):
         """Linux can take either of them for its own files. So nobody knows whose answers these are."""
@@ -363,7 +370,7 @@ class Flow:
     def begin(self, given, seen):
         """Checks the answers of the page and starts. `given` can have only a disk: the rest is saved. `seen`
         has the marks of the disks as the page has shown them: the owner agreed to erase one of these."""
-        now, raid, sticks = self.machine.scan()
+        now, raid, sticks, no_choice = self.machine.scan()
         with self.lock:
             if self.screen not in ("form", "ask", "failed"):
                 raise saved.Bad("an install runs already")
@@ -390,7 +397,7 @@ class Flow:
                     raise saved.Bad(f"this disk has {disk['size']}, and agOS needs 20 GB")
             if "tailscale_key" in given:
                 self.secrets["tailscale_key"] = given["tailscale_key"].strip()
-            self.answers, self.disks, self.raid, self.sticks = answers, now, raid, sticks
+            self.answers, self.disks, self.raid, self.sticks, self.no_choice = answers, now, raid, sticks, no_choice
             self.damaged = False
             if not disk or not same:
                 self.show("ask", notice=OTHER_DISKS)

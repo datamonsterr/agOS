@@ -13,7 +13,7 @@ SMALLEST = 20 * GB
 STICK_LABELS = {"AGOS-INSTALL", "AGOS-STICK"}
 # A machine finds its own partitions by these, so only one disk in it may have them.
 AGOS_LABELS = {"agos-root", "agos-boot", "AGOS-BOOT"}
-COLUMNS = "NAME,PATH,TYPE,SIZE,MODEL,VENDOR,SERIAL,TRAN,RM,RO,FSTYPE,LABEL,PARTLABEL,PARTTYPENAME,PTTYPE,PTUUID,PARTUUID,UUID,WWN,MOUNTPOINTS"
+COLUMNS = "NAME,PATH,TYPE,SIZE,MODEL,VENDOR,SERIAL,TRAN,ROTA,RM,RO,FSTYPE,LABEL,PARTLABEL,PARTTYPENAME,PTTYPE,PTUUID,PARTUUID,UUID,WWN,MOUNTPOINTS"
 MIB = 1 << 20
 # Names of file systems, for the owner of the disk.
 SYSTEMS = {
@@ -29,6 +29,7 @@ SYSTEMS = {
     "xfs": "Linux",
     "zfs_member": "a ZFS pool",
 }
+FILE_SYSTEMS = {"vfat": "FAT", "exfat": "exFAT", "ntfs": "NTFS", "apfs": "APFS", "hfsplus": "HFS+", "crypto_LUKS": "encrypted", "LVM2_member": "LVM"}
 RAID = {"isw_raid_member", "linux_raid_member", "ddf_raid_member"}
 
 
@@ -46,17 +47,21 @@ def is_stick(disk):
     return any(d.get("label") in STICK_LABELS or "/iso" in (d.get("mountpoints") or []) for d in family(disk))
 
 
-def is_internal(disk):
-    """Not a stick, a card or a USB disk: these belong to another machine."""
+def is_disk(disk):
     return (
         disk["type"] == "disk"
-        and disk.get("tran") != "usb"
-        and not disk.get("rm")
-        and not disk.get("ro")
-        and disk.get("card") != "SD"
         and disk["size"] > 0
         and not re.match(r"(loop|zram|ram|sr|fd|nbd|md|dm-|mtdblock)|mmcblk\d+(boot|rpmb)", disk["name"])
     )
+
+
+def is_removable(disk):
+    """A stick, a card or a USB disk: these belong to another machine."""
+    return disk.get("tran") == "usb" or bool(disk.get("rm")) or disk.get("card") == "SD"
+
+
+def is_internal(disk):
+    return is_disk(disk) and not is_removable(disk) and not disk.get("ro")
 
 
 def is_unfinished(disk):
@@ -128,6 +133,8 @@ def content(disk):
 
 
 def size_name(size):
+    if size < GB:
+        return f"{round(size / 1000**2)} MB"
     return f"{size / 1000 / GB:.1f} TB" if size >= 1000 * GB else f"{round(size / GB)} GB"
 
 
@@ -166,6 +173,42 @@ def name(disk):
     return re.sub(r"[\s_]+", " ", " ".join(p for p in parts if p and p != "ATA")) or "Disk without a name"
 
 
+def kind(disk):
+    """Only when the kernel is sure. It also says "turns" for disks that it does not know."""
+    if disk.get("tran") == "nvme":
+        return "NVMe"
+    if disk.get("card") == "MMC":
+        return "eMMC"
+    if disk.get("rota") is False:
+        return "SSD"
+    return "Hard disk" if disk.get("rota") and disk.get("tran") in ("sata", "ata", "sas") else ""
+
+
+def partitions(disk):
+    """So that a person recognises the disk. A disk can also be one file system without partitions."""
+    parts = disk.get("children") or ([disk] if disk.get("fstype") else [])
+    return [
+        {
+            "name": p["name"],
+            "size": size_name(p["size"]),
+            "holds": FILE_SYSTEMS.get(p.get("fstype"), p.get("fstype")) or p.get("parttypename") or "unknown",
+            "label": p.get("label") or "",
+        }
+        for p in parts
+    ]
+
+
+def refusal(disk, disks):
+    """Why this disk cannot be chosen, or None. install.py looks at all of this again before it erases."""
+    if disk["size"] < SMALLEST:
+        return "Too small, agOS needs 20 GB"
+    if holder := in_use(disk):
+        return f"In use: {holder}"
+    if others := same_labels(disk["path"], disks):
+        return f"{others[0]['model']} has agOS, and this computer could start from the wrong disk"
+    return None
+
+
 def describe(disk):
     return {
         "path": disk.get("id") or disk["path"],
@@ -173,6 +216,8 @@ def describe(disk):
         "model": name(disk),
         "serial": (disk.get("serial") or "").strip(),
         "size": size_name(disk["size"]),
+        "kind": kind(disk),
+        "partitions": partitions(disk),
         "content": content(disk),
         "agos": has_agos(disk),
         "labels": bool(agos_parts(disk)),
@@ -185,7 +230,17 @@ def describe(disk):
 
 
 def internal(disks):
-    return [describe(d) for d in disks if is_internal(d) and not is_stick(d)]
+    return [describe(d) | {"refused": refusal(d, disks)} for d in disks if is_internal(d) and not is_stick(d)]
+
+
+def no_choice(disks):
+    """What a person could look for in the list: disks that nobody can write on, and whether there are USB
+    disks other than the stick."""
+    others = [d for d in disks if is_disk(d) and not is_stick(d) and not is_internal(d)]
+    return {
+        "disks": [describe(d) | {"refused": "Read-only"} for d in others if not is_removable(d)],
+        "removable": any(is_removable(d) for d in others),
+    }
 
 
 def sticks(disks):

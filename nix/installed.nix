@@ -27,6 +27,10 @@
   services.timesyncd.enable = true;
   # Also after "exit". There is no password, so a question for one would lock the console.
   services.getty.autologinUser = "agent";
+  # For the boot menu, which adds the version. This name is in the initrd too: with a version there, each
+  # release would write a new one into /boot.
+  system.nixos.distroName = "agOS";
+  system.nixos.extraOSReleaseArgs.PRETTY_NAME = "agOS";
   services.getty.greetingLine = "<<< agOS ${config.system.nixos.label} (\\m) - \\l >>>";
   services.getty.helpLine = lib.mkForce "";
   users.users.agent.uid = 1000;

@@ -30,6 +30,7 @@ spec.loader.exec_module(page)
 
 GB = disks.GB
 BUNDLE = [{"title": "Access", "items": [{"id": "ssh", "title": "SSH", "packages": []}, {"id": "claude-code", "title": "Claude Code", "packages": ["claude-code"]}]}]
+PRESETS = {"start": [], "languages": {"rust": ["c"], "c": []}}
 KEY = "ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + b"k" * 32).decode()
 
 
@@ -76,6 +77,35 @@ class Disks(unittest.TestCase):
         self.assertEqual(self.names(disk("sdc", tran="usb"), disk("sdd", rm=True), disk("sde", ro=True), disk("sr0", type="rom")), [])
         self.assertEqual(self.names(disk("mmcblk0", tran="mmc", card="SD"), disk("mmcblk1boot0"), disk("zram0"), disk("loop1"), disk("sdf", size=0)), [])
         self.assertEqual(self.names(disk("mmcblk1", tran="mmc", card="MMC"), disk("vda", tran="virtio")), ["/dev/mmcblk1", "/dev/vda"])
+
+    def test_says_why_a_disk_is_no_choice(self):
+        def why(*found):
+            return [d["refused"] for d in disks.internal(found)]
+
+        self.assertEqual(why(STICK, NVME, WINDOWS), [None, None])
+        self.assertEqual(why(disk("sdc", 8 * GB), disk("sdd", parts=[{"mountpoints": ["/mnt"]}])), ["Too small, agOS needs 20 GB", "In use: /dev/sdd1 is in use at /mnt"])
+        old = {**AGOS, "model": "Old"}
+        self.assertEqual(why(old, NVME), [None, "Old has agOS, and this computer could start from the wrong disk"])
+        self.assertEqual(why(cut_off("sda"), NVME)[1], "Old has agOS, and this computer could start from the wrong disk")
+        locked = disk("sde", ro=True, model="Locked")
+        self.assertEqual([(d["model"], d["refused"]) for d in disks.no_choice([STICK, NVME, locked])["disks"]], [("Locked", "Read-only")])
+
+    def test_says_when_there_are_usb_disks(self):
+        self.assertFalse(disks.no_choice([STICK, NVME, disk("loop1"), disk("sr0", type="rom", rm=True)])["removable"])
+        for other in (disk("sdc", tran="usb"), disk("mmcblk0", tran="mmc", card="SD")):
+            self.assertTrue(disks.no_choice([STICK, NVME, other])["removable"])
+            self.assertEqual(disks.no_choice([STICK, NVME, other])["disks"], [])
+
+    def test_describes_a_disk_for_its_owner(self):
+        kinds = [(NVME, "NVMe"), (disk("sda", tran="sata", rota=False), "SSD"), (disk("sda", tran="sata", rota=True), "Hard disk"),
+                 (disk("vda", tran="virtio", rota=True), ""), (disk("mmcblk1", tran="mmc", card="MMC", rota=False), "eMMC")]  # fmt: skip
+        for one, name in kinds:
+            self.assertEqual(disks.describe(one)["kind"], name)
+        parts = [{"fstype": "vfat", "size": 104857600, "label": "SYSTEM"}, {"parttypename": "Microsoft reserved"}, {"fstype": "ntfs", "size": 255 * GB}, {}]
+        self.assertEqual([tuple(p.values()) for p in disks.describe(disk("sda", parts=parts))["partitions"]], [
+            ("sda1", "105 MB", "FAT", "SYSTEM"), ("sda2", "1 GB", "Microsoft reserved", ""), ("sda3", "255 GB", "NTFS", ""), ("sda4", "1 GB", "unknown", "")])  # fmt: skip
+        self.assertEqual([p["holds"] for p in disks.describe(disk("sda", fstype="ext4"))["partitions"]], ["ext4"])
+        self.assertEqual(disks.describe(NVME)["partitions"], [])
 
     def test_says_what_is_on_it(self):
         self.assertIsNone(disks.content(NVME))
@@ -475,7 +505,7 @@ class Computer:
         if self.blind:
             raise OSError(self.blind)
         found = [*self.sticks, *self.found]
-        return disks.internal(found), False, disks.sticks(found)
+        return disks.internal(found), False, disks.sticks(found), disks.no_choice(found)
 
     def has_address(self):
         return self.online
@@ -655,7 +685,7 @@ class Flow(unittest.TestCase):
         (folder / "machines.json").write_text(history or json.dumps({"machines": [{"name": n} for n in machines]}))
         self.machine = Computer(self.root, *found)
         self.machine.online = online
-        run = flow.Flow(self.machine, BUNDLE)
+        run = flow.Flow(self.machine, BUNDLE, PRESETS)
         threading.Thread(target=run.start, daemon=True).start()
         return run
 
@@ -865,7 +895,7 @@ class Flow(unittest.TestCase):
     def test_two_sticks(self):
         run = self.flow(NVME, answers={})
         self.wait(run, "done")
-        run = flow.Flow(self.machine, BUNDLE)
+        run = flow.Flow(self.machine, BUNDLE, PRESETS)
         self.machine.sticks, self.machine.installed = [STICK, {**STICK, "name": "sdz"}], []
         run.start()
         self.assertEqual((run.screen, self.machine.installed), ("two-sticks", []))
@@ -987,13 +1017,16 @@ class Flow(unittest.TestCase):
 
     def test_warnings(self):
         run = self.flow(WINDOWS)
-        run.titles = {"goat2": "GOAT 2", "t3code": "T3 Code", "git": "Git", "ssh": "SSH"}
+        run.titles = {"goat2": "GOAT 2", "t3code": "T3 Code", "orca": "Orca", "git": "Git", "ssh": "SSH", "rust": "Rust", "c": "C and C++"}
         for bundle, says in (
             (["goat2", "git", "ssh", "tailscale"], []),
             (["claude-code"], []),
             (["goat2", "t3code", "ssh"], ["GOAT 2 and T3 Code cannot work on code without Git."]),
+            (["goat2", "t3code", "orca", "ssh"], ["GOAT 2, T3 Code and Orca cannot work on code without Git."]),
             (["goat2", "git"], ["Without SSH, you can use GOAT 2 only at the machine itself."]),
             (["tailscale"], ["Without SSH, nobody can log in over Tailscale."]),
+            (["rust"], ["Rust cannot build programs without C and C++."]),
+            (["rust", "c"], []),
         ):
             self.assertEqual(run.warnings(bundle), says)
         self.wait(run, "form")
