@@ -82,15 +82,53 @@ priv fn toml_unquote_basic(raw: str) -> Option<str> {
     .None
 }
 
-priv fn toml_string_value(doc: str, key: str) -> Option<str> {
+/// Reads a top-level TOML key's raw value, stopping at the first table header.
+priv fn toml_top_raw(doc: str, key: str) -> Option<str> {
     let prefix = "$key = "
     for line in doc.lines() {
         let t = line.trim()
+        if t.starts_with("[") { return .None }
         if t.starts_with(prefix) {
-            return toml_unquote_basic(t[prefix.len()..].trim())
+            return .Some(t[prefix.len()..].trim())
         }
     }
     .None
+}
+
+/// Reads a key's raw value inside a specific `[section]` TOML table.
+priv fn toml_section_raw(doc: str, section: str, key: str) -> Option<str> {
+    let header = "[$section]"
+    let prefix = "$key = "
+    let in_sec = false
+    for line in doc.lines() {
+        let t = line.trim()
+        if t.starts_with("[") {
+            in_sec = t == header
+            continue
+        }
+        if in_sec && t.starts_with(prefix) {
+            return .Some(t[prefix.len()..].trim())
+        }
+    }
+    .None
+}
+
+priv fn toml_string_value(doc: str, key: str) -> Option<str> {
+    let .Some(raw) = toml_top_raw(doc, key) else { return .None }
+    toml_unquote_basic(raw)
+}
+
+priv fn toml_section_string(doc: str, section: str, key: str) -> Option<str> {
+    let .Some(raw) = toml_section_raw(doc, section, key) else { return .None }
+    toml_unquote_basic(raw)
+}
+
+priv fn assert_base_codex(cx: str) {
+    assert toml_string_value(cx, "approval_policy") == .Some("never")
+    assert toml_string_value(cx, "sandbox_mode") == .Some("danger-full-access")
+    assert toml_section_string(cx, "mcp_servers.box", "command") == .Some("agos-box")
+    assert toml_section_raw(cx, "mcp_servers.box", "args") == .Some("[\"mcp\"]")
+    assert toml_section_string(cx, "mcp_servers.box", "default_tools_approval_mode") == .Some("approve")
 }
 
 priv fn tricky_agent_text() -> str {
@@ -122,10 +160,7 @@ test "H11 empty profile keeps the base codex config and writes no other agent fi
         assert false
         return
     }
-    assert codex.starts_with(BASE_CODEX)
-    assert codex.contains("approval_policy = \"never\"")
-    assert codex.contains("sandbox_mode = \"danger-full-access\"")
-    assert codex.contains("[mcp_servers.box]")
+    assert_base_codex(codex)
     assert !has_leaf_containing(leaves, ".claude.json")
     assert !has_leaf_containing(leaves, "managed-mcp.json")
     assert !has_leaf_containing(leaves, "codex/AGENTS.md")
@@ -160,7 +195,7 @@ test "H11 instructions, skill, command and subagent render for all three from on
 
     // Codex
     let .Some(cx_cfg) = agent_leaf(leaves, "agents/codex/config.toml") else { assert false; return }
-    assert cx_cfg.starts_with(BASE_CODEX)
+    assert_base_codex(cx_cfg)
     assert toml_string_value(cx_cfg, "developer_instructions") == .Some(tricky.clone())
     let .Some(cx_skill) = agent_leaf(leaves, "agents/codex/skills/my-skill/SKILL.md") else { assert false; return }
     assert cx_skill.contains(tricky)
@@ -211,7 +246,7 @@ test "H12 program MCP with plain env, same-name key and renamed key renders for 
             env: []
             keys: [
                 fleet.Key { name: "MCP_KEY", from: "MY_KEY", before: "" },
-                fleet.Key { name: "AUTH", from: "MY_KEY", before: "Bearer " },
+                fleet.Key { name: "AUTH", from: "MY_KEY", before: "Bearer \"$$X " },
             ]
         },
     ]
@@ -224,13 +259,18 @@ test "H12 program MCP with plain env, same-name key and renamed key renders for 
     assert json_str_at(mcp, ["mcpServers", "same", "env", "LOG_LEVEL"]) == .Some("info")
     assert json_str_at(mcp, ["mcpServers", "same", "env", "SAME_KEY"]) == .Some("$${SAME_KEY}")
     assert json_str_at(mcp, ["mcpServers", "ren", "env", "MCP_KEY"]) == .Some("$${MY_KEY}")
-    assert json_str_at(mcp, ["mcpServers", "ren", "env", "AUTH"]) == .Some("Bearer $${MY_KEY}")
+    assert json_str_at(mcp, ["mcpServers", "ren", "env", "AUTH"]) == .Some("Bearer \"$$X $${MY_KEY}")
 
     // Codex keeps base box server, uses env_vars for same-name key, and /bin/sh wrapper for renamed/prefixed keys.
     let .Some(cx) = agent_leaf(leaves, "agents/codex/config.toml") else { assert false; return }
-    assert cx.contains("[mcp_servers.box]")
-    assert cx.contains("[mcp_servers.same]") && cx.contains("SAME_KEY") && cx.contains("LOG_LEVEL")
-    assert cx.contains("[mcp_servers.ren]") && cx.contains("/bin/sh") && cx.contains("MCP_KEY") && cx.contains("MY_KEY") && cx.contains("Bearer ")
+    assert_base_codex(cx)
+    assert toml_section_string(cx, "mcp_servers.same", "command") == .Some("/bin/mcp")
+    assert cx.contains("SAME_KEY") && cx.contains("LOG_LEVEL")
+    assert toml_section_string(cx, "mcp_servers.ren", "command") == .Some("/bin/sh")
+    assert cx.contains("MCP_KEY") && cx.contains("MY_KEY") && cx.contains("Bearer ")
+    let .Some(ren_args) = toml_section_raw(cx, "mcp_servers.ren", "args") else { assert false; return }
+    // Ensure `before` with `"` and `$` is single-quoted or has `\$` escaped for sh -c.
+    assert ren_args.contains("'Bearer \\\"$$X '") || ren_args.contains("\\\\$$X")
 
     // OpenCode uses mcp.servers.<name> and {env:NAME}.
     let .Some(oc) = agent_leaf(leaves, "agents/opencode/opencode.json") else { assert false; return }
@@ -238,7 +278,7 @@ test "H12 program MCP with plain env, same-name key and renamed key renders for 
     assert json_str_at(oc, ["mcp", "servers", "same", "environment", "LOG_LEVEL"]) == .Some("info")
     assert json_str_at(oc, ["mcp", "servers", "same", "environment", "SAME_KEY"]) == .Some("{env:SAME_KEY}")
     assert json_str_at(oc, ["mcp", "servers", "ren", "environment", "MCP_KEY"]) == .Some("{env:MY_KEY}")
-    assert json_str_at(oc, ["mcp", "servers", "ren", "environment", "AUTH"]) == .Some("Bearer {env:MY_KEY}")
+    assert json_str_at(oc, ["mcp", "servers", "ren", "environment", "AUTH"]) == .Some("Bearer \"$$X {env:MY_KEY}")
 }
 
 test "H12 url MCP with Authorization Bearer and custom header renders for all three" {
@@ -263,9 +303,9 @@ test "H12 url MCP with Authorization Bearer and custom header renders for all th
     assert json_str_at(mcp, ["mcpServers", "web", "headers", "X-Key"]) == .Some("$${MY_KEY}")
 
     let .Some(cx) = agent_leaf(leaves, "agents/codex/config.toml") else { assert false; return }
-    assert cx.contains("[mcp_servers.web]")
-    assert cx.contains("http://127.0.0.1:8089/mcp")
-    assert cx.contains("bearer_token_env_var = \"MY_KEY\"")
+    assert_base_codex(cx)
+    assert toml_section_string(cx, "mcp_servers.web", "url") == .Some("http://127.0.0.1:8089/mcp")
+    assert toml_section_string(cx, "mcp_servers.web", "bearer_token_env_var") == .Some("MY_KEY")
     assert cx.contains("env_http_headers") && cx.contains("X-Key") && cx.contains("MY_KEY")
 
     let .Some(oc) = agent_leaf(leaves, "agents/opencode/opencode.json") else { assert false; return }
@@ -307,9 +347,9 @@ test "H13 claude splits managed and H7 settings, codex appends settings and rule
 
     // Codex keeps base, adds model and tui.status_line, and writes profile.rules verbatim.
     let .Some(cx) = agent_leaf(leaves, "agents/codex/config.toml") else { assert false; return }
-    assert cx.starts_with(BASE_CODEX)
+    assert_base_codex(cx)
     assert toml_string_value(cx, "model") == .Some("gpt-prof")
-    assert cx.contains("[tui]") && cx.contains("status_line = [\"model-name\", \"current-dir\"]")
+    assert toml_section_raw(cx, "tui", "status_line") == .Some("[\"model-name\", \"current-dir\"]")
     assert agent_leaf(leaves, "agents/codex/rules/profile.rules") == .Some(h.agents.codex_rules)
 
     // OpenCode puts permissions in /etc/opencode/opencode.json and other settings in H7 merge file.

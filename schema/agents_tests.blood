@@ -225,8 +225,8 @@ test "duplicate variables or headers in one MCP server are refused" {
     assert agents_problems(m_hdr) == [.DuplicateMcpKey { name: "box", server: "web", key: "x-key" }]
 }
 
-test "invalid MCP env or key from variable names are refused" {
-    for bad in ["", "1FOO", "FOO-BAR", "FOO BAR", "A.B"] {
+test "invalid MCP env or key names and from variable names are refused" {
+    for bad in ["", "1FOO", "FOO-BAR", "FOO BAR", "A.B", "A;B", "A=B", "$$(id)"] {
         let m1 = sample_agent_machine()
         m1.home.agents.mcp = [
             Mcp { name: "loc", kind: .Program { command: "echo", args: [] }, env: [EnvVar { name: bad.clone(), value: "1" }], keys: [] },
@@ -236,6 +236,14 @@ test "invalid MCP env or key from variable names are refused" {
         let m2 = sample_agent_machine()
         m2.home.agents.mcp = [url_mcp("web", [Key { name: "X-Key", from: bad.clone() }])]
         assert agents_problems(m2) == [.BadMcpEnvName { name: "box", server: "web", variable: bad.clone() }]
+
+        let m3 = sample_agent_machine()
+        m3.home.agents.mcp = [prog_mcp("loc", [Key { name: bad.clone(), from: "MY_KEY" }])]
+        assert agents_problems(m3) == [.BadMcpEnvName { name: "box", server: "loc", variable: bad.clone() }]
+
+        let m4 = sample_agent_machine()
+        m4.home.agents.mcp = [prog_mcp("loc", [Key { name: "MCP_KEY", from: bad.clone() }])]
+        assert agents_problems(m4) == [.BadMcpEnvName { name: "box", server: "loc", variable: bad.clone() }]
     }
 
     let ok = sample_agent_machine()
@@ -243,6 +251,29 @@ test "invalid MCP env or key from variable names are refused" {
         Mcp { name: "loc", kind: .Program { command: "echo", args: [] }, env: [EnvVar { name: "_OK_1", value: "x" }], keys: [Key { name: "MCP_KEY", from: "MY_KEY_2" }] },
     ]
     assert agents_problems(ok) == []
+}
+
+test "mcp server named box is refused because the base system owns it" {
+    let m = sample_agent_machine()
+    m.home.agents.mcp = [prog_mcp("box", [])]
+    assert agents_problems(m) == [.ReservedMcpName { name: "box", server: "box" }]
+
+    let m2 = sample_agent_machine()
+    m2.home.agents.mcp = [url_mcp("box", [])]
+    assert agents_problems(m2) == [.ReservedMcpName { name: "box", server: "box" }]
+}
+
+test "env on a url MCP server is refused" {
+    let m = sample_agent_machine()
+    m.home.agents.mcp = [
+        Mcp {
+            name: "web"
+            kind: .Url { url: "http://127.0.0.1:8080/mcp" }
+            env: [EnvVar { name: "FOO", value: "bar" }]
+            keys: []
+        },
+    ]
+    assert agents_problems(m) == [.EnvOnUrlMcp { name: "box", server: "web" }]
 }
 
 test "before on a url header is only allowed as Bearer for Authorization" {
@@ -330,6 +361,8 @@ test "agent explanations name the machine and what to fix" {
     assert AgentsInvalid.BadAgentName { name: "box", kind: "skill", item: "Bad" }.explain().contains("\"box\"")
     assert AgentsInvalid.BadAgentName { name: "box", kind: "skill", item: "Bad" }.explain().contains("Bad")
     assert AgentsInvalid.DuplicateAgentName { name: "box", kind: "command", item: "dup" }.explain().contains("dup")
+    assert AgentsInvalid.ReservedMcpName { name: "box", server: "box" }.explain().contains("\"box\"")
+    assert AgentsInvalid.EnvOnUrlMcp { name: "box", server: "web" }.explain().contains("web")
     assert AgentsInvalid.BadSkillSource { name: "box", skill: "s" }.explain().contains("s")
     assert AgentsInvalid.BadSkillFrontmatter { name: "box", skill: "s" }.explain().contains("s")
     assert AgentsInvalid.AgentSettingsNotTable { name: "box", program: "claude" }.explain().contains("claude")
@@ -338,4 +371,29 @@ test "agent explanations name the machine and what to fix" {
     assert AgentsInvalid.BadMcpEnvName { name: "box", server: "loc", variable: "1A" }.explain().contains("1A")
     assert AgentsInvalid.BadKeyBefore { name: "box", server: "web", header: "X-Key" }.explain().contains("X-Key")
     assert AgentsInvalid.SecretInAgents { name: "box", path: "agents.instructions" }.explain().contains("agents.instructions")
+}
+
+test "problems reports agent errors through validate" {
+    let m = sample_agent_machine()
+    m.home.agents.skills = [Skill { name: "Bad", text: "no frontmatter" }]
+    m.home.agents.mcp = [prog_mcp("box", [])]
+    let found = problems(m)
+    assert found.contains(AgentsInvalid.BadAgentName { name: "box", kind: "skill", item: "Bad" }.to_invalid())
+    assert found.contains(AgentsInvalid.ReservedMcpName { name: "box", server: "box" }.to_invalid())
+}
+
+test "agents settings conflict with home.settings for the same file" {
+    let m = sample_agent_machine()
+    m.home.agents.claude = ajval("{\"model\":\"claude-sonnet-5-5\"}")?
+    m.home.settings = [
+        Settings { path: ".claude/settings.json", format: .Json, keep: true, value: ajval("{\"theme\":\"dark\"}")? },
+    ]
+    assert problems(m) == [.HomeFileTwice { name: "box", path: ".claude/settings.json" }]
+
+    let m2 = sample_agent_machine()
+    m2.home.agents.opencode = ajval("{\"model\":\"fake/m\"}")?
+    m2.home.settings = [
+        Settings { path: ".config/opencode/opencode.json", format: .Json, keep: true, value: ajval("{\"theme\":\"dark\"}")? },
+    ]
+    assert problems(m2) == [.HomeFileTwice { name: "box", path: ".config/opencode/opencode.json" }]
 }

@@ -1,5 +1,5 @@
 namespace compose
 
 /// Leaves under `home/` for Claude Code, Codex and OpenCode, from one source.
-/// Always includes `agents/codex/config.toml`, starting with `base_codex`.
+/// Always includes `agents/codex/config.toml`: plain base keys, plain profile keys, then all tables.
 priv fn agent_leaves(h: fleet.Home, base_codex: str) -> Vec<(str, str, bool)> { [] }

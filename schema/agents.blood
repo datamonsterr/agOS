@@ -67,6 +67,8 @@ pub enum AgentsInvalid {
     BadAgentName { name: str, kind: str, item: str }
     /// `kind` is "skill", "command", "subagent", or "mcp".
     DuplicateAgentName { name: str, kind: str, item: str }
+    ReservedMcpName { name: str, server: str }
+    EnvOnUrlMcp { name: str, server: str }
     BadSkillSource { name: str, skill: str }
     BadSkillFrontmatter { name: str, skill: str }
     /// `program` is "claude", "codex", or "opencode".
@@ -85,6 +87,10 @@ pub fn AgentsInvalid.explain(p: AgentsInvalid) -> str {
             "machine \"$name\": agent $kind \"$item\": use 1 to 64 of a-z, 0-9 and -, with no - at the start or end"
         .DuplicateAgentName { name, kind, item } =>
             "machine \"$name\": agent $kind \"$item\" is listed twice (skills and commands share names)"
+        .ReservedMcpName { name, server } =>
+            "machine \"$name\": agent mcp \"$server\" is reserved by the base system; choose another name"
+        .EnvOnUrlMcp { name, server } =>
+            "machine \"$name\": agent mcp \"$server\": env is only allowed for Program servers; remove env or use keys"
         .BadSkillSource { name, skill } =>
             "machine \"$name\": agent skill \"$skill\": set exactly one of text or from"
         .BadSkillFrontmatter { name, skill } =>
@@ -102,6 +108,10 @@ pub fn AgentsInvalid.explain(p: AgentsInvalid) -> str {
         .SecretInAgents { name, path } =>
             "machine \"$name\": remove the private key or token from \"$path\". Everybody on the machine can read the store"
     }
+}
+
+pub fn AgentsInvalid.to_invalid(p: AgentsInvalid) -> Invalid {
+    .Area { text: p.explain() }
 }
 
 pub fn agents_problems(m: Machine) -> Vec<AgentsInvalid> { [] }
