@@ -118,5 +118,5 @@ tests() {
   expect U4 "replacing sshd_config adds a port, lock-outs are refused pre-switch, and logrotate becomes a link" u4_replace_sshd_and_logrotate
   expect U4 "a directory with a local file blocks a replacement before the new service starts" file_in_the_way
   expect U10 "a folder has owner and mode, 2 s age deletes only old files, bad ages and paths are refused, undo keeps it" u10_folder_age_and_undo
-  expect - "sshd_config replacement adds a port and refuses login restrictions before switching (U2, partial)" u2_sshd_part
+  expect U2 "sshd_config replacement adds a port and refuses login restrictions before switching" u2_sshd_part
 }

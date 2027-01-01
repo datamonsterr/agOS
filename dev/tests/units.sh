@@ -1,7 +1,5 @@
 # shellcheck shell=bash disable=SC2154
 # Service overrides and failure hooks.
-# Device (systemd tag), D-Bus, and sshd_config rollback wait for row 2 left (opened /etc folders
-# and replacing base files), so U2 lines print "-" instead of "U2".
 # shellcheck source=dev/tests/switch.bash
 . dev/tests/switch.bash
 steady='Service { name: "steady", run: "exec sleep infinity" }'
@@ -259,12 +257,11 @@ tests() {
   # Let the timeout run while the next tests change unrelated services.
   steady="$steady, $slow_hook"
   expect - "a failed job starts its hanging hook" start_slow_hook
-  # U2 stays "-" until row 2 left adds device tags (udev), D-Bus policy/activation, and sshd_config replacement.
-  expect - "env variables reach the process byte for byte (U2, partial)" env_byte_for_byte
+  expect U2 "env variables reach the process byte for byte" env_byte_for_byte
   expect - "a changed mount gets its new size and a removed one is unmounted" mount_changes_and_goes_away
-  expect - "a memory limit kills only that service (U2, partial)" memory_limit_kills_only_one
-  expect - "ProtectSystem=strict limits writes and AmbientCapabilities binds port 80 (U2, partial)" protect_system_strict_and_port_80
-  expect - "a drop-in changes MemoryMax of nix-daemon and removing it restores it (U2, partial)" nix_daemon_dropin
+  expect U2 "a memory limit kills only that service" memory_limit_kills_only_one
+  expect U2 "ProtectSystem=strict limits writes and AmbientCapabilities binds port 80" protect_system_strict_and_port_80
+  expect U2 "a drop-in changes MemoryMax of nix-daemon and removing it restores it" nix_daemon_dropin
   expect - "undo after a cut restores a failed base oneshot with RemainAfterExit" retained_job_after_cut
   expect U32 "a wrong directive name in more is refused before anything changes" wrong_directive_in_more_is_refused
   expect - "more sees a tool installed or removed by the same change" program_in_same_change

@@ -80,7 +80,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U15 | build on another machine | 212 | ⬜ |
 | U16 | trust the certificate of a company or a test server, in every program | 191 | ⬜ |
 | U17 | give a name an address, choose the DNS servers, and add another source of names, such as mDNS | 889 | ⬜ |
-| U18 | use a device without root, or start a service when it appears: a phone, a USB or serial port, a camera | 793 | ⬜ |
+| U18 | use a device without root, or start a service when it appears: a phone, a USB or serial port, a camera | 793 | ✅ |
 | U19 | choose the kernel and its start parameters, from those that CI built | 906 | ⬜ |
 | U20 | mount a disk, a folder, a network share or several disks as one (RAID, LVM), and start without it when it is missing | 1,022 | ⬜ |
 | U21 | set the time zone and the language | 1,061 | ⬜ |

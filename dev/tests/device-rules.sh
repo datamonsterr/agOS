@@ -142,8 +142,8 @@ hanging_rule_does_not_hold_lock() {
 tests() {
   expect U4 "a rule with a mode and one by hand keep all base rules after undo, and reserved paths stay refused" u4_udev_hand_rule_and_refusals
   expect U18 "a udev rule gives the agent a device with uaccess and starts an OnDemand service via SYSTEMD_WANTS" u18_uaccess_and_on_demand_wants
-  expect - "a device starts an OnDemand service only when it appears (U2, partial)" u2_device_part
+  expect U2 "a device starts an OnDemand service only when it appears" u2_device_part
   expect U18 "package rules beside a local rule give the agent a device and a bus call starts the service" package_device_and_bus
-  expect - "a D-Bus policy with broken XML goes back (U2, partial)" u2_dbus_broken_xml_goes_back
+  expect U2 "a D-Bus policy with broken XML goes back" u2_dbus_broken_xml_goes_back
   expect - "a hanging udev rule does not hold the lock forever" hanging_rule_does_not_hold_lock
 }
