@@ -39,15 +39,21 @@ stays_awake() {
 file_watchers() { [[ $(</proc/sys/fs/inotify/max_user_watches) -ge 524288 ]]; }
 tmp_on_disk() { findmnt -no FSTYPE -T /tmp | grep -vx tmpfs; }
 firewall_ports() {
-  local table failed=0
+  local table rules jump problem problems=() failed=0
   for table in iptables ip6tables; do
-    if ! "$table" -w -C INPUT -j nixos-fw || ! "$table" -w -C nixos-fw -j agos-ports; then
-      echo "$table is missing a firewall rule. See journalctl -u firewall and restart firewall.service."
-      failed=1
-    elif "$table" -w -C agos-ports -j RETURN 2>/dev/null; then
-      echo "$table-restore failed to load /run/current-system/agos/ports. See journalctl -u firewall, fix the open ports and run agos apply."
-      failed=1
+    rules=$'\n'$("$table" -w -S)$'\n' || return 1
+    for jump in 'INPUT -j nixos-fw' 'nixos-fw -j agos-ports'; do
+      [[ $rules == *$'\n-A '"$jump"$'\n'* ]] ||
+        problems+=("$table is missing a firewall rule ($jump). See journalctl -u firewall and restart firewall.service.")
+    done
+    if [[ $rules == *$'\n-A agos-ports -j RETURN\n'* ]]; then
+      problems+=("$table-restore failed to load /run/current-system/agos/ports. See journalctl -u firewall, fix the open ports and run agos apply.")
     fi
+  done
+  for problem in "${problems[@]}"; do
+    grep -qxF "$problem" <<<"${AGOS_KNOWN_FAILED:-}" && continue
+    echo "$problem"
+    failed=1
   done
   return "$failed"
 }
@@ -132,6 +138,7 @@ runaway_dies_in() { # SLICE
 }
 
 if [[ ${1:-} == --ssh ]]; then ssh_refuses_passwords; exit; fi
+if [[ ${1:-} == --firewall ]]; then firewall_ports; exit; fi
 
 run() {
   local id=$1 name=$2 start=${EPOCHREALTIME/./} status=ok

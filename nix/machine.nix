@@ -58,17 +58,8 @@ let
     -A agos-ports -j RETURN
     -A nixos-fw -j agos-ports
   '';
-  loadPorts = pkgs.writeShellScript "agos-load-ports" ''
-    ports=/run/current-system/agos/ports
-    # Each COMMIT takes effect at once, even if the next line fails. Reading strips the final newline.
-    if ! rules=$(<"$ports") || [[ -z $rules || $rules == *$'\nCOMMIT\n'* ]]; then
-      echo "Cannot load $ports. Expected one list with COMMIT last." >&2
-    else
-      for restore in iptables-restore ip6tables-restore; do
-        "$restore" --noflush <<<"$rules" || echo "$restore could not load $ports" >&2
-      done
-    fi
-  '';
+  # A bad list fails activation, but must leave firewall.service running with closedPorts.
+  loadPorts = "-${lib.getExe agos.loadPorts} /run/current-system/agos/ports";
   # What NixOS does for /etc in each activation, for the folder in $1. It does not follow a link there, and
   # would find nothing and delete /etc/sudoers and the SSH keys.
   setupEtc =
@@ -97,9 +88,11 @@ in
       "$restore" --noflush <${closedPorts} || echo "$restore could not link agos-ports" >&2
     done
   '';
+  # Drop references to chains like nixos-fw-accept before NixOS recreates them.
+  networking.firewall.extraStopCommands = "ip46tables -F agos-ports 2>/dev/null || true";
   systemd.services.firewall.serviceConfig = {
-    ExecStartPost = "${loadPorts}";
-    ExecReload = lib.mkAfter [ "${loadPorts}" ];
+    ExecStartPost = loadPorts;
+    ExecReload = lib.mkAfter [ loadPorts ];
   };
   # Not on a machine: what evaluates or installs NixOS, and the manual of Nix.
   system.disableInstallerTools = true;
