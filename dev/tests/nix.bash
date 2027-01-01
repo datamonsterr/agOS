@@ -50,15 +50,18 @@ apply_nix() { # PACKAGES_BLOOD PARTS_BLOOD [VM_TIMEOUT_SECS] [ENV_PREFIX]
     in_vm "rm -rf agos && mkdir agos && tar -C agos -xm && $cmd"
 }
 
+switch_state() {
+  in_vm 'readlink /run/current-system && cat /run/agos-live &&
+    realpath /nix/var/nix/profiles/system && systemctl show -P MainPID nix-daemon.service' </dev/null
+}
+
 refuse_nix() { # LABEL PKGS_BLOOD PARTS_BLOOD PATTERN [FORBIDDEN_PATTERN] [ENV_PREFIX]
   local label=$1 pkgs=$2 parts=$3 pattern=$4 forbidden=${5:-} env_prefix=${6:-}
-  local before live_before prof_before daemon_before
-  before=$(system) || return
-  live_before=$(in_vm 'cat /run/agos-live' </dev/null) || return
-  prof_before=$(in_vm 'realpath /nix/var/nix/profiles/system' </dev/null) || return
-  daemon_before=$(in_vm 'systemctl show -P MainPID nix-daemon.service' </dev/null) || return
-  if apply_nix "$pkgs" "$parts" 30 "$env_prefix" >"$state/nix-refused" 2>&1; then
-    echo "$label unexpectedly succeeded" >&2
+  local before after rc=0
+  before=$(switch_state) || return
+  apply_nix "$pkgs" "$parts" 30 "$env_prefix" >"$state/nix-refused" 2>&1 || rc=$?
+  if ((rc != 1 && rc != 3)); then
+    echo "$label expected a refusal, got exit $rc" >&2
     return 1
   fi
   if grep -q 'so this machine is back on' "$state/nix-refused"; then
@@ -76,10 +79,12 @@ refuse_nix() { # LABEL PKGS_BLOOD PARTS_BLOOD PATTERN [FORBIDDEN_PATTERN] [ENV_P
     echo "$label output unexpectedly contained forbidden text: $forbidden" >&2
     return 1
   fi
-  [[ $(system) == "$before" ]] || { echo "$label changed /run/current-system" >&2; return 1; }
-  [[ $(in_vm 'cat /run/agos-live' </dev/null) == "$live_before" ]] || { echo "$label changed /run/agos-live" >&2; return 1; }
-  [[ $(in_vm 'realpath /nix/var/nix/profiles/system' </dev/null) == "$prof_before" ]] || { echo "$label changed system profile" >&2; return 1; }
-  [[ $(in_vm 'systemctl show -P MainPID nix-daemon.service' </dev/null) == "$daemon_before" ]] || { echo "$label restarted nix-daemon.service" >&2; return 1; }
+  after=$(switch_state) || return
+  if [[ $after != "$before" ]]; then
+    echo "$label changed the current system, live system, profile or daemon PID" >&2
+    diff -u <(echo "$before") <(echo "$after") >&2
+    return 1
+  fi
   echo "--    refused $label"
 }
 
