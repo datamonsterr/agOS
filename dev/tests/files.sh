@@ -96,6 +96,23 @@ u10_folder_age_and_undo() {
   in_vm 'test -d /srv/agos-dir-test && test -e /srv/agos-dir-test/new'
 }
 
+home_folders() {
+  in_vm 'mkdir -m 0700 ~/agos-private && ! test -e ~/agos-tree' || return
+  config_files 'folder("/home/agent/agos-tree/shared/a", "agent", "0750"),
+    folder("/home/agent/agos-tree/shared/b"), folder("/home/agent/agos-private/c"),
+    folder("/home/agent/agos-tree/explicit/d"), folder("/home/agent/agos-tree/explicit", "agent", "0710")' || return
+  in_vm 'bash -se' <<'SH' | grep -Fx created || return
+[[ $(stat -c "%U %a" ~/agos-tree) == "agent 755" ]]
+[[ $(stat -c "%U %a" ~/agos-tree/shared) == "agent 755" ]]
+[[ $(stat -c "%U %a" ~/agos-tree/shared/a) == "agent 750" ]]
+[[ $(stat -c "%U %a" ~/agos-tree/explicit) == "agent 710" ]]
+[[ $(stat -c "%U %a" ~/agos-private) == "agent 700" ]]
+touch ~/agos-tree/shared/{a,b}/mine ~/agos-tree/explicit/d/mine ~/agos-private/c/mine
+echo created
+SH
+  undo_within 1 && in_vm 'test -f ~/agos-tree/shared/a/mine && test -f ~/agos-private/c/mine'
+}
+
 u2_sshd_part() {
   local base_sshd good_sshd bad_sshd before deny
   base_sshd=$(in_vm cat /etc/ssh/sshd_config) || return
@@ -118,5 +135,6 @@ tests() {
   expect U4 "replacing sshd_config adds a port, lock-outs are refused pre-switch, and logrotate becomes a link" u4_replace_sshd_and_logrotate
   expect U4 "a directory with a local file blocks a replacement before the new service starts" file_in_the_way
   expect U10 "a folder has owner and mode, 2 s age deletes only old files, bad ages and paths are refused, undo keeps it" u10_folder_age_and_undo
+  expect U10 "nested home folders get writable parents and preserve existing and explicit permissions" home_folders
   expect U2 "sshd_config replacement adds a port and refuses login restrictions before switching" u2_sshd_part
 }

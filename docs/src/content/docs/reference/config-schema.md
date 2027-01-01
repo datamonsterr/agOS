@@ -250,7 +250,7 @@ Add these helpers from `schema/file.blood` to `parts`. They apply now and at boo
 
 Undo restores saved kernel values, overwriting later manual edits. Restoring `net.ipv4.ip_forward` can affect running containers. Undo leaves folders and their contents in place.
 
-Use `folder` for a new folder below a system folder or a home. It refuses the home itself and folders the base system manages. A handwritten `tmpfiles.d` file can set a group and bypasses the age and path checks of `folder`. For example, `d /tmp 1777 root root 10d` keeps the usual permissions on `/tmp`.
+Use `folder` for a new folder below a system folder or a home. It refuses the home itself and folders the base system manages. Under a home, the user owns any missing parent folders that agOS creates. Existing parents keep their permissions. A handwritten `tmpfiles.d` file can set a group and bypasses the age and path checks of `folder`. For example, `d /tmp 1777 root root 10d` keeps the usual permissions on `/tmp`.
 
 `agos apply` also reads files in `modules-load.d`, `modprobe.d`, `sysctl.d`, `tmpfiles.d`, `udev/rules.d` and `dbus-1/system.d` under `/etc`. Use `.rules` for udev and `.conf` elsewhere. Packages can supply udev rules in `lib` or `etc` and D-Bus policies and services in `share/dbus-1`. A bad udev rule in a package gives a warning. A bad rule in your own `File` stops the switch. A rule change sends events to all devices. If no rule resets a device's rights, reconnect it or restart the machine.
 

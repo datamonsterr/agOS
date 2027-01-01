@@ -27,15 +27,43 @@ priv fn etc_link(mut t: Tree, at: str, to: str) {
     for suffix in ["mode", "uid", "gid"] { let _ = t.leaves.remove("etc/$at.$suffix") }
 }
 
+priv fn declared_folders(files: Vec<fleet.File>) -> Set<str> {
+    let folders: Set<str> = Set.new()
+    for f in files {
+        if !f.path.starts_with("/etc/tmpfiles.d/") { continue }
+        for line in f.text.lines() {
+            let words = std.text.words_views(line)
+            if words.len() >= 2 && words[0] == "d" { let _ = folders.insert_str_view(words[1]) }
+        }
+    }
+    folders
+}
+
+// Otherwise tmpfiles creates missing parents as root, then refuses to cross into them.
+priv fn home_parents(f: fleet.File, mut folders: Set<str>) -> str {
+    if !f.path.starts_with("/etc/tmpfiles.d/00-agos-") || !f.text.starts_with("d /home/") { return "" }
+    let parts = f.text.split(" ")[1].split("/")
+    let text = ""
+    let parent = "/home/${parts[2]}"
+    for i in 3..(parts.len() - 1) {
+        parent.push("/${parts[i]}")
+        if folders.insert(parent.clone()) { text.push("d $parent :0755 :${parts[2]} - -\n") }
+    }
+    text
+}
+
 priv fn add_etc(mut t: Tree, own: str, files: Vec<fleet.File>, rules: Map<str, str>) {
     let list: Vec<str> = []
     rules.for_each { at, to =>
         etc_link(mut t, at, to)
         list.push("$at -> $to\n")
     }
+    let folders = declared_folders(files)
     for f in files {
         let at = f.path[5..].clone()
-        t.put_text("files/$at", f.text)
+        let text = home_parents(f, mut folders)
+        text.push(f.text)
+        t.put_text("files/$at", text)
         etc_link(mut t, at, "$own/files/$at")
         // A link follows /run/current-system. A copy needs setup-etc even for a text change.
         if f.mode == "" && f.owner == "root" && f.group == "root" {
@@ -45,7 +73,7 @@ priv fn add_etc(mut t: Tree, own: str, files: Vec<fleet.File>, rules: Map<str, s
             t.put_text("etc/$at.mode", mode)
             t.put_text("etc/$at.uid", f.owner)
             t.put_text("etc/$at.gid", f.group)
-            list.push("$at $mode ${f.owner} ${f.group} ${nix_hash(f.text)}\n")
+            list.push("$at $mode ${f.owner} ${f.group} ${nix_hash(text)}\n")
         }
     }
     list.sort()

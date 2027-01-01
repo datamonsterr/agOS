@@ -102,6 +102,25 @@ priv fn lf_live_map(t: Tree) -> Map<str, str> fails { NotFound, std.Malformed } 
     out
 }
 
+test "nested home folders declare missing parents once with creation-only permissions" {
+    provide { std.sys.MemFs } {
+        lf_store()?
+        let m = lf_machine([], [])
+        m.parts = [
+            fleet.folder("/home/user/tree/new/a", "root"), fleet.folder("/home/user/tree/new/b"),
+            fleet.folder("/home/user/tree/explicit/c"), fleet.folder("/home/user/tree/explicit", "user", "0700"),
+        ]
+        let t = tree(LF_BASE, m, lf_index(), [], Map.new())?
+        let text = ""
+        for part in m.parts { text.push(text_of(t, "files/${part.files[0].path[5..]}")?) }
+        let lines = text.lines()
+        assert lines.filter({ l => l == "d /home/user/tree :0755 :user - -" }).len() == 1
+        assert lines.filter({ l => l == "d /home/user/tree/new :0755 :user - -" }).len() == 1
+        assert lines.contains("d /home/user/tree/explicit 0700 user - -")
+        assert lines.len() == 6
+    }
+}
+
 test "a File with mode, owner or group writes sidecar files and updates agos/etc" {
     provide { std.sys.MemFs } {
         lf_store()?
