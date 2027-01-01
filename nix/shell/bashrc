@@ -1,0 +1,18 @@
+# shellcheck shell=bash disable=SC1091
+if [[ $EUID != 0 && $HOME == /home/agent ]]; then
+  if [[ -f /run/current-system/home/shell/env ]]; then
+    . /run/current-system/home/shell/env
+  fi
+  # A shell taking an alias snapshot can be interactive with an empty PS1.
+  if [[ $- == *i* ]]; then
+    if [[ -d /run/current-system/home/shell/direnv ]]; then
+      eval "$(/run/current-system/tools/bin/direnv hook bash)"
+    fi
+    if [[ -f /run/current-system/home/shell/rc/bash ]]; then
+      . /run/current-system/home/shell/rc/bash
+    fi
+  elif [[ ${BASH_ENV-} == /etc/agos/bash-env ]] && ! shopt -q login_shell; then
+    # With a socket for stdin, Bash reads this file instead of BASH_ENV.
+    . /etc/agos/bash-env
+  fi
+fi

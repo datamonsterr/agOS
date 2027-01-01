@@ -112,6 +112,13 @@ in
     [include]
       path = /run/current-system/home/git/config
   '';
+  # These read the active profile before each shell reads the user's own files.
+  environment.etc."bashrc.local".source = ./shell/bashrc;
+  environment.etc."agos/bash-env".source = ./shell/bash-env;
+  environment.etc."zshenv.local".source = ./shell/zshenv;
+  environment.etc.zshrc.source = ./shell/zshrc;
+  environment.etc."fish/config.fish".source = ./shell/config.fish;
+  environment.etc."environment.d/60-agos.conf".source = "/run/current-system/home/shell/environment.conf";
   systemd.services.agos-home = {
     description = "Link the home files of the running system";
     wantedBy = [ "multi-user.target" ];
