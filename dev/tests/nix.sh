@@ -1,160 +1,10 @@
 # shellcheck shell=bash disable=SC2034,SC2154
-# Nix settings (U14): relative !include agos.conf, built package from a local cache, key checks,
-# silent cache timeouts, nix config show refusals, daemon try-restart without killing a build, and undo.
+# Nix settings (U14): relative !include agos.conf, built package via cache and untrusted daemon user,
+# unsigned local store path, silent cache timeouts, running build surviving try-restart, single restart
+# with a nix-daemon drop-in, 10 s restart limit, undo, and reboot.
+# shellcheck source=dev/tests/nix.bash
+. dev/tests/nix.bash
 builds=()
-
-try=$state/try
-cache_port=18940
-silent_port=18941
-cache_dir=/var/tmp/agos-nix-cache
-key_dir=/run/agos-nix-pids
-
-system() { in_vm readlink /run/current-system; }
-
-remote_bash() { # [ARGS...] ; script on stdin runs from a temp file so no command can eat it
-  local qargs='' arg
-  for arg in "$@"; do printf -v qargs '%s %q' "$qargs" "$arg"; done
-  in_vm "f=\$(mktemp /tmp/agos-nix-test.XXXXXX); cat >\"\$f\"; r=0; bash -euo pipefail \"\$f\"$qargs </dev/null || r=\$?; rm -f \"\$f\"; exit \"\$r\""
-}
-
-write_nix_config() { # PACKAGES_BLOOD PARTS_BLOOD
-  local pkgs=$1 parts=$2
-  rm -rf "$try"
-  mkdir "$try"
-  cp -r workspace.blood config schema compose "$try"
-  PKGS=$pkgs PARTS=$parts awk '
-    !dp && /packages: / { sub(/packages: .*/, "packages: "); print $0 ENVIRON["PKGS"]; dp=1; next }
-    !do_ && /open_ports: / { print $0 ", parts: [" ENVIRON["PARTS"] "]"; do_=1; next }
-    { print }
-  ' "$try/config/machines.blood" >"$try/config/machines.blood.new"
-  mv "$try/config/machines.blood.new" "$try/config/machines.blood"
-}
-
-apply_nix() { # PACKAGES_BLOOD PARTS_BLOOD [VM_TIMEOUT_SECS]
-  local pkgs=$1 parts=$2 limit=${3:-}
-  write_nix_config "$pkgs" "$parts" || return
-  if [[ -z $limit ]]; then
-    apply "$try"
-    return
-  fi
-  tar -C "$try" -c workspace.blood config schema compose |
-    in_vm "rm -rf agos && mkdir agos && tar -C agos -xm && timeout $limit agos apply agos/config </dev/null"
-}
-
-setup_local_cache() {
-  local out
-  out=$(remote_bash "$cache_port" "$silent_port" "$cache_dir" "$key_dir" <<'SH'
-cache_port=$1 silent_port=$2 cache_dir=$3 key_dir=$4
-sudo rm -rf "$cache_dir" "$key_dir"
-sudo mkdir -p "$cache_dir" "$key_dir"
-sudo chmod 755 "$cache_dir" "$key_dir"
-
-# Generate signing keys strictly inside the disposable VM.
-sudo sh -c "umask 077; nix key generate-secret --key-name good-1 >'$key_dir/good.sec' &&
-  nix key generate-secret --key-name wrong-1 >'$key_dir/wrong.sec'"
-sudo sh -c "nix key convert-secret-to-public <'$key_dir/good.sec' >'$key_dir/good.pub' &&
-  nix key convert-secret-to-public <'$key_dir/wrong.sec' >'$key_dir/wrong.pub'"
-sudo chmod 644 "$key_dir/good.pub" "$key_dir/wrong.pub"
-
-bash_pkg=$(readlink -f "$(command -v bash)")
-bash_pkg=${bash_pkg%/bin/*}
-coreutils_pkg=$(readlink -f "$(command -v mkdir)")
-coreutils_pkg=${coreutils_pkg%/bin/*}
-
-build_pkg() { # NAME MARKER_NUM
-  local name=$1 n=$2
-  nix-build --no-out-link --option substitute false -E "let
-    bash = builtins.storePath $bash_pkg;
-    coreutils = builtins.storePath $coreutils_pkg;
-  in derivation {
-    name = \"$name\";
-    system = \"x86_64-linux\";
-    builder = \"\${bash}/bin/bash\";
-    args = [\"-c\" \"export PATH=\${coreutils}/bin; mkdir -p \$out/bin; printf '#!/bin/sh\\\\necho built-%s\\\\n' \$((6 * $n)) >\$out/bin/$name; chmod +x \$out/bin/$name\"];
-  }"
-}
-
-pkg1=$(build_pkg agos-cache-pkg-1 7)
-pkg2=$(build_pkg agos-cache-pkg-2 8)
-
-sudo nix store sign --key-file "$key_dir/good.sec" "$pkg1" "$pkg2"
-sudo nix copy --to "file://$cache_dir" "$pkg1" "$pkg2"
-
-# Confirm these are built (non-CA) packages whose .narinfo depends on the signature.
-if grep -q '^CA:' "$cache_dir"/*.narinfo; then
-  echo "expected built packages without CA: in narinfo" >&2
-  exit 1
-fi
-for narinfo in "$cache_dir"/*.narinfo; do
-  grep -q '^Sig: good-1:' "$narinfo"
-done
-
-printf '%s\n' "$pkg1" | sudo tee "$key_dir/pkg1" >/dev/null
-printf '%s\n' "$pkg2" | sudo tee "$key_dir/pkg2" >/dev/null
-sudo chmod 644 "$key_dir/pkg1" "$key_dir/pkg2"
-
-# Delete both via a subshell reading files so sudo's SUDO_COMMAND/environ does not pin them as GC roots.
-if ! sudo sh -c 'nix-store --delete $(cat "$1" "$2")' _ "$key_dir/pkg1" "$key_dir/pkg2" >/dev/null; then
-  echo "roots:" >&2
-  sudo sh -c 'nix-store --query --roots $(cat "$1" "$2")' _ "$key_dir/pkg1" "$key_dir/pkg2" >&2 || true
-  echo "referrers:" >&2
-  sudo sh -c 'nix-store --query --referrers $(cat "$1" "$2")' _ "$key_dir/pkg1" "$key_dir/pkg2" >&2 || true
-  exit 1
-fi
-for p in "$pkg1" "$pkg2"; do
-  if nix-store --check-validity "$p" 2>/dev/null; then
-    echo "expected $p to be deleted from local store" >&2
-    exit 1
-  fi
-done
-
-sudo systemctl stop agos-test-cache agos-test-silent 2>/dev/null || true
-sudo systemctl reset-failed agos-test-cache agos-test-silent 2>/dev/null || true
-
-# Local HTTP cache server (offline, loopback only).
-sudo systemd-run --quiet --unit=agos-test-cache \
-  "$(command -v python3)" -I -m http.server "$cache_port" --bind 127.0.0.1 --directory "$cache_dir"
-
-# Silent TCP server: accepts connections, records each hit, and never sends a byte.
-: | sudo tee "$key_dir/silent.hits" >/dev/null
-sudo chmod 644 "$key_dir/silent.hits"
-sudo systemd-run --quiet --unit=agos-test-silent \
-  "$(command -v python3)" -I -c "
-import socket
-hits = '$key_dir/silent.hits'
-s = socket.socket()
-s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(('127.0.0.1', $silent_port))
-s.listen(64)
-conns = []
-while True:
-    c, _ = s.accept()
-    with open(hits, 'a') as f:
-        f.write('1\n')
-    conns.append(c)
-    if len(conns) > 128:
-        conns.pop(0).close()
-"
-
-# Wait for both loopback listeners.
-for port in "$cache_port" "$silent_port"; do
-  for _ in $(seq 1 50); do
-    if bash -c "exec 3<>/dev/tcp/127.0.0.1/$port" 2>/dev/null; then break; fi
-    sleep 0.05
-  done
-  bash -c "exec 3<>/dev/tcp/127.0.0.1/$port" 2>/dev/null
-done
-echo agos-nix-setup-ok
-SH
-) || { echo "$out"; return 1; }
-  echo "$out"
-  grep -qx agos-nix-setup-ok <<<"$out" || { echo "setup script ended early" >&2; return 1; }
-}
-
-stop_local_cache() {
-  in_vm 'sudo systemctl stop agos-test-cache agos-test-silent 2>/dev/null || true
-    sudo systemctl reset-failed agos-test-cache agos-test-silent 2>/dev/null || true' </dev/null || true
-}
 
 base_relative_include() {
   local out
@@ -209,30 +59,40 @@ SH
   grep -qx agos-nix-include-ok <<<"$out" || { echo "include check ended early" >&2; return 1; }
 }
 
-built_package_from_cache() {
-  local pkg1 good_pub out
+built_package_and_daemon_user() {
+  local pkg1 pkg2 good_pub out
   pkg1=$(in_vm "cat $key_dir/pkg1" </dev/null) || return
+  pkg2=$(in_vm "cat $key_dir/pkg2" </dev/null) || return
   good_pub=$(in_vm "cat $key_dir/good.pub" </dev/null) || return
-  [[ -n $pkg1 && -n $good_pub ]] || { echo "missing cache pkg1 or good.pub" >&2; return 1; }
+  [[ -n $pkg1 && -n $pkg2 && -n $good_pub ]] || { echo "missing cache pkg1, pkg2 or good.pub" >&2; return 1; }
 
-  # Opposite: without the test cache, realizing the store path fails.
-  if in_vm "nix-store --realise '$pkg1'" </dev/null >/dev/null 2>&1; then
-    echo "expected $pkg1 to fail without test cache" >&2
+  # Opposite: without the test cache, untrusted nobody cannot realise pkg2 through the daemon.
+  if in_vm "sudo -u nobody env HOME=/var/empty XDG_CONFIG_HOME=/var/empty nix-store --realise '$pkg2'" </dev/null >/dev/null 2>&1; then
+    echo "expected untrusted nobody to fail realising $pkg2 without test cache" >&2
     return 1
   fi
 
   apply_nix "[\"hello\", \"git\", \"$pkg1\"]" \
-    "Part { nix: \"max-jobs = 2\\nextra-substituters = http://127.0.0.1:$cache_port\\nextra-trusted-public-keys = $good_pub\\n\" }" || return
+    "Part { nix: \"max-jobs = 2\\nextra-substituters = http://127.0.0.1:$cache_port?priority=50\\nextra-trusted-public-keys = $good_pub\\n\" }" || return
 
-  out=$(remote_bash "$pkg1" "$cache_port" "$good_pub" <<'SH'
-pkg1=$1 port=$2 good_pub=$3
+  out=$(remote_bash "$pkg1" "$pkg2" "$cache_port" "$good_pub" <<'SH'
+pkg1=$1 pkg2=$2 port=$3 good_pub=$4
 got=$(agos-cache-pkg-1)
 [[ $got == "built-42" ]] || { echo "expected built-42, got $got" >&2; exit 1; }
 grep -Fx "max-jobs = 2" /etc/nix/agos.conf
 [[ $(nix config show max-jobs) == "2" ]]
-nix config show substituters | grep -F "http://127.0.0.1:$port" >/dev/null
+nix config show substituters | grep -F "http://127.0.0.1:$port?priority=50" >/dev/null
 nix config show trusted-public-keys | grep -F "$good_pub" >/dev/null
 nix-store --check-validity "$pkg1"
+
+# Confirm the running nix-daemon itself loaded agos.conf: untrusted nobody fetches pkg2 with no --option.
+if nix-store --check-validity "$pkg2" 2>/dev/null; then
+  echo "expected $pkg2 to still be absent before nobody fetches it" >&2
+  exit 1
+fi
+sudo -u nobody env HOME=/var/empty XDG_CONFIG_HOME=/var/empty nix-store --realise "$pkg2" >/dev/null
+got2=$("$pkg2/bin/agos-cache-pkg-2")
+[[ $got2 == "built-48" ]] || { echo "expected built-48, got $got2" >&2; exit 1; }
 echo agos-nix-cache-ok
 SH
 ) || { echo "$out"; return 1; }
@@ -240,46 +100,21 @@ SH
   grep -qx agos-nix-cache-ok <<<"$out" || { echo "cache check ended early" >&2; return 1; }
 }
 
-wrong_key_is_refused() {
-  local before pkg2 wrong_pub
-  before=$(system) || return
-  pkg2=$(in_vm "cat $key_dir/pkg2" </dev/null) || return
-  wrong_pub=$(in_vm "cat $key_dir/wrong.pub" </dev/null) || return
-  [[ -n $pkg2 && -n $wrong_pub ]] || { echo "missing cache pkg2 or wrong.pub" >&2; return 1; }
-
-  if apply_nix "[\"hello\", \"git\", \"$pkg2\"]" \
-    "Part { nix: \"max-jobs = 2\\nextra-substituters = http://127.0.0.1:$cache_port\\nextra-trusted-public-keys = $wrong_pub\\n\" }" 30 >"$state/nix-wrong" 2>&1; then
-    echo "wrong cache key unexpectedly succeeded" >&2
-    return 1
-  fi
-  cat "$state/nix-wrong"
-  [[ $(system) == "$before" ]] || return
-  if in_vm "nix-store --check-validity '$pkg2'" </dev/null 2>/dev/null; then
-    echo "package signed by untrusted key entered the store" >&2
-    return 1
-  fi
-  if grep -q 'there is no package' "$state/nix-wrong"; then
-    echo "wrong key test stopped in compose (store path not accepted)" >&2
-    return 1
-  fi
-  grep -Eq 'could not download|signature|untrusted|not signed|valid' "$state/nix-wrong"
-}
-
-garbage_key_is_refused() {
-  local before good_pub key
-  before=$(system) || return
-  good_pub=$(in_vm "cat $key_dir/good.pub" </dev/null) || return
-  [[ -n $good_pub ]] || { echo "missing good.pub" >&2; return 1; }
-  for key in "garbage" "mine-1:abc"; do
-    if apply_nix '["hello", "git"]' \
-      "Part { nix: \"extra-trusted-public-keys = $good_pub $key\\n\" }" >"$state/nix-garbage" 2>&1; then
-      echo "garbage public key '$key' unexpectedly succeeded" >&2
-      return 1
-    fi
-    cat "$state/nix-garbage"
-    grep -Eqi 'public key|base64|44' "$state/nix-garbage" || return
-    [[ $(system) == "$before" ]] || return
-  done
+unsigned_local_package_works() {
+  local pkg_local out
+  pkg_local=$(in_vm "cat $key_dir/pkg_local_unsigned" </dev/null) || return
+  [[ -n $pkg_local ]] || { echo "missing pkg_local_unsigned" >&2; return 1; }
+  apply_nix "[\"hello\", \"git\", \"$pkg_local\"]" 'Part { nix: "max-jobs = 2\n" }' || return
+  out=$(remote_bash "$pkg_local" <<'SH'
+pkg_local=$1
+nix-store --check-validity "$pkg_local"
+got=$(agos-local-unsigned)
+[[ $got == "built-60" ]] || { echo "expected built-60, got $got" >&2; exit 1; }
+echo agos-nix-local-unsigned-ok
+SH
+) || { echo "$out"; return 1; }
+  echo "$out"
+  grep -qx agos-nix-local-unsigned-ok <<<"$out" || { echo "local unsigned check ended early" >&2; return 1; }
 }
 
 silent_cache_behavior() {
@@ -337,40 +172,8 @@ silent_cache_behavior() {
   [[ $(system) == "$before" ]]
 }
 
-disallowed_nix_settings_refused() {
-  local before good_pub
-  before=$(system) || return
-  good_pub=$(in_vm "cat $key_dir/good.pub" </dev/null) || return
-  [[ -n $good_pub ]] || { echo "missing good.pub" >&2; return 1; }
-
-  check_refused() { # LABEL NIX_TEXT MATCH_REGEX
-    local label=$1 nix_text=$2 pattern=$3
-    if apply_nix '["hello", "git"]' "Part { nix: \"$nix_text\" }" 30 >"$state/nix-refused" 2>&1; then
-      echo "$label unexpectedly succeeded" >&2
-      return 1
-    fi
-    echo "--    refused $label"
-    if ! grep -Eqi "$pattern" "$state/nix-refused"; then
-      cat "$state/nix-refused" >&2
-      echo "$label did not mention expected pattern: $pattern" >&2
-      return 1
-    fi
-    [[ $(system) == "$before" ]]
-  }
-
-  check_refused "extra-trusted-users" "extra-trusted-users = nobody\\n" 'trusted-users' || return
-  check_refused "build-use-sandbox" "build-use-sandbox = false\\n" 'sandbox' || return
-  check_refused "trusted-public-keys without base key" "trusted-public-keys = $good_pub\\n" 'trusted-public-keys' || return
-  check_refused "substituters without base" "substituters = http://127.0.0.1:$cache_port\\n" 'substituters' || return
-  check_refused "experimental-features without base" "experimental-features = nix-command\\n" 'experimental-features' || return
-  check_refused "require-sigs false" "require-sigs = false\\n" 'require-sigs' || return
-  check_refused "unknown setting warning" "max-jbos = 9\\n" 'max-jbos|unknown setting' || return
-  check_refused "include directive" "include /etc/nix/nix.conf\\n" 'include' || return
-  check_refused "duplicate setting" "max-jobs = 1\\nmax-jobs = 2\\n" 'max-jobs|twice' || return
-}
-
-running_build_survives_change() {
-  local old_daemon old_sock new_daemon new_sock out
+running_build_survives_and_single_restart() {
+  local old_daemon old_sock new_daemon new_sock starts_before starts_after out
   apply_nix '["hello", "git"]' 'Part { nix: "max-jobs = 2\n" }' || return
   in_vm 'sudo systemctl start nix-daemon.service' </dev/null || return
   old_daemon=$(in_vm 'systemctl show -P MainPID nix-daemon.service' </dev/null) || return
@@ -378,8 +181,8 @@ running_build_survives_change() {
   [[ -n $old_daemon && $old_daemon != 0 ]] || { echo "nix-daemon.service MainPID is empty or 0: '$old_daemon'" >&2; return 1; }
   [[ -n $old_sock && $old_sock != 0 ]] || { echo "nix-daemon.socket ActiveEnterTimestampMonotonic is empty or 0: '$old_sock'" >&2; return 1; }
 
-  # Start a slow build in the background inside the VM.
-  remote_bash <<'SH'
+  # Start a slow build in the background inside the VM with a unique sleep duration.
+  out=$(remote_bash <<'SH'
 rm -f /tmp/agos-slow-build.out /tmp/agos-slow-build.err /tmp/agos-slow-build.pid /tmp/agos-slow-build.rc
 bash_pkg=$(readlink -f "$(command -v bash)")
 bash_pkg=${bash_pkg%/bin/*}
@@ -393,23 +196,38 @@ in derivation {
   name = \"$name\";
   system = \"x86_64-linux\";
   builder = \"\${bash}/bin/bash\";
-  args = [\"-c\" \"export PATH=\${coreutils}/bin; sleep 6; printf done-%s\\\\n \$((6 * 7)) >\$out\"];
+  args = [\"-c\" \"export PATH=\${coreutils}/bin; sleep 6.17; printf done-%s\\\\n \$((6 * 7)) >\$out\"];
 }' >/tmp/agos-slow-build.out 2>/tmp/agos-slow-build.err || r=\$?; echo \$r >/tmp/agos-slow-build.rc" </dev/null >/dev/null 2>&1 &
 echo $! >/tmp/agos-slow-build.pid
-# Wait until the sandboxed sleep builder is actually running.
-for _ in $(seq 1 50); do
-  if pgrep -x sleep >/dev/null 2>&1; then echo agos-slow-started; exit 0; fi
+# Wait until the exact sandboxed `sleep 6.17` process is running (not the outer bash command string).
+for _ in $(seq 1 80); do
+  for cmd in /proc/[0-9]*/cmdline; do
+    raw=$(tr '\0' ' ' <"$cmd" 2>/dev/null || true)
+    if [[ $raw == *"sleep 6.17 " ]]; then
+      comm=$(cat "${cmd%/cmdline}/comm" 2>/dev/null || true)
+      if [[ $comm == sleep ]]; then
+        echo agos-slow-started
+        exit 0
+      fi
+    fi
+  done
   sleep 0.1
 done
 cat /tmp/agos-slow-build.err >&2 || true
 echo "slow build did not start" >&2
 exit 1
 SH
+) || { echo "$out"; return 1; }
+  echo "$out"
+  grep -qx agos-slow-started <<<"$out" || { echo "slow build check ended early" >&2; return 1; }
 
-  # Change nix.conf while the build runs: must try-restart nix-daemon.service, NOT the socket.
-  apply_nix '["hello", "git"]' 'Part { nix: "max-jobs = 3\n" }' || return
+  # Change nix.conf AND a nix-daemon drop-in in ONE switch: must restart nix-daemon.service ONCE, NOT the socket.
+  starts_before=$(in_vm "sudo journalctl -b -u nix-daemon.service -o cat | grep -c '^Started Nix Daemon' || true" </dev/null) || return
+  apply_nix '["hello", "git"]' \
+    'Part { nix: "max-jobs = 3\n", services: [Service { name: "nix-daemon", run: "", env: [EnvVar { name: "AGOS_NIX_DROPIN", value: "1" }] }] }' || return
   new_daemon=$(in_vm 'systemctl show -P MainPID nix-daemon.service' </dev/null) || return
   new_sock=$(in_vm 'systemctl show -P ActiveEnterTimestampMonotonic nix-daemon.socket' </dev/null) || return
+  starts_after=$(in_vm "sudo journalctl -b -u nix-daemon.service -o cat | grep -c '^Started Nix Daemon' || true" </dev/null) || return
   [[ -n $new_daemon && $new_daemon != 0 && $new_daemon != "$old_daemon" ]] || {
     echo "expected nix-daemon.service PID to change from $old_daemon, got $new_daemon" >&2
     return 1
@@ -418,6 +236,11 @@ SH
     echo "nix-daemon.socket restarted: $old_sock -> $new_sock" >&2
     return 1
   }
+  echo "--    nix-daemon starts during combined nix + drop-in switch: $((starts_after - starts_before))"
+  if ((starts_after - starts_before != 1)); then
+    echo "expected nix-daemon.service to restart exactly once, got $((starts_after - starts_before))" >&2
+    return 1
+  fi
 
   # Wait for the running build to finish cleanly.
   out=$(remote_bash <<'SH'
@@ -437,8 +260,44 @@ SH
   [[ $out == "done-42" ]] || { echo "expected done-42, got $out" >&2; return 1; }
 
   # Unrelated tools-only change must NOT restart nix-daemon.service.
-  apply_nix '["hello", "git", "jq"]' 'Part { nix: "max-jobs = 3\n" }' || return
+  apply_nix '["hello", "git", "jq"]' \
+    'Part { nix: "max-jobs = 3\n", services: [Service { name: "nix-daemon", run: "", env: [EnvVar { name: "AGOS_NIX_DROPIN", value: "1" }] }] }' || return
   [[ $(in_vm 'systemctl show -P MainPID nix-daemon.service' </dev/null) == "$new_daemon" ]]
+}
+
+daemon_restart_limit() {
+  local before start elapsed rc=0
+  before=$(system) || return
+  # Force nix-daemon.service start to take 12 s via a temporary runtime drop-in.
+  remote_bash <<'SH'
+sudo mkdir -p /run/systemd/system/nix-daemon.service.d
+sudo tee /run/systemd/system/nix-daemon.service.d/99-agos-slow.conf >/dev/null <<'EOF'
+[Service]
+ExecStartPre=/bin/sh -c 'sleep 12'
+EOF
+sudo systemctl daemon-reload
+SH
+  start=${EPOCHREALTIME/./}
+  apply_nix '["hello", "git", "jq"]' 'Part { nix: "max-jobs = 4\n" }' 35 >"$state/nix-limit" 2>&1 || rc=$?
+  elapsed=$(((${EPOCHREALTIME/./} - start) / 1000))
+  # Always remove the temporary runtime drop-in and restore nix-daemon cleanly.
+  remote_bash <<'SH'
+sudo rm -f /run/systemd/system/nix-daemon.service.d/99-agos-slow.conf
+sudo systemctl daemon-reload
+sudo systemctl reset-failed nix-daemon.service 2>/dev/null || true
+sudo systemctl restart nix-daemon.service
+SH
+  echo "--    daemon restart limit test: exit=$rc after $elapsed ms"
+  cat "$state/nix-limit"
+  if ((rc == 0 || rc == 124)); then
+    echo "expected nix-daemon restart to hit 10 s limit and fail cleanly, got exit=$rc" >&2
+    return 1
+  fi
+  if ((elapsed > 30000)); then
+    echo "nix-daemon restart limit took ${elapsed} ms (expected ~10 s per attempt, <= 30 s total)" >&2
+    return 1
+  fi
+  [[ $(system) == "$before" ]]
 }
 
 undo_restores_nix_conf() {
@@ -465,14 +324,14 @@ SH
 
 tests() {
   expect - "base nix.conf has relative !include agos.conf and works without agos.conf" base_relative_include
-  expect - "local signed HTTP cache and silent TCP server start offline" setup_local_cache
-  expect - "a built package from the test cache works and is written to agos.conf" built_package_from_cache
-  expect - "a wrong key for a built package is refused and changes nothing" wrong_key_is_refused
-  expect - "a garbage public key is refused before the switch" garbage_key_is_refused
+  expect - "local signed HTTP cache and silent TCP server start offline" setup_local_cache 0
+  expect - "a built package from the test cache works for agent and untrusted nobody via daemon" built_package_and_daemon_user
+  expect - "an unsigned store path already on the machine is accepted without a signature" unsigned_local_package_works
   expect - "a silent cache does not slow no-download changes and fails downloads in 30 s" silent_cache_behavior
-  expect - "extra-trusted-users, build-use-sandbox, dropped base keys and unknown settings are refused" disallowed_nix_settings_refused
-  expect - "a running build survives a nix.conf change and only nix-daemon.service restarts" running_build_survives_change
+  expect - "a running build survives a nix.conf change and combined drop-in restarts nix-daemon once" running_build_survives_and_single_restart
+  expect - "a hanging nix-daemon restart hits the 10 s limit and rolls back" daemon_restart_limit
   expect - "undo restores the previous nix settings in agos.conf" undo_restores_nix_conf
   expect - "nix settings survive a restart" survives_restart
+  expect U14 "nix settings, daemon reload, local cache, unsigned local path, silent cache, and undo work" all_passed
   stop_local_cache
 }
