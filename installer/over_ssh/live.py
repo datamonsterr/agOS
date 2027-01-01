@@ -759,7 +759,10 @@ def way_back(root, machine):
         run("grub-editenv", f"{root}/boot/grub/agos-starts", "set", "agos_starts=2")
         menu = f"{root}/boot/grub/grub.cfg"
         with open(menu) as file:
-            lines = [line + FIRST_STARTS * (" init=/nix/store/" in line) for line in file.read().splitlines()]
+            # The entry that starts by itself has the profile there, and the older ones have the store.
+            lines = [line + FIRST_STARTS * (line.startswith("  linux ") and " init=/nix/" in line) for line in file.read().splitlines()]
+        if not any(line.endswith(FIRST_STARTS) for line in lines):
+            raise Failed("the menu of GRUB has no entry of agOS")
         with open(f"{menu}.new", "w") as file:
             file.write("\n".join(lines) + "\n" + GRUB.format(boot=uuid_at(f"{root}/boot"), options=installer_options(root)))
         run("grub-script-check", f"{menu}.new")
@@ -852,13 +855,15 @@ def mounted(device):
 
 def watch():
     last = None
+    with open(f"{KERNEL}/random/boot_id") as file:
+        boot = file.read().strip()
     while True:
         if not RECOVERY:
             with open("/proc/uptime") as up, open(f"{WORK}/alive.new", "w") as file:
                 file.write(up.read().split(".")[0])
             os.replace(f"{WORK}/alive.new", f"{WORK}/alive")
         now = state()
-        now.update(recovery=RECOVERY, id=facts()["id"])
+        now.update(recovery=RECOVERY, id=facts()["id"], boot=boot)
         # Also without a change: it finds out that nobody listens any more.
         print(json.dumps(now) if now != last else "", flush=True)
         last = now

@@ -105,7 +105,7 @@ class Vm:
                 self.link.connect(str(control))
                 break
             time.sleep(0.1)
-        self.replies = self.link.makefile("r")
+        self.replies, self.events = self.link.makefile("r"), []
         self.replies.readline()
         self.ask("qmp_capabilities")
 
@@ -116,6 +116,19 @@ class Vm:
             assert "error" not in reply, f"{command}: {reply}"
             if "return" in reply:
                 return reply["return"]
+            if "event" in reply:
+                self.events.append(reply["event"])
+
+    def says(self, seconds=8):
+        """Whether its console answers somebody who presses Enter."""
+        before = self.console.stat().st_size
+        with socket.socket(socket.AF_UNIX) as line:
+            line.connect(str(WORK / "serial"))
+            line.sendall(b"\r")
+            end = time.monotonic() + seconds
+            while time.monotonic() < end and self.console.stat().st_size == before:
+                time.sleep(0.2)
+        return self.console.stat().st_size > before
 
     def cable(self, on):
         self.ask("set_link", name="nic", up=on)
@@ -648,9 +661,31 @@ def comes_back(name, firmware, because, act=lambda machine, command: None, break
 
 # On the screen: the installer has started, and it has waited for somebody.
 STARTED, TIMER = "agOS installer: in memory", "agOS installer: back to the old Linux"
-# Nothing else runs from here on, also not what counts the seconds. Only the watchdog can end it.
+# Nothing else runs from here on, also not what counts the seconds. Only the watchdog can end it. The kernel keeps 5% of
+# each processor for normal programs (the "fair server", since 6.12), and with these the machine is slow, but it does not hang.
 HANG = """echo -1 >/proc/sys/kernel/sched_rt_runtime_us
-for c in 0 1 2 3; do chrt -f 99 taskset -c $c sh -c 'while :; do :; done' </dev/null >/dev/null 2>&1 & done"""
+for f in /sys/kernel/debug/sched/fair_server/cpu*/runtime; do echo 0 >$f; done
+exec chrt -f 99 sh -c 'for c in $(seq 0 $(($(nproc) - 1))); do taskset -c $c chrt -f 98 sh -c "while :; do :; done" </dev/null >/dev/null 2>&1 & done'"""
+
+
+def hangs(machine):
+    """A real one: nothing answers any more, and then the watchdog of the computer ends it."""
+    assert machine.says(), "its console did not answer before the hang"
+    started, resets = time.monotonic(), machine.events.count("WATCHDOG")
+    # It can hang before it says that the command has ended.
+    said = ""
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        said = ssh("root", f"exec 2>&1\n{HANG}", seconds=10, check=False)
+    answers = machine.says()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        answers = answers or "here" in ssh("root", "echo here", seconds=10, check=False)
+    machine.ask("query-status")
+    assert not answers and machine.events.count("WATCHDOG") == resets, f"the machine did not hang: {said}"
+    while machine.events.count("WATCHDOG") == resets:
+        assert time.monotonic() - started < 200, "the machine hangs, and its watchdog does nothing"
+        time.sleep(1)
+        machine.ask("query-status")
+    print(f"--    {machine.name}: it hung, and its watchdog restarted it after {time.monotonic() - started:.0f} s")
 
 
 def killed():
@@ -691,7 +726,7 @@ def no_network():
 def hang():
     def act(machine, command):
         command.until("Check the network and the clock", 1800)
-        ssh("root", HANG, seconds=20, check=False)
+        hangs(machine)
 
     comes_back("hang", "uefi", {STARTED: True, TIMER: False}, act)
 
@@ -859,7 +894,7 @@ def goes_on(firmware):
         if firmware == "bios":
             machine.ask("system_reset")
         else:
-            ssh("root", HANG, seconds=20, check=False)
+            hangs(machine)
         time.sleep(15)
         wait_for("root", 400, "grep -q agos.recovery /proc/cmdline")
         print(f"--    {name}: somebody can log in again {time.monotonic() - started:.0f} s after the {'power cut' if firmware == 'bios' else 'hang'}")
@@ -909,7 +944,8 @@ def stays(firmware):
         machine.cable(True)
         wait_for("agent", 200)
         # A kernel with a problem. Nobody has confirmed this system yet, so the watchdog runs too.
-        assert ssh("agent", "systemctl show --property=RuntimeWatchdogUSec --value").strip() == "1min"
+        waits = ssh("agent", "systemctl show --property=RuntimeWatchdogUSec --value; cat /proc/cmdline")
+        assert waits.startswith("1min\n"), f"the watchdog of an agOS that is not confirmed waits for {waits}"
         boot = ssh("agent", boot_id)
         ssh("agent", "sudo sh -c 'echo c >/proc/sysrq-trigger'", seconds=20, check=False)
         new_boot("agent", 200, boot)

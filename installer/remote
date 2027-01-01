@@ -565,6 +565,15 @@ def why_back(now):
     return "agOS did not answer after two starts, and nobody has ever reached it, so the installer is back. The disk has agOS and not the old Linux"
 
 
+def came_back(machine, now):
+    """The installer on the new disk runs, and it waits for somebody."""
+    take_note(machine, now)
+    if now["used"]:
+        has_new_work(machine)
+    raise Stop(f"{why_back(now)}: ssh root@{machine.host}. Your files are in {machine.record['files']}. "
+               "Look at /dev/disk/by-label/agos-root there for the reason, or run the same command again to install once more")  # fmt: skip
+
+
 def install_failed(machine, now):
     log = machine.run("root", "tail -n 25 /.agos-remote/log").stdout.decode(errors="replace")
     raise Stop(f"{log}\nthe install failed: {now['error']}. {machine.facts['name']} stays in the installer: ssh root@{machine.host}. {after_a_restart(now)}. "
@@ -632,13 +641,16 @@ def in_memory(machine, serial, discard=False, start=False, own_config=None):
                 raise Stop(f"--erase {serial} is not the serial number of the plan. {name} waits in the installer")
             if now["phase"] != "ready":
                 renew(machine, own_config)
-                now = json.loads(machine.ask("root", STATE))
+                now = dict(json.loads(machine.ask("root", STATE)), boot=now.get("boot"))
             prepare(machine, watch, now)
             say(f"Erase the disk {serial}. From here on, {name} needs no connection")
             begin_install(machine, serial, now["phase"])
-        last = None
+        last, boot = None, now.get("boot")
         while True:
             now = watch.now
+            if now["phase"] == "recovery" and now.get("boot") != boot:
+                # The connection came back by itself, to the installer on the new disk.
+                came_back(machine, now)
             if now["error"]:
                 # It can be from an earlier try, that this one has cleared.
                 now = json.loads(machine.run("root", STATE).stdout or b"null") or dict(now, error="")
@@ -715,11 +727,8 @@ def wait_for_agos(machine):
             take_note(machine, now)
             if now["phase"] == "failed" and now["error"]:
                 install_failed(machine, now)
-            if now["phase"] == "recovery" and now["used"]:
-                has_new_work(machine)
             if now["phase"] == "recovery":
-                raise Stop(f"{why_back(now)}: ssh root@{machine.host}. Your files are in {machine.record['files']}. "
-                           "Look at /dev/disk/by-label/agos-root there for the reason, or run the same command again to install once more")  # fmt: skip
+                came_back(machine, now)
         turn += 1
         time.sleep(4)
     raise Stop(f"{name} does not answer: {who}. After two starts that nobody can reach, the installer comes back and answers ssh root@{machine.host}. "

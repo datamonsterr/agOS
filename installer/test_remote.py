@@ -352,6 +352,34 @@ class Steps(unittest.TestCase):
         with mock.patch.object(remote, "Watch", return_value=watch), self.assertRaisesRegex(remote.Stop, "no agOS on its disk"):
             remote.in_memory(machine, None, start=True)
 
+    def test_a_restart_while_this_command_follows_the_install(self):
+        """The connection comes back to the installer on the new disk, and that one does nothing by itself."""
+        for begun in ("ready", "failed", "erasing"):
+            for used, says in ((False, "restarted during the install"), (True, "--start-agos")):
+                with self.subTest(begun=begun, used=used):
+                    first = dict(STATE, id="1", boot="a", phase=begun)
+                    now = dict(STATE, id="1", boot="b", phase="recovery", on_disk=True, cut_off=not used, used=used)
+                    machine = Fake(self.folder, dict(id="1", facts=ready(), erased=1, files="x"), "memory", ["root"], first)
+                    real = machine.run
+                    machine.run = lambda who, what, *more, **how: answer(out=b"[]") if "newer" in what else real(who, what, *more, **how)
+                    watch = mock.Mock(now=now)
+                    watch.state.return_value, watch.silent.return_value = first, 0
+                    found = []
+
+                    def follow():
+                        try:
+                            remote.in_memory(machine, "test1")
+                        except remote.Stop as stop:
+                            found.append(str(stop))
+
+                    with mock.patch.multiple(remote, Watch=mock.Mock(return_value=watch), prepare=mock.DEFAULT, renew=mock.DEFAULT, begin_install=mock.DEFAULT):
+                        thread = threading.Thread(target=follow, daemon=True)
+                        thread.start()
+                        thread.join(3)
+                    watch.silent.return_value = 99
+                    self.assertTrue(found, "it waits for ever")
+                    self.assertIn(says, found[0])
+
     def test_the_other_machine_runs_nothing_here(self):
         machine = remote.Machine("user", "studio", self.folder)
         for bad in ("$(touch x)", "192.0.2.1;id", "fe80::1%;id", "-oProxyCommand=id", "", None):
@@ -612,13 +640,14 @@ class Live(unittest.TestCase):
                 boot = self.new_disk(firmware) / "boot"
                 if firmware == "bios":
                     starts = boot / "grub/grub.cfg"
-                    before = "menuentry x {\n  linux ($drive1)//kernels/a init=/nix/store/a/init loglevel=4\n}\n"
+                    # As on a real disk: the entry that starts by itself has the profile, and only the older ones have the store.
+                    before = "".join(f"menuentry x {{\n  linux ($drive1)//kernels/a init={init}/init loglevel=4\n}}\n" for init in ("/nix/var/nix/profiles/system", "/nix/store/a"))
                 else:
                     starts, before = boot / "loader/entries/nixos-a+3.conf", "title agOS\noptions init=/nix/store/a/init loglevel=4\nsort-key nixos\n"
                 starts.write_text(before)
                 live.way_back(str(boot.parent), live.facts())
                 starts = starts if firmware == "bios" else boot / "loader/entries/nixos-a+2.conf"
-                self.assertIn(f"loglevel=4 {words}\n", starts.read_text())
+                self.assertEqual(starts.read_text().count(f"loglevel=4 {words}\n"), before.count("loglevel=4"))
                 script = (HERE / "over_ssh/confirm.sh").read_text().partition("\nseen=''")[0]
                 for old, new in (("/.agos-remote", str(boot.parent / ".agos-remote")), ("/boot", str(boot))):
                     script = script.replace(f"={old}", f"={new}").replace(f" {old}", f" {new}")
