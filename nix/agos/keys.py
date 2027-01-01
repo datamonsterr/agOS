@@ -20,7 +20,7 @@ def refresh(changed, wanted):
     units = {name + ".service" for name in changed}
     units.update(wanted[name] for name in changed if name in wanted)
     fields = "Id,Type,ActiveState,ConditionResult,InactiveExitTimestampMonotonic,InvocationID"
-    fields += ",Result,StateChangeTimestampMonotonic"
+    fields += ",Result,StateChangeTimestampMonotonic,SubState,RemainAfterExit"
     states = subprocess.check_output(["systemctl", "show", "--all", "-p", fields, *units], text=True)
     boot = time.time_ns() - time.monotonic_ns()
     start, restart, stops = [], [], []
@@ -42,8 +42,13 @@ def refresh(changed, wanted):
             start.append(unit)
         if kind != "service":
             continue
-        # A process can already have read its key, or be waiting to retry. Let jobs finish.
-        starting = active == "activating" and state["Type"] != "oneshot"
+        # Let a running job finish. A service may have read its key or be waiting to retry.
+        job = (
+            state["Type"] == "oneshot"
+            and state["RemainAfterExit"] == "no"
+            and state["SubState"] != "auto-restart"
+        )
+        starting = active == "activating" and not job
         if active != "active" and not starting:
             continue
         # Activation begins before systemd reads the credentials.
