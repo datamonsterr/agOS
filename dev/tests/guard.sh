@@ -142,6 +142,15 @@ undo_killed() {
   for _ in {1..60}; do [[ $(system) != "$before" ]] || break; sleep 1; done
   in_vm test -e /run/killed-undo && as_before "$before"
 }
+# The smallest change: the base stays, no unit is new, and only the command of a service is another one.
+only_a_command() {
+  config "$(root same "true")"
+  applied "$short"
+  goes_back "$short" "$(root same "sleep 5; ip link set eth0 down")" || return
+  in_vm 'bad=$(sudo cut -d" " -f1 /nix/var/agos-guard/went-back); realpath "$bad/base" /run/current-system/base
+    [[ $bad/base -ef /run/current-system/base ]] && ! cmp "$bad/units/same.service" /run/current-system/units/same.service &&
+      systemctl is-active same && ! systemctl show --property=ExecStart same | grep eth0'
+}
 # As in an update to a release whose programs do not start.
 new_tools_are_broken() {
   in_vm 'mkdir new && cd new && printf "#!/bin/sh\nexit 1\n" >agos-guard &&

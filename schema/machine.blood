@@ -30,6 +30,7 @@ pub struct Machine {
     /// the containers of root, and Nix builds.
     pub agent_memory_percent: u64
     pub home: Home = empty_home()
+    pub parts: Vec<Part> = []
 }
 
 @derive(Eq, Show)
@@ -58,4 +59,5 @@ pub enum Invalid {
     NulInGit { name: str, path: str }
     NoSigningKey { name: str }
     NoGitLfs { name: str }
+    Area { text: str }
 }

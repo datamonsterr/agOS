@@ -53,7 +53,7 @@ priv fn is_of_system(path: str) -> bool {
     false
 }
 
-priv fn service_problems(m: Machine, mut found: Vec<Invalid>) {
+priv fn service_problems(m: Machine, services: Vec<str>, paths: Vec<str>, mut found: Vec<Invalid>) {
     for i in 0..m.services.len() {
         let s = m.services[i].clone()
         let name = m.name.clone()
@@ -61,7 +61,9 @@ priv fn service_problems(m: Machine, mut found: Vec<Invalid>) {
         // A user has at most 31 characters, and that of a service is "agos-NAME".
         if !is_host_name(s.name) || s.name.len() > 26 { found.push(.BadServiceName { name, service }) }
         else if s.name == "agos" || s.name.starts_with("agos-") { found.push(.ServiceOfSystem { name, service }) }
-        else if m.services.find_index({ o => o.name == s.name }) != .Some(i) { found.push(.DuplicateService { name, service }) }
+        else if m.services.find_index({ o => o.name == s.name }) is .Some(j) && j != i {
+            found.push(PartInvalid.DuplicateService { name, service, first: services[j].clone(), second: services[i].clone() }.to_invalid())
+        }
         else if s.run.trim() == "" { found.push(.NothingToRun { name, service }) }
         if s.when is .At { calendar } && (calendar.trim() == "" || !only_has(calendar, " *:-/.,~")) {
             found.push(.BadCalendar { name: m.name.clone(), service: s.name.clone(), calendar: calendar.clone() })
@@ -77,7 +79,9 @@ priv fn service_problems(m: Machine, mut found: Vec<Invalid>) {
             for j in 0..files.len() {
                 // Also when one of them would have to be a folder.
                 if (j < i && files[j].path == path) || files[j].path.starts_with("$path/") {
-                    found.push(.DuplicateFile { name: name.clone(), path: path.clone() })
+                    found.push(PartInvalid.DuplicateFile {
+                        name: name.clone(), path: path.clone(), first: paths[j].clone(), second: paths[i].clone()
+                    }.to_invalid())
                     break
                 }
             }
@@ -163,7 +167,16 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
 }
 
 /// Everything about one machine that would lock you out or never start.
-pub fn problems(m: Machine) -> Vec<Invalid> {
+pub fn problems(machine: Machine) -> Vec<Invalid> {
+    let m = join_parts(machine)
+    let services = places(machine, machine.services.len()) { p => p.services.len() }
+    let paths = places(machine, machine.files.len()) { p => p.files.len() }
+    let owners = places(machine, machine.open_ports.len()) { p => p.open_ports.len() }
+    // all_files and all_ports put the settings of services last.
+    for i in 0..m.services.len() {
+        paths.append_move(Vec.filled(m.services[i].files.len(), services[i].clone()))
+        owners.append_move(Vec.filled(m.services[i].open_ports.len(), services[i].clone()))
+    }
     let found: Vec<Invalid> = []
     if !is_host_name(m.name) { found.push(.BadName { name: m.name.clone() }) }
     if m.role is .Agent && m.ssh_keys.len() == 0 { found.push(.NoSshKey { name: m.name.clone() }) }
@@ -175,10 +188,14 @@ pub fn problems(m: Machine) -> Vec<Invalid> {
         let port = ports[i]
         if port == 0 || port == 22 || port > 65535 { found.push(.BadPort { name: m.name.clone(), port }) }
         for j in 0..i {
-            if ports[j] == port { found.push(.DuplicatePort { name: m.name.clone(), port }) }
+            if ports[j] == port {
+                found.push(PartInvalid.DuplicatePort {
+                    name: m.name.clone(), port, first: owners[j].clone(), second: owners[i].clone()
+                }.to_invalid())
+            }
         }
     }
-    service_problems(m, mut found)
+    service_problems(m, services, paths, mut found)
     if m.watchdog_secs > 0 && m.watchdog_secs < 10 {
         found.push(.WatchdogTooShort { name: m.name.clone(), secs: m.watchdog_secs })
     }
@@ -228,5 +245,6 @@ pub fn explain(problem: Invalid) -> str {
         .NulInGit { name, path } => "machine \"$name\": remove the NUL byte from the Git text for \"$path\""
         .NoSigningKey { name } => "machine \"$name\": git.signing needs a non-empty key, or set it to .Off"
         .NoGitLfs { name } => "machine \"$name\": git.lfs is on, so add \"git-lfs\" to packages"
+        .Area { text } => text.clone()
     }
 }

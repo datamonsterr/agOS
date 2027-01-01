@@ -412,3 +412,10 @@ test "home explanations name the machine and what to fix" {
     assert explain(.NoSigningKey { name: "box" }).contains("\"box\"")
     assert explain(.NoGitLfs { name: "box" }).contains("git-lfs")
 }
+
+test "an area problem passes its own text through Invalid" {
+    let reason = PartInvalid.DuplicatePort { name: "box", port: 8090, first: "part 0", second: "part 1" }
+    let inv = reason.to_invalid()
+    assert [inv.clone()] == [.Area { text: "machine \"box\": port 8090 is in both part 0 and part 1" }]
+    assert explain(inv) == "machine \"box\": port 8090 is in both part 0 and part 1"
+}

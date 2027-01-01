@@ -185,10 +185,10 @@ up() { # VM KEY, or only VM to start the same disk again, from the default syste
 }
 
 # Everything that the base system is made of. What compose adds is not, see notInBase in flake.nix.
-base_key() {
+base_key() { # fleet JSON on stdin
   {
     find flake.nix flake.lock blood-toolchain.json version.txt boxes core nix schema compose -type f ! -name '*_tests.blood' -print0 | sort -z | xargs -0 sha256sum
-    jq -c 'map(del(.packages, .services, .files, .open_ports, .home))' generated/fleet.json
+    jq -c --slurpfile live schema/live-settings.json 'map(delpaths($live[0] | map([.])))'
   } | sha256sum
 }
 # Sends the config to the VM and makes it live there. Prints the results of the check. With another base system,
@@ -206,7 +206,7 @@ apply() { # FOLDER [--base SYSTEM]
 fresh='' changed='' limit=3 base_args=()
 live() {
   local parts key compiled
-  key=$(base_key)
+  key=$(base_key <generated/fleet.json)
   compiled=$(find schema compose -name '*.blood' ! -name '*_tests.blood' -print0 | sort -z | xargs -0 cat | sha256sum)
   ! running || awake || exit 1
   if ! running || [[ $key != "$(cat "$state/base-key" 2>/dev/null)" ]]; then

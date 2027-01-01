@@ -1,5 +1,6 @@
 # shellcheck shell=bash disable=SC2034,SC2154
-# The guard keeps what it needs where nobody else comes, and goes back also when the disk is full. dev/vm runs this.
+# The guard keeps what it needs where nobody else comes, and goes back also when the disk is full. Then two
+# short cases, so that the jobs of CI take the same time. dev/vm runs this.
 # shellcheck source=dev/tests/guard.sh
 . dev/tests/guard.sh
 builds=()
@@ -35,5 +36,9 @@ tests() {
   expect S5.1 "without space for the way back, nothing changes" no_space_no_change
   expect S5.1 "only root can hold the locks or change what the guard knows" only_root
   expect S5.1 "the disk is full: back in 90 s" disk_is_full
+  start_again
+  expect S5.1 "only the command of a service changes, and the network is gone" only_a_command
+  start_again
+  expect S5.1 "an undo that was killed is finished" undo_killed
   timed "full disk"
 }

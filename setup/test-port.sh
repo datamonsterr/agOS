@@ -14,6 +14,7 @@ chmod 711 "$dir"
 chmod 666 started
 mkdir -p vms bin system/bin one/{dev,boxes,core,nix,schema,compose,config,generated}
 cp "$root/dev/vm" one/dev/
+cp "$root/schema/live-settings.json" one/schema/
 # The same first port for each worktree, and another one in each run of this test. Nobody has it, or one of the
 # nine after it.
 used=$(awk '{ print substr($2, length($2) - 3) }' /proc/net/tcp*)

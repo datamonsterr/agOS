@@ -55,29 +55,46 @@ same_base() {
 # of both can run, and the next switch looks at the differences to both.
 live=/run/agos-live
 [[ -e $live ]] || realpath /run/booted-system >"$live"
-shopt -s nullglob
-# Goes on when a step fails or hangs: on the way back, the other steps are still right. It compares with bash alone
-# where it can: a change of the tools comes here too, and 45 processes made it 10% slower.
+shopt -s nullglob globstar dotglob
+# The links in /etc follow /run/current-system. Only a new or missing name needs setup-etc.
+same_files() {
+  local file old_files=("$1"/files/**/*) new_files=("$2"/files/**/*)
+  ((${#old_files[@]} == ${#new_files[@]})) || return 1
+  for file in "${old_files[@]}"; do [[ -e $2/files/${file#"$1/files/"} ]] || return 1; done
+}
+same_unit() {
+  [[ -f $1/units/$3 && -f $2/units/$3 && $(<"$1/units/$3") == "$(<"$2/units/$3")" ]]
+}
+# With "back" it goes on when a step fails or hangs: on the way back, the other steps are still right. Compare with
+# Bash alone. A change of the tools comes here too, and 45 processes made it 10% slower.
 switch() {
-  local new=$1 from unit state listed systems base=same etc=same ports=same units=same home=${AGOS_REPAIR_HOME:-} jobs=() job failed=0
-  local start=("$1"/units/*.wants/*) loaded=()
-  local -A gone=() restart=()
-  start=("${start[@]##*/}")
+  local new=$1 back=${2:-} from path unit state listed systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0
+  local -A gone=() wanted=() restart=() changed=()
+  for path in "$new"/units/*.wants/*; do wanted[${path##*/}]=1; done
   mapfile -t systems <"$live"
   for from in "${systems[@]}"; do
-    for unit in "$from"/units/{*.service,*.timer,*.wants/*}; do
-      [[ -e $new/units/${unit#"$from/units/"} ]] || gone[${unit##*/}]=1
+    for path in "$from"/units/{*.service,*.timer,*.socket,*.path,*.mount,*.wants/*}; do
+      [[ -e $new/units/${path#"$from/units/"} ]] || gone[${path##*/}]=1
     done
-    for unit in "${start[@]}"; do cmp -s "$from/units/$unit" "$new/units/$unit" || restart[$unit]=1; done
-    [[ ! -e $from/units && ! -e $new/units ]] || diff -rq "$from/units" "$new/units" >/dev/null 2>&1 || units=
+    for path in "$new"/units/*.wants/*; do
+      [[ -e $from/units/${path#"$new/units/"} ]] || restart[${path##*/}]=1
+    done
+    for path in "$new"/units/*.{service,timer,socket,path,mount}; do
+      unit=${path##*/}
+      same_unit "$from" "$new" "$unit" && continue
+      units=
+      if [[ -n ${wanted[$unit]-} ]]; then restart[$unit]=1
+      elif [[ -e $from/units/$unit ]]; then changed[$unit]=1
+      fi
+    done
     same_base "$from" "$new" || base=
-    [[ $from/etc -ef $new/etc ]] || etc=
-    [[ $from/agos/ports -ef $new/agos/ports ]] || cmp -s "$from/agos/ports" "$new/agos/ports" || ports=
+    [[ $from/etc -ef $new/etc ]] || same_files "$from" "$new" || etc=
     # A cut may have left links of any of these systems. Compare names, never the files in the user's home.
     if [[ -e $from/agos/home || -e $new/agos/home ]]; then
       [[ ${#systems[@]} == 1 && -e $from/agos/home && -e $new/agos/home && $(<"$from/agos/home") == "$(<"$new/agos/home")" ]] || home=1
     fi
   done
+  ((${#gone[@]} + ${#restart[@]} == 0)) || units=
   echo "$new" >>"$live"
   # Only what systemd has: it refuses the whole list when it does not know one of them.
   if ((${#gone[@]})); then
@@ -94,6 +111,7 @@ switch() {
   }
   # A job that a timer started counts as failed when we stop it, and agos-check would refuse the new system.
   ((${#loaded[@]} == 0)) || timeout "$limit" systemctl reset-failed "${loaded[@]}" 2>/dev/null || true
+  ((failed == 0)) || [[ -n $back ]] || return 1
   if [[ -n $base ]]; then
     # Only what we made can differ, so NixOS has nothing to look for.
     ln -sfn "$new" /run/current-system.new && mv -T /run/current-system.new /run/current-system || failed=1
@@ -101,10 +119,15 @@ switch() {
     timeout "$limit" "$new/bin/switch-to-configuration" test || failed=1
     etc=same
   fi
-  # At once, because they do not need each other. This is half of the time of a switch.
+  ((failed == 0)) || [[ -n $back ]] || return 1
+  # The units and port rules do not need the new /etc links. Wait for all three before starting services.
   [[ -n $etc ]] || { timeout "$limit" "$new/agos/setup-etc" "$new/etc" & jobs+=($!); }
   [[ -n $units ]] || { timeout "$limit" systemctl daemon-reload & jobs+=($!); }
-  [[ -n $ports ]] || { timeout "$limit" agos-load-ports "$new/agos/ports" & jobs+=($!); }
+  live_folders "$new" "${systems[@]}" || failed=1
+  for job in "${jobs[@]}"; do wait "$job" || failed=1; done
+  # Both activations above and an older base can leave /etc/static on a single generation.
+  [[ -n $base && -n $etc && /etc/static -ef /run/current-system/etc ]] || ln -sfnT /run/current-system/etc /etc/static || failed=1
+  ((failed == 0)) || [[ -n $back ]] || return 1
   # Services can read their settings from the home folder as soon as they start.
   home_errors=
   if [[ -n $home ]]; then
@@ -114,10 +137,21 @@ switch() {
     }
     report_home
   fi
-  for job in "${jobs[@]}"; do wait "$job" || failed=1; done
+  # On the way back each step still has to run, even if a previous one failed.
+  ((failed == 0)) || [[ -n $back ]] || return 1
+  # A timer or socket owns the start of its service. An idle one must stay idle.
+  # A failed run belongs to the old command. try-restart alone leaves it failed.
+  ((${#changed[@]} == 0)) || timeout "$limit" systemctl reset-failed "${!changed[@]}" 2>/dev/null || true
+  # A oneshot job can take hours. Only wait for systemd to accept the restart.
+  ((${#changed[@]} == 0)) || timeout "$limit" systemctl --no-block try-restart "${!changed[@]}" || failed=1
+  ((failed == 0)) || [[ -n $back ]] || return 1
   ((${#restart[@]} == 0)) || timeout "$limit" systemctl restart "${!restart[@]}" || failed=1
-  # Does nothing for what runs already.
-  ((${#start[@]} == 0)) || timeout "$limit" systemctl start "${start[@]}" || failed=1
+  # Someone stopped an unchanged service. Try it again, but its failure is not new.
+  local start=()
+  for unit in "${stopped[@]}"; do
+    [[ -z ${wanted[$unit]-} || -n ${restart[$unit]-} ]] || start+=("$unit")
+  done
+  ((${#start[@]} == 0)) || timeout "$limit" systemctl start "${start[@]}" || true
   ((failed == 0)) || return
   # An undo can succeed with a link in the way. The next switch still has work to do. Twice the same name at the end
   # says that this one is complete.
@@ -140,6 +174,7 @@ keep() { # SYSTEM NIX-ENV-ARGUMENTS...
   timeout "$limit" sync "${profile%/*}"
 }
 
+known='' stopped=()
 if [[ $what == --back ]]; then
   # The number that it has already, so that the next undo goes to the one before it, and never to what locked us out.
   before=$(generations | while read -r n; do [[ $(realpath "$profile-$n-link") != "$new" ]] || echo "$n"; done | tail -n 1)
@@ -147,10 +182,24 @@ if [[ $what == --back ]]; then
   if [[ $new != "$default" ]]; then
     if [[ -n $before ]]; then keep "$new" --switch-generation "$before"; else keep "$new" --set "$new"; fi
   fi || { say "could not make $new the default"; failed=1; }
-  switch "$new" || { say "not every step of going back worked"; failed=1; }
+  switch "$new" back || { say "not every step of going back worked"; failed=1; }
   ((failed)) || say "back on $new"
   exit "$failed"
 fi
+# Between automatic restarts a service is activating. After a cut, the link alone does not
+# tell us whether a service was already broken: its unit must match every system that ran.
+mapfile -t ran <"$live"
+# During agos-check the live file already names only the new system. The default passed its check.
+ran+=("$default")
+while read -r unit _ state _; do
+  if [[ -e $new/units/$unit ]]; then
+    for from in "${ran[@]}"; do same_unit "$from" "$new" "$unit" || continue 2; done
+    [[ $state == activating ]] || stopped+=("$unit")
+  elif [[ $state != failed ]]; then continue
+  fi
+  known+=$'\n'$unit
+done < <(systemctl list-units --all --state=inactive,failed,activating --full --plain --no-legend)
+
 # It sees when nobody can log in any more, also when this program is gone by then. During a trial it is the one of the
 # good system, and else the one that runs: the new one can be broken.
 guard() { # SYSTEM apply|undo
@@ -161,7 +210,7 @@ guard() { # SYSTEM apply|undo
 }
 if [[ $what == --undo ]]; then
   guard "$new" undo || say "nobody looks whether you can still log in after this"
-  if { [[ $new == "$default" ]] || keep "$new" --switch-generation "$before"; } >>"$log" 2>&1 && switch "$new" >>"$log" 2>&1; then
+  if { [[ $new == "$default" ]] || keep "$new" --switch-generation "$before"; } >>"$log" 2>&1 && switch "$new" back >>"$log" 2>&1; then
     report_home
     say "back on $new"
     exit 0
@@ -174,16 +223,10 @@ fi
 # With the next checks, because it only looks too. The switch waits for it.
 guard "$new" apply &
 guarded=$!
-known=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1)
 if ! firewall=$(agos-check --firewall); then
   say "firewall before the switch: $firewall"
   known+=$'\n'$firewall
 fi
-# Also a service that did not run before and stays the same: it must not stop another change.
-for unit in "$new"/units/*.wants/*; do
-  unit=${unit##*/}
-  ! cmp -s "$old/units/$unit" "$new/units/$unit" || systemctl is-active --quiet "$unit" || known+=$'\n'$unit
-done
 # The new system brings its own check, because it knows its own tools.
 try() {
   local undone
@@ -214,8 +257,10 @@ if try >>"$log" 2>&1; then
   [[ $(realpath /run/booted-system/kernel) == $(realpath "$new/kernel") ]] || say "restart needed for the new kernel"
 else
   restored=1
+  # A retry after a cut can already point at the system that just failed its check.
+  if [[ $old == "$new" && -e $default/agos ]]; then old=$default; fi
   guard "$old" undo || say "nobody looks whether you can still log in after this"
-  switch "$old" >>"$log" 2>&1 || restored=
+  switch "$old" back >>"$log" 2>&1 || restored=
   # The change may have stopped something of the base, such as sshd.
   agos-guard restore >>"$log" 2>&1 || restored=
   [[ -z $home_errors ]] || restored=

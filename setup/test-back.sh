@@ -34,9 +34,10 @@ machine() { # ROOT BASE
   touch "$root/etc/agos/version"
   echo "init=$root/nix/var/nix/profiles/system/init" >"$root/boot/grub/grub.cfg"
   for system in good bad; do
+    # Nothing wants "quiet": a timer would start it.
     mkdir -p "$root/$system"/{etc,agos,bin,sw/bin,units/multi-user.target.wants,files}
     if [[ $2 == same ]]; then ln -s "$root/base" "$root/$system/base"; fi
-    echo "$system" | tee "$root/$system"/{agos/{ports,home},etc/file,files/"$system",units/{both,$system}.service} >/dev/null
+    echo "$system" | tee "$root/$system"/{agos/{ports,home},etc/file,files/"$system",units/{both,quiet,$system}.service} >/dev/null
     echo "ports $system" >"$root/$system/agos/live"
     for n in both "$system"; do ln -s "../$n.service" "$root/$system/units/multi-user.target.wants/"; done
     for n in agos/setup-etc bin/switch-to-configuration; do ln -s "$dir/commands/command" "$root/$system/$n"; done
@@ -99,7 +100,7 @@ for base in same other; do
   done <"$dir/$base-all"
 done
 # So that no step is forgotten when somebody gives it another name here.
-for step in "systemctl stop" "systemctl daemon-reload" agos-load-ports setup-etc "agos-home link" nix-env; do
+for step in "systemctl stop" "systemctl daemon-reload" "systemctl try-restart" agos-load-ports setup-etc "agos-home link" nix-env; do
   grep -qx "$step" "$dir/same-all" || { echo "wrong: this test does not see the step \"$step\""; failed=1; }
 done
 for job in "${jobs[@]}"; do wait "$job" || failed=1; done
