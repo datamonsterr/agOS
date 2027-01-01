@@ -179,6 +179,15 @@ test "backup retention cannot run a command or select snapshots of another host 
     }
 }
 
+test "backup reports every refusal with the name of the machine that uses the part" {
+    let m = backup_machine([Part { refused: ["missing folder", "bad target"] }])
+    m.name = "store"
+    assert problems(m) == [
+        .Area { text: "machine \"store\": missing folder" },
+        .Area { text: "machine \"store\": bad target" },
+    ]
+}
+
 test "backup credentials in the config stay out of both errors and generated files" {
     let value = "leave-this-out"
     for p in [
