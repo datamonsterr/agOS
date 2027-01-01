@@ -24,6 +24,15 @@ EOF
     [[ -S $SSH_AUTH_SOCK && $SSH_AUTH_SOCK == "$HOME/.local/state/agent.sock" ]]
     for _ in {1..40}; do [[ -s ~/.local/state/agos/steps/git-email ]] && break; sleep 0.1; done
     grep -Fxq agent@example.com ~/.local/state/git-email
+    pid=$(systemctl --user show -P MainPID key-agent.service)
+    systemctl --user kill --signal=KILL key-agent.service
+    for _ in {1..50}; do
+      next=$(systemctl --user show -P MainPID key-agent.service)
+      [[ $next -gt 0 && $next != "$pid" ]] && ssh-add -l 2>&1 | grep -q "no identities" && break
+      sleep 0.1
+    done
+    [[ $next -gt 0 && $next != "$pid" ]]
+    ssh-add -l 2>&1 | grep -q "no identities"
     echo PROFILE_EXAMPLE
   '
 }
