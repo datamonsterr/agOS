@@ -1,0 +1,178 @@
+namespace compose
+
+priv fn check_forward_envelope(text: str) {
+    assert text.starts_with("*filter\n")
+    assert text.contains(":agos-ports - [0:0]\n")
+    assert text.contains(":agos-forward - [0:0]\n")
+    assert text.contains("\n-A agos-forward -i podman+ -j RETURN\n")
+    assert text.contains("\n-A agos-forward -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN\n")
+    assert text.ends_with("\n-A agos-forward -j DROP\nCOMMIT\n")
+}
+
+test "ports4 and ports6 have both chains and route address rules only to their own family" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.parts = [fleet.Part {
+            open_ports: [8080]
+            ports: [
+                fleet.Port { number: 8081, from: "192.0.2.2" },
+                fleet.Port { number: 8082, from: "192.0.2.0/24" },
+                fleet.Port { number: 8083, from: "2001:db8::2" },
+                fleet.Port { number: 8084, from: "2001:db8::/64" },
+                fleet.Port { number: 8085, from: "tailscale0" },
+                fleet.Port { number: 8090, udp: true },
+                fleet.Port { number: 8100, to: 8105 },
+                fleet.Port { number: 8110, to: 8115, udp: true, from: "tailscale0" },
+                fleet.Port { number: 1, to: 65535, from: "wg0" },
+                fleet.Port { number: 1, to: 65535, udp: true, from: "wg0" },
+            ]
+        }]
+        let t = tree(BASE, m, index(), [], Map.new())?
+        let p4 = text_of(t, "agos/ports4")?
+        let p6 = text_of(t, "agos/ports6")?
+        check_forward_envelope(p4)
+        check_forward_envelope(p6)
+
+        // Common rules go to both families.
+        for text in [p4.clone(), p6.clone()] {
+            assert text.contains("-A agos-ports -p tcp --dport 8080 -j ACCEPT\n")
+            assert text.contains("-A agos-forward -p tcp -m conntrack --ctstate DNAT --ctorigdstport 8080 -j RETURN\n")
+            assert text.contains("-A agos-ports -i tailscale0 -p tcp --dport 8085 -j ACCEPT\n")
+            assert text.contains("-A agos-forward -i tailscale0 -p tcp -m conntrack --ctstate DNAT --ctorigdstport 8085 -j RETURN\n")
+            assert text.contains("-A agos-ports -p udp --dport 8090 -j ACCEPT\n")
+            assert text.contains("-A agos-forward -p udp -m conntrack --ctstate DNAT --ctorigdstport 8090 -j RETURN\n")
+            assert text.contains("-A agos-ports -p tcp --dport 8100:8105 -j ACCEPT\n")
+            assert text.contains("-A agos-forward -p tcp -m conntrack --ctstate DNAT --ctorigdstport 8100:8105 -j RETURN\n")
+            assert text.contains("-A agos-ports -i tailscale0 -p udp --dport 8110:8115 -j ACCEPT\n")
+            assert text.contains("-A agos-forward -i tailscale0 -p udp -m conntrack --ctstate DNAT --ctorigdstport 8110:8115 -j RETURN\n")
+            assert text.contains("-A agos-ports -i wg0 -p tcp --dport 1:65535 -j ACCEPT\n")
+            assert text.contains("-A agos-ports -i wg0 -p udp --dport 1:65535 -j ACCEPT\n")
+        }
+
+        // IPv4 address and CIDR rules go only into ports4.
+        assert p4.contains("-A agos-ports -s 192.0.2.2 -p tcp --dport 8081 -j ACCEPT\n")
+        assert p4.contains("-A agos-forward -s 192.0.2.2 -p tcp -m conntrack --ctstate DNAT --ctorigdstport 8081 -j RETURN\n")
+        assert p4.contains("-A agos-ports -s 192.0.2.0/24 -p tcp --dport 8082 -j ACCEPT\n")
+        assert !p4.contains("2001:db8::")
+
+        // IPv6 address and CIDR rules go only into ports6.
+        assert p6.contains("-A agos-ports -s 2001:db8::2 -p tcp --dport 8083 -j ACCEPT\n")
+        assert p6.contains("-A agos-forward -s 2001:db8::2 -p tcp -m conntrack --ctstate DNAT --ctorigdstport 8083 -j RETURN\n")
+        assert p6.contains("-A agos-ports -s 2001:db8::/64 -p tcp --dport 8084 -j ACCEPT\n")
+        assert !p6.contains("192.0.2.")
+    }
+}
+
+test "agos/live has one ports line covering both ports4 and ports6" {
+    provide { std.sys.MemFs } {
+        store()?
+        let empty = machine([])
+        assert !tree(BASE, empty, index(), [], Map.new())?.leaves.contains("agos/live")
+
+        let v4 = machine([])
+        v4.parts = [fleet.Part { ports: [fleet.Port { number: 8081, from: "192.0.2.2" }] }]
+        let t4 = tree(BASE, v4, index(), [], Map.new())?
+        assert t4.leaves.contains("agos/ports4") && t4.leaves.contains("agos/ports6")
+        assert !text_of(t4, "agos/ports6")?.contains("8081")
+        let .Some(h4) = live_line(t4, "ports")? else { assert false; return }
+        assert text_of(t4, "agos/live")? == "ports $h4\n"
+
+        let v4_changed = machine([])
+        v4_changed.parts = [fleet.Part { ports: [fleet.Port { number: 8082, from: "192.0.2.2" }] }]
+        let .Some(h4_2) = live_line(tree(BASE, v4_changed, index(), [], Map.new())?, "ports")? else { assert false; return }
+        assert h4_2 != h4
+
+        let v6 = machine([])
+        v6.parts = [fleet.Part { ports: [fleet.Port { number: 8081, from: "2001:db8::2" }] }]
+        let t6 = tree(BASE, v6, index(), [], Map.new())?
+        assert t6.leaves.contains("agos/ports4") && t6.leaves.contains("agos/ports6")
+        let .Some(h6) = live_line(t6, "ports")? else { assert false; return }
+        assert h6 != h4 && text_of(t6, "agos/live")? == "ports $h6\n"
+
+        let v6_with_tool = v6.clone()
+        v6_with_tool.packages = ["ripgrep"]
+        assert live_line(tree(BASE, v6_with_tool, index(), [], Map.new())?, "ports")? == .Some(h6)
+
+        let svc = machine([])
+        svc.services = [fleet.Service { name: "app", run: "true", ports: [fleet.Port { number: 8081, from: "192.0.2.2" }] }]
+        assert text_of(tree(BASE, svc, index(), [], Map.new())?, "agos/ports4")? == text_of(t4, "agos/ports4")?
+        assert live_line(tree(BASE, svc, index(), [], Map.new())?, "ports")? == .Some(h4)
+    }
+}
+
+test "agos/services lists single TCP and UDP ports of a service, and not ranges" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.services = [fleet.Service {
+            name: "app"
+            run: "exec sleep infinity"
+            ports: [
+                fleet.Port { number: 8080 },
+                fleet.Port { number: 8081, to: 8081 },
+                fleet.Port { number: 5353, udp: true },
+                fleet.Port { number: 9000, to: 9010 },
+                fleet.Port { number: 9100, to: 9110, udp: true },
+            ]
+        }]
+        let list = text_of(tree(BASE, m, index(), [], Map.new())?, "agos/services")?
+        assert list == "app.service 8080 8081 5353/udp\n"
+    }
+}
+
+test "OnConnect forward with ports creates a socket unit listening on those ports" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.services = [fleet.Service {
+            name: "fwd"
+            run: ""
+            when: .OnConnect { to: "192.0.2.2:80" }
+            ports: [fleet.Port { number: 8080 }]
+        }]
+        let t = tree(BASE, m, index(), [], Map.new())?
+        let unit = text_of(t, "units/fwd.service")?
+        let sock = text_of(t, "units/fwd.socket")?
+        assert unit.contains("systemd-socket-proxyd \"192.0.2.2:80\"")
+        assert sock.contains("ListenStream=8080\n")
+        assert text_of(t, "agos/ports4")?.contains("-A agos-ports -p tcp --dport 8080 -j ACCEPT\n")
+        assert text_of(t, "agos/ports6")?.contains("-A agos-ports -p tcp --dport 8080 -j ACCEPT\n")
+    }
+}
+
+test "the proxy resolves an IPv6 literal without brackets but a socket path keeps them" {
+    let fwd = fleet.Service {
+        name: "fwd"
+        run: ""
+        when: .OnConnect { to: "[2001:db8:1::2]:8097" }
+        ports: [fleet.Port { number: 8122 }]
+    }
+    assert service_unit(fwd, "", "").contains("systemd-socket-proxyd \"2001:db8:1::2:8097\"")
+    fwd.when = .OnConnect { to: "/run/[app]:sock" }
+    assert service_unit(fwd, "", "").contains("systemd-socket-proxyd \"/run/[app]:sock\"")
+}
+
+test "multiple firewall sources share one listener for each protocol" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.parts = [fleet.Part { services: [fleet.Service {
+            name: "app"
+            run: "serve"
+            ports: [
+                fleet.Port { number: 8080, from: "192.0.2.2" },
+                fleet.Port { number: 8080, from: "2001:db8::2" },
+                fleet.Port { number: 8080, udp: true },
+            ]
+        }] }]
+        let t = tree(BASE, m, index(), [], Map.new())?
+        assert text_of(t, "agos/services")? == "app.service 8080 8080/udp\n"
+        assert text_of(t, "agos/ports4")?.contains("-s 192.0.2.2 -p tcp --dport 8080 ")
+        assert text_of(t, "agos/ports6")?.contains("-s 2001:db8::2 -p tcp --dport 8080 ")
+        m.parts[0].services[0].when = .OnConnect {}
+        let _ = m.parts[0].services[0].ports.pop()?
+        let socket = text_of(tree(BASE, m, index(), [], Map.new())?, "units/app.socket")?
+        assert socket.split("ListenStream=8080\n").len() == 2
+    }
+}

@@ -55,7 +55,9 @@ priv fn more(s: fleet.Service, trigger: bool) -> str {
 }
 
 priv fn proxy(to: str) -> str {
-    "/run/current-system/systemd/lib/systemd/systemd-socket-proxyd ${argument(to)}"
+    // The proxy splits at the last colon and resolves the host literally, brackets included.
+    let target = if to.starts_with("[") { to.replace("[", "").replace("]", "") } else { to.clone() }
+    "/run/current-system/systemd/lib/systemd/systemd-socket-proxyd ${argument(target)}"
 }
 
 /// X-Files changes the unit when one of its files changes, even for a drop-in.
@@ -91,7 +93,7 @@ pub fn service_unit(s: fleet.Service, path: str, scripts: str) -> str {
 
 priv fn add_socket(mut t: Tree, s: fleet.Service, to: str, path: str) {
     let out = "${trigger_header(s, "Socket")}RemoveOnStop=yes\n"
-    for port in s.open_ports { out.push("ListenStream=$port\n") }
+    for port in listeners(s) { out.push("ListenStream=$port\n") }
     if !to.is_empty() && !s.run.is_empty() {
         let name = "agos-proxy@${s.name}.service"
         let unit = "[Unit]\nRequires=${s.name}.service\nAfter=${s.name}.service\n"
@@ -173,7 +175,7 @@ priv fn add_services(mut t: Tree, base: str, m: fleet.Machine, index: Index) nee
         }
         t.put("units/$target.target.wants/$unit", .Link { to: "../$unit" })
         list.push(unit)
-        if s.when is .Always { for port in s.open_ports { list.push(" $port") } }
+        if s.when is .Always { for port in listeners(s) { list.push(" $port") } }
         list.push("\n")
     }
     // All installed machines share a base, where this timer is off. Others have it in their own base.

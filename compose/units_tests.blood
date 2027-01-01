@@ -180,7 +180,7 @@ test "OnConnect builds a socket unit and uses systemd-socket-proxyd when to is s
         assert !td.leaves.contains("units/multi-user.target.wants/direct.service")
         assert !d_svc.contains("systemd-socket-proxyd")
         assert text_of(td, "agos/services")?.contains("direct.socket")
-        assert text_of(td, "agos/ports")?.contains("--dport 8088 -j ACCEPT")
+        check_tcp(td, [22, 8088])?
 
         let proxied = machine([])
         proxied.services = [fleet.Service {

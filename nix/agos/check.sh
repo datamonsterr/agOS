@@ -20,6 +20,11 @@ ssh_refuses_passwords() {
     [[ -z $reply ]]
     return
   fi
+  # A user slice can deny even localhost. Test the machine's SSH server outside that slice.
+  if [[ $(</proc/self/cgroup) == */user.slice/* ]]; then
+    systemd-run --quiet --collect --wait --pipe -- "$0" --answers
+    return
+  fi
   # Ignore user and system SSH configs so a profile Host * block cannot break or execute as root.
   reply=$(ssh -F none -o BatchMode=yes -o PubkeyAuthentication=no -o ConnectTimeout=5 -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null agent@localhost true 2>&1) && return 1
@@ -81,15 +86,27 @@ stays_awake() {
 file_watchers() { [[ $(</proc/sys/fs/inotify/max_user_watches) -ge 524288 ]]; }
 tmp_on_disk() { findmnt -no FSTYPE -T /tmp | grep -vx tmpfs; }
 firewall_ports() {
-  local table rules jump problem problems=() failed=0
+  local table rules jump problem problems=() failed=0 ports=/run/current-system/agos/ports file legacy=1
+  local jumps=('INPUT -j nixos-fw' 'nixos-fw -j agos-ports')
+  # Before the first update a legacy system has no agos-forward chain or jumps.
+  if [[ ! -e $ports ]]; then
+    legacy=
+    jumps+=('FORWARD -o podman+ -j agos-forward' 'FORWARD -m conntrack --ctstate DNAT -j agos-forward'
+      'agos-forward -i podman+ -j RETURN' 'agos-forward -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN'
+      'agos-forward -j DROP')
+  fi
   for table in iptables ip6tables; do
     rules=$'\n'$("$table" -w -S)$'\n' || return 1
-    for jump in 'INPUT -j nixos-fw' 'nixos-fw -j agos-ports'; do
+    for jump in "${jumps[@]}"; do
       [[ $rules == *$'\n-A '"$jump"$'\n'* ]] ||
         problems+=("$table is missing a firewall rule ($jump). See journalctl -u firewall and restart firewall.service.")
     done
     if [[ $rules == *$'\n-A agos-ports -j RETURN\n'* ]]; then
-      problems+=("$table-restore failed to load /run/current-system/agos/ports. See journalctl -u firewall, fix the open ports and run agos apply.")
+      file=$ports
+      if [[ -z $legacy ]]; then
+        if [[ $table == iptables ]]; then file=${ports}4; else file=${ports}6; fi
+      fi
+      problems+=("$table-restore failed to load $file. See journalctl -u firewall, fix the open ports and run agos apply.")
     fi
   done
   for problem in "${problems[@]}"; do
@@ -121,7 +138,7 @@ key_was_missing() { # UNIT
 # A service of the config runs when it listens on its ports, or did not end for half a second. systemd
 # starts one that ends again and again, and never calls it failed.
 service_runs() { # UNIT PORTS...
-  local unit=$1 port uptime value mine age delay start=$SECONDS
+  local unit=$1 port protocol uptime value mine age delay start=$SECONDS
   local ActiveState='' ActiveEnterTimestampMonotonic='' NRestarts='' ConditionResult=''
   shift
   while ((SECONDS - start < 10)); do
@@ -137,7 +154,9 @@ service_runs() { # UNIT PORTS...
     if [[ $ActiveState == active ]]; then
       mine=$# port=
       for port in "$@"; do
-        ss -Hltn --cgroup "sport = :$port" >"$out/$unit.port"
+        protocol=-t
+        [[ $port != */udp ]] || protocol=-u
+        ss -Hln "$protocol" --cgroup "sport = :${port%/udp}" >"$out/$unit.port"
         [[ -s $out/$unit.port ]] || break
         # When another program has the port, this one is about to end.
         ! grep -q "/$unit" "$out/$unit.port" || mine=$((mine - 1))

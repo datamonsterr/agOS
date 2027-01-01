@@ -1,0 +1,269 @@
+namespace fleet
+
+priv fn port_with_ctl(prefix: str, b: u8, suffix: str) -> str {
+    let raw: Vec<u8> = std.bytes.of_str(prefix)
+    raw.push(b)
+    for i in 0..suffix.len() { raw.push(suffix.byte(i)) }
+    std.text.from_utf8(raw) ?? ""
+}
+
+priv fn port_machine(parts: Vec<Part>) -> Machine {
+    let m = sample()
+    m.open_ports = []
+    m.parts = parts.clone()
+    m
+}
+
+test "Port defaults and older JSON without ports decode cleanly" {
+    let p = Port { number: 8080 }
+    assert p.to == 0 && !p.udp && p.from == ""
+    assert std.json.decode<Port>(std.json.encode(p))? == p
+
+    let full = Port { number: 8000, to: 8010, udp: true, from: "192.0.2.0/24" }
+    assert std.json.decode<Port>(std.json.encode(full))? == full
+
+    let s = Service { name: "app", run: "true" }
+    assert s.ports == []
+    let old_s = std.json.encode(s).replace(",\"ports\":[]", "")
+    assert !old_s.contains("\"ports\"")
+    assert std.json.decode<Service>(old_s)? == s
+
+    let part = Part {}
+    assert part.ports == []
+    let old_p = std.json.encode(part).replace(",\"ports\":[]", "")
+    assert !old_p.contains("\"ports\"")
+    assert std.json.decode<Part>(old_p)? == part
+}
+
+test "PortInvalid reasons explain the machine and offending values" {
+    let cases: Vec<(PortInvalid, Vec<str>)> = [
+        (.BadPortNumber { name: "box", port: 0 }, ["\"box\"", "0"]),
+        (.BadPortRange { name: "box", from_port: 8080, to: 8079 }, ["\"box\"", "8080", "8079"]),
+        (.SshPortAlwaysOpen { name: "box", from: "" }, ["\"box\"", "22", "always open"]),
+        (.SshPortAlwaysOpen { name: "box", from: "eth0" }, ["\"box\"", "22", "eth0"]),
+        (.BadPortFrom { name: "box", from: "eth0\\" }, ["\"box\"", "eth0\\"]),
+        (.DuplicatePortRule { name: "box", port: 8080, to: 0, udp: false, from: "", first: "parts[0]", second: "parts[1]" }, ["\"box\"", "tcp", "8080", "everywhere", "parts[0]", "parts[1]"]),
+        (.DuplicatePortRule { name: "box", port: 5000, to: 5010, udp: true, from: "tailscale0", first: "parts[0]", second: "app" }, ["\"box\"", "udp", "5000-5010", "tailscale0", "parts[0]", "app"]),
+        (.ConnectPortNotSingleTcp { name: "box", service: "fwd", port: 8080, to: 0, udp: true }, ["\"box\"", "\"fwd\"", "udp", "8080"]),
+        (.ConnectPortNotSingleTcp { name: "box", service: "fwd", port: 8080, to: 8082, udp: false }, ["\"box\"", "\"fwd\"", "tcp", "8080-8082"]),
+    ]
+    for (reason, tokens) in cases {
+        let msg = reason.explain()
+        for tok in tokens { assert msg.contains(tok) }
+        assert reason.to_invalid() == .Area { text: msg }
+    }
+}
+
+test "single TCP port 22 is refused with or without from, while ranges and UDP 22 pass" {
+    let bad: Vec<Port> = [
+        Port { number: 22 },
+        Port { number: 22, to: 22 },
+        Port { number: 22, from: "eth0" },
+        Port { number: 22, from: "192.0.2.2" },
+        Port { number: 22, from: "2001:db8::2" },
+    ]
+    for p in bad {
+        let expected = [PortInvalid.SshPortAlwaysOpen { name: "box", from: p.from.clone() }.to_invalid()]
+        assert problems(port_machine([Part { ports: [p.clone()] }])) == expected
+        assert problems(port_machine([Part { services: [Service { name: "app", run: "true", ports: [p.clone()] }] }])) == expected
+    }
+    let ok = port_machine([Part { ports: [
+        Port { number: 22, udp: true },
+        Port { number: 20, to: 25 },
+        Port { number: 1, to: 65535, from: "tailscale0" },
+    ] }])
+    assert problems(ok) == []
+}
+
+test "port 0 and ports above 65535 are refused in Part and Service" {
+    let bad: Vec<Port> = [
+        Port { number: 0 },
+        Port { number: 65536 },
+        Port { number: 8080, to: 65536 },
+        Port { number: 0, to: 10 },
+    ]
+    for p in bad {
+        let mp = port_machine([Part { ports: [p.clone()] }])
+        assert problems(mp) == [
+            PortInvalid.BadPortNumber { name: "box", port: if p.to > 65535 { p.to } else { p.number } }.to_invalid()
+        ]
+        let ms = port_machine([Part { services: [Service { name: "app", run: "true", ports: [p.clone()] }] }])
+        assert problems(ms).len() == 1
+    }
+}
+
+test "a port range that ends before it starts is refused, and equal endpoints are valid" {
+    for p in [Port { number: 8080, to: 8079 }, Port { number: 2, to: 1 }] {
+        let m = port_machine([Part { ports: [p.clone()] }])
+        assert problems(m) == [
+            PortInvalid.BadPortRange { name: "box", from_port: p.number, to: p.to }.to_invalid()
+        ]
+    }
+    let ok = port_machine([Part { ports: [
+        Port { number: 1 },
+        Port { number: 65535 },
+        Port { number: 8080, to: 8080 },
+        Port { number: 1, to: 65535, from: "tailscale0" },
+        Port { number: 1, to: 65535, udp: true, from: "tailscale0" },
+        Port { number: 22, udp: true },
+    ] }])
+    assert problems(ok) == []
+}
+
+test "the same port twice for the same from and protocol is refused" {
+    let dup_part = port_machine([
+        Part { ports: [Port { number: 8080 }] },
+        Part { ports: [Port { number: 8080 }] },
+    ])
+    assert problems(dup_part) == [
+        PortInvalid.DuplicatePortRule {
+            name: "box", port: 8080, to: 0, udp: false, from: "", first: "parts[0]", second: "parts[1]"
+        }.to_invalid()
+    ]
+
+    let dup_same_end = port_machine([
+        Part { ports: [Port { number: 8080 }] },
+        Part { ports: [Port { number: 8080, to: 8080 }] },
+    ])
+    assert problems(dup_same_end) == [
+        PortInvalid.DuplicatePortRule {
+            name: "box", port: 8080, to: 0, udp: false, from: "", first: "parts[0]", second: "parts[1]"
+        }.to_invalid()
+    ]
+
+    let dup_open = port_machine([
+        Part { open_ports: [8080] },
+        Part { ports: [Port { number: 8080 }] },
+    ])
+    assert problems(dup_open).len() == 1
+
+    let dup_open_end = port_machine([
+        Part { open_ports: [8080] },
+        Part { ports: [Port { number: 8080, to: 8080 }] },
+    ])
+    assert problems(dup_open_end).len() == 1
+
+    let dup_udp = port_machine([
+        Part { ports: [Port { number: 5353, udp: true, from: "192.0.2.2" }] },
+        Part { services: [Service { name: "dns", run: "true", ports: [Port { number: 5353, udp: true, from: "192.0.2.2" }] }] },
+    ])
+    assert problems(dup_udp).len() == 1
+
+    let dup_iface = port_machine([
+        Part { ports: [Port { number: 9000, from: "eth0" }, Port { number: 9000, from: "eth0" }] },
+    ])
+    assert problems(dup_iface).len() == 1
+}
+
+test "different protocol, different from, contained ports and overlapping ranges are allowed" {
+    let ok = port_machine([
+        Part { ports: [
+            Port { number: 8080 },
+            Port { number: 8080, udp: true },
+            Port { number: 8080, from: "eth0" },
+            Port { number: 8080, from: "eth1" },
+            Port { number: 8080, from: "192.0.2.2" },
+            Port { number: 8080, from: "192.0.2.2/32" },
+            Port { number: 8080, from: "192.0.2.0/24" },
+            Port { number: 8080, from: "2001:db8::2" },
+            Port { number: 8080, from: "2001:db8::/64" },
+            Port { number: 8000, to: 8010 },
+            Port { number: 8005 },
+            Port { number: 8005, to: 8020 },
+            Port { number: 8000, to: 8010, udp: true },
+            Port { number: 8005, to: 8020, udp: true },
+        ] },
+    ])
+    assert problems(ok) == []
+}
+
+test "bad from values are refused and valid interface, IPv4, IPv6 and CIDR values pass" {
+    let bad: Vec<str> = [
+        "eth0\n-j ACCEPT",
+        "eth0\r",
+        port_with_ctl("eth", 0, "0"),
+        "eth0\\",
+        "eth0 -j ACCEPT",
+        "podman+",
+        "!192.0.2.2",
+        "!eth0",
+        "192.0.2.0/024",
+        "192.0.2.0/08",
+        "192.0.2.0/+24",
+        "2001:db8::/064",
+        "2001:db8::/00",
+        "192.0.2.1/33",
+        "2001:db8::1/129",
+        "999.0.0.1",
+        "this-interface-name-is-too-long",
+    ]
+    for src in bad {
+        let m = port_machine([Part { ports: [Port { number: 8080, from: src.clone() }] }])
+        assert problems(m) == [
+            PortInvalid.BadPortFrom { name: "box", from: src.clone() }.to_invalid()
+        ]
+    }
+    let ok = port_machine([Part { ports: [
+        Port { number: 8101, from: "" },
+        Port { number: 8102, from: "eth0" },
+        Port { number: 8103, from: "tailscale0" },
+        Port { number: 8104, from: "wg-0" },
+        Port { number: 8105, from: "192.0.2.2" },
+        Port { number: 8106, from: "192.0.2.0/24" },
+        Port { number: 8107, from: "2001:db8::2" },
+        Port { number: 8108, from: "2001:db8::/64" },
+        Port { number: 8109, from: "192.0.2.1/24" },
+        Port { number: 8110, from: "2001:db8::1/64" },
+        Port { number: 8111, from: "0.0.0.0/0" },
+        Port { number: 8112, from: "::/0" },
+    ] }])
+    assert problems(ok) == []
+}
+
+test "OnConnect accepts single TCP ports and refuses UDP or ranges" {
+    let with_ports = port_machine([Part { services: [Service {
+        name: "fwd"
+        run: ""
+        when: .OnConnect { to: "192.0.2.2:80" }
+        ports: [
+            Port { number: 8080 },
+            Port { number: 8081, to: 8081 },
+            Port { number: 8082, from: "192.0.2.2" },
+        ]
+    }] }])
+    assert problems(with_ports) == []
+
+    let no_socket = port_machine([Part { services: [Service {
+        name: "fwd"
+        run: ""
+        when: .OnConnect { to: "192.0.2.2:80" }
+    }] }])
+    assert problems(no_socket) == [ServiceInvalid.NoSocket { name: "box", service: "fwd" }.to_invalid()]
+
+    let bad_cases: Vec<(str, Port)> = [
+        ("", Port { number: 8080, udp: true }),
+        ("", Port { number: 8080, to: 8082 }),
+        ("true", Port { number: 8080, udp: true }),
+        ("true", Port { number: 8080, to: 8082 }),
+    ]
+    for (run, p) in bad_cases {
+        let m = port_machine([Part { services: [Service {
+            name: "fwd"
+            run: run.clone()
+            when: .OnConnect { to: "192.0.2.2:80" }
+            ports: [p.clone()]
+        }] }])
+        assert problems(m) == [
+            PortInvalid.ConnectPortNotSingleTcp {
+                name: "box", service: "fwd", port: p.number, to: p.to, udp: p.udp
+            }.to_invalid()
+        ]
+    }
+}
+
+test "a service with ports and no open_ports is not a drop-in" {
+    let with_ports = Service { name: "nix-daemon", run: "", ports: [Port { number: 8088 }], more: "[Service]\nMemoryMax=1G\n" }
+    assert !with_ports.is_drop_in()
+    let plain_drop_in = Service { name: "nix-daemon", run: "", more: "[Service]\nMemoryMax=1G\n" }
+    assert plain_drop_in.is_drop_in()
+}

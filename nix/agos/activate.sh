@@ -325,6 +325,7 @@ if [[ -e $default/agos && ( $old == "$new" ||
 fi
 ran+=("$default")
 live_diff "$new" "${ran[@]}"
+if [[ -n ${changes[ports]-} ]]; then agos-load-ports "$new/agos/ports" --test || exit 1; fi
 # Check home/ssh/config before switching: /etc/ssh/ssh_config includes it, so one bad
 # keyword or value breaks every outgoing ssh and Git-over-SSH command on the machine.
 validate_ssh_config() {
