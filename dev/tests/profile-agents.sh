@@ -112,7 +112,7 @@ pub fn test_home() -> Home {
     return 1
   fi
   cat "$state/err"
-  grep -q 'bad-ext' "$state/err" || { echo "error did not name bad-ext"; return 1; }
+  grep -q 'bad-ext.*SKILL.md' "$state/err" || { echo "error did not name bad-ext and SKILL.md"; return 1; }
   [[ $(system) == "$before" ]] || { echo "system changed after bad Skill.from"; return 1; }
 
   if apply_agents 'namespace fleet
@@ -125,8 +125,28 @@ pub fn test_home() -> Home {
     return 1
   fi
   cat "$state/err"
-  grep -q 'missing-ext' "$state/err" || { echo "error did not name missing-ext"; return 1; }
+  grep -q 'missing-ext.*SKILL.md' "$state/err" || { echo "error did not name missing-ext and SKILL.md"; return 1; }
   [[ $(system) == "$before" ]] || { echo "system changed after missing Skill.from"; return 1; }
+}
+
+h11_private_skill_refused() {
+  local before kind token
+  before=$(system) || return
+  for kind in gho ghs ghu ghr; do
+    token=$kind"_1234567890abcdefghijklmnopqrstuvwxyz"
+    if apply_agents 'namespace fleet
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.agents.skills = [Skill { name: "deploy", from: "skills/deploy" }]
+    h
+}' deploy $'---\nname: deploy\ndescription: Deploy\n---\n'"$token" >"$state/err" 2>&1; then
+      echo "accepted a $kind token in a folder skill"
+      return 1
+    fi
+    grep -q 'private key or token.*deploy/SKILL.md' "$state/err" || return 1
+    if grep -qF "$token" "$state/err"; then echo "printed the token"; return 1; fi
+    [[ $(system) == "$before" ]] || return 1
+  done
 }
 
 h11_empty_keeps_base_and_undo() {
@@ -185,4 +205,5 @@ tests() {
   stop_server
   timed "profile agents"
   expect - "the folder skill and user skills survive a restart after undo" h11_after_restart
+  expect H11 "a GitHub token in a folder skill is refused without printing it" h11_private_skill_refused
 }
