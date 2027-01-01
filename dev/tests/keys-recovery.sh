@@ -75,9 +75,21 @@ key_during_start() {
     name: "slowkey", keys: ["slow.key"], run: "exec sleep 30",
     more: "[Service]\nType=oneshot\nRestart=no\n"
   }'
+  local remain='Service {
+    name: "remainkey", keys: ["remain.key"],
+    run: "cat \"$$CREDENTIALS_DIRECTORY/remain.key\" >seen.tmp && mv -f seen.tmp seen; sleep 3",
+    more: "[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\n"
+  }'
+  local retryoneshot='Service {
+    name: "retryoneshot", keys: ["retry-one.key"],
+    run: "test -s \"$$CREDENTIALS_DIRECTORY/retry-one.key\" || exit 1; cat \"$$CREDENTIALS_DIRECTORY/retry-one.key\" >seen.tmp && mv -f seen.tmp seen",
+    more: "[Service]\nType=oneshot\nRestart=on-failure\nRestartSec=30s\n"
+  }'
   drop_key retry.key || return
   drop_key slow.key || return
-  config_keys "$steady, $starting, $retry, $slow, $keysock" || return
+  drop_key remain.key || return
+  drop_key retry-one.key || return
+  config_keys "$steady, $starting, $retry, $slow, $remain, $retryoneshot, $keysock" || return
   in_vm 'sudo systemctl --no-block start starting' || return
   wait_for_seen starting harbor-lantern-replacement 5 || return
   in_vm '[[ $(systemctl show -P ActiveState starting) == activating ]]' || return
@@ -102,6 +114,25 @@ slow_start_releases_lock() {
     [[ $pid -gt 0 && \$(systemctl show -P MainPID slowkey) == $pid ]]" || rc=1
   in_vm 'sudo systemctl stop slowkey' || return
   ((rc == 0)) || { echo "the key watcher blocked a switch or restarted a running oneshot"; return 1; }
+}
+
+oneshot_remain_after_exit_key_during_start() {
+  put_key remain.key harbor-lantern-remain-1 || return
+  wait_for_seen remainkey harbor-lantern-remain-1 5 || return
+  in_vm '[[ $(systemctl show -P ActiveState remainkey) == activating ]]' || return
+  put_key remain.key harbor-lantern-remain-2 || return
+  wait_for_seen remainkey harbor-lantern-remain-2 6 || return
+  wait_for_state remainkey active
+}
+
+oneshot_key_during_retry() {
+  local rc=0
+  put_key retry-one.key '' || return
+  wait_for_state retryoneshot auto-restart SubState || return
+  put_key retry-one.key harbor-lantern-retry-one || return
+  wait_for_seen retryoneshot harbor-lantern-retry-one 5 || rc=$?
+  ((rc == 0)) || in_vm 'sudo systemctl stop retryoneshot' || true
+  return "$rc"
 }
 
 failed_socket_resumes() {
@@ -295,6 +326,8 @@ tests() {
   expect - "a service that has read its key but has not signalled ready gets a replacement" key_during_start
   expect - "a service waiting to retry gets the replacement key within 5 s" key_during_retry
   expect - "a running oneshot leaves the switch lock free and is not restarted" slow_start_releases_lock
+  expect - "a oneshot with RemainAfterExit=yes whose key changes while it starts ends with the new key" oneshot_remain_after_exit_key_during_start
+  expect - "a oneshot waiting to retry gets the replacement key within 5 s" oneshot_key_during_retry
   expect - "a socket that failed with its key gone listens again when the key returns" failed_socket_resumes
   expect - "a key restart of a service that exits 1 on TERM does not call on_fail" key_update_with_trap_term_skips_on_fail
   expect - "a key arriving during a switch waits for the lock shared" key_arrives_during_switch_waits_for_shared_lock
