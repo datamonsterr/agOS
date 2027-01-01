@@ -4,11 +4,23 @@ priv fn empty_object() -> std.json.Value {
     std.json.Value.Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
 }
 
+@derive(std.Json, Copy, Eq, Show)
+pub enum Agent { Claude, Codex, OpenCode }
+
+@derive(std.Json, Eq, Show)
+pub struct Plugin {
+    pub name: str
+    pub from: str = ""
+    pub archive: Option<Archive> = .None
+    pub agents: Vec<Agent> = [.Claude, .Codex, .OpenCode]
+}
+
 @derive(std.Json, Eq, Show)
 pub struct Skill {
     pub name: str
     pub text: str = ""
     pub from: str = ""
+    pub archive: Option<Archive> = .None
 }
 
 @derive(std.Json, Eq, Show)
@@ -50,6 +62,7 @@ pub struct Agents {
     pub commands: Vec<Prompt> = []
     pub subagents: Vec<Prompt> = []
     pub mcp: Vec<Mcp> = []
+    pub plugins: Vec<Plugin> = []
     pub claude: std.json.Value = empty_object()
     pub codex: std.json.Value = empty_object()
     pub codex_rules: str = ""

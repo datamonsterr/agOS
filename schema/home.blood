@@ -58,7 +58,7 @@ pub struct Settings {
 }
 
 @derive(std.Json, Eq, Show)
-pub struct Folder { pub path: str, pub from: str }
+pub struct Folder { pub path: str, pub from: str, pub archive: Option<Archive> = .None }
 
 @derive(std.Json, Eq, Show)
 pub struct HomeFile {
