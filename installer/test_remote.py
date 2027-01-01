@@ -324,7 +324,7 @@ class Steps(unittest.TestCase):
         (own.parent / "workspace.blood").touch()
         sent = []
         for phase in ("failed", "recovery"):
-            for config, noted in ((own, None), (None, str(own))):
+            for given, noted in ((own, None), (None, str(own))):
                 with self.subTest(phase=phase, noted=noted):
                     state = dict(STATE, id="1", phase=phase)
                     machine = Fake(self.folder, dict(id="1", facts=ready(), erased=1, config=noted), "memory", ["root"], state)
@@ -332,7 +332,7 @@ class Steps(unittest.TestCase):
                     watch = mock.Mock(now=state)
                     watch.state.return_value, watch.silent.return_value = state, 99
                     with mock.patch.object(remote, "Watch", return_value=watch), mock.patch.object(remote, "begin_install") as install, mock.patch.object(remote, "prepare"):
-                        remote.in_memory(machine, "test1", own_config=config)
+                        remote.in_memory(machine, "test1", own_config=given)
                     self.assertTrue(install.called)
                     what, data = next(((w, d) for w, d in sent if d), ("", b""))
                     self.assertIn("live.py renew", what)
