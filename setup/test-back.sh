@@ -77,6 +77,7 @@ for name in systemctl nix-env sync agos-files agos-load-ports agos-check agos-gu
 # Everything that it reaches on a machine is below $root instead.
 machine() { # ROOT BASE [LOADER]
   local root=$1 system n
+  rm -rf "$root"
   mkdir -p "$root"/{run,home,boot,gone,nix/var/nix/profiles,etc/agos,base}
   touch "$root/etc/agos/version"
   for system in good bad; do
@@ -120,11 +121,32 @@ apply() { # ROOT SYSTEM BAD: what fails
   status=0
   ROOT=$1 BAD=$3 HOW=fails AGOS_LOCKED=1 PATH=$dir/commands:$PATH timeout 25 bash "$1/activate" "$1/$2" >"$1/said" 2>&1 9>"$1/lock" || status=$?
 }
+# A busy computer shows only here: this was cut off, or one step had no time. Without a command that hangs, no step needs 8 s.
 back() { # ROOT BAD HOW
-  local start=$EPOCHREALTIME
+  local start=$EPOCHREALTIME most=8 took
+  case $3 in hangs) most=20 ;; slow) most=25 ;; esac
   status=0
   ROOT=$1 BAD=$2 HOW=$3 AGOS_LOCKED=1 AGOS_MENU=1 PATH=$dir/commands:$PATH timeout 25 bash "$1/activate" --back "$1/good" >"$1/said" 2>&1 9>"$1/lock" || status=$?
-  seconds=$(((${EPOCHREALTIME/./} - ${start/./}) / 1000000))
+  took=$(((${EPOCHREALTIME/./} - ${start/./}) / 1000000))
+  if ((status == 124 || status == 137)); then late=${late:-it was cut off after $took s}; elif ((took >= most)); then late=${late:-going back took $took s, and it has $most s}; fi
+}
+wrong() { # TEXT
+  echo "wrong: $1" | tee -a "$list"
+  failed=1
+}
+# Runs a case beside the others. Only one that had no time runs once more at the end, alone, and then that counts. One that
+# is wrong in time fails at once: who needs a busy computer to be wrong is wrong on one.
+beside() { # COMMAND...
+  local late='' out list
+  out=$(mktemp "$dir/out.XXXX") list=$out.wrong
+  if "$@" >"$out" 2>&1 && [[ -z $late ]]; then cat "$out"; return; fi
+  if [[ -n $late ]]; then
+    printf '%q ' "$late" "$@" >"$out.again"
+    return
+  fi
+  cat "$out"
+  cat "$list" >>"$dir/wrong"
+  return 1
 }
 # What agos-guard thinks.
 arrived() { # ROOT
@@ -141,14 +163,10 @@ sys.exit(not g.arrived(f"{root}/good"))
 PYTHON
 }
 is() { [[ $(realpath "$1") == "$2" ]]; }
-one() { # BASE HOW BAD [-alone]
-  local root="$dir/$1-$2-${3// /-}${4:-}" status seconds wrong='' missing keeps=' nix-env sync switch-to-configuration boot '
+one() { # BASE HOW BAD
+  local root="$dir/$1-$2-${3// /-}" status wrong='' missing keeps=' nix-env sync switch-to-configuration boot '
   machine "$root" "$1"
   back "$root" "$3" "$2"
-  # With all cases at once on a busy computer, the time says little. Such a case is measured again at the end, alone.
-  if ((seconds >= 20)); then
-    if [[ -n ${4:-} ]]; then wrong+=" it took $seconds s."; else echo "$1|$2|$3|$seconds" >>"$dir/slow"; fi
-  fi
   grep -qs "sshd\.service" "$root/restarted" || wrong+=" sshd does not start again with its old settings."
   [[ $3 == "switch-to-configuration test" ]] || is "$root/run/current-system" "$root/good" || wrong+=" the good system does not run."
   [[ $keeps == *" $3 "* ]] || is "$root/nix/var/nix/profiles/system" "$root/good" || wrong+=" the good system is not the default."
@@ -172,39 +190,45 @@ one() { # BASE HOW BAD [-alone]
     arrived "$root" || wrong+=" agos-guard would not see that the next one is done."
   fi
   if [[ -z $wrong ]]; then echo "ok: $3 $2, $1 base"; return; fi
-  echo "wrong: $3 $2, $1 base:$wrong"
+  wrong "$3 $2, $1 base:$wrong"
   sed 's/^/  /' "$root/said"
   return 1
 }
 
-failed=0 jobs=()
+failed=0 jobs=() late='' list=$dir/wrong
 for base in same other dropins; do
   root=$dir/$base
   machine "$root" "$base"
   back "$root" none works
   sort -u "$root/ran" >"$dir/$base-all"
   if ((status)) || ! grep -q agos-files "$root/ran" || ! grep -q "sshd\.service" "$root/restarted" || ! is "$root/run/current-system" "$root/good" || ! is "$root/nix/var/nix/profiles/system" "$root/good"; then
-    echo "wrong: it does not go back at all, $base base"
+    wrong "it does not go back at all, $base base"
     cat "$root/said"
     exit 1
   fi
+done
+for base in same other dropins; do
   while read -r bad; do
-    for how in fails hangs; do one "$base" "$how" "$bad" & jobs+=($!); done
+    for how in fails hangs; do beside one "$base" "$how" "$bad" & jobs+=($!); done
   done <"$dir/$base-all"
 done
 # systemd answers nothing at all. The new link comes in the time that agos-guard gives the first attempt.
-(
-  root=$dir/silent
+silent() {
+  local root=$dir/silent waiting
   machine "$root" dropins
   back "$root" "every systemctl" hangs &
+  waiting=$!
   sleep 19
-  if is "$root/run/current-system" "$root/good"; then echo "ok: systemd does not answer"; exit; fi
-  echo "wrong: systemd does not answer, and after 19 s the good system is not live"
-  exit 1
-) & jobs+=($!)
+  if is "$root/run/current-system" "$root/good"; then echo "ok: systemd does not answer"; wait "$waiting"; return; fi
+  late="the good system is not live after 19 s"
+  wrong "systemd does not answer, and after 19 s the good system is not live"
+  wait "$waiting"
+  return 1
+}
+beside silent & jobs+=($!)
 # An agent takes the settings of a program from the config: they go back too, and cannot use up the time.
 cp "$dir/same-all" "$dir/settings-all"
-for how in fails hangs; do one settings "$how" "agos-home link" & jobs+=($!); done
+for how in fails hangs; do beside one settings "$how" "agos-home link" & jobs+=($!); done
 # What the menu can look like. Afterwards it starts the good system.
 p=nix/var/nix/profiles
 menu() { # NAME LOADER COMMANDS, in the folder of the machine
@@ -214,44 +238,54 @@ menu() { # NAME LOADER COMMANDS, in the folder of the machine
   back "$root" none works
   n=$(readlink "$root/$p/system")
   if ((status == 0)) && arrived "$root" && [[ -z $(find "$root/boot" -name '*.tmp') ]]; then echo "ok: $1 ($n)"; return; fi
-  echo "wrong: $1 ($n)"
+  wrong "$1 ($n)"
   sed 's/^/  /' "$root/said"
   return 1
 }
 # Writing the menu takes longer than a step has in the first attempt. In a later one, agos-guard gives each step more.
-for step in 8 13; do
-  root=$dir/slow-$step
+slow_menu() { # SECONDS
+  local root=$dir/slow-$1 got=8
   machine "$root" other
-  (
-    AGOS_STEP=$step back "$root" "switch-to-configuration boot" slow
-    if arrived "$root"; then got=13; else got=8; fi
-    if ((got == step)); then echo "ok: a menu that takes 9 s, with $step s for it"; exit; fi
-    echo "wrong: a menu that takes 9 s, with $step s for it"
-    sed 's/^/  /' "$root/said"
-    exit 1
-  ) & jobs+=($!)
-done
+  AGOS_STEP=$1 back "$root" "switch-to-configuration boot" slow
+  ! arrived "$root" || got=13
+  if ((got == $1)); then echo "ok: a menu that takes 9 s, with $1 s for it"; return; fi
+  wrong "a menu that takes 9 s, with $1 s for it"
+  sed 's/^/  /' "$root/said"
+  return 1
+}
+for step in 8 13; do beside slow_menu "$step" & jobs+=($!); done
 # The power went after the menu got the bad system, and before the profile had it.
-menu "GRUB is ahead" grub "ln -sfn system-1-link $p/system; echo \"linux /kernel init=\$root/bad/init quiet\" >boot/grub/grub.cfg" & jobs+=($!)
-menu "UEFI is ahead" systemd-boot "ln -sfn system-1-link $p/system" & jobs+=($!)
-menu "GRUB has an empty menu" grub "ln -sfn system-1-link $p/system; : >boot/grub/grub.cfg" & jobs+=($!)
-menu "GRUB has a menu that was cut" grub "ln -sfn system-1-link $p/system; echo 'linux /kernel init=/nix/va' >boot/grub/grub.cfg" & jobs+=($!)
-menu "UEFI has an empty menu" systemd-boot "ln -sfn system-1-link $p/system; : >boot/loader/loader.conf" & jobs+=($!)
-menu "UEFI has an entry that was cut" systemd-boot "ln -sfn system-1-link $p/system; for f in boot/loader/entries/*; do echo title >\$f; done" & jobs+=($!)
-menu "the power went while loader.conf was written" systemd-boot "touch boot/loader/loader.tmp boot/loader/entries/nixos-x.confabc.tmp" & jobs+=($!)
-menu "the good entry has no starts left" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); mv \$f \${f%.conf}+0-3.conf" & jobs+=($!)
-menu "an entry of the profile has no starts left" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); sed -i s#init=\$root/good/#init=\$root/$p/system/# \$f; mv \$f \${f%.conf}+0-3.conf" & jobs+=($!)
-menu "the good entry still has starts" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); mv \$f \${f%.conf}+2-1.conf" & jobs+=($!)
+beside menu "GRUB is ahead" grub "ln -sfn system-1-link $p/system; echo \"linux /kernel init=\$root/bad/init quiet\" >boot/grub/grub.cfg" & jobs+=($!)
+beside menu "UEFI is ahead" systemd-boot "ln -sfn system-1-link $p/system" & jobs+=($!)
+beside menu "GRUB has an empty menu" grub "ln -sfn system-1-link $p/system; : >boot/grub/grub.cfg" & jobs+=($!)
+beside menu "GRUB has a menu that was cut" grub "ln -sfn system-1-link $p/system; echo 'linux /kernel init=/nix/va' >boot/grub/grub.cfg" & jobs+=($!)
+beside menu "UEFI has an empty menu" systemd-boot "ln -sfn system-1-link $p/system; : >boot/loader/loader.conf" & jobs+=($!)
+beside menu "UEFI has an entry that was cut" systemd-boot "ln -sfn system-1-link $p/system; for f in boot/loader/entries/*; do echo title >\$f; done" & jobs+=($!)
+beside menu "the power went while loader.conf was written" systemd-boot "touch boot/loader/loader.tmp boot/loader/entries/nixos-x.confabc.tmp" & jobs+=($!)
+beside menu "the good entry has no starts left" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); mv \$f \${f%.conf}+0-3.conf" & jobs+=($!)
+beside menu "an entry of the profile has no starts left" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); sed -i s#init=\$root/good/#init=\$root/$p/system/# \$f; mv \$f \${f%.conf}+0-3.conf" & jobs+=($!)
+beside menu "the good entry still has starts" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); mv \$f \${f%.conf}+2-1.conf" & jobs+=($!)
 # The good system is not in the menu any more. The next undo still goes to the one before it, which has number 1.
 many="ln -sfn ../../../../base $p/system-1-link; mv $p/system-2-link gone; ln -s \$root/good $p/system-3-link
   for n in {4..30}; do ln -s \$root/bad $p/system-\$n-link; done; ln -sfn system-30-link $p/system"
-for loader in grub systemd-boot; do
-  menu "more than 20 changes, $loader" "$loader" "$many; [[ $loader == grub ]] || python3 -IS $dir/builder \$root \$root/bad" || failed=1
-  root=$dir/menu-more-than-20-changes,-$loader
+many_changes() { # LOADER
+  local root=$dir/menu-more-than-20-changes,-$1 now before
+  menu "more than 20 changes, $1" "$1" "$many; [[ $1 == grub ]] || python3 -IS $dir/builder \$root \$root/bad" || return
   # See --undo in activate.sh.
   now=$(readlink "$root/$p/system" | grep -o '[0-9]*')
   before=$(find "$root/$p" -name 'system-*-link' | grep -o '[0-9]*-link$' | grep -o '[0-9]*' | sort -n | while read -r n; do ((n >= now)) || echo "$n"; done | tail -n 1)
-  [[ $before == 1 ]] || { echo "wrong: the next undo goes to $before, $loader"; failed=1; }
+  [[ $before == 1 ]] || { wrong "the next undo goes to $before, $1"; return 1; }
+}
+for loader in grub systemd-boot; do beside many_changes "$loader" & jobs+=($!); done
+for job in "${jobs[@]}"; do wait "$job" || failed=1; done
+for again in "$dir"/out.*.again; do
+  [[ -e $again ]] || break
+  eval "case=($(<"$again"))"
+  late=''
+  # shellcheck disable=SC2154
+  echo "--  once more, alone: ${case[*]:1:4}. Beside the others, ${case[0]}"
+  "${case[@]:1}" || failed=1
+  [[ -z $late ]] || wrong "also alone, $late: ${case[*]:1:4}"
 done
 # /run is full: no file there can change.
 root=$dir/full
@@ -260,7 +294,7 @@ touch "$root/run/agos-activate.log"
 chmod a-w "$root"/run/agos-{live,activate.log}
 back "$root" none works
 if is "$root/run/current-system" "$root/good" && grep -q "systemctl restart" "$root/ran" && is "$root/$p/system" "$root/good"; then echo "ok: /run is full"; else
-  echo "wrong: a full /run stops the way back"
+  wrong "a full /run stops the way back"
   cat "$root/said"
   failed=1
 fi
@@ -269,7 +303,7 @@ root=$dir/refuses
 machine "$root" same
 apply "$root" good agos-guard
 if ((status == 3)) && is "$root/run/current-system" "$root/bad" && grep -q "nothing has changed" "$root/said"; then echo "ok: the guard refuses, and nothing changes"; else
-  echo "wrong: the guard refuses, and it ends with $status"
+  wrong "the guard refuses, and it ends with $status"
   cat "$root/said"
   failed=1
 fi
@@ -278,7 +312,7 @@ root=$dir/units
 machine "$root" same
 apply "$root" good unshare
 if ((status == 1)) && is "$root/run/current-system" "$root/bad" && grep -q "cannot load" "$root/said" && ! grep -qx agos-guard "$root/ran"; then echo "ok: units that cannot load begin no trial"; else
-  echo "wrong: units that cannot load, and it ends with $status"
+  wrong "units that cannot load, and it ends with $status"
   cat "$root/said" "$root/ran"
   failed=1
 fi
@@ -295,7 +329,7 @@ for who in guard nobody; do
   if [[ $who == guard ]]; then want=good; printf '{"good": "%s", "want": "%s"}' "$root/good" "$root/good" >"$root/nix/var/agos-guard/trial.json"; else want=bad; fi
   apply "$root" next agos-check
   if ((status == 1)) && is "$root/run/current-system" "$root/$want" && grep -q "so this machine is back on $root/$want" "$root/said"; then echo "ok: a refused change goes back to the $want system, after $who"; else
-    echo "wrong: a refused change goes to $(realpath "$root/run/current-system") and ends with $status, after $who"
+    wrong "a refused change goes to $(realpath "$root/run/current-system") and ends with $status, after $who"
     cat "$root/said"
     failed=1
   fi
@@ -314,7 +348,7 @@ for how in "another base" "a menu that starts something else"; do
   if [[ $how == "another base" ]]; then unconfirmed "$how" other true; else unconfirmed "$how" same 'echo "linux /kernel init=$root/bad/init" >boot/grub/grub.cfg'; fi
   apply "$root" good none
   if ((status == 3)) && is "$root/run/current-system" "$root/bad" && cmp -s "$root/boot/grub/grub.cfg" "$root/menu" && [[ ! -s $root/ran ]]; then echo "ok: unconfirmed, $how: nothing changes"; else
-    echo "wrong: unconfirmed, $how: it ends with $status"
+    wrong "unconfirmed, $how: it ends with $status"
     cat "$root/said"
     failed=1
   fi
@@ -322,18 +356,14 @@ done
 unconfirmed "and nobody can log in" other true
 back "$root" none works
 if ((status == 0)) && arrived "$root"; then echo "ok: unconfirmed, and nobody can log in: it goes back"; else
-  echo "wrong: unconfirmed, and nobody can log in: it ends with $status"
+  wrong "unconfirmed, and nobody can log in: it ends with $status"
   cat "$root/said"
   failed=1
 fi
 # So that no step is forgotten when somebody gives it another name here.
 for step in "systemctl stop" "systemctl daemon-reload" "systemctl try-restart" agos-load-ports setup-etc "agos-home link" nix-env; do
-  grep -qx "$step" "$dir/same-all" || { echo "wrong: this test does not see the step \"$step\""; failed=1; }
+  grep -qx "$step" "$dir/same-all" || wrong "this test does not see the step \"$step\""
 done
-for job in "${jobs[@]}"; do wait "$job" || failed=1; done
-touch "$dir/slow"
-while IFS='|' read -r base how bad seconds; do
-  echo "--  $bad $how, $base base: $seconds s beside all the others. Now alone"
-  one "$base" "$how" "$bad" -alone </dev/null || { failed=1; break; }
-done <"$dir/slow"
+# Once more at the end: CI shows only the last lines.
+[[ ! -s $dir/wrong ]] || sed 's/^/again: /' "$dir/wrong"
 exit "$failed"
