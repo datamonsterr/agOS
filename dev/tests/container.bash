@@ -499,13 +499,17 @@ check_last KillMode mixed
 stop=\$(awk -F= '\$1 == "ExecStopPost" { v=substr(\$0, length("ExecStopPost")+2) } END { print v }' "\$unit")
 [[ \$stop == *"podman "*"rm -f -i $svc"* ]] || { echo "FAIL: ExecStopPost missing 'podman ... rm -f -i $svc' (got '\$stop')"; exit 1; }
 exec_line=\$(awk -F= '\$1 == "ExecStart" { v=substr(\$0, length("ExecStart")+2) } END { print v }' "\$unit")
-[[ \$exec_line == *"podman "*" run "* ]] || { echo "FAIL: ExecStart missing 'podman ... run' (got '\$exec_line')"; exit 1; }
+[[ \$exec_line == *"podman "*"run "* ]] || { echo "FAIL: ExecStart missing 'podman ... run' (got '\$exec_line')"; exit 1; }
 for tok in "--replace" "--rm" "--cgroups=split" "--sdnotify=conmon" "--pull=never"; do
   [[ \$exec_line == *"\$tok"* ]] || { echo "FAIL: ExecStart missing '\$tok' (got '\$exec_line')"; exit 1; }
 done
 path_line=\$(awk '/^Environment=.*PATH=/ { v=\$0 } END { print v }' "\$unit")
 [[ \$path_line == *"/run/wrappers/bin"* ]] || { echo "FAIL: PATH missing /run/wrappers/bin (got '\$path_line')"; exit 1; }
-[[ \$(systemctl show -P Slice "$svc.service") == agos.slice ]] || { echo "FAIL: Slice is not agos.slice"; exit 1; }
+if [[ $unit_path == /run/current-system/units/* ]]; then
+  [[ \$(systemctl show -P Slice "$svc.service") == agos.slice ]] || { echo "FAIL: Slice is not agos.slice"; exit 1; }
+else
+  grep -qx 'Slice=agos.slice' "\$unit" || { echo "FAIL: Slice=agos.slice missing from \$unit"; exit 1; }
+fi
 if [[ $want_user == root ]]; then
   if grep -q '^User=' "\$unit"; then
     echo "FAIL: root container unit unexpectedly sets User="
@@ -625,10 +629,10 @@ wait_http() {
   done
   return 1
 }
-wait_new_main_pid() {
+wait_new_podman_pid() {
   local old=\$1 deadline=\$((SECONDS + 15)) p
   while ((SECONDS < deadline)); do
-    p=\$(systemctl show -P MainPID "$svc.service" 2>/dev/null || echo 0)
+    p=\$(pgrep -f "^[^ ]*podman.* run .*--name $svc( |\$)" | head -n 1 || true)
     if [[ \$p =~ ^[0-9]+$ && \$p -gt 0 && \$p != "\$old" ]] && [[ \$(systemctl is-active "$svc.service" 2>/dev/null || true) == active ]]; then
       return 0
     fi
@@ -639,7 +643,7 @@ wait_new_main_pid() {
 wait_new_conmon_pid() {
   local old=\$1 deadline=\$((SECONDS + 15)) p
   while ((SECONDS < deadline)); do
-    p=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.ConmonPid}}' "$svc" </dev/null 2>/dev/null || echo 0)
+    p=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.State.ConmonPid}}' "$svc" </dev/null 2>/dev/null || echo 0)
     if [[ \$p =~ ^[0-9]+$ && \$p -gt 0 && \$p != "\$old" ]] && [[ \$(systemctl is-active "$svc.service" 2>/dev/null || true) == active ]]; then
       return 0
     fi
@@ -647,24 +651,33 @@ wait_new_conmon_pid() {
   done
   return 1
 }
-main_pid=\$(systemctl show -P MainPID "$svc.service")
-[[ -n \$main_pid && \$main_pid -gt 0 ]] || { echo "FAIL: $svc.service MainPID='\$main_pid'"; exit 1; }
+conmon_pid0=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.State.ConmonPid}}' "$svc" </dev/null 2>/dev/null || echo 0)
+podman_pid=\$(pgrep -f "^[^ ]*podman.* run .*--name $svc( |\$)" | head -n 1 || true)
+[[ -n \$podman_pid && \$podman_pid -gt 0 && \$podman_pid != "\$conmon_pid0" ]] || {
+  echo "FAIL: could not find distinct podman PID for $svc (podman='\$podman_pid' conmon='\$conmon_pid0')"
+  exit 1
+}
 ctr_pid1=\$(get_field pid) || { echo "FAIL: initial /info failed"; exit 1; }
-kill -9 "\$main_pid"
-wait_new_main_pid "\$main_pid" || { echo "FAIL: $svc.service did not restart after SIGKILL podman"; journalctl -u "$svc.service" -n 20 --no-pager || true; exit 1; }
+kill -9 "\$podman_pid"
+wait_new_podman_pid "\$podman_pid" || {
+  echo "FAIL: $svc.service did not restart after SIGKILL podman (pid=\$podman_pid)"
+  journalctl -u "$svc.service" -n 20 --no-pager || true
+  exit 1
+}
 wait_http || { echo "FAIL: $svc did not answer after SIGKILL podman"; journalctl -u "$svc.service" -n 20 --no-pager || true; exit 1; }
 got_ver=\$(get_field version)
 [[ \$got_ver == "$want_ver" ]] || { echo "FAIL: wrong version '\$got_ver' after SIGKILL podman (want '$want_ver')"; exit 1; }
 
-# Now SIGKILL conmon for this container.
-conmon_pid=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.ConmonPid}}' "$svc" </dev/null 2>/dev/null || true)
-[[ -n \$conmon_pid && \$conmon_pid -gt 0 ]] || conmon_pid=\$(pgrep -f "conmon.*--name $svc( |\$)" | head -n 1 || true)
+# Now SIGKILL conmon for this container (read State.ConmonPid directly so pgrep cannot match podman --sdnotify=conmon).
+conmon_pid=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.State.ConmonPid}}' "$svc" </dev/null 2>/dev/null || true)
 [[ -n \$conmon_pid && \$conmon_pid -gt 0 ]] || { echo "FAIL: could not find conmon PID for $svc"; exit 1; }
+podman_pid2=\$(pgrep -f "^[^ ]*podman.* run .*--name $svc( |\$)" | head -n 1 || echo 0)
+[[ \$conmon_pid != "\$podman_pid2" ]] || { echo "FAIL: conmon PID \$conmon_pid equals podman PID"; exit 1; }
 ctr_pid2=\$(get_field pid) || { echo "FAIL: pre-conmon-kill /info failed"; exit 1; }
 kill -9 "\$conmon_pid"
 wait_new_conmon_pid "\$conmon_pid" || {
   now_state=\$(systemctl show -P ActiveState "$svc.service" 2>/dev/null || echo unknown)
-  now_conmon=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.ConmonPid}}' "$svc" </dev/null 2>/dev/null || echo missing)
+  now_conmon=\$(podman --root "$CTR_ROOT_STORE" inspect -f '{{.State.ConmonPid}}' "$svc" </dev/null 2>/dev/null || echo missing)
   echo "FAIL: $svc did not recover after SIGKILL conmon (old=\$conmon_pid now=\$now_conmon state=\$now_state)"
   journalctl -u "$svc.service" -n 20 --no-pager || true
   exit 1
@@ -673,7 +686,7 @@ wait_http || { echo "FAIL: $svc did not answer after SIGKILL conmon"; journalctl
 ctr_pid3=\$(get_field pid)
 got_ver=\$(get_field version)
 [[ \$got_ver == "$want_ver" ]] || { echo "FAIL: wrong version '\$got_ver' after SIGKILL conmon (want '$want_ver')"; exit 1; }
-echo "--    sigkill recovery: podman \$main_pid -> conmon \$conmon_pid, app pid \$ctr_pid1 -> \$ctr_pid2 -> \$ctr_pid3"
+echo "--    sigkill recovery: podman \$podman_pid -> \$podman_pid2, conmon \$conmon_pid0 -> \$conmon_pid, app pid \$ctr_pid1 -> \$ctr_pid2 -> \$ctr_pid3"
 echo sigkill-ok
 EOF
 ) || { echo "$out"; return 1; }
