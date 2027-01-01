@@ -53,6 +53,7 @@ SH
   in_vm cat looked | tee "$state/looked"
   [[ $(<"$state/looked") =~ ^[0-9]+$ ]] && (($(<"$state/looked") <= 90)) && as_before "$before"
 }
+router() { in_vm ip -4 route show default | sed -n "1s/.* via \([^ ]*\) .*/\1/p"; }
 stays() { # SYSTEM
   in_vm 'sudo agos-guard; sudo journalctl -q -b -o cat -t agos-guard | tail -n 20'
   echo "live $(system), and it was $1"
@@ -64,7 +65,7 @@ second_is_off() {
   applied "$short"
   now=$(system)
   in_vm 'sudo grep -q "\"second\"" /var/lib/agos/trial.json' || { echo "the second machine was not asked"; return 1; }
-  in_vm "sudo systemd-run --quiet --collect sh -c 'systemctl stop second; iptables -I OUTPUT -o eth0 ! -d 10.0.2.0/24 -j REJECT'"
+  in_vm "sudo systemd-run --quiet --collect sh -c 'systemctl stop second; iptables -I OUTPUT -o eth0 ! -d $(router)/24 -j REJECT'"
   sleep $((short * 2 + 10))
   in_vm 'sudo journalctl -q -b -o cat -t sshd -t sshd-session --since=-20s | grep "^Accepted .* 198.51.100.2 "' && stays "$now"
 }
@@ -74,7 +75,7 @@ router_starts_again() {
   config "$(root other "true")"
   tar -C "$try" -c workspace.blood config schema compose | in_vm 'rm -rf agos && mkdir agos && tar -C agos -xm && agos apply agos/config' || return
   now=$(system)
-  in_vm "sudo systemd-run --quiet --collect sh -c 'sleep 1; ip neigh replace 10.0.2.2 lladdr 02:00:00:00:00:99 nud permanent dev eth0; sleep 40; ip neigh del 10.0.2.2 dev eth0'"
+  in_vm "sudo systemd-run --quiet --collect sh -c 'sleep 1; ip neigh replace $(router) lladdr 02:00:00:00:00:99 nud permanent dev eth0; sleep 40; ip neigh del $(router) dev eth0'"
   sleep 3
   ! timeout 4 "$0" ssh true || { echo "the router was not away"; return 1; }
   comes_back 60 && ((gone >= 30)) && stays "$now"
