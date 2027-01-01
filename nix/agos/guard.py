@@ -203,10 +203,13 @@ def arrived(system, menu=True):
 
 
 def switch_of(trial):
-    """What a look belongs to. When this is another one at its end, somebody has switched, and it says nothing."""
-    with contextlib.suppress(OSError):
-        return trial["since"], os.path.realpath(CURRENT), read(LIVE), LIVE.stat().st_mtime_ns
-    return trial["since"], os.path.realpath(CURRENT), "", 0
+    """What a look belongs to, and when that switch did its last step. When this is another one at the end of the look,
+    somebody has switched, and it says nothing."""
+    at = 0
+    for path in (LIVE, CURRENT):
+        with contextlib.suppress(OSError):
+            at = max(at, path.lstat().st_mtime)
+    return trial["since"], os.path.realpath(CURRENT), read(LIVE), at
 
 
 def was_restarted(trial):
@@ -447,13 +450,14 @@ def judge(before, now):
     return "; ".join(wrong + silent) or None, bool(wrong)
 
 
-def logged_in(cursor):
-    """Somebody who came from outside since the last look."""
-    done = run("journalctl", "--boot", "--quiet", "--output=cat", "--show-cursor", "--identifier=sshd", "--identifier=sshd-session", "_UID=0",
+def logged_in(cursor, after):
+    """Somebody who came from outside since the last look, and after that time: who came before a switch has seen the
+    system before."""
+    done = run("journalctl", "--boot", "--quiet", "--output=short-unix", "--show-cursor", "--identifier=sshd", "--identifier=sshd-session", "_UID=0",
                *([f"--after-cursor={cursor}"] if cursor else ["--lines=0"]))
     own = {a["local"] for card in ip("addr") for a in card["addr_info"]} | {THERE, THERE6}
     found = re.search(r"(?m)^-- cursor: (.*)$", done.stdout)
-    who = set(re.findall(r"(?m)^Accepted \S+ for \S+ from (\S+) port", done.stdout))
+    who = {address for at, address in re.findall(r"(?m)^(\d+\.\d+) \S+ \S+: Accepted \S+ for \S+ from (\S+) port", done.stdout) if float(at) > after}
     return bool(who - own), found[1] if found else cursor
 
 
@@ -723,15 +727,13 @@ def nap(seconds):
         time.sleep(0.2)
 
 
-def one_look(trial, cursor, same):
-    """Everything that the decision needs, at once. "same": there was no switch since the last look. Else, who came from
-    outside since then may have logged in to the system before."""
+def one_look(trial, cursor, after):
+    """Everything that the decision needs, at once. "after": when the last switch ended."""
     facts = {}
-    together(lambda: facts.update(here=logged_in(cursor)), lambda: facts.update(ways=look(trial["ways"])))
+    together(lambda: facts.update(here=logged_in(cursor, after)), lambda: facts.update(ways=look(trial["ways"])))
     here, cursor = facts.get("here", (False, cursor))
     if "ways" not in facts:
         raise RuntimeError("the look failed")
-    here = here and same
     wrong, ours = (None, False) if here else judge(trial["ways"], facts["ways"])
     return here, cursor, wrong, ours, facts["ways"]["keys"]
 
@@ -742,7 +744,7 @@ def watch():
         if not mine:
             return
         FIRST.unlink(missing_ok=True)
-        cursor = logged_in(None)[1]
+        cursor = logged_in(None, 0)[1]
         trial = load()
         if trial and trial["boot"] != read(BOOT):
             with lock(SWITCH_LOCK):
@@ -754,7 +756,7 @@ def watch():
             try_to(write, COPY, json.dumps(trial))
         ready()
         seen = float(read(SEEN) or uptime())
-        whole, tried, repaired, stuck, since, last = uptime(), 0, 0, False, None, None
+        whole, tried, repaired, stuck, since = uptime(), 0, 0, False, None
         while True:
             at, end_at = uptime(), None
             trial = load()
@@ -768,7 +770,7 @@ def watch():
                 nap(10)
                 continue
             now = switch_of(trial) if trial else None
-            here, cursor, wrong, ours, new_keys = one_look(trial, cursor, now == last) if trial else (False, cursor, None, False, [])
+            here, next_cursor, wrong, ours, new_keys = one_look(trial, cursor, now[-1]) if trial else (False, cursor, None, False, [])
             with lock(SWITCH_LOCK, wait=False) as free:
                 trial = load()
                 if not trial:
@@ -779,9 +781,8 @@ def watch():
                     time.sleep(0.2)
                     continue
                 if switch_of(trial) != now:
-                    last = None
                     continue
-                last = now
+                cursor = next_cursor
                 if not wrong:
                     seen = at
                     try_to(write, SEEN, str(at))

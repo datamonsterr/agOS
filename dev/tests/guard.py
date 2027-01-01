@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 # No compiled files between the sources.
 sys.dont_write_bytecode = True
@@ -63,10 +64,10 @@ class Machine:
         g.INSTALLER, g.BOOT, g.FAILED_RELEASE, g.RESERVED = f / "confirm", f / "boot", f / "failed-release", 4096
         g.GRUB, g.LOADER = f / "grub.cfg", f / "loader"
         g.GRUB.write_text(f"linux /kernel init={g.DEFAULT}/init\nlinux /kernel init={OTHER}/init\n")
-        self.at_look = None
+        self.at_look, self.logins = None, []
         os.environ["AGOS_ACTIVATE"] = "/nix/store/tools-agos-activate/bin/agos-activate"
         sys.argv = ["/nix/store/tools-agos-guard/bin/agos-guard"]
-        g.uptime, g.run, g.look, g.logged_in = lambda: self.now, self.run, self.look, lambda cursor: (False, "c")
+        g.uptime, g.run, g.look, g.logged_in = lambda: self.now, self.run, self.look, self.logged_in
         g.time, g.SYSRQ = self, Sysrq()
         g.write, g.nap = self.write, self.nap
         g.end_at = None
@@ -144,6 +145,11 @@ class Machine:
             now["routers"] = []
         return now
 
+    def logged_in(self, cursor, after):
+        """Each login is in the journal once."""
+        new = self.logins[cursor or 0:]
+        return any(at > after for at in new), len(self.logins)
+
     def seen_before(self, before):
         """A login that began now, and ends after a switch."""
         return self.ways(self.lets_in())
@@ -187,7 +193,7 @@ class Machine:
         self.now += 30
 
 
-real_write, real_look, real_run = g.write, g.look, g.run
+real_write, real_look, real_run, real_logged_in = g.write, g.look, g.run, g.logged_in
 root = tempfile.mkdtemp(dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
 failed = 0
 
@@ -317,26 +323,41 @@ def evidence_is_of_this_switch():
     m.at_look = undo
     m.watch(25)
     check("a login into the system before does not end the trial", g.STATE.exists() and not any("trial is over" in s for s in SAID[-4:]), SAID[-4:])
-    # The same with somebody who logs in from outside: the journal still has it after the switch.
-    m = Machine()
-    trial_of(m, BAD)
-    logins = [True]
-    g.logged_in = lambda cursor: (bool(logins and logins.pop()), "c")
-    real_nap = m.nap
+    # Somebody who came from outside, before the switch and after it. The journal has both when the next look begins.
+    for age, stays in ((5, True), (-1, False)):
+        m = Machine()
+        trial_of(m, BAD)
+        m.until = m.now + 1000
 
-    def switched(seconds):
-        """In the time between two looks."""
-        real_nap(seconds)
-        if not logins:
+        def undo():
             m.refuses = {GOOD}
             m.begin(GOOD, "undo")
             m.switch(GOOD)
-            logins.append(True)
-            g.nap = real_nap
+            m.logins.append(time.time() - age)
+            m.at_look = None
 
-    g.nap = switched
-    m.watch(25)
-    check("nor does one from outside", g.STATE.exists(), SAID[-4:])
+        def at_the_end(cursor, after, m=m):
+            # Not the first one, which only looks where the journal ends.
+            end = time.time() + 5
+            while cursor is not None and m.at_look and time.time() < end:
+                time.sleep(0.001)
+            return m.logged_in(cursor, after)
+
+        m.at_look, g.logged_in = undo, at_the_end
+        m.watch(20)
+        # Who came after it ends the trial at the next look, because that one counts.
+        check("only who came after the switch counts", g.STATE.exists() == stays, (age, SAID[-4:]))
+
+
+def who_came_from_outside():
+    Machine()
+    g.logged_in = real_logged_in
+    said = []
+    g.run = lambda *c, **k: subprocess.CompletedProcess(c, 0, said[0] if c[0] == "journalctl" else json.dumps([{"ifname": "eth0", "addr_info": [{"local": "192.0.2.1"}]}]), "")
+    line = "{} vm sshd-session[7]: Accepted publickey for agent from {} port 5 ssh2: ED25519 x\n-- cursor: s=1;i=2\n"
+    for at, who, want in ((100.5, "192.0.2.9", True), (99.5, "192.0.2.9", False), (100.5, "192.0.2.1", False), (100.5, g.THERE, False), (100.5, "2001:db8::9", True)):
+        said[:] = [line.format(f"{at:.6f}", who)]
+        check("a login", g.logged_in("c", 100.0) == (want, "s=1;i=2"), (at, who, g.logged_in("c", 100.0)))
 
 
 def menu_of_the_boot_loader():
@@ -397,8 +418,8 @@ def keys_belong_to_a_system():
     m.ways = lambda can: {**real(can), "keys": of[m.system()]}
     m.until = m.now + 1000
     trial_of(m, BAD)
-    first = [True]
-    g.logged_in = lambda cursor: (bool(m.system() == BAD and first and first.pop()), "c") if m.now > 1020 else (False, "c")
+    # Only once, and at once.
+    m.logins.append(time.time() + 1)
     m.watch(60)
     check("somebody has the new key", m.system() == BAD and not m.activations, SAID[-3:])
     m.refuses = {OTHER}
@@ -621,7 +642,7 @@ def firewall():
 
 
 TESTS = (every_decision, old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
-         no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, menu_of_the_boot_loader, look_has_an_end,
+         no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, who_came_from_outside, menu_of_the_boot_loader, look_has_an_end,
          keys_belong_to_a_system, always_with_the_lock, no_restart_while_somebody_can_log_in, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall)
 if not WANTED:
     # They do not need each other.
