@@ -18,7 +18,7 @@ sidebar: { order: 2 }
 | `open_ports` | Unique integers 1–65535 except 22. SSH is already open. Listed ports face every network |
 | `packages` | Indexed package names from the first column of `agos search WORD` |
 | `services` | List of `Service`, see below. Empty when left out |
-| `files` | List of `File { path, text }` in `/etc`, see below. Empty when left out |
+| `files` | List of files in `/etc`, with optional `mode`, `owner` and `group`. Empty when left out |
 | `watchdog_secs` | 0 disables the watchdog. Otherwise at least 10 |
 | `auto_update` | Boolean controlling the update timer |
 | `agent_memory_percent` | Integer from 10 through 95 inclusive |
@@ -214,7 +214,7 @@ Service {
 - `.At { calendar: "Mon 03:00" }` uses a [systemd time](https://www.freedesktop.org/software/systemd/man/latest/systemd.time.html). A missed time runs once after boot unless you set `[Timer]\nPersistent=false` in `more`.
 - `.OnChange { path: "/run/agos-watch/flag" }` uses `PathChanged=` for a file or directory. Several quick changes can start a single run.
 - `.OnConnect {}` gives the program the listening sockets from `open_ports` or `[Socket]` in `more`. If the program keeps exiting before it accepts a connection, systemd can hit the socket's trigger limit and stop listening until you run `sudo systemctl restart NAME.socket` or reboot. A socket file goes away when the socket stops. Set `to` to `HOST:PORT`, `[IPV6]:PORT` or an absolute socket path to put a proxy in front. With `run`, the proxy waits for the local backend to listen before forwarding the first connection. Set `run: ""` to forward to an existing listener.
-- `.OnDemand` waits for someone to start the unit, for example with `sudo systemctl start NAME.service`.
+- `.OnDemand` waits for a start request. Use `sudo systemctl start NAME.service`, a udev rule with `TAG+="systemd", ENV{SYSTEMD_WANTS}+="NAME.service"` or a D-Bus activation file with `SystemdService=NAME.service`.
 
 ### Failures and overrides
 
@@ -226,9 +226,33 @@ If a running service fails to start with its new settings, `agos apply` rolls ba
 
 `agos apply` checks changed units against the new system before the switch. In `more`, leave `User`, `Group`, `DynamicUser`, `Slice`, `ExecStart` and the trigger's target to agOS. Use only sections that have a unit, keep each setting on one line, and omit `RestartMode` when using `on_fail`. For `.Always`, if you set `RestartSec` above 60 seconds, raise `RestartMaxDelaySec` to at least that value too.
 
-## File
+## Files and kernel settings
 
-`path` is below `/etc/`, and not a file of the base system. `text` is what is in it. Every user can read it, so it is no place for a secret.
+Use `File` in a machine, part or service. For example, this file belongs to the agent.
+
+```blood
+File { path: "/etc/agos-file-test/secret.conf", text: "top\n", mode: "0600", owner: "agent", group: "users" }
+```
+
+**Keep secrets out of the config.** Everyone can read the text in the Nix store, even with mode `0600`. By default `/etc` holds a link. A mode of three or four octal digits makes a copy. The owner and group default to `root` and must exist. Changing either without a mode selects `0644`.
+
+You can replace a base file. To restart a base service when it changes, put the file in a `Service` with that name and `run: ""`. Otherwise the program sees the change when it next reads the file. System accounts, sudo, PAM, systemd units, SSH keys, agOS files and folders that are single links are reserved.
+
+Add these helpers from `schema/file.blood` to `parts`. They apply now and at boot.
+
+| Part | Effect |
+| --- | --- |
+| `sysctl("vm.swappiness", "13")` | Set one kernel key. Use `all` or `default` instead of a wildcard |
+| `module("dummy", "numdummies=2")` | Load a kernel module with optional settings |
+| `no_module("dummy")` | Block future loads. A block or new options for a loaded module take effect after a restart |
+| `sys_value("/sys/block/vda/queue/read_ahead_kb", "256")` | Write a setting in `/sys`. For a device that appears later use a udev rule |
+| `folder("/srv/agos-dir-keep", "agent", "0750")` | Create a folder. A fourth argument such as `"10d"` lets the cleanup timer delete old files |
+
+Undo restores saved kernel values, overwriting later manual edits. Restoring `net.ipv4.ip_forward` can affect running containers. Undo leaves folders and their contents in place. A handwritten `tmpfiles.d` file can also set a group. Its cleanup rules bypass the age and path checks of `folder`.
+
+`agos apply` also reads files in `modules-load.d`, `modprobe.d`, `sysctl.d`, `tmpfiles.d`, `udev/rules.d` and `dbus-1/system.d` under `/etc`. Use `.rules` for udev and `.conf` elsewhere. Packages can supply udev rules in `lib` or `etc` and D-Bus policies and services in `share/dbus-1`. A rule change sends events to all devices. If no rule resets a device's rights, reconnect it or restart the machine.
+
+Replacing `/etc/ssh/sshd_config` restarts SSH and keeps existing sessions. Keep port 22, public key login and `/etc/ssh/authorized_keys.d/%u`. User and group allow or deny lists are refused.
 
 ## Validation boundary
 
