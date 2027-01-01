@@ -302,11 +302,12 @@ def sshd():
     config = new / "etc/ssh/sshd_config"
     output = run(os.environ["SSHD"], "-T", "-f", config, "-C", "user=agent,host=localhost,addr=127.0.0.1",
                  files=[config])
-    keys = output.splitlines()
-    if ("port 22" not in keys or "pubkeyauthentication yes" not in keys
-            or not any(line.startswith("authorizedkeysfile ") and "/etc/ssh/authorized_keys.d/%u" in line.split()
-                       for line in keys)
-            or any(line.startswith(("allowusers ", "denyusers ", "allowgroups ", "denygroups ")) for line in keys)):
+    # OpenSSH versions print different capitalization for the keywords.
+    keys = [(key.lower(), values) for key, *values in map(str.split, output.splitlines())]
+    if (("port", ["22"]) not in keys or ("pubkeyauthentication", ["yes"]) not in keys
+            or not any(key == "authorizedkeysfile" and "/etc/ssh/authorized_keys.d/%u" in values
+                       for key, values in keys)
+            or any(key in ("allowusers", "denyusers", "allowgroups", "denygroups") for key, _ in keys)):
         raise ValueError(f"{config}: keep port 22 and public key login with authorized_keys.d/%u, "
                          "without allow or deny lists for users or groups")
 
