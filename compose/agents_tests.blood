@@ -460,17 +460,68 @@ test "an external skill shares a folder with extra files but its own assets stay
     provide { std.sys.MemFs } {
         store()?
         std.sys.write_text("$RG/SKILL.md", "---\nname: guide\ndescription: Guide\n---\n")?
+        std.sys.Fs.symlink("bin", "$RG/alias")?
         let m = machine([])
         m.home.agents.skills = [fleet.Skill { name: "guide", from: "guide" }]
         let folders: Map<str, str> = Map.new()
         folders.insert("guide", RG.clone())
-        for path in ["SKILL.md", "bin/rg", "bin/rg/sub"] {
+        for path in ["SKILL.md", "bin/rg", "bin/rg/sub", "alias/mine"] {
             m.files = [fleet.File { path: "/etc/codex/skills/guide/$path", text: "mine" }]
             let found = problems(BASE, m, m, index(), folders)?
             assert found.len() == 1 && explain(found[0]).contains("home.agents")
         }
         m.files = [fleet.File { path: "/etc/codex/skills/guide/bin/mine", text: "mine" }]
         assert problems(BASE, m, m, index(), folders)? == []
+    }
+}
+
+test "a machine file cannot take the temporary or mode path of a profile link" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.home.agents.instructions = "Shared"
+        for suffix in ["mode", "tmp"] {
+            m.files = [fleet.File { path: "/etc/opencode/AGENTS.md.$suffix", text: "owner" }]
+            let found = problems(BASE, m, m, index(), Map.new())?
+            assert found.len() == 1 && explain(found[0]).contains("home.agents")
+        }
+    }
+}
+
+test "setup-etc must not discard a skill asset when copying a machine file" {
+    provide { std.sys.MemFs } {
+        store()?
+        std.sys.write_text("$RG/SKILL.md", "---\nname: guide\ndescription: Guide\n---\n")?
+        let m = machine([])
+        m.home.agents.skills = [fleet.Skill { name: "guide", from: "guide" }]
+        let folders: Map<str, str> = Map.new()
+        folders.insert("guide", RG.clone())
+        for suffix in ["gid", "uid", "mode", "tmp"] {
+            std.sys.write_text("$RG/$suffix.$suffix", "asset")?
+            m.files = [fleet.File { path: "/etc/codex/skills/guide/$suffix", text: "owner", mode: "0640" }]
+            let found = problems(BASE, m, m, index(), folders)?
+            assert found.len() == 1 && explain(found[0]).contains("home.agents")
+            m.files = [fleet.File { path: "/etc/codex/skills/guide/other", text: "owner" }]
+            assert problems(BASE, m, m, index(), folders)? == []
+        }
+        // The two assets work inside one folder link, but setup-etc would read one as the other's mode.
+        std.sys.write_text("$RG/mode", "asset")?
+        let found = problems(BASE, m, m, index(), folders)?
+        assert found.len() == 1 && explain(found[0]).contains("home.agents")
+        m.files = []
+        assert problems(BASE, m, m, index(), folders)? == []
+    }
+}
+
+test "a profile conflict cannot repeat a private machine file path" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.home.agents.instructions = "Shared"
+        let suffix = "1234567890abcdefghij"
+        m.files = [fleet.File { path: "/etc/opencode/AGENTS.md/ghp_$suffix", text: "" }]
+        assert !fleet.problems(m).is_empty()
+        for p in problems(BASE, m, m, index(), Map.new())? { assert !explain(p).contains(suffix) }
     }
 }
 
