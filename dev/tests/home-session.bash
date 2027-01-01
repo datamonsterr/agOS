@@ -73,12 +73,13 @@ reload_count() {
 }
 
 boot_probe_service() { # WAIT_SCRIPT
+  # During apply or undo the SSH login is already there. Only wait at boot, before that login.
   local wait_script=$1
   cat <<EOF
 Service {
         name: "boot-probe"
         user: .Root
-        run: "sessions=0; while read -r sid _; do [ -n \"\$\$sid\" ] || continue; cls=\$\$(loginctl show-session -P Class \"\$\$sid\" 2>/dev/null || true); [ \"\$\$cls\" = user ] && sessions=\$\$((sessions + 1)); done < <(loginctl list-sessions --no-legend); user=\$\$(systemctl show -P ActiveState user@1000.service || true); $wait_script; printf \"sessions=%s\\nuser=%s\\n%s\\n\" \"\$\$sessions\" \"\$\$user\" \"\$\$extra\" >probe"
+        run: "sessions=0; while read -r sid _; do [ -n \"\$\$sid\" ] || continue; cls=\$\$(loginctl show-session -P Class \"\$\$sid\" 2>/dev/null || true); [ \"\$\$cls\" = user ] && sessions=\$\$((sessions + 1)); done < <(loginctl list-sessions --no-legend); user=\$\$(systemctl show -P ActiveState user@1000.service || true); extra=; if [ \"\$\$sessions\" = 0 ]; then $wait_script; fi; printf \"sessions=%s\\nuser=%s\\n%s\\n\" \"\$\$sessions\" \"\$\$user\" \"\$\$extra\" >probe"
         more: "[Unit]\nBefore=sshd.service\nAfter=user@1000.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\n"
     }
 EOF

@@ -268,7 +268,7 @@ steps_survive_restart_without_login() {
   local s_done='Step { name: "boot-step", run: "echo boot >>~/.local/state/boot-step" }'
   local s_missing='Step { name: "missing-boot-step", run: "echo boot >>~/.local/state/missing-boot-count" }'
   local probe
-  probe=$(boot_probe_service 'extra=')
+  probe=$(boot_probe_service 'for _ in $$(seq 1 80); do if test -s /home/agent/.local/state/agos/steps/missing-boot-step; then extra=steps=ready; break; fi; sleep 0.1; done')
   in_vm 'rm -f ~/.local/state/boot-step ~/.local/state/missing-boot-count ~/.local/state/agos/steps/boot-step ~/.local/state/agos/steps/missing-boot-step' </dev/null || return
   apply_session "$(user_svc_body '' '' "$s_done, $s_missing")" "$probe" || return
   check_vm BEFORE_REBOOT '
@@ -292,6 +292,7 @@ steps_survive_restart_without_login() {
     set -eu
     sudo cat /var/lib/boot-probe/probe
     sudo grep -Fxq "sessions=0" /var/lib/boot-probe/probe
+    sudo grep -Fxq "steps=ready" /var/lib/boot-probe/probe
     for _ in $(seq 1 80); do
       [[ -s ~/.local/state/agos/steps/missing-boot-step ]] && [[ $(wc -l <~/.local/state/missing-boot-count 2>/dev/null || echo 0) == 2 ]] && break
       sleep 0.1
