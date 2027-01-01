@@ -139,12 +139,14 @@ let
                 "-c"
                 ''
                   exec "${pkgs.curl.bin}/bin/curl" --fail --location --silent --show-error --retry 3 \
-                    --proto '=https,http' --proto-redir '=https,http' --connect-timeout 30 -o "$out" -- "$url"
+                    --proto '=https,http' --proto-redir '=https,http' --connect-timeout 30 \
+                    --speed-limit 1 --speed-time 300 -o "$out" -- "$url"
                 ''
               ];
               inherit (d) url;
               outputHash = d.hash;
               outputHashMode = "flat";
+              impureEnvVars = lib.fetchers.proxyImpureEnvVars;
               SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
               preferLocalBuild = true;
               allowSubstitutes = false;

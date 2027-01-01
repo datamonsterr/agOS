@@ -16,10 +16,8 @@ base_closure_clean() {
     base=$(readlink /run/current-system/base)
     size=$(($(nix path-info -S "$base" | awk "{ print \$2 }") / 1000000))
     echo "base: $size MB"
-    # Allow only the exact recipe .drv symlinks linked under agos/downloads; no download outputs or unpack tools.
-    expected=$(for r in "$base"/agos/downloads/*; do readlink -f "$r"; done | sort -u)
-    matches=$(nix path-info -r "$base" | grep -E "/[^-]+-(claude-code|opencode|unzip)-" | sort -u || true)
-    leaked=$(comm -23 <(printf "%s\n" "$matches" | sed "/^$/d") <(printf "%s\n" "$expected" | sed "/^$/d") || true)
+    # Ignore .drv recipe graphs (e.g. claude-code-2.1.352.drv or future unzip-6.0.drv); no binary outputs may leak into base.
+    leaked=$(nix path-info -r "$base" | grep -v '\.drv$' | grep -E "/[^-]+-(claude-code|opencode|unzip)-" | sort -u || true)
     [[ -z $leaked ]] || { echo "leaked into base: $leaked"; exit 1; }
     ((size > 500 && size <= 1800))'
 }
@@ -46,7 +44,14 @@ single_file_backcompat() {
 
 archive_fx=
 archive_srv_started=0
+archive_binds_mounted=0
 cleanup_archive_fx() {
+  if [[ $archive_binds_mounted == 1 ]]; then
+    in_vm 'base=$(readlink /run/current-system/base || readlink /run/current-system)
+      sudo umount "$(realpath "$base/agos/packages")" 2>/dev/null || true
+      sudo umount "$(realpath "$base/agos/downloads")" 2>/dev/null || true' >/dev/null 2>&1 || true
+    archive_binds_mounted=0
+  fi
   if [[ $archive_srv_started == 1 ]]; then
     in_vm '[[ ! -s /tmp/agos-archive-srv/pid ]] || kill "$(cat /tmp/agos-archive-srv/pid)" 2>/dev/null || true; rm -rf /tmp/agos-archive-srv' >/dev/null 2>&1 || true
     archive_srv_started=0
@@ -266,10 +271,12 @@ EOF
   claude_drv=$(nix eval --raw --impure --expr "
     let f = builtins.getFlake \"path:$PWD\";
     in (import ./nix/downloads.nix { inherit (f.inputs.nixpkgs) lib; }).\"claude-code\".drvPath") || return 1
-  ! assert_no_builtin_fetchurl "$claude_drv" >/dev/null 2>&1 || {
+  local self_err
+  if self_err=$(assert_no_builtin_fetchurl "$claude_drv" 2>&1); then
     echo "assert_no_builtin_fetchurl failed to catch builtin:fetchurl on $claude_drv"
     return 1
-  }
+  fi
+  grep -Fq "uses builtin:fetchurl" <<<"$self_err" || { echo "unexpected error from self-test: $self_err"; return 1; }
 
   # Build-time negative derivations.
   cat >"$archive_fx/bad.json" <<EOF
@@ -279,7 +286,7 @@ EOF
   "escape": { "version": "1", "url": "http://127.0.0.1:$port/escape.tar", "hash": "$h_esc", "program": "e", "archive": "tar", "bin": "bin/esc" },
   "tworoots": { "version": "1", "url": "http://127.0.0.1:$port/two.tar", "hash": "$h_two", "program": "r", "archive": "tar", "stripRoot": true },
   "symroot": { "version": "1", "url": "http://127.0.0.1:$port/symroot.tar", "hash": "$h_sym", "program": "s", "archive": "tar", "stripRoot": true },
-  "missing404": { "version": "1", "url": "http://127.0.0.1:$port/does-not-exist.tar", "hash": "$h_tar", "program": "m", "archive": "tar" },
+  "notfound": { "version": "1", "url": "http://127.0.0.1:$port/does-not-exist.tar", "hash": "$h_tar", "program": "m", "archive": "tar" },
   "badhash": { "version": "1", "url": "http://127.0.0.1:$port/plain.tar", "hash": "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "program": "h", "archive": "tar" }
 }
 EOF
@@ -305,7 +312,7 @@ EOF
   expect_realise_error escape "escapes extraction root" "$(jq -r .escape <<<"$bad_json")" || return 1
   expect_realise_error tworoots "single top-level directory" "$(jq -r .tworoots <<<"$bad_json")" || return 1
   expect_realise_error symroot "single top-level directory" "$(jq -r .symroot <<<"$bad_json")" || return 1
-  expect_realise_error missing404 "404" "$(jq -r .missing404 <<<"$bad_json")" || return 1
+  expect_realise_error notfound "returned error: 404" "$(jq -r .notfound <<<"$bad_json")" || return 1
   expect_realise_error badhash "hash mismatch" "$(jq -r .badhash <<<"$bad_json")" || return 1
 
   # Realise inside the VM with nix-store (no Nix eval, no substituters) and compose into a system tree.
@@ -542,7 +549,7 @@ PY
   base_zip_drv=$(jq -r .drv <<<"$drv_json") || return 1
   base_zip_out=$(jq -r .out <<<"$drv_json") || return 1
 
-  # 2. Archive recipe depending on an unavailable non-FOD unpack tool (must fail in "realise others" before maker is asked).
+  # 2. Recipe depending on an unavailable non-FOD unpack tool (must fail in "realise others" before maker is asked).
   bad_json=$(nix eval --json --impure --expr "
     let
       f = builtins.getFlake \"path:$PWD\";
@@ -553,26 +560,12 @@ PY
         builder = \"\${pkgs.bash}/bin/sh\";
         args = [ \"-c\" \"exit 1\" ];
       };
-      ds = import ./nix/downloads.nix {
-        inherit (f.inputs.nixpkgs) lib;
-        inherit pkgs;
-        entries = {
-          broken-zip = {
-            version = \"1.0\";
-            url = \"http://127.0.0.1:$port/apply-zip.zip\";
-            hash = \"$h_zip\";
-            program = \"broken-zip\";
-            archive = \"zip\";
-          };
-        };
-      };
       broken = derivation {
         name = \"broken-zip-1.0\";
         system = pkgs.stdenv.hostPlatform.system;
         builder = \"\${pkgs.bash}/bin/sh\";
         args = [ \"-c\" \"exit 1\" ];
         tool = missingTool;
-        real = ds.broken-zip.drvPath;
       };
     in { drv = broken.drvPath; out = broken.outPath; tool = missingTool.outPath; }
   ") || return 1
@@ -583,6 +576,7 @@ PY
   know "$base_zip_drv" "$broken_drv" || return 1
 
   # Bind-mount agos/packages and agos/downloads on the base system (like compose.sh's maker()).
+  archive_binds_mounted=1
   in_vm "set -euo pipefail
     base=\$(readlink /run/current-system/base || readlink /run/current-system)
     mkdir -p /tmp/agos-archive-srv/downloads
@@ -600,14 +594,6 @@ PY
 
   local before
   before=$(in_vm readlink /run/current-system) || return 1
-  # Ensure bind mounts are always removed on return.
-  unmount_archive_binds() {
-    in_vm 'base=$(readlink /run/current-system/base || readlink /run/current-system)
-      sudo umount "$(realpath "$base/agos/packages")" 2>/dev/null || true
-      sudo umount "$(realpath "$base/agos/downloads")" 2>/dev/null || true' >/dev/null 2>&1 || true
-    cleanup_archive_fx
-  }
-  trap unmount_archive_binds RETURN
 
   # (a) Missing normal cache copy fails in "realise others" before maker is ever contacted.
   ! packages '["hello", "git", "no-copy", "apply-zip"]' >"$state/err" 2>&1 || { cat "$state/err"; return 1; }
@@ -629,7 +615,7 @@ PY
   [[ $(in_vm apply-zip) == ok-apply-zip ]] || return 1
   in_vm 'grep -q "GET /apply-zip.zip" /tmp/agos-archive-srv/asked && grep -q -- "--option substitute false" /tmp/agos-archive-srv/asked' || return 1
 
-  unmount_archive_binds
+  cleanup_archive_fx
 }
 
 tests() {

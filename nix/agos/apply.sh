@@ -149,7 +149,10 @@ get_packages() {
       others+=("$path")
     else
       own+=("$path")
-      recipes+=("$(readlink -e "$from/agos/downloads/${path##*/}")")
+      # Skip inspecting recipes whose output is already valid in the store so offline re-adds never need GC'd unpack tools.
+      if ! nix-store --check-validity "$path" 2>/dev/null; then
+        recipes+=("$(readlink -e "$from/agos/downloads/${path##*/}")")
+      fi
     fi
   done
   if ((${#recipes[@]})); then
