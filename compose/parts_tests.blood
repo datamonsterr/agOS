@@ -121,9 +121,6 @@ test "each field of Part leaves base settings alone and each base field of Machi
     let sk = base.clone()
     sk.ssh_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOnlyForThisTestOnlyForThisTestOnlyForThisTes test"]
     other_fields.push(("ssh_keys", sk))
-    let w = base.clone()
-    w.watchdog_secs = 30
-    other_fields.push(("watchdog_secs", w))
     let au = base.clone()
     au.auto_update = true
     other_fields.push(("auto_update", au))

@@ -121,6 +121,13 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
         // setup-etc copies the keys as root. sshd refuses a link through a writable directory.
         files.push(fleet.File { path: "/etc/ssh/authorized_keys.d/agent", text: keys, mode: "0444" })
     }
+    if m.watchdog_secs > 0 {
+        // Not of the base, so that it can change without a restart. nix/agos/watchdog.sh turns a broken one off.
+        files.push(fleet.File {
+            path: "/etc/systemd/system.conf.d/60-agos-watchdog.conf"
+            text: "[Manager]\nRuntimeWatchdogSec=${m.watchdog_secs}s\nRebootWatchdogSec=2min\n"
+        })
+    }
     let rules = package_rules(m, index)?
     for f in files { let _ = rules.remove(f.path[5..].clone()) }
     let agents = if m.home.agents == fleet.empty_agents() { [] } else {

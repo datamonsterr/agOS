@@ -350,6 +350,7 @@ in
     agos.activate
     agos.search
     agos.update
+    agos.watchdog
     box
   ];
 
@@ -555,10 +556,40 @@ in
   powerManagement.cpuFreqGovernor = "performance";
   systemd.settings.Manager = {
     DefaultLimitNOFILE = "65536:1048576";
-  }
-  // lib.optionalAttrs (machine.watchdog_secs > 0) {
-    RuntimeWatchdogSec = "${toString machine.watchdog_secs}s";
-    RebootWatchdogSec = "2min";
+  };
+  # The config has its time, see compose/system.blood. This turns off one that restarts a machine which is fine. Early,
+  # because such a machine may not get far.
+  systemd.services.agos-watchdog = {
+    description = "Turn off a broken watchdog";
+    wantedBy = [ "sysinit.target" ];
+    before = [
+      "sysinit.target"
+      "shutdown.target"
+    ];
+    conflicts = [ "shutdown.target" ];
+    unitConfig = {
+      DefaultDependencies = false;
+      RequiresMountsFor = "/var/lib/agos";
+    };
+    restartIfChanged = false;
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${lib.getExe agos.watchdog} start";
+      ExecStop = "${lib.getExe agos.watchdog} stop";
+    };
+  };
+  systemd.services.agos-watchdog-steady = {
+    description = "This start of the machine was good";
+    restartIfChanged = false;
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${lib.getExe agos.watchdog} steady";
+    };
+  };
+  systemd.timers.agos-watchdog-steady = {
+    wantedBy = [ "timers.target" ];
+    timerConfig.OnBootSec = "5min";
   };
   boot.kernel.sysctl = {
     "kernel.panic" = 10;

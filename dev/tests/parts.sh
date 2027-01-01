@@ -271,11 +271,11 @@ base_key_follows_base_settings() {
       [[ $changed == "$key" ]] || return 1
     done
   done
-  for edit in '.[0].home.git.name="Agent"' '.[0].ssh=false'; do
+  for edit in '.[0].home.git.name="Agent"' '.[0].ssh=false' '.[0].watchdog_secs=25'; do
     changed=$(jq "$edit" generated/fleet.json | base_key) || return
     [[ $changed == "$key" ]] || return 1
   done
-  for field in name role boot state_version timezone ssh_keys watchdog_secs auto_update agent_memory_percent; do
+  for field in name role boot state_version timezone ssh_keys auto_update agent_memory_percent; do
     echo "$field"
     changed=$(jq --arg field "$field" 'del(.[0][$field])' generated/fleet.json | base_key) || return
     [[ $changed != "$key" ]] || return 1

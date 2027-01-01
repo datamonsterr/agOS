@@ -69,6 +69,7 @@ rec {
       openssh
       systemd
       util-linux
+      watchdog
     ];
     runtimeEnv = {
       FOREIGN = foreign;
@@ -198,6 +199,7 @@ rec {
       python3
       systemd
       util-linux
+      watchdog
     ];
     runtimeEnv = {
       LIVE_FILES = "${./live.py}";
@@ -206,6 +208,15 @@ rec {
       UDEV_LIB = "${systemd}/lib/udev";
     };
     text = builtins.readFile ./live.sh + builtins.readFile ./activate.sh;
+  };
+  watchdog = writeShellApplication {
+    name = "agos-watchdog";
+    runtimeInputs = [
+      coreutils
+      gnused
+      systemd
+    ];
+    text = builtins.readFile ./watchdog.sh;
   };
   update = writeShellApplication {
     name = "agos-update";

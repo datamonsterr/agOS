@@ -212,7 +212,7 @@ broken_config_is_refused() {
   ! packages '[7]' 2>"$state/err" && grep type_mismatch "$state/err" && [[ $(system) == "$before" ]]
 }
 base_setting_is_refused() {
-  sed -i 's/watchdog_secs: 0/watchdog_secs: 30/' "$try/config/machines.blood" && ! apply "$try" 2>"$state/err" && grep 'watchdog_secs is part of the base' "$state/err"
+  sed -i 's/agent_memory_percent: .*/agent_memory_percent: 50/' "$try/config/machines.blood" && ! apply "$try" 2>"$state/err" && grep 'agent_memory_percent is part of the base' "$state/err"
 }
 boot_menu_names_the_profile() {
   in_vm 'sudo grep -m 1 -o "init=[^ ]*" /boot/grub/grub.cfg' | grep -x init=/nix/var/nix/profiles/system/init

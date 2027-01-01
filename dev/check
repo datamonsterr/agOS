@@ -103,6 +103,7 @@ if [[ $what != nix && $what != docs ]]; then
   start S1.5 each-worktree-has-its-own-port setup/test-port.sh
   start S5.1 going-back-does-every-step setup/test-back.sh
   start - evals-are-protected setup/test-eval.sh
+  start - a-broken-watchdog-turns-itself-off setup/test-watchdog.sh
   # It runs this script on a broken copy.
   [[ -n ${AGOS_NO_NESTING:-} ]] || start S1.3 every-failure-at-once setup/test-refuse.sh
   mapfile -t scripts < <(grep -slE '^#!.*(sh|bash)$' dev/* setup/* nix/agos/*; ls dev/tests/*.*sh boxes/*.sh installer/over_ssh/*.sh nix/server.sh nix/tailscale.sh)

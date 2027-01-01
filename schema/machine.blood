@@ -24,7 +24,8 @@ pub struct Machine {
     pub packages: Vec<str>
     pub services: Vec<Service> = []
     pub files: Vec<File> = []
-    /// Restart when the system hangs this long. 0 turns the hardware watchdog off.
+    /// Restart when the system hangs this long. 0 turns the hardware watchdog off. Some hardware waits twice as long, so
+    /// 25 restarts in less than 60 seconds.
     pub watchdog_secs: u64
     /// Install each new release of this repository by itself.
     pub auto_update: bool
