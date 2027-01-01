@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # After "Re-run failed jobs", the newest result of each job counts, and a job without a report is a failure. Works
-# on a small repository with one VM test. "gh" is replaced by a script that gives the results in a folder.
+# on a small repository with one VM test that CI runs, and one that it does not. "gh" is replaced by a script that
+# gives the results in a folder.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir"/{bin,setup,dev/tests}
 cp "$here/results.sh" "$dir/setup/"
-touch "$dir/dev/tests/a.sh"
+touch "$dir"/dev/tests/{a,remote}.sh
+export PARTS='["a"]'
 # As the real one, it gives only the first page without --paginate.
 cat >"$dir/bin/gh" <<'GH'
 #!/usr/bin/env bash
@@ -51,4 +53,7 @@ after "no result in any attempt" "missing c n" "${others[@]}" 4,15,nix,check-nix
 after "an empty report" "missing c n" "${others[@]}" 3,11,vm-a,vm-a,
 after "a result without its report" "missing c log n" "${others[@]}" 3,11,vm-a,vm-loop,log
 after "the same for the checks" "missing log n ok" 1,10,config,check-nix,log 2,10,nix,check-nix,n 3,11,vm-a,vm-a,ok
+for PARTS in '' '[]' null; do after "\"$PARTS\" names no VM test" "missing c n ok" "${others[@]}" 3,11,vm-a,vm-a,ok; done
+unset PARTS
+after "nobody names the VM tests" "missing c n ok" "${others[@]}" 3,11,vm-a,vm-a,ok
 exit "$failed"

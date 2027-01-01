@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The results of a CI run, each in DIR/NAME. CI and dev/why read them. Fails when a job has no report.
-#   setup/results.sh RUN DIR
+#   PARTS='["apps", ...]' setup/results.sh RUN DIR    with the VM tests of this run
 # After "Re-run failed jobs" a run has two results with one name, and the newest counts. GitHub's own download
 # takes the one with the highest ID, but the IDs are not in the order of time.
 set -euo pipefail
@@ -26,7 +26,9 @@ mkdir -p "$dir"
 failed=0
 jq -rs '[.[].artifacts[] | select(.name | startswith("results-"))] | group_by(.name)[] | max_by(.created_at) | "\(.id) \(.name)"' "$zips/list" |
   xargs -r -P 8 -L 1 bash -c 'get "$@"' get || failed=1
-for report in check-config check-nix $(basename -as .sh dev/tests/*.sh | sed 's/^/vm-/'); do
+mapfile -t parts < <(jq -r '.[]' <<<"${PARTS:-}")
+((${#parts[@]} > 0)) || { echo "PARTS must name the VM tests that ran"; failed=1; }
+for report in check-config check-nix "${parts[@]/#/vm-}"; do
   file=$dir/results-${report#check-}/$report
   [[ -f $file && -s $file ]] || { echo "No attempt of run $run has the report $report"; failed=1; }
 done
