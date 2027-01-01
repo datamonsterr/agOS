@@ -232,6 +232,9 @@ switch() {
   # A job that a timer started counts as failed when we stop it, and agos-check would refuse the new system.
   ((${#loaded[@]} == 0)) || quick systemctl reset-failed "${loaded[@]}" 2>/dev/null || true
   ((failed == 0)) || [[ -n $back ]] || return 1
+  # Each reload after this reads the new time, and 0 during the start of the machine would stop systemd.
+  [[ -z $watchdog || -e $new/$watchdog_file ]] || quick agos-watchdog hold || failed=1
+  ((failed == 0)) || [[ -n $back ]] || return 1
   if [[ -n $base ]]; then
     # Only what we made can differ, so NixOS has nothing to look for.
     ln -sfn "$new" /run/current-system.new && mv -T /run/current-system.new /run/current-system || failed=1

@@ -6,7 +6,7 @@
 changes_live() {
   local boot
   boot=$(boot_id)
-  time_is off && watchdog 30 && time_is 30 && watchdog 0 && time_is off && in_vm agos undo && time_is 30 || return
+  becomes off && watchdog 30 && becomes 30 && watchdog 0 && becomes off && in_vm agos undo && becomes 30 || return
   [[ $(boot_id) == "$boot" ]]
 }
 reset() {
@@ -23,24 +23,30 @@ with socket.socket(socket.AF_UNIX) as line:
             pass
 PYTHON
 }
-# One that restarts a machine which is fine, for as long as it is on.
+# One that restarts a machine which is fine, for as long as it is on. Without it, each start is complete: when it goes off
+# too early in a start, systemd stands still, and nobody can log in.
 broken_turns_itself_off() {
-  local boot resets=0
-  while time_is 25; do
-    ((resets < 5)) || { echo "it is still on after $resets resets"; return 1; }
+  local boot n system
+  system=$(in_vm readlink /run/current-system)
+  for n in 1 2 3 4; do
+    if ((n < 4)); then becomes 25 || return; fi
     boot=$(boot_id)
-    reset && resets=$((resets + 1)) && another_start "$boot" 90 || return
+    reset && another_start "$boot" 60 || return
+    echo "after reset $n: $(in_vm cat /proc/uptime)"
+    ((n < 3)) && continue
+    becomes off && in_vm 'timeout 30 systemctl is-system-running --wait' || return
+    in_vm 'sudo journalctl -q -b -o cat _PID=1 | grep -i "assertion\|freezing"' && return 1
+    [[ $(in_vm readlink /run/current-system) == "$system" ]] || { echo "another system runs"; return 1; }
+    ((n == 4)) || in_vm 'sudo journalctl -q -b -o cat -u agos-watchdog | tee /dev/stderr | grep "is turned off now" && agos-check | tee /dev/stderr | grep "^Warning: The watchdog is off"' || return
   done
-  echo "off after $resets resets"
-  time_is off && ((resets == 3)) && in_vm 'sudo journalctl -q -b -o cat -u agos-watchdog | tee /dev/stderr | grep "is turned off now" && agos-check | tee /dev/stderr | grep "^Warning: The watchdog is off"'
 }
 # Restarts that somebody wants do not count.
-on_again() { in_vm 'agos watchdog on && cat /var/lib/agos/watchdog/running && [[ ! -e /var/lib/agos/watchdog/count ]]' && time_is 25; }
+on_again() { in_vm 'agos watchdog on && cat /var/lib/agos/watchdog/running && [[ ! -e /var/lib/agos/watchdog/count ]]' && becomes 25; }
 clean_stops_do_not_count() {
   local boot
   boot=$(boot_id)
   in_vm sudo systemctl reboot || true
-  another_start "$boot" 120 && time_is 25 && in_vm '[[ $(cat /var/lib/agos/watchdog/count) == 0 ]]'
+  another_start "$boot" 120 && becomes 25 && in_vm '[[ $(cat /var/lib/agos/watchdog/count) == 0 ]]'
 }
 
 tests() {

@@ -199,6 +199,7 @@ rec {
       python3
       systemd
       util-linux
+      watchdog
     ];
     runtimeEnv = {
       LIVE_FILES = "${./live.py}";

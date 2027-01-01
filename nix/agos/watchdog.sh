@@ -3,6 +3,8 @@
 #   steady   5 minutes later: this start was good
 #   stop     at a clean stop
 #   on, off  for a person: "agos watchdog on"
+#   hold     for agos-activate, before a config without a watchdog comes: keeps the time of now until 0 is safe
+#   settle   waits for that, and then does what the config and the file "off" say
 #   nothing  says whether a hang ends by itself. Fails when the config wants that, and it does not
 # The time comes from the config, in $conf. Off is a file in /run that wins over it, so nothing is left without us.
 root=${AGOS_ROOT:-}
@@ -10,6 +12,7 @@ root=${AGOS_ROOT:-}
 home=$root/var/lib/agos/watchdog
 conf=$root/etc/systemd/system.conf.d/60-agos-watchdog.conf
 off=$root/run/systemd/system.conf.d/90-agos-watchdog.conf
+hold=$root/run/systemd/system.conf.d/95-agos-watchdog-hold.conf
 card=$root/sys/class/watchdog/watchdog0
 tries=3
 
@@ -24,7 +27,14 @@ keep() { # NAME TEXT
 }
 forget() { (cd "$home" && rm -f "$@"); sync "$home"; }
 wanted() { [[ ! -r $conf ]] || sed -n 's/^RuntimeWatchdogSec=\([0-9]*\)s*$/\1/p' "$conf" | tail -n 1; }
+# systemd 262 looks for the watchdog once more when the start is finished. When it has found none until then, because
+# there is none or its driver comes late, and the time is 0 by now, an assertion fails (watchdog_open). Then PID 1 stands
+# still, and nobody can log in. So 0 comes only after the start, or when systemd has the watchdog open.
+zero_is_safe() { [[ $(text "$card/state") == active || $(systemctl show -P FinishTimestampMonotonic || true) =~ ^[1-9] ]]; }
+# As a service of its own: the start is not finished while one of its services waits.
+later() { systemd-run --quiet --collect --no-block --service-type=exec --unit=agos-watchdog-settle "$0" settle || systemctl is-active --quiet agos-watchdog-settle; }
 turn_off() {
+  zero_is_safe || { later; return; }
   mkdir -p "${off%/*}"
   printf '[Manager]\nRuntimeWatchdogSec=0\n' >"$off"
   systemctl daemon-reload
@@ -84,6 +94,17 @@ case ${1:-} in
     keep running steady
     ;;
   stop) forget running count ;;
+  hold)
+    if ((secs == 0)) || [[ -e $off ]] || zero_is_safe; then exit; fi
+    mkdir -p "${hold%/*}"
+    printf '[Manager]\nRuntimeWatchdogSec=%ss\n' "$secs" >"$hold"
+    later || echo "agos-watchdog: the watchdog stays on until the next start"
+    ;;
+  settle)
+    until zero_is_safe; do sleep 0.2; done
+    rm -f "$hold"
+    if [[ -e $home/off ]]; then turn_off; else systemctl daemon-reload; fi
+    ;;
   off)
     ((secs > 0)) || { echo "The config has no watchdog: watchdog_secs is 0."; exit; }
     keep off "$secs"

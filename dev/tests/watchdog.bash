@@ -21,6 +21,11 @@ time_is() { # SECONDS, or "off"
   grep -q iTCO "$state/watchdog" && grep -qx "$wanted" "$state/watchdog" || return
   if [[ $1 == off ]]; then grep -qx "t 0" "$state/watchdog"; else grep -qx "t $(($1 * 1000000))" "$state/watchdog"; fi
 }
+# systemd opens the device at most once in 5 s, and tries again later.
+becomes() { # SECONDS, or "off"
+  local end=$((SECONDS + 15))
+  until time_is "$1" >/dev/null; do ((SECONDS < end)) || { time_is "$1"; return 1; }; sleep 0.5; done
+}
 boot_id() { in_vm cat /proc/sys/kernel/random/boot_id 2>/dev/null; }
 # Waits for another start than this one.
 another_start() { # BOOT_ID SECONDS
