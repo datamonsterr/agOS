@@ -223,6 +223,8 @@ test "wildcards and forbidden keys in sysctl.d files are refused" {
     let bad_lines: Vec<str> = [
         "net.ipv4.conf.*.forwarding = 1\n",
         "kernel.modules_disabled = 1\n",
+        "-kernel/modules_disabled = 1\n",
+        "kernel.kexec_load_disabled = 1\n",
         "net.ipv4.route.flush = 1\n",
         "vm.drop_caches = 3\n",
     ]
@@ -327,11 +329,13 @@ test "bad inputs to live-file helpers are refused by problems" {
     let bad_parts: Vec<Part> = [
         sysctl("vm.swappiness\nkernel.panic", "10"),
         sysctl("vm.swappiness", "10\\"),
+        sysctl("vm.swappiness", "10\nvm.swappiness=11"),
         sysctl("net.ipv4.conf.*.forwarding", "1"),
         sysctl("kernel.modules_disabled", "1"),
         sysctl("net.ipv4.route.flush", "1"),
         sysctl("vm.drop_caches", "3"),
         module("dummy\nfoo"),
+        module("dummy", "numdummies=1\nblacklist dummy"),
         module("dummy", "numdummies=2\\"),
         no_module("dummy\\"),
         folder("relative/path"),
@@ -339,6 +343,8 @@ test "bad inputs to live-file helpers are refused by problems" {
         folder("/srv/app", "agent", "0888"),
         folder("/srv/app", "agent", "0755", "10d\\"),
         folder("/srv/app", "agent", "0755", "0"),
+        folder("/srv/app", "agent", "0755", "0s"),
+        folder("/srv/app", "agent", "0755", "1s\nd /home 0700 root - 0"),
         folder("/srv/app", "agent", "0755", "10"),
         folder("/srv/app", "agent", "0755", "10x"),
         folder("/", "agent", "0755", "10d"),
@@ -349,7 +355,10 @@ test "bad inputs to live-file helpers are refused by problems" {
         folder("/nix", "agent", "0755", "10d"),
         folder("/var", "agent", "0755", "10d"),
         folder("/var/lib", "agent", "0755", "10d"),
+        folder("/var/lib/../lib", "agent", "0755", "10d"),
         sys_value("/etc/not-sys", "1"),
+        sys_value("/sys/../etc/not-sys", "1"),
+        sys_value("/sys/example", "1\nw /sys/other - - - - 2"),
         sys_value("/sys/block/vda/queue/scheduler", "none\\"),
     ]
     for p in bad_parts {
@@ -357,4 +366,9 @@ test "bad inputs to live-file helpers are refused by problems" {
         m.parts = [p.clone()]
         assert problems(m).len() > 0
     }
+}
+
+test "a hand-written tmpfiles rule can set its own age, and unlike a helper can have several lines" {
+    let f = File { path: "/etc/tmpfiles.d/mine.conf", text: "d /home - - - 0\nd /srv/example - - - -\n" }
+    assert problems(file_machine([f])) == []
 }
