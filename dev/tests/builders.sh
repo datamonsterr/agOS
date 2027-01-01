@@ -137,13 +137,7 @@ SH
 }
 
 stop_builder_ns() {
-  in_vm 'for cmd in /proc/[0-9]*/cmdline; do
-      raw=$(tr "\0" " " <"$cmd" 2>/dev/null || true)
-      if [[ $raw == *"sleep 45.3 " && $(cat "${cmd%/cmdline}/comm" 2>/dev/null || true) == sleep ]]; then
-        p=${cmd#/proc/}
-        sudo kill "${p%/cmdline}" 2>/dev/null || true
-      fi
-    done
+  in_vm 'sudo pkill -fx "sleep 45[.]3" 2>/dev/null || true
     sudo systemctl stop agos-test-builder 2>/dev/null || true
     sudo systemctl reset-failed agos-test-builder 2>/dev/null || true
     sudo ip netns del agos-bld 2>/dev/null || true
@@ -338,6 +332,7 @@ in derivation {
   args = [\"-c\" \"export PATH=\${coreutils}/bin; printf wrong >\$out\"];
 }" >/tmp/agos-wrong-hk.out 2>&1 || r=$?
 cat /tmp/agos-wrong-hk.out
+grep -Eqi 'host key verification failed|remote host identification has changed|host key for .* has changed' /tmp/agos-wrong-hk.out
 rm -f /tmp/agos-wrong-hk.out
 if [[ $r == 0 || $r == 124 ]]; then
   echo "build with wrong host key unexpectedly exited $r" >&2
@@ -390,6 +385,7 @@ SH
   in_vm 'sudo ip netns exec agos-bld iptables -D INPUT -p tcp --dport 22 -j DROP' </dev/null || true
   echo "--    silent builder (before connect): exit=$rc after $elapsed ms"
   cat "$state/bld-silent"
+  grep -Eqi 'timed out|timeout' "$state/bld-silent" || return
   if ((rc == 0 || rc == 124)); then
     echo "silent builder (before connect) failed with wrong exit=$rc" >&2
     return 1
@@ -425,13 +421,8 @@ echo $! >/tmp/agos-mid.pid
 
 started=0
 for _ in $(seq 1 100); do
-  for cmd in /proc/[0-9]*/cmdline; do
-    raw=$(tr '\0' ' ' <"$cmd" 2>/dev/null || true)
-    if [[ $raw == *"sleep 45.3 " && $(cat "${cmd%/cmdline}/comm" 2>/dev/null || true) == sleep ]]; then
-      started=1
-      break 2
-    fi
-  done
+  if pgrep -fx 'sleep 45[.]3' >/dev/null; then started=1; break; fi
+  [[ ! -f /tmp/agos-mid.rc ]] || break
   sleep 0.1
 done
 if ((started == 0)); then
@@ -452,15 +443,9 @@ done
 elapsed=$(((${EPOCHREALTIME/./} - s) / 1000))
 sudo ip netns exec agos-bld iptables -D INPUT -p tcp --dport 22 -j DROP || true
 sudo ip netns exec agos-bld iptables -D OUTPUT -p tcp --sport 22 -j DROP || true
-for cmd in /proc/[0-9]*/cmdline; do
-  raw=$(tr '\0' ' ' <"$cmd" 2>/dev/null || true)
-  if [[ $raw == *"sleep 45.3 " && $(cat "${cmd%/cmdline}/comm" 2>/dev/null || true) == sleep ]]; then
-    p=${cmd#/proc/}
-    sudo kill "${p%/cmdline}" 2>/dev/null || true
-  fi
-done
+sudo pkill -fx 'sleep 45[.]3' 2>/dev/null || true
 rc=$(cat /tmp/agos-mid.rc 2>/dev/null || echo 124)
-echo "mid_rc=$rc mid_ms=$elapsed"
+echo "--    silent builder (mid-build): exit=$rc after $elapsed ms"
 cat /tmp/agos-mid.err || true
 rm -f /tmp/agos-mid.out /tmp/agos-mid.err /tmp/agos-mid.pid /tmp/agos-mid.rc
 if ((rc == 0 || rc == 124)); then

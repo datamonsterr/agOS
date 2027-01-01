@@ -201,16 +201,8 @@ in derivation {
 echo $! >/tmp/agos-slow-build.pid
 # Wait until the exact sandboxed `sleep 6.17` process is running (not the outer bash command string).
 for _ in $(seq 1 80); do
-  for cmd in /proc/[0-9]*/cmdline; do
-    raw=$(tr '\0' ' ' <"$cmd" 2>/dev/null || true)
-    if [[ $raw == *"sleep 6.17 " ]]; then
-      comm=$(cat "${cmd%/cmdline}/comm" 2>/dev/null || true)
-      if [[ $comm == sleep ]]; then
-        echo agos-slow-started
-        exit 0
-      fi
-    fi
-  done
+  if pgrep -fx 'sleep 6[.]17' >/dev/null; then echo agos-slow-started; exit 0; fi
+  [[ ! -f /tmp/agos-slow-build.rc ]] || break
   sleep 0.1
 done
 cat /tmp/agos-slow-build.err >&2 || true
@@ -297,7 +289,7 @@ SH
     echo "expected nix-daemon restart to hit 10 s limit and fail cleanly, got exit=$rc" >&2
     return 1
   fi
-  if ((elapsed > 30000)); then
+  if ((elapsed < 10000 || elapsed > 30000)); then
     echo "nix-daemon restart limit took ${elapsed} ms (expected ~10 s per attempt, <= 30 s total)" >&2
     return 1
   fi
@@ -306,8 +298,8 @@ SH
 
 undo_restores_nix_conf() {
   # Undo the tools-only change first, then undo max-jobs = 3 -> max-jobs = 2.
-  in_vm agos undo </dev/null || return
-  in_vm agos undo </dev/null || return
+  undo_within 1 || return
+  undo_within 1 || return
   remote_bash <<'SH'
 grep -Fx "max-jobs = 2" /etc/nix/agos.conf
 [[ $(nix config show max-jobs) == "2" ]]
