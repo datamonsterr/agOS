@@ -210,11 +210,14 @@ UNIT
     done
     systemctl status $name
     exit 1" || return
-  config_units "$steady, Service { name: \"$name\", run: \"\", env: [EnvVar { name: \"TEST_JOB\", value: \"yes\" }] }" &&
+  if config_units "$steady, Service { name: \"$name\", run: \"\", env: [EnvVar { name: \"TEST_JOB\", value: \"yes\" }] }" &&
     in_vm "test -f /run/current-system/units/$name.service.d/zz-agos.conf && [[ \$(systemctl show -P ActiveState $name) == $1 ]]" &&
     undo_within 1 &&
-    in_vm "[[ \$(systemctl show -P ActiveState $name) == $1 && \$(sudo cat $mark) == first ]]" ||
-    { in_vm "systemctl show -p ActiveState -p Result $name; sudo cat $mark"; return 1; }
+    in_vm "[[ \$(systemctl show -P ActiveState $name) == $1 && \$(sudo cat $mark) == first ]]"; then
+    return 0
+  fi
+  in_vm "systemctl show -p ActiveState -p Result $name; sudo cat $mark"
+  return 1
 )
 
 # The hash order of these particular names happens to put the socket first even
