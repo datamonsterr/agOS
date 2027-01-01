@@ -188,6 +188,10 @@ EOF
 }
 
 missing_nfs_boots_and_check_names_it() {
+  if ! in_vm 'test -e /run/current-system/units/srv-nfs.mount' </dev/null; then
+    echo "srv-nfs.mount is not in /run/current-system/units before reboot"
+    return 1
+  fi
   cleanup_nfs
   halt
   up "$(<"$state/vm")" || return

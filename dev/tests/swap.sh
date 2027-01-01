@@ -37,7 +37,11 @@ allocate_1_5g() { # MODE(agent|box) WANT(ok|fail)
       echo "$mode printed swap_kb= instead of hitting OOM"
       return 1
     fi
-    grep -qi 'oom' "$out" || { echo "$mode failed without reporting oom"; return 1; }
+    if [[ $mode == agent ]]; then
+      grep -qi 'oom' "$out" || { echo "agent failed without reporting oom"; return 1; }
+    else
+      grep -qF 'because the box has only 256 MB of memory' "$out" || { echo "box failed without reporting memory limit"; return 1; }
+    fi
   fi
 }
 
@@ -56,13 +60,13 @@ EOF
 
 check_box_swap_limit() { # EXPECTED_BYTES
   local want=$1 got
-  got=$(in_vm 'if [[ ! -d ~/dev/swaptest/.git ]]; then mkdir -p ~/dev/swaptest && git -C ~/dev/swaptest init -q && git -C ~/dev/swaptest config user.name Agent && git -C ~/dev/swaptest config user.email agent@example.org && git -C ~/dev/swaptest commit -q --allow-empty -m start; fi && cd ~/dev/swaptest && agos box run --memory 256M -- cat /sys/fs/cgroup/memory.swap.max' </dev/null 2>&1) || {
+  got=$(in_vm 'if [[ ! -d ~/dev/swaptest/.git ]]; then mkdir -p ~/dev/swaptest && git -C ~/dev/swaptest init -q && git -C ~/dev/swaptest config user.name Agent && git -C ~/dev/swaptest config user.email agent@example.org && git -C ~/dev/swaptest commit -q --allow-empty -m start; fi && cd ~/dev/swaptest && { agos box rm >/dev/null 2>&1 || true; } && agos box run --memory 256M -- true >/dev/null && unit=$(systemctl --user list-units --type=service --state=active --plain --no-legend "agos-box-swaptest-*.service" | awk "{print \$1; exit}") && test -n "$unit" && systemctl --user show -P MemorySwapMax "$unit"' </dev/null 2>&1) || {
     printf '%s\n' "$got"
     return 1
   }
   got=$(tail -n 1 <<<"$got")
   if [[ $got != "$want" ]]; then
-    echo "box memory.swap.max=$got want=$want"
+    echo "box MemorySwapMax=$got want=$want"
     return 1
   fi
 }
