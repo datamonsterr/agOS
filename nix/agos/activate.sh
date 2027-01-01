@@ -55,7 +55,7 @@ same_unit() {
 }
 # Compare with Bash alone. A change of the tools comes here too, and 45 processes made it 10% slower.
 switch() {
-  local new=$1 back=${2:-} from path unit systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() failed=0
+  local new=$1 back=${2:-} from path unit systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0
   local -A gone=() wanted=() restart=() changed=()
   for path in "$new"/units/*.wants/*; do wanted[${path##*/}]=1; done
   mapfile -t systems <"$live"
@@ -98,7 +98,11 @@ switch() {
     etc=same
   fi
   ((failed == 0)) || [[ -n $back ]] || return 1
-  [[ -n $etc ]] || "$new/agos/setup-etc" "$new/etc" || failed=1
+  # The units and port rules do not need the new /etc links. Wait for all three before starting services.
+  [[ -n $etc ]] || { "$new/agos/setup-etc" "$new/etc" & jobs+=($!); }
+  [[ -n $units ]] || { systemctl daemon-reload & jobs+=($!); }
+  live_folders "$new" "${systems[@]}" || failed=1
+  for job in "${jobs[@]}"; do wait "$job" || failed=1; done
   # Both activations above and an older base can leave /etc/static on a single generation.
   [[ -n $base && -n $etc && /etc/static -ef /run/current-system/etc ]] || ln -sfnT /run/current-system/etc /etc/static || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
@@ -112,10 +116,6 @@ switch() {
     report_home
   fi
   # On the way back each step still has to run, even if a previous one failed.
-  ((failed == 0)) || [[ -n $back ]] || return 1
-  [[ -n $units ]] || systemctl daemon-reload || failed=1
-  ((failed == 0)) || [[ -n $back ]] || return 1
-  live_folders "$new" "${systems[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
   # A timer or socket owns the start of its service. An idle one must stay idle.
   # A failed run belongs to the old command. try-restart alone leaves it failed.

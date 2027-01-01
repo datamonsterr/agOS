@@ -26,7 +26,7 @@ live_folders() { # NEW OLD...
     done
   done
   for folder in "${!changed[@]}"; do
-    "live_${folder//\//_}" "$new" || failed=1
+    "live_$folder" "$new" || failed=1
   done
   return "$failed"
 }
