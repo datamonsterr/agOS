@@ -5,9 +5,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 pid=
-# The child first: without its parent, nobody finds it any more.
+# The child first: without its parent, nobody finds it any more. The parent still writes until it has ended.
 finish() {
-  [[ -z $pid ]] || { pkill -P "$pid"; kill "$pid"; } 2>/dev/null || true
+  [[ -z $pid ]] || { pkill -P "$pid"; kill "$pid"; wait "$pid"; } 2>/dev/null || true
   rm -rf "$work"
 }
 trap finish EXIT
