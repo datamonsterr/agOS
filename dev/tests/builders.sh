@@ -41,7 +41,7 @@ sudo ip link del bld-host 2>/dev/null || true
 sudo rm -rf "$bld_dir"
 
 sudo mkdir -p "$bld_dir/upper-store" "$bld_dir/work-store" "$bld_dir/db"
-sudo chmod 700 "$bld_dir"
+sudo chmod 755 "$bld_dir"
 
 # Generate builder host key strictly inside the disposable VM.
 sudo ssh-keygen -q -t ed25519 -N "" -f "$bld_dir/host_ed25519"
@@ -91,7 +91,6 @@ sudo ip -n agos-bld link set lo up
 sshd_bin=$(command -v sshd)
 nix_daemon_bin=$(command -v nix-daemon)
 sudo tee "$bld_dir/ns-start.sh" >/dev/null <<NS
-#!/bin/bash
 set -euo pipefail
 bld_dir=$bld_dir sshd_bin=$sshd_bin nix_daemon_bin=$nix_daemon_bin
 mount -t overlay overlay -o "lowerdir=/nix/store,upperdir=\$bld_dir/upper-store,workdir=\$bld_dir/work-store" /nix/store
@@ -109,14 +108,19 @@ exec "\$sshd_bin" -D -f "\$bld_dir/sshd_config" -E "\$bld_dir/sshd.log"
 NS
 sudo chmod 755 "$bld_dir/ns-start.sh"
 
+bash_bin=$(command -v bash)
 sudo systemd-run --quiet --unit=agos-test-builder \
-  ip netns exec agos-bld unshare -m --propagation private "$bld_dir/ns-start.sh"
+  ip netns exec agos-bld unshare -m --propagation private "$bash_bin" "$bld_dir/ns-start.sh"
 
 for _ in $(seq 1 50); do
   if bash -c "exec 3<>/dev/tcp/$builder_ip/22" 2>/dev/null; then break; fi
   sleep 0.05
 done
-bash -c "exec 3<>/dev/tcp/$builder_ip/22" 2>/dev/null
+if ! bash -c "exec 3<>/dev/tcp/$builder_ip/22" 2>/dev/null; then
+  sudo journalctl -u agos-test-builder --no-pager -n 30 >&2 || true
+  sudo cat "$bld_dir/sshd.log" >&2 || true
+  exit 1
+fi
 echo agos-builder-ready
 SH
 ) || { echo "$out"; return 1; }
@@ -165,7 +169,14 @@ SH
 builder_ip=$1 bld_dir=$2
 
 # Verify ConnectTimeout=5 in ssh config for this host and no private key in generated files.
-ssh -G "$builder_ip" | grep -Fx 'connecttimeout 5'
+if ! ssh -G "$builder_ip" | grep -Fx 'connecttimeout 5'; then
+  echo "missing ConnectTimeout 5 for $builder_ip in ssh -G output" >&2
+  exit 1
+fi
+if ! grep -q '^builders ' /etc/nix/agos.conf 2>/dev/null && ! grep -q '^builders=' /etc/nix/agos.conf 2>/dev/null; then
+  echo "missing builders line in /etc/nix/agos.conf" >&2
+  exit 1
+fi
 if sudo grep -rn 'PRIVATE KEY' /etc/nix/agos.conf /etc/ssh/ssh_config.d/ 2>/dev/null; then
   echo "found private key material in generated config" >&2
   exit 1
@@ -202,10 +213,18 @@ SH
 
 silent_builder_fails_in_30s() {
   local start elapsed rc=0
+  if ! in_vm "ssh -G '$builder_ip' | grep -Fx 'connecttimeout 5'" </dev/null >/dev/null 2>&1; then
+    echo "missing ConnectTimeout 5 for $builder_ip before silent builder test" >&2
+    return 1
+  fi
+  if ! in_vm "grep -q '^builders[ =]' /etc/nix/agos.conf 2>/dev/null" </dev/null; then
+    echo "missing builders line in /etc/nix/agos.conf before silent builder test" >&2
+    return 1
+  fi
   # Make the second machine drop all packets on port 22 (truly silent, no RST).
   in_vm 'sudo ip netns exec agos-bld iptables -I INPUT -p tcp --dport 22 -j DROP' </dev/null || return
   start=${EPOCHREALTIME/./}
-  remote_bash <<'SH' || rc=$?
+  remote_bash >"$state/bld-silent" 2>&1 <<'SH' || rc=$?
 bash_pkg=$(readlink -f "$(command -v bash)")
 bash_pkg=${bash_pkg%/bin/*}
 coreutils_pkg=$(readlink -f "$(command -v printf)")
@@ -223,6 +242,7 @@ SH
   elapsed=$(((${EPOCHREALTIME/./} - start) / 1000))
   in_vm 'sudo ip netns exec agos-bld iptables -D INPUT -p tcp --dport 22 -j DROP' </dev/null || true
   echo "--    silent builder: exit=$rc after $elapsed ms"
+  cat "$state/bld-silent"
   if ((rc == 0 || rc == 124)); then
     echo "silent builder build failed with wrong exit=$rc" >&2
     return 1
@@ -234,6 +254,10 @@ SH
 }
 
 undo_removes_builder() {
+  if ! in_vm "grep -q '^builders[ =]' /etc/nix/agos.conf 2>/dev/null" </dev/null; then
+    echo "missing builders line in /etc/nix/agos.conf before undo" >&2
+    return 1
+  fi
   undo_within 1 || return
   remote_bash "$builder_ip" <<'SH'
 builder_ip=$1
