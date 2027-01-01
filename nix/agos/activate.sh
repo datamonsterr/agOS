@@ -322,11 +322,25 @@ ran+=("$default")
 # Check home/ssh/config before switching: /etc/ssh/ssh_config includes it, so one bad
 # keyword or value breaks every outgoing ssh and Git-over-SSH command on the machine.
 validate_ssh_config() {
-  local cfg=$1 err line n
+  local cfg=$1 err line n agent_home agent_uid rc=0
   [[ -f $cfg ]] || return 0
-  err=$(ssh -T -G -F "$cfg" agos-validate 2>&1 >/dev/null) && return 0
+  # Override options that make ssh -G resolve DNS or fail without a command, and set agent's
+  # environment so ${HOME}/${XDG_RUNTIME_DIR} expand deterministically (including in agos-update).
+  agent_home=~agent
+  agent_uid=$(id -u agent) || return 1
+  err=$(HOME="$agent_home" XDG_RUNTIME_DIR="/run/user/$agent_uid" \
+    timeout 10 ssh -T -G \
+    -o CanonicalizeHostname=no \
+    -o CanonicalizePermittedCNAMEs=none \
+    -o ForkAfterAuthentication=no \
+    -F "$cfg" agos-validate 2>&1 >/dev/null) || rc=$?
+  ((rc != 0)) || return 0
   err=${err//$'\r'/}
-  say "invalid home/ssh/config"
+  if ((rc == 124)); then
+    say "timed out validating home/ssh/config"
+  else
+    say "invalid home/ssh/config"
+  fi
   printf '%s\n' "$err" >&2 || true
   local -a lines=()
   mapfile -t lines <"$cfg"
