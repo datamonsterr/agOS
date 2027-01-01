@@ -114,6 +114,8 @@ If you do not want to go on after a failure, the old Linux still has the files o
 
 It is in `~/.local/state/agos/remote/HOST/`, and only you can read it. It has every sign-in of the old machine, so delete it when you miss nothing. `AGOS_REMOTE_STATE` names another folder. The command never deletes the files of an earlier machine there. The plan names those that it kept. If agOS has a file of its own at the same place, the new one stays, and `/var/lib/agos/not-put-back` on the machine has its name.
 
+Your old `~/.bashrc` comes back too, also when your config has a [shell profile](/agOS/reference/config-schema/#shell). Bash reads the lines of the config first and your file after them, so your file wins where both set the same thing.
+
 Without Nix here, build the installer on another computer with `nix build .#remote-system`. Copy its folder, and name it in `AGOS_REMOTE_SYSTEM`.
 
 `dev/vm test remote` tries all of this on virtual machines with a stock Ubuntu. It takes too long for a pull request, so somebody runs it by hand.
