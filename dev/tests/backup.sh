@@ -45,7 +45,7 @@ SH
   in_vm "bash -se" <<SH
 set -euo pipefail
 out=\$(mktemp -d)
-trap 'rm -rf "\$out"' EXIT
+trap 'sudo rm -rf "\$out"' EXIT
 sudo /etc/backup/peer restore latest --include /srv/bkp-src/dump.sql --target "\$out" >/dev/null
 grep -qF '$dump_token' "\$out/srv/bkp-src/dump.sql"
 echo "dump-ok"
