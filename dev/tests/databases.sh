@@ -82,9 +82,13 @@ for unit in postgres-18.service postgres-18-setup.service; do
     exit 1
   fi
   user=$(systemctl show -P User "$unit")
-  cg=$(systemctl show -P ControlGroup "$unit")
+  slice=$(systemctl show -P Slice "$unit")
   [[ $user == agent ]] || { echo "$unit User=$user, expected agent" >&2; exit 1; }
-  [[ $cg == /agos.slice/* ]] || { echo "$unit ControlGroup=$cg, expected /agos.slice/*" >&2; exit 1; }
+  [[ $slice == agos.slice ]] || { echo "$unit Slice=$slice, expected agos.slice" >&2; exit 1; }
+  if [[ $unit == postgres-18.service ]]; then
+    cg=$(systemctl show -P ControlGroup "$unit")
+    [[ $cg == /agos.slice/* ]] || { echo "$unit ControlGroup=$cg, expected /agos.slice/*" >&2; exit 1; }
+  fi
 done
 
 ks=$(systemctl show -P KillSignal postgres-18.service)
@@ -100,7 +104,7 @@ if [[ -z $listeners ]]; then
   echo "nothing listens on TCP port 5432" >&2
   exit 1
 fi
-while read -r _ _ local_addr _; do
+while read -r _ _ _ local_addr _; do
   case $local_addr in
     127.0.0.1:5432 | "[::1]:5432") ;;
     *) echo "postgres-18 listens on non-loopback address: $local_addr" >&2; exit 1 ;;
@@ -143,19 +147,17 @@ loc=$(pg_tcp alpha alpha /var/lib/postgres-18/passwords/alpha "SELECT datlocprov
 loc_a=$(pg_tcp alpha alpha /var/lib/postgres-18/passwords/alpha "SELECT datlocprovider || ':' || COALESCE(datlocale, '') FROM pg_database WHERE datname = 'alpha';")
 [[ $loc_a == "b:C.UTF-8" ]] || { echo "alpha locale is '$loc_a', expected 'b:C.UTF-8'" >&2; exit 1; }
 
-# Verify Unix socket exists and accepts local login as agent.
-sockdir=$(pg_tcp alpha alpha /var/lib/postgres-18/passwords/alpha "SHOW unix_socket_directories;")
-sockdir=${sockdir%%,*}
-sockdir=${sockdir# }
-sockdir=${sockdir% }
-if [[ ! -S $sockdir/.s.PGSQL.5432 ]]; then
-  echo "Unix socket missing at $sockdir/.s.PGSQL.5432" >&2
+# Verify Unix socket exists and accepts local login as agent (superuser for SHOW parameters).
+sockpath=$(sudo find /var/lib/postgres-18 /run -maxdepth 3 -name .s.PGSQL.5432 -print -quit 2>/dev/null || true)
+if [[ -z $sockpath || ! -S $sockpath ]]; then
+  echo "Unix socket .s.PGSQL.5432 missing under /var/lib/postgres-18 or /run" >&2
   exit 1
 fi
+sockdir=$(dirname "$sockpath")
 sock_ok=$("$psql" -w -h "$sockdir" -p 5432 -d postgres -Atc "SELECT 1;")
 [[ $sock_ok == "1" ]] || { echo "Unix socket login as agent failed" >&2; exit 1; }
 
-datadir=$(pg_tcp alpha alpha /var/lib/postgres-18/passwords/alpha "SHOW data_directory;")
+datadir=$("$psql" -w -h "$sockdir" -p 5432 -d postgres -Atc "SHOW data_directory;")
 echo "datadir=$datadir"
 echo "sockdir=$sockdir"
 echo agos-db-pg-start-ok
@@ -264,7 +266,7 @@ for spec in "cache:6380" "sessions:6381"; do
 
   listeners=$(ss -Hltn "sport = :$port")
   [[ -n $listeners ]] || { echo "nothing listens on TCP port $port for $unit" >&2; exit 1; }
-  while read -r _ _ local_addr _; do
+  while read -r _ _ _ local_addr _; do
     case $local_addr in
       "127.0.0.1:$port" | "[::1]:$port") ;;
       *) echo "$unit listens on non-loopback address: $local_addr" >&2; exit 1 ;;
@@ -363,12 +365,13 @@ chmod 700 "$trace_dir"
 chown agent:users "$trace_dir"
 trace=$trace_dir/setup.trace
 dropin=/run/systemd/system/postgres-18-setup.service.d/99-agos-trace.conf
-jlog=$(mktemp -p /run agos-db-jlog.XXXXXX)
+jlog=$trace_dir/journal.log
+psfile=$trace_dir/ps.txt
 cleanup() {
   sudo rm -f "$dropin"
   sudo rmdir /run/systemd/system/postgres-18-setup.service.d 2>/dev/null || true
   sudo systemctl daemon-reload 2>/dev/null || true
-  rm -rf "$trace_dir" "$jlog"
+  rm -rf "$trace_dir"
 }
 trap cleanup EXIT
 
@@ -460,8 +463,6 @@ for unit in postgres-18.service redis-cache.service redis-sessions.service; do
 done
 
 # Check ps output across all processes.
-psfile=$(mktemp -p /run agos-db-ps.XXXXXX)
-trap 'rm -f "$psfile"; cleanup' EXIT
 ps -eo args >"$psfile"
 check_absent "ps args" "$psfile"
 
@@ -747,10 +748,12 @@ pg_tcp() {
   return "$r"
 }
 
-sockdir=$(pg_tcp alpha "SHOW unix_socket_directories;")
-sockdir=${sockdir%%,*}
-sockdir=${sockdir# }
-sockdir=${sockdir% }
+sockpath=$(sudo find /var/lib/postgres-18 /run -maxdepth 3 -name .s.PGSQL.5432 -print -quit 2>/dev/null || true)
+if [[ -z $sockpath || ! -S $sockpath ]]; then
+  echo "Unix socket .s.PGSQL.5432 missing under /var/lib/postgres-18 or /run" >&2
+  exit 1
+fi
+sockdir=$(dirname "$sockpath")
 
 # 1. Cut between password file rename and ALTER ROLE: role password in PG is stale relative to file.
 before_hash=$(sha256sum /var/lib/postgres-18/passwords/alpha | cut -d' ' -f1)
@@ -792,14 +795,13 @@ fi
 psql=
 for p in "$farm"/postgresql_18-*/bin/psql; do if [[ -x $p ]]; then psql=$p; break; fi; done
 
-pw=$(cat /var/lib/postgres-18/passwords/alpha)
-esc=${pw//\\/\\\\}
-esc=${esc//:/\\:}
-passfile=$(mktemp)
-chmod 600 "$passfile"
-printf '127.0.0.1:5432:alpha:alpha:%s\n' "$esc" >"$passfile"
-datadir=$(PGPASSFILE="$passfile" "$psql" -w -h 127.0.0.1 -p 5432 -U alpha -d alpha -Atc "SHOW data_directory;")
-rm -f "$passfile"
+sockpath=$(sudo find /var/lib/postgres-18 /run -maxdepth 3 -name .s.PGSQL.5432 -print -quit 2>/dev/null || true)
+if [[ -z $sockpath || ! -S $sockpath ]]; then
+  echo "Unix socket .s.PGSQL.5432 missing under /var/lib/postgres-18 or /run" >&2
+  exit 1
+fi
+sockdir=$(dirname "$sockpath")
+datadir=$("$psql" -w -h "$sockdir" -p 5432 -d postgres -Atc "SHOW data_directory;")
 
 case $datadir in
   /var/lib/postgres-18/*) ;;

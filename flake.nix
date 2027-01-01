@@ -216,7 +216,8 @@
               name = "${name}-${o}";
               path = pkgs.${name}.${o};
             }) pkgs.${name}.meta.outputsToInstall
-          ) [
+          )
+          [
             "postgresql_18"
             "redis"
             "strace"

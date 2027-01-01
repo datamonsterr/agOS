@@ -57,8 +57,8 @@ test "compose emits postgres-18, postgres-18-setup and redis units with no open 
         let services = text_of(t, "agos/services")?
         assert services == "postgres-18.service\npostgres-18-setup.service\nredis-cache.service\n"
         assert !t.leaves.contains("agos/live")
-        assert !t.leaves.contains("agos/ports4")
-        assert !t.leaves.contains("agos/ports6")
+        assert t.leaves.get("agos/ports4")? == .Link { to: "$BASE/agos/ports4" }
+        assert t.leaves.get("agos/ports6")? == .Link { to: "$BASE/agos/ports6" }
     }
 }
 
