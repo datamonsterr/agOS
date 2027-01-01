@@ -207,7 +207,8 @@ switch_session() { # NEW FROM...
   if [[ -n $session_reload ]]; then
     unit_diff home/units "$new" "$@"
     for unit in "${!user_restore[@]}"; do
-      [[ ! -f $new/home/units/$unit ]] || restart[$unit]=1
+      [[ -f $new/home/units/$unit ]] || continue
+      if [[ -n ${wanted[$unit]-} ]]; then restart[$unit]=1; else changed[$unit]=1; fi
     done
   else
     for path in "$new/home/units"/*.wants/*; do wanted[${path##*/}]=1; done
