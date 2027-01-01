@@ -1,8 +1,8 @@
 """Answers like the APIs of Claude and of OpenAI, for a test of the agents without an account.
 
-    python3 model.py COMMAND
+    python3 model.py COMMAND [NEXT_CLAUDE_COMMAND ...]
 
-The first answer to an agent runs COMMAND, and the next one says that it is done. It prints its port."""
+Each answer runs one command, then says that it is done. It prints its port."""
 import json
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,9 +14,11 @@ def claude(request):
     """https://platform.claude.com/docs/en/build-with-claude/streaming"""
     # Claude Code also asks for small things such as a title. Those requests have no tools.
     parts = [part for message in request["messages"] if isinstance(message["content"], list) for part in message["content"]]
-    run = any(tool["name"] == "Bash" for tool in request.get("tools", [])) and all(part["type"] != "tool_result" for part in parts)
-    block = {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}} if run else {"type": "text", "text": ""}
-    part = json.dumps({"command": command, "description": "Test"})
+    done = sum(part["type"] == "tool_result" for part in parts)
+    commands = sys.argv[1:]
+    run = done < len(commands) and any(tool["name"] == "Bash" for tool in request.get("tools", []))
+    block = {"type": "tool_use", "id": f"toolu_{done + 1}", "name": "Bash", "input": {}} if run else {"type": "text", "text": ""}
+    part = json.dumps({"command": commands[done], "description": "Test"}) if run else ""
     delta = {"type": "input_json_delta", "partial_json": part} if run else {"type": "text_delta", "text": "Done."}
     message = {"id": "msg_1", "type": "message", "role": "assistant", "model": request["model"], "content": [],
                "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}

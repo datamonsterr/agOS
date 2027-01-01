@@ -4,7 +4,7 @@
 #
 #   dev/vm          start the VM if needed, switch it to your code, check it
 #   dev/vm test [PART]  the tests in dev/tests/PART.sh, in a new VM. Without PART: all, each in a new
-#                       VM. CI runs the parts at the same time
+#                       VM. CI runs the parts at the same time. The longer remote test runs only by name
 #   dev/vm metric [N]   prints one number: milliseconds from edit to live, reached by 95% of N edits
 #                       (20). Prints none when an edit fails
 #   dev/vm edit     one such edit in the running VM. Prints its milliseconds, for dev/compare
@@ -61,12 +61,13 @@ timed() { local now=${EPOCHREALTIME/./}; printf -- '--    %s: %d.%d s\n' "$1" $(
 # When a process began, in ticks since the computer started. Its name comes first, and can have spaces.
 began() { # PID
   local stat
-  { stat=$(<"/proc/$1/stat"); } 2>/dev/null || return
+  { stat=$(<"/proc/$1/stat"); } 2>/dev/null || return 1
   read -ra stat <<<"${stat##*) }"
   [[ ${stat[0]:-Z} != Z ]] && echo "${stat[19]}"
 }
 # Sets "pid", "since" when it began, "port", and "session", which its helpers have too. A number alone is not
 # enough: after its process ended, somebody else can get it.
+# A test stops its VM in a trap. There, "return" alone gives what was before the trap: a VM that runs, for ever.
 running() {
   local args
   if [[ -s $state/process ]]; then
@@ -79,7 +80,7 @@ running() {
   # A dev/vm before 0.3 left only the file that QEMU writes.
   [[ -s $state/pid ]] && pid=$(<"$state/pid") && since=$(began "$pid") && { mapfile -d '' args <"/proc/$pid/cmdline"; } 2>/dev/null &&
     [[ ${args[0]:-} == *qemu* ]] && printf '%s\n' "${args[@]}" | grep -xFA1 -e -pidfile | grep -qxF -e "$state/pid" &&
-    session=$(ps -o sid= -p "$pid" | tr -d ' ') || return
+    session=$(ps -o sid= -p "$pid" | tr -d ' ') || return 1
   # Or the launcher of a newer one died, and QEMU runs on. Then QEMU says the port, and nobody guesses it.
   [[ ${args[*]} != *agos.vm=* ]] || port=unknown
   [[ $port != unknown || ! ${args[*]} =~ hostfwd=tcp:127\.0\.0\.1:([0-9]+)-:22(,|\ |$) ]] || port=${BASH_REMATCH[1]}
@@ -189,7 +190,7 @@ up() { # VM KEY for a new disk, VM alone for the default, VM "" SYSTEM for a boo
   # and one that keeps file 8 open would hold the lock for as long as the VM runs.
   # It writes down who it is and then becomes the VM, so there is never a VM that nobody knows.
   # The file of QEMU is for a dev/vm before 0.3, after a switch to an older branch.
-  (cd "$state" && me=$BASHPID && since=$(began "$me") && echo "$me $since $port" >process && TMPDIR=$state NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid -qmp unix:$state/qmp,server=on,wait=off" QEMU_KERNEL_PARAMS="$params agos.vm=$state:" \
+  (cd "$state" && me=$BASHPID && since=$(began "$me") && echo "$me $since $port" >process && TMPDIR=$state NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid -qmp unix:$state/qmp,server=on,wait=off ${extra_qemu:-}" QEMU_KERNEL_PARAMS="$params agos.vm=$state:" \
     QEMU_NET_OPTS="hostfwd=tcp:127.0.0.1:$port-:22" exec setsid "${as[@]}" "$vm"/bin/run-*-vm) \
     </dev/null >"$state/console.log" 2>&1 8>&- &
   local starting=$SECONDS
@@ -316,7 +317,9 @@ if [[ ${1:-} == metric ]]; then
 fi
 
 if [[ ${1:-} == test && -z ${2:-} ]]; then
-  for part in dev/tests/*.sh; do "$0" test "$(basename "$part" .sh)" || failed=1; done
+  for part in dev/tests/*.sh; do
+    [[ $part == dev/tests/remote.sh ]] || "$0" test "$(basename "$part" .sh)" || failed=1
+  done
   exit "$failed"
 fi
 
@@ -346,6 +349,10 @@ if [[ ${1:-} == test ]]; then
   claim
   mapfile -t built < <(build dev-vm dev-key dev-system "${builds[@]}")
   ((${#built[@]} == 3 + ${#builds[@]})) || { echo "FAIL -     build"; exit 1; }
+  if declare -F disk_tests >/dev/null; then
+    disk_tests "${built[@]}"
+    exit "$failed"
+  fi
   built=("${built[@]:3}")
   timed "download and build"
   total=${EPOCHREALTIME/./}

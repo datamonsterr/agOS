@@ -26,7 +26,7 @@ hello
 
 Evaluation prints fleet JSON or reports errors without changing the system. Apply checks the selected machine against the base, suggests close matches for unknown packages and fetches missing store paths. It switches to the composed system and runs its checks. From inside the config directory both commands accept an omitted folder.
 
-Packages, [services](/agOS/guides/services/), files in `/etc`, open ports and [home profiles](/agOS/reference/config-schema/#home-profiles) can change on the current base. For a change to memory limits or other base settings, follow the [VM tutorial](/agOS/start/first-machine/).
+Packages, [services](/agOS/guides/services/), files in `/etc`, open ports and [home profiles](/agOS/reference/config-schema/#home-profiles) can change on the current base. On an [installed machine](/agOS/guides/installed-machine/), the SSH keys and time zone can change too. For a change to memory limits or other base settings, follow the [VM tutorial](/agOS/start/first-machine/).
 
 If a home file is in the way, apply lists the paths and leaves the running system alone. Move each file you want to keep to a safe place or remove its entry from the profile. Then run `agos apply config` again. Applying the live config also recreates missing links.
 
@@ -61,6 +61,7 @@ What it cannot do for you:
 - Each change starts the five minutes again. All changes since the last system that passed go back together, and `agos guard` names them.
 - A change that breaks the access only after the five minutes is not undone.
 - A router that is away for more than about 40 seconds during the trial undoes a good change. Apply it again. If it stays away for about six minutes, the machine also restarts once.
+- A change to `ssh: false` is not undone because nobody can log in: that is what it asks for. Apply says so. Keep another way in to turn SSH on again, such as GOAT, or a screen and a keyboard.
 - When nobody can log in before a change, that change has no trial, because it may be the repair. Apply says so.
 - Undo also works when nobody can look after it, because the test does not work or the disk is full. It warns, and has no trial then.
 - After an undo to a release without `agos guard`, nobody looks any more once the machine restarts. Undo says so.

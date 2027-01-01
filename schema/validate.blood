@@ -14,7 +14,7 @@ priv fn is_host_name(name: str) -> bool {
 /// "type base64 comment", with a key of at least 68 characters, as the shortest type (ed25519) has.
 priv fn is_ssh_key(key: str) -> bool {
     let known = key.starts_with("ssh-") || key.starts_with("ecdsa-") || key.starts_with("sk-")
-    known && key.contains(" AAAA") && key.len() >= 80
+    known && !key.contains("\n") && !key.contains("\r") && key.contains(" AAAA") && key.len() >= 80
 }
 
 priv fn only_has(text: str, more: str) -> bool {
@@ -31,6 +31,10 @@ priv fn is_home_path(path: str) -> bool {
     for part in path.split("/") {
         if part.is_empty() || part == "." || part == ".." { return false }
     }
+    no_controls(path)
+}
+
+priv fn no_controls(path: str) -> bool {
     for c: u32 in path.chars() {
         if c < 32 || (c >= 127 && c <= 159) { return false }
     }
@@ -46,9 +50,10 @@ priv fn is_etc_path(path: str) -> bool {
 
 /// The system writes these itself while it runs.
 priv fn is_of_system(path: str) -> bool {
+    if path == "/etc/ssh" { return true }
     for own in [
         "passwd", "group", "shadow", "gshadow", "subuid", "subgid", "machine-id", "resolv.conf", "hostname", "static",
-        "adjtime", ".clean", "NIXOS",
+        "adjtime", ".clean", "NIXOS", "localtime", "localtime.mode", "hostname.mode", "ssh/authorized_keys.d",
     ] { if path == "/etc/$own" || path.starts_with("/etc/$own/") { return true } }
     false
 }
@@ -128,6 +133,10 @@ priv fn home_path(mut found: Vec<Invalid>, mut paths: Set<str>, name: str, path:
         found.push(.SecretInHome { name: name.clone(), path: "home path" })
         return false
     }
+    if is_ssh_config_path(path) {
+        found.push(SshInvalid.SshConfigSymlink { name: name.clone() }.to_invalid())
+        return false
+    }
     if !is_home_path(path) {
         found.push(.BadHomePath { name: name.clone(), path: path.clone() })
     } else if !paths.insert(path.clone()) {
@@ -145,7 +154,8 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
     let _ = reserved.insert(".local/state/agos/settings")
     if !m.home.git.ignore.is_empty() { let _ = paths.insert(".config/git/ignore") }
     for file in m.home.files {
-        if home_path(mut found, mut paths, m.name, file.path) && secret(file.text) {
+        let ok = home_path(mut found, mut paths, m.name, file.path)
+        if (ok || (is_ssh_config_path(file.path) && !secret(file.path))) && secret(file.text) {
             found.push(.SecretInHome { name: m.name.clone(), path: file.path.clone() })
         }
     }
@@ -185,6 +195,13 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
             found.push(.BadGitFolder { name: m.name.clone(), folder: f.folder.clone() })
         }
         check_git(mut found, m.name, "git/folder-$i", [f.name.clone(), f.email.clone()], f.settings)
+        match f.signing {
+            .Off => {}
+            .Ssh { key } | .Gpg { key } => {
+                let _ = git_text(mut found, m.name, "git/folder-$i", key)
+                if key.is_empty() { found.push(.NoSigningKey { name: m.name.clone() }) }
+            }
+        }
     }
     match git.signing {
         .Off => {}
@@ -194,6 +211,8 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
         }
     }
     if git.lfs && !m.packages.contains("git-lfs") { found.push(.NoGitLfs { name: m.name.clone() }) }
+    check_shell(mut found, m.name, m.home.shell, m.packages)
+    check_ssh(mut found, m.name, m.home.ssh)
 }
 
 /// Everything about one machine that would lock you out or never start.
@@ -209,7 +228,10 @@ pub fn problems(machine: Machine) -> Vec<Invalid> {
     }
     let found: Vec<Invalid> = []
     if !is_host_name(m.name) { found.push(.BadName { name: m.name.clone() }) }
-    if m.role is .Agent && m.ssh_keys.len() == 0 { found.push(.NoSshKey { name: m.name.clone() }) }
+    if m.timezone == "" || !only_has(m.timezone, "/_+-") || m.timezone.split("/").contains("") {
+        found.push(.BadTimeZone { name: m.name.clone(), zone: m.timezone.clone() })
+    }
+    if m.role is .Agent && m.ssh && m.ssh_keys.len() == 0 { found.push(.NoSshKey { name: m.name.clone() }) }
     for i in 0..m.ssh_keys.len() {
         if !is_ssh_key(m.ssh_keys[i]) { found.push(.BadSshKey { name: m.name.clone(), key: m.ssh_keys[i].clone() }) }
     }
@@ -253,9 +275,10 @@ pub fn explain(problem: Invalid) -> str {
     match problem {
         .BadName { name } => "machine \"$name\": use 1 to 63 of a-z, 0-9 and -, with no - at the start or end"
         .DuplicateName { name } => "machine \"$name\": two machines have this name"
-        .NoSshKey { name } => "machine \"$name\": add a key to ssh_keys, or nobody can log in"
+        .BadTimeZone { name, zone } => "machine \"$name\": use a time zone such as Asia/Ho_Chi_Minh instead of \"$zone\""
+        .NoSshKey { name } => "machine \"$name\": add a key to ssh_keys, or turn ssh off"
         .BadSshKey { name, key } => "machine \"$name\": \"$key\" is not an SSH public key, such as the line in id_ed25519.pub"
-        .BadPort { name, port } => "machine \"$name\": port $port must be 1 to 65535, and not 22, which is always open"
+        .BadPort { name, port } => "machine \"$name\": port $port must be 1 to 65535, except 22, which is set by ssh"
         .DuplicatePort { name, port } => "machine \"$name\": port $port is listed twice"
         .ServiceOfSystem { name, service } => "machine \"$name\": service \"$service\": names with agos are for the system itself. Use another one"
         .BadServiceName { name, service } => "machine \"$name\": service \"$service\": use 1 to 26 of a-z, 0-9 and -, with no - at the start or end"
@@ -280,5 +303,19 @@ pub fn explain(problem: Invalid) -> str {
         .SettingsNotTable { name, path } => "machine \"$name\": settings in \"$path\" must be a table (JSON object) at the top level"
         .DuplicateSettingKey { name, path, key } => "machine \"$name\": settings in \"$path\" has the key \"$key\" twice in the same table"
         .BadSettingValue { name, path, key } => "machine \"$name\": change the key or value at \"$key\" in \"$path\". This format cannot write it"
+        .NoShellPackage { name, shell } => {
+            let pkg = match shell { .Bash => "bash", .Zsh => "zsh", .Fish => "fish" }
+            "machine \"$name\": shell.start has $shell, so add \"$pkg\" to packages"
+        }
+        .NoDirenv { name, package } => "machine \"$name\": shell.projects uses direnv, so add \"$package\" to packages"
+        .NulInShell { name, kind } => "machine \"$name\": remove the NUL byte from shell.$kind"
+        .BadProjectFolder { name, folder } => "machine \"$name\": start shell project \"$folder\" with \"~/\" or \"/\". Avoid the home folder and its parents. Remove any \"..\" parts and control characters"
+        .BadAliasName { name, alias } => "machine \"$name\": shell alias \"$alias\": use A-Z, a-z, 0-9, _, ., +, -, and do not start with \"-\" or \".\""
+        .BadCommandName { name, command } => "machine \"$name\": shell command \"$command\": use A-Z, a-z, 0-9, _, ., +, -, and do not start with \"-\" or \".\""
+        .ReservedCommandName { name, command } => "machine \"$name\": shell command \"$command\": names \"agos\" and \"agos-*\" are reserved for agOS"
+        .BadEnvName { name, variable } => "machine \"$name\": shell env \"$variable\": start with A-Z, a-z, or _, and use only A-Z, a-z, 0-9, and _"
+        .ReservedEnvName { name, variable } => "machine \"$name\": shell env \"$variable\" is reserved; use shell.path for PATH and remove BASH_ENV, ENV, LD_PRELOAD, and LD_LIBRARY_PATH"
+        .DuplicateShellName { name, kind, item } => "machine \"$name\": shell $kind \"$item\" is listed twice"
+        .BadShellPath { name, path } => "machine \"$name\": start shell path \"$path\" with \"~/\" or \"/\". Remove any \":\" and control characters"
     }
 }

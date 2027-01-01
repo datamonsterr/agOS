@@ -102,12 +102,16 @@ repair=''
 # merges leaves the list alone on undo, so the next release must also look for that list.
 if [[ -d $new/home/merge || -d $now/home/merge || -e ~agent/.local/state/agos/settings ]]; then
   repair=1
+elif [[ -d $new/home/shell/rc && ! -e ~agent/.bashrc && ! -L ~agent/.bashrc ]]; then
+  repair=1
 elif [[ $live != "$now" ]]; then
   repair=1
 elif [[ -e $now/agos/home || -e $new/agos/home ]]; then
   [[ $intact == "$now" && -e $new/agos/home && $(<"$now/agos/home") == "$(<"$new/agos/home")" ]] || repair=1
 fi
-if [[ -n $repair ]]; then
+start=$new/home/shell/start.json
+previous=$now/home/shell/start.json
+if [[ -n $repair || -f $start && ( ! -f $previous || $(<"$start") != "$(<"$previous")" ) ]]; then
   timeout 60 "$new/sw/bin/agos-home" check "$new" || {
     status=$?
     echo "agos apply: nothing changed on $(</proc/sys/kernel/hostname)" >&2

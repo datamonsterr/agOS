@@ -520,6 +520,11 @@ def works(ways):
     return bool(yes(ways["own"]) or ways["others"] or any(yes(level) for card in ways["cards"].values() for level in card["logins"].values()))
 
 
+def ssh_is_off(system):
+    """The config says so, with "ssh: false", see compose/units.blood. Then nobody has to be able to log in."""
+    return os.path.realpath(f"{system}/units/sshd.service") == "/dev/null"
+
+
 def judge(before, now, working=(), entered=False):
     """Nothing when somebody can log in. Or what is wrong, and whose fault it is: "machine", only the "network", or a "key".
     "working": the keys of now that somebody has used. "entered": one of them on this system."""
@@ -710,6 +715,9 @@ def begin(new, by):
         sys.exit(f"agos-guard: nobody would look after this change: {error}")
     if trial["waits"]:
         say("the install over SSH is not confirmed yet. Until then, nothing goes back. After it, SSH must let the agent in through one of the network cards")
+    if ssh_is_off(new):
+        say("this config turns SSH off. Nobody can log in after this change, and it does not go back for that")
+        return
     soon = f" within {trial['key']} seconds after this change, or it goes back"
     if trial["ways"]["keys"] and not set(trial["ways"]["keys"]) & set(stay):
         names = ", ".join(name or fingerprint(key) for key, name in stay.items())
@@ -995,7 +1003,7 @@ def watch():
                     continue
                 working = known_to_work(ways["keys"], came)
                 entered = any(came[fingerprint(key)] > (trial["keyed"] or CURRENT.lstat().st_mtime) for key in working)
-                wrong, fault = judge(trial["ways"], ways, working, entered)
+                wrong, fault = (None, "") if ssh_is_off(trial["want"]) else judge(trial["ways"], ways, working, entered)
                 there = arrived(trial["want"], trial["menu"])
                 if wrong:
                     looks += ways["measured"]

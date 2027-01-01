@@ -69,7 +69,10 @@ found=$(dev/coverage check) || rule "$found"
 milestone=$(grep -oE '^\| \*\*M[0-9]+' docs/milestones.md | grep -oE 'M[0-9]+' | head -n 1)
 missing=$(dev/goals tests "$milestone" | grep '^none')
 [[ -z $missing ]] || rule "Criteria of $milestone without a test: $missing"
-unknown=$(comm -23 <(grep -rhoE '(start|run|expect|within) S[0-9]+\.[0-9]+' dev nix/agos | grep -oE 'S[0-9.]+' | sort -u) <(grep -oE '^\| S[0-9]+\.[0-9]+' SPEC.md | cut -c3- | sort -u))
+# Only a person sees the result of these, so at least their tests must be there.
+missing=$(dev/goals tests | sed -nE 's/^(S[0-9.]+) is ✋.*/\1/p')
+[[ -z $missing ]] || rule "Criteria with ✋ without a test: $missing"
+unknown=$(comm -23 <(grep -rhoE '(start|run|expect|within|proves\(") *S[0-9]+\.[0-9]+' dev nix/agos | grep -oE 'S[0-9.]+' | sort -u) <(grep -oE '^\| S[0-9]+\.[0-9]+' SPEC.md | cut -c3- | sort -u))
 [[ -z $unknown ]] || rule "Tests report criteria that are not in SPEC.md: $unknown"
 
 while read -r id seconds; do

@@ -603,6 +603,28 @@ def sshd_starts_again_only_after_a_lockout():
         check(f"{what}: sshd starts {times} times", end == "over" and m.system() == GOOD and len(started) - 1 == times, (end, m.system(), started))
 
 
+def ssh_is_off_on_purpose():
+    """The config has "ssh: false". Nobody can log in then, and that is what somebody wants."""
+    folder = Path(tempfile.mkdtemp())
+    (folder / "off/units").mkdir(parents=True)
+    (folder / "off/units/sshd.service").symlink_to("/dev/null")
+    (folder / "on").mkdir()
+    real = g.ssh_is_off
+    check("a masked sshd", real(folder / "off") and not real(folder / "on"), "")
+    for off, want in ((BAD, BAD), ("", GOOD)):
+        SAID.clear()
+        m = Machine(refuses=[BAD])
+        g.ssh_is_off = lambda system: system == off
+        try:
+            m.begin(BAD)
+            m.switch(BAD)
+            end = m.watch(1000)
+        finally:
+            g.ssh_is_off = real
+        check(f"{off or 'nobody'} turned it off", end == "over" and m.system() == want, (end, m.system()))
+        check("it says so", any("turns SSH off" in s for s in SAID) == bool(off), SAID[-5:])
+
+
 def who_came_long_ago():
     """The service was killed while nobody can log in, and its journal has somebody from before that."""
     m = Machine(refuses=[BAD])
@@ -1217,7 +1239,7 @@ def firewall():
 
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
-         no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
+         no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
          always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall)
 if not WANTED:
     # They do not need each other.

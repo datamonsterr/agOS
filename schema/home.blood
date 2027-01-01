@@ -5,9 +5,37 @@ namespace fleet
 @derive(std.Json, Eq, Show)
 pub struct Home {
     pub git: Git
+    pub ssh: Ssh = empty_ssh()
     pub files: Vec<HomeFile>
     pub settings: Vec<Settings> = []
     pub folders: Vec<Folder> = []
+    pub shell: Shell = empty_shell()
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum ShellKind { Bash, Zsh, Fish }
+
+@derive(std.Json, Eq, Show)
+pub struct Alias { pub name: str, pub command: str }
+
+@derive(std.Json, Eq, Show)
+pub struct Script { pub name: str, pub text: str }
+
+@derive(std.Json, Eq, Show)
+pub struct StartLines { pub shell: ShellKind, pub text: str }
+
+@derive(std.Json, Eq, Show)
+pub struct Shell {
+    pub aliases: Vec<Alias> = []
+    pub commands: Vec<Script> = []
+    pub start: Vec<StartLines> = []
+    pub env: Vec<EnvVar> = []
+    pub path: Vec<str> = []
+    pub projects: Vec<str> = []
+}
+
+pub fn empty_shell() -> Shell {
+    Shell { aliases: [], commands: [], start: [], env: [], path: [], projects: [] }
 }
 
 @derive(std.Json, Eq, Show)
@@ -52,11 +80,18 @@ pub struct Git {
 }
 
 @derive(std.Json, Eq, Show)
-pub struct GitFolder { pub folder: str, pub name: str, pub email: str, pub settings: Vec<GitSetting> }
+pub struct GitFolder {
+    pub folder: str
+    pub name: str
+    pub email: str
+    pub signing: Signing = .Off
+    pub settings: Vec<GitSetting>
+}
 
 pub fn empty_home() -> Home {
     Home {
         git: Git { name: "", email: "", signing: .Off, ignore: [], lfs: false, settings: [], folders: [] }
+        ssh: empty_ssh()
         files: []
         settings: []
         folders: []

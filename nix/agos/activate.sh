@@ -56,6 +56,30 @@ same_base() {
   [[ -e $two ]] || two=$2
   [[ $one -ef $two ]]
 }
+# Where the default entry of the boot menu starts: in the profile, or in one system. Nothing when we cannot know it.
+next_start() {
+  local file=/boot/grub/grub.cfg name='' word rest found
+  if [[ ! -e $file && -e /boot/loader/loader.conf ]]; then
+    while read -r word rest; do [[ $word != preferred && $word != default || $rest == *\** ]] || name=$rest; done </boot/loader/loader.conf
+    # With a count of its starts, an entry has a longer name. With none left, the newest entry starts.
+    for file in "/boot/loader/entries/${name:-none}" "/boot/loader/entries/${name%.conf}"+[1-9]*.conf; do [[ ! -e $file ]] || break; done
+  fi
+  found=$(grep -s -m 1 -o 'init=[^ ]*/init' "$file") || return 0
+  found=${found#init=}
+  echo "${found%/init}"
+}
+# The boot menu names the profile, so only a change of the base writes it again, or a menu that starts something else.
+same_menu() { # SYSTEM
+  same_base "$(realpath "$profile")" "$1" && [[ $(next_start) == "$profile" ]]
+}
+# After an install over SSH, the menu of now has the way back to the installer, see confirm.sh. Nobody writes a new one
+# before agOS has confirmed itself. 3 is for a cause that can go away: agos-update tries this release again. The way back
+# of agos-guard goes on: it begins only when somebody has reached this agOS, and now nobody can.
+if [[ $what != --back && -e /.agos-remote/confirm ]] && ! same_menu "$new"; then
+  echo "agos-activate: nothing changed. This agOS has not confirmed itself since its install, and a change of the base would" \
+    "delete the way back to the installer. To see why: journalctl -u agos-confirm. When all is well: sudo systemctl restart agos-confirm" >&2 || true
+  exit 3
+fi
 # The system that runs. While a switch works, also the one it goes to: when it fails or is cut off, parts
 # of both can run, and the next switch looks at the differences to both.
 live=/run/agos-live
@@ -63,14 +87,24 @@ live=/run/agos-live
 no_home=/run/agos-no-home
 [[ -e $live ]] || realpath /run/booted-system >"$live"
 shopt -s nullglob globstar dotglob
-# The links in /etc follow /run/current-system. Only a new or missing name needs setup-etc.
+# Most links in /etc follow /run/current-system. setup-etc copies the keys and links the zone directly.
 same_files() {
-  local file old_files=("$1"/files/**/*) new_files=("$2"/files/**/*)
+  local file keys=files/ssh/authorized_keys.d/agent old_files=("$1"/files/**/*) new_files=("$2"/files/**/*)
   ((${#old_files[@]} == ${#new_files[@]})) || return 1
   for file in "${old_files[@]}"; do [[ -e $2/files/${file#"$1/files/"} ]] || return 1; done
+  if [[ -e $1/agos/installed ]]; then
+    [[ $(<"$1/$keys") == "$(<"$2/$keys")" && $(readlink "$1/etc/localtime") == "$(readlink "$2/etc/localtime")" ]]
+  fi
 }
-same_unit() {
-  [[ -f $1/units/$3 && -f $2/units/$3 && $(<"$1/units/$3") == "$(<"$2/units/$3")" ]]
+same_text() {
+  [[ -f $1/$3 && -f $2/$3 && $(<"$1/$3") == "$(<"$2/$3")" ]]
+}
+reload_environment() {
+  local runtime
+  runtime=/run/user/$(id -u agent) || return
+  # A manager that has not started yet will read the new file on its first start.
+  [[ -S $runtime/systemd/private ]] || return 0
+  quick timeout 10 runuser -u agent -- env XDG_RUNTIME_DIR="$runtime" systemctl --user daemon-reload
 }
 # Use the systems from before the switch, even on rollback. The candidate we
 # just rejected cannot explain a failure that was already there.
@@ -79,7 +113,7 @@ checked_dropin() { # UNIT
   for from in "${ran[@]}"; do
     [[ $from == "$default" || $from -ef /run/booted-system ]] && continue
     [[ -e $from/units/$file || -e $default/units/$file ]] || continue
-    same_unit "$from" "$default" "$file" || return 1
+    same_text "$from" "$default" "units/$file" || return 1
   done
   return 0
 }
@@ -108,25 +142,38 @@ report_deferred() {
 switch() {
   local new=$1 back=${2:-} from path unit state listed systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0 silent=
   local -A gone=() wanted=() restart=() changed=() dropins=()
+  local environment='' env_file=home/shell/environment.conf
   for path in "$new"/units/*.wants/*; do wanted[${path##*/}]=1; done
   mapfile -t systems <"$live"
   if [[ -d $new/home/merge || -e ~agent/.local/state/agos/settings ]]; then home=1; fi
+  if [[ -d $new/home/shell/rc && ! -e ~agent/.bashrc && ! -L ~agent/.bashrc ]]; then home=1; fi
   for from in "${systems[@]}"; do
     for path in "$from"/units/{*.service,*.timer,*.socket,*.path,*.mount,*.wants/*}; do
-      [[ -e $new/units/${path#"$from/units/"} ]] || gone[${path##*/}]=1
+      [[ -e $new/units/${path#"$from/units/"} ]] && continue
+      # Removing a mask brings back a service of the base, such as sshd.
+      if [[ $path -ef /dev/null ]]; then restart[${path##*/}]=1
+      else gone[${path##*/}]=1
+      fi
     done
     for path in "$new"/units/*.wants/*; do
       [[ -e $from/units/${path#"$new/units/"} ]] || restart[${path##*/}]=1
     done
     for path in "$new"/units/*.{service,timer,socket,path,mount}; do
       unit=${path##*/}
-      same_unit "$from" "$new" "$unit" && continue
+      if [[ $path -ef /dev/null ]]; then
+        [[ $from/units/$unit -ef /dev/null ]] || gone[$unit]=1
+        continue
+      fi
+      same_text "$from" "$new" "units/$unit" && continue
       units=
       if [[ -n ${wanted[$unit]-} ]]; then restart[$unit]=1
       elif [[ $unit != agos-failed@* && -e $from/units/$unit ]]; then changed[$unit]=1
       fi
     done
     same_base "$from" "$new" || base=
+    if [[ -f $from/$env_file || -f $new/$env_file ]] && { [[ -z $base ]] || ! same_text "$from" "$new" "$env_file"; }; then
+      environment=1
+    fi
     [[ $from/etc -ef $new/etc ]] || same_files "$from" "$new" || etc=
     # A cut may have left links of any of these systems. Compare names, never the files in the user's home.
     if [[ -d $from/home/merge ]]; then home=1; fi
@@ -140,7 +187,7 @@ switch() {
     for path in "$from"/units/*.d/zz-agos.conf "$new"/units/*.d/zz-agos.conf; do
       unit=${path%/zz-agos.conf}
       unit=${unit##*/}
-      same_unit "$from" "$new" "$unit/zz-agos.conf" && continue
+      same_text "$from" "$new" "units/$unit/zz-agos.conf" && continue
       units=
       # Reload applies slice limits in place. Stopping a user slice would end its sessions.
       [[ $unit != *.service.d ]] || dropins[${unit%.d}]=1
@@ -216,11 +263,13 @@ switch() {
   fi
   # On the way back each step still has to run, even if a previous one failed.
   ((failed == 0)) || [[ -n $back ]] || return 1
+  [[ -z $environment ]] || reload_environment || failed=1
+  ((failed == 0)) || [[ -n $back ]] || return 1
   local policy source recover=() retry=()
   for unit in "${!dropins[@]}"; do
     # NixOS writes these policies in the unit or in overrides.conf, including for aliases.
     source=$new/etc/systemd/system/$unit
-    [[ -e $source ]] || continue
+    [[ -e $source && ! $new/units/$unit -ef /dev/null ]] || continue
     if grep -qE '^X-(RestartIfChanged=false|ReloadIfChanged=true)$' "$source" "$source.d/"*.conf; then
       deferred+=("$unit")
       continue
@@ -299,18 +348,6 @@ switch() {
   # An undo can succeed with a link in the way. Then the next switch still has work to do.
   if [[ -n $home_errors ]]; then echo "$new" >"$no_home"; else echo "$new" >"$live"; fi
 }
-# Where the default entry of the boot menu starts: in the profile, or in one system. Nothing when we cannot know it.
-next_start() {
-  local file=/boot/grub/grub.cfg name='' word rest found
-  if [[ ! -e $file && -e /boot/loader/loader.conf ]]; then
-    while read -r word rest; do [[ $word != preferred && $word != default || $rest == *\** ]] || name=$rest; done </boot/loader/loader.conf
-    # With a count of its starts, an entry has a longer name. With none left, the newest entry starts.
-    for file in "/boot/loader/entries/${name:-none}" "/boot/loader/entries/${name%.conf}"+[1-9]*.conf; do [[ ! -e $file ]] || break; done
-  fi
-  found=$(grep -s -m 1 -o 'init=[^ ]*/init' "$file") || return 0
-  found=${found#init=}
-  echo "${found%/init}"
-}
 # After a power cut in "keep", the profile and the menu can name two systems.
 is_default() {
   local start
@@ -318,9 +355,8 @@ is_default() {
   # agos-guard says when the menu named the good system before. Then it must do so again.
   [[ $(realpath "$profile") == "$1" && ( -z $start && -z ${AGOS_MENU:-} || $(realpath "${start:-/}") == "$1" ) ]]
 }
-# Makes a system the default. The boot menu names the profile, so it changes only with the base. Then it
-# first gets the new system by its own path: at no moment does it start the kernel of one system with
-# the rest of another.
+# Makes a system the default. A new boot menu first gets the new system by its own path: at no moment does it
+# start the kernel of one system with the rest of another.
 write_menu() { # SYSTEM
   # After a power cut, the first of these stops the builder for ever, and the others fill the small partition.
   rm -f /boot/loader/loader.tmp /boot/{loader/entries,EFI/nixos,kernels}/*.tmp
@@ -329,7 +365,7 @@ write_menu() { # SYSTEM
 keep() { # SYSTEM NIX-ENV-ARGUMENTS...
   local system=$1
   shift
-  if ! same_base "$(realpath "$profile")" "$system" || [[ $(next_start) != "$profile" ]]; then
+  if ! same_menu "$system"; then
     write_menu "$system" && limited nix-env --profile "$profile" "$@" && write_menu "$system" || return
   else
     limited nix-env --profile "$profile" "$@" || return
@@ -380,8 +416,10 @@ verify=() verifier=
 if [[ $what != --undo ]]; then
   for path in "$new"/units/*.{service,timer,socket,path,mount} "$new"/units/*.d/zz-agos.conf; do
     unit=${path#"$new/units/"}
+    # sshd with "ssh: false". systemd has nothing to read there, also not when it has a drop-in.
+    [[ $new/units/${unit%.d/zz-agos.conf} -ef /dev/null ]] && continue
     for from in "${ran[@]}"; do
-      same_unit "$from" "$new" "$unit" && continue
+      same_text "$from" "$new" "units/$unit" && continue
       verify+=("${unit%.d/zz-agos.conf}")
       break
     done
@@ -402,9 +440,13 @@ fi
 
 # Between automatic restarts a service is activating. After a cut, the link alone does not
 # tell us whether a service was already broken: its unit must match every system that ran.
+unchanged() {
+  local from
+  for from in "${ran[@]}"; do same_text "$from" "$new" "units/$1" || return 1; done
+}
 while read -r unit _ state _; do
   if [[ -e $new/units/$unit ]]; then
-    for from in "${ran[@]}"; do same_unit "$from" "$new" "$unit" || continue 2; done
+    unchanged "$unit" || continue
     [[ $state == activating ]] || stopped+=("$unit")
   elif [[ $state != failed ]]; then continue
   fi
@@ -433,6 +475,12 @@ if [[ $what == --undo ]]; then
   exit 1
 fi
 
+# Between download attempts a server can be active and still report a failure (nix/server.sh).
+for unit in "$new"/units/*.wants/*.service; do
+  unit=${unit##*/}
+  state=/var/lib/${unit%.service}/agos-state
+  if [[ -e $state && $(<"$state") != running ]] && unchanged "$unit"; then known+=$'\n'$unit; fi
+done
 # systemd-analyze also reports warnings with a zero exit code. Before the guard begins: a refusal here
 # changes nothing, and with a trial of this system the guard would take back the change before it too.
 if [[ -n $verifier ]] && { ! wait "$verifier" || [[ -s $log ]]; }; then

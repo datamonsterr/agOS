@@ -11,18 +11,20 @@ sidebar: { order: 2 }
 | Field | Accepted value or meaning |
 | --- | --- |
 | `name` | Unique, 1–63 lowercase ASCII letters, digits or hyphens. No leading or trailing hyphen |
-| `role` | `.Agent` requires an SSH key. `.Test` permits an empty list |
+| `role` | `.Agent` requires a key when SSH is on. `.Test` permits an empty list |
 | `boot` | `.Bios { disk: "/dev/vda" }` in the VM, or `.Uefi` |
 | `state_version` | NixOS release at first installation. Keep it fixed |
+| `timezone` | A name from `/etc/zoneinfo`, such as `Asia/Ho_Chi_Minh`. Defaults to `UTC` |
+| `ssh` | Open TCP port 22 for keys. Defaults to true. When off, no SSH server runs |
 | `ssh_keys` | Public key strings. The shape check requires an `ssh-`, `ecdsa-` or `sk-` prefix, a space followed by `AAAA` and at least 80 bytes |
-| `open_ports` | Unique integers 1–65535 except 22. SSH is already open. Listed ports face every network |
+| `open_ports` | Unique integers 1–65535 except 22. Use `ssh` for port 22. Listed ports face every network |
 | `packages` | Indexed package names from the first column of `agos search WORD` |
 | `services` | List of `Service`, see below. Empty when left out |
 | `files` | List of `File { path, text }` in `/etc`, see below. Empty when left out |
 | `watchdog_secs` | 0 disables the watchdog. Otherwise at least 10 |
 | `auto_update` | Boolean controlling the update timer |
 | `agent_memory_percent` | Integer from 10 through 95 inclusive |
-| `home` | A `Home` from `schema/home.blood` with Git defaults for the machine and files, settings and folders for `agent`. Defaults to `empty_home()` |
+| `home` | A `Home` from `schema/home.blood` with Git and outbound SSH defaults for the machine and files, settings, folders and shell preferences for `agent`. Defaults to `empty_home()` |
 | `parts` | List of `Part` values from `schema/part.blood`. Defaults to `[]` |
 
 ## Parts
@@ -125,15 +127,60 @@ In a profile, set `h.folders = [Folder { path: ".config/editor/themes/night", fr
 
 Everybody can read the snapshot in the store, so keep credentials out of it. agOS checks text for private key markers and tokens. A NUL byte in the first 8,000 bytes marks a file as binary. In binary files, agOS rejects a PEM private key header followed by two consecutive lines of at least 60 Base64 characters each. It skips the token check.
 
+### Shell
+
+Set `home: shell_home()` on the machine. Add `direnv` and `nix-direnv` to its `packages` for this example. Each list in `Shell` defaults to `[]`.
+
+```blood
+namespace fleet
+
+pub fn shell_home() -> Home {
+    let h = empty_home()
+    h.shell = Shell {
+        aliases: [Alias { name: "cdw", command: "cd \"$$WORK\"" }]
+        commands: [Script { name: "work-root", text: "#!/bin/sh\necho \"$$WORK\"\n" }]
+        start: [StartLines { shell: .Bash, text: "shopt -s histappend" }]
+        env: [EnvVar { name: "WORK", value: "~/dev" }]
+        path: ["~/bin"]
+        projects: ["~/dev"]
+    }
+    h
+}
+```
+
+Use `commands` for a function other programs can call. After apply or undo, even a running agent can find the scripts in `tools/bin`. Use `aliases` or `start` to change the interactive shell itself. Bash, Zsh and Fish read them before your startup files. agOS creates an empty `~/.bashrc` if missing so Claude Code can discover aliases. It leaves an existing file alone. Each start text must parse on its own. Add the matching package for `.Zsh` or `.Fish`.
+
+Alias and command names use ASCII letters, digits, `_`, `.`, `+` and `-`. Never start with `.` or `-`. Command names `agos` and `agos-*` are reserved. Within each list, use each name once.
+
+`env` sets literal values. A leading `~/` becomes `/home/agent/`. Use letters, digits and underscores for names, starting with an ASCII letter or underscore. Leave `PATH`, `BASH_ENV`, `ENV`, `LD_PRELOAD` and `LD_LIBRARY_PATH` to the system. `path` prepends folders in order. Start each with `/` or `~/` and omit colons.
+
+| After apply or undo | When variables and the search path change |
+| --- | --- |
+| Login or SSH command | Next session or command |
+| User service | Next start. Restart the service to pick up changes now |
+| Running shell, agent or box | Keeps its environment. Start a new session, agent or box to get the changes |
+
+`projects` trusts every `.envrc` in the named folders and below. Choose folders whose code you trust. Start with `/` or `~/` and avoid `..`, the home folder and its parents. An empty list turns this off. Interactive shells load on entry and unload on exit. Elsewhere, review the file before running `direnv allow`. A project's `use flake` runs Nix through nix-direnv.
+
+Bash commands, scripts and Claude Code's Bash tool load the project of their starting directory. To run a command after changing directories, use `cd ~/dev/project && bash -c 'make'`.
+
 ### Git
 
 `home.git` sets `name`, `email`, `signing` (`.Off`, `.Ssh { key }` or `.Gpg { key }`), `ignore` patterns and `lfs`. Signing needs a key path or ID. For LFS, add `git-lfs` to `packages`. Empty names and addresses are omitted.
 
 `settings` is an ordered list of `GitSetting { key, value }` entries. Use `section.key` or `section.subsection.key` and start the final part with an ASCII letter. Git text cannot contain NUL. Keys and folder names cannot contain line breaks.
 
-Settings follow the generated defaults, including when a key repeats. Matching `GitFolder { folder, name, email, settings }` entries in `folders` come last, so they can override a general setting. Use a literal path starting with `~/` or `/`. Git matches the location of the repository's `.git` directory. A linked worktree follows the main repository, even when the worktree is elsewhere.
+Settings follow the generated defaults, including when a key repeats. Matching `GitFolder { folder, name, email, signing, settings }` entries in `folders` come last, so they can override a general setting. `signing` defaults to `.Off` and supports `.Ssh { key }` or `.Gpg { key }` for per-folder commit signing. Use a literal path starting with `~/` or `/`. Git matches the location of the repository's `.git` directory. A linked worktree follows the main repository, even when the worktree is elsewhere.
 
 Git reads the defaults through `/etc/gitconfig` for all users, including `sudo git`. Each user can still override them with `git config --global`. Only `agent` gets the home links, including the ignore file. An `agos box` has its own `/etc` and home folder, so it inherits neither the host's Git settings nor its links.
+
+### SSH
+
+Symlinking `~/.ssh/config` makes it read-only for the agent and risks OpenSSH `Bad owner or permissions` failures on non-root or writable targets. Use `home.ssh` (from `schema/ssh.blood`) instead of putting `.ssh` or `.ssh/config` in `home.files`, `home.settings`, or `home.folders`.
+
+`Ssh { hosts, known_hosts }` writes `/run/current-system/home/ssh/config` and `/run/current-system/home/ssh/known_hosts` only when non-empty. `/etc/ssh/ssh_config` includes the config file and adds the `known_hosts` file to `GlobalKnownHostsFile`, so `agos apply` and `agos undo` switch them atomically. A user's own `~/.ssh/config` is still read first and overrides matching scalar settings (first-match-wins), while `IdentityFile` entries accumulate from both `~/.ssh/config` and the profile.
+
+Each `SshHost { host, hostname, user, port, identity_file, identities_only, extra }` entry emits a `Host` block. `port: 0` omits `Port`; otherwise use `1` to `65535`. `extra` takes `SshOption { key, value }` pairs with ASCII alphanumeric OpenSSH keywords (excluding `Host`, `Match`, and `Include`). Values cannot contain control characters or secrets.
 
 ## Service
 
@@ -143,7 +190,7 @@ Git reads the defaults through `/etc/gitconfig` for all users, including `sudo g
 | --- | --- |
 | `name` | Unique on the machine, 1–26 lowercase ASCII letters, digits or hyphens. A name from the base system is reserved for a drop-in |
 | `run` | A shell command. It starts in `/var/lib/NAME`, a folder of its own that stays |
-| `packages` | Programs for `run` and `on_fail`, in addition to those of the base system. List any machine tools you need here too |
+| `packages` | Programs for `run` and `on_fail`, in addition to the base system and profile commands. List any machine tools you need here too |
 | `when` | `.Always` by default. Start at boot and again when the program ends |
 | `user` | `.Agent` by default, `.Root`, `.Own` for a private user, or `.Named { name: "alice" }` for an existing account |
 | `open_ports` | Open to every network. `agos-check` checks the listeners for `.Always` and the socket unit for `.OnConnect` |

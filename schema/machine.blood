@@ -15,8 +15,10 @@ pub struct Machine {
     pub boot: Boot
     /// The NixOS release this machine was first installed with. Never change it later.
     pub state_version: str
+    pub timezone: str = "UTC"
+    pub ssh: bool = true
     pub ssh_keys: Vec<str>
-    /// Open to every network. SSH (22) is always open and must not be listed.
+    /// Open to every network. Use ssh for port 22.
     pub open_ports: Vec<u64>
     /// nixpkgs attribute names, such as "ripgrep" or "python3Packages.requests".
     pub packages: Vec<str>
@@ -37,6 +39,7 @@ pub struct Machine {
 pub enum Invalid {
     BadName { name: str }
     DuplicateName { name: str }
+    BadTimeZone { name: str, zone: str }
     NoSshKey { name: str }
     BadSshKey { name: str, key: str }
     BadPort { name: str, port: u64 }
@@ -64,4 +67,16 @@ pub enum Invalid {
     SettingsNotTable { name: str, path: str }
     DuplicateSettingKey { name: str, path: str, key: str }
     BadSettingValue { name: str, path: str, key: str }
+    NoShellPackage { name: str, shell: ShellKind }
+    NulInShell { name: str, kind: str }
+    NoDirenv { name: str, package: str }
+    BadProjectFolder { name: str, folder: str }
+    BadAliasName { name: str, alias: str }
+    BadCommandName { name: str, command: str }
+    ReservedCommandName { name: str, command: str }
+    BadEnvName { name: str, variable: str }
+    ReservedEnvName { name: str, variable: str }
+    /// `kind` is "alias", "command", or "env".
+    DuplicateShellName { name: str, kind: str, item: str }
+    BadShellPath { name: str, path: str }
 }

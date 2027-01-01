@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Every check that needs no VM, at the same time. Prints all failures, not only the first.
 #   dev/check            all
-#   dev/check config     only the Blood config. Needs blood, jq and shellcheck
+#   dev/check config     only the Blood config. Needs blood, jq, Node and shellcheck
 #   dev/check docs       only the site. Needs Node 24 and dependencies in docs/
 #   dev/check nix        only Nix
 set -uo pipefail
@@ -32,13 +32,26 @@ packages_are_ready() {
   grep -qx blood "$out/compiled" || { echo "The plan is not complete: $plan" | head -n 40; return 1; }
   if grep -vx blood "$out/compiled"; then echo "These packages are not in the official cache"; return 1; fi
 }
+# Before the first apply, somebody has to get in. And the base of the installer does not know yet whether anybody may.
+base_opens_ssh() {
+  local ports
+  ports=$(nix eval --json "path:$PWD#basePorts") && echo "$ports" &&
+    jq -e 'map_values([scan("--dport [0-9]+ -j ACCEPT")]) == {"agent": ["--dport 22 -j ACCEPT"], "agent-without-ssh": [],
+      "test-without-ssh": ["--dport 22 -j ACCEPT"], "installer": []}' <<<"$ports"
+}
+# NixOS can override a whole entry, and then drops ours without a word.
+stick_mounts_its_partition() {
+  local device
+  device=$(nix eval --raw "path:$PWD#stick.live.config.fileSystems.\"/iso\".device") || return 1
+  [[ $device == /dev/agos-install ]] || { echo "installer/stick/system.nix: /iso of the stick is $device, and not /dev/agos-install"; return 1; }
+}
 eval_machine() { nix eval --raw "path:$PWD#nixosConfigurations.$1.config.system.build.toplevel.drvPath"; }
 
 # Many systems have sshd where only root looks.
 PATH=$PATH:/usr/sbin
 what=${1:-all}
 wanted=()
-case $what in all | config) wanted+=(blood clang jq python3 shellcheck sshd) ;; esac
+case $what in all | config) wanted+=(blood clang jq node python3 shellcheck sshd) ;; esac
 case $what in all | nix) wanted+=(nix jq nixfmt actionlint zizmor pyflakes python3) ;; esac
 [[ $what != docs ]] || wanted+=(npm)
 for name in "${wanted[@]}"; do command -v "$name" >/dev/null || missing+=" $name"; done
@@ -71,8 +84,15 @@ if [[ $what != nix && $what != docs ]]; then
   start S2.3 merge-core setup/test-merge-core.sh
   start - generated-json setup/generate.sh --check
   start - evaluate-config setup/test-evaluate.sh
+  start - installer-config python3 -B installer/test_config.py
+  start - remote-install python3 -B installer/test_remote.py
+  start - downloaded-server setup/test-server.sh
+  start - ports-load-when-they-change setup/test-live.sh
   start - coverage-tables setup/test-coverage.sh
   start S1.6 keep-only-faster-commits setup/test-try.sh
+  start - stick-write-refuses setup/test-stick.sh
+  start - installer-stick bash -c 'cd installer/stick && python3 -B -m unittest'
+  start - installer-page node --test installer/stick/test_page.mjs
   start S9.1 docs-start-no-build setup/test-changed.sh
   start - goals setup/test-goals.sh
   start - goldfish setup/test-goldfish.sh
@@ -82,22 +102,27 @@ if [[ $what != nix && $what != docs ]]; then
   start S5.1 going-back-does-every-step setup/test-back.sh
   # It runs this script on a broken copy.
   [[ -n ${AGOS_NO_NESTING:-} ]] || start S1.3 every-failure-at-once setup/test-refuse.sh
-  mapfile -t scripts < <(grep -slE '^#!.*(sh|bash)$' dev/* setup/* nix/agos/*; ls dev/tests/*.*sh boxes/*.sh)
+  mapfile -t scripts < <(grep -slE '^#!.*(sh|bash)$' dev/* setup/* nix/agos/*; ls dev/tests/*.*sh boxes/*.sh installer/over_ssh/*.sh nix/server.sh nix/tailscale.sh)
   # In CI, a job of its own runs the rules, also for a change of the docs.
   [[ $what == config ]] || start - rules dev/rules
   start - shellcheck shellcheck --format=gcc "${scripts[@]}"
   # Nix adds the first line to these.
   mapfile -t scripts < <(grep -LE '^#!' nix/agos/*.sh)
-  start - shellcheck-agos shellcheck --format=gcc -s bash "${scripts[@]}"
+  start - shellcheck-agos shellcheck --format=gcc -s bash "${scripts[@]}" nix/shell/{bashrc,bash-env,user-environment}
 fi
 if [[ $what != config && $what != docs ]]; then
-  start - nixfmt bash -c 'nixfmt --check flake.nix $(find nix boxes -name "*.nix")'
+  start - installer-bundle setup/test-bundle.sh
+  start - stick-without-downloads nix build --quiet --no-link "path:$PWD#stick-closure-test"
+  start - stick-mounts-its-partition stick_mounts_its_partition
+  start - nixfmt bash -c 'nixfmt --check flake.nix $(find nix boxes installer -name "*.nix")'
   start - actionlint actionlint .github/workflows/*.yml
   start - zizmor zizmor --offline --quiet .github
-  start - python pyflakes boxes/*.py nix/agos/guard.py dev/tests/guard.py
+  start - python pyflakes boxes/*.py installer/*.py installer/stick/*.py setup/*.py dev/tests/stick.py nix/agos/guard.py dev/tests/guard.py
   start S5.1 every-state-of-a-trial python3 dev/tests/guard.py
+  start - boot-menu-after-a-power-cut nix shell "path:$PWD#boot-tools" -c setup/test-boot.py
   start S2.1 core-same-as-upstream same_as_upstream
   start S2.2 packages-are-ready packages_are_ready
+  start - base-opens-ssh base_opens_ssh
   for name in $(jq -r '.[] | select(.role != "Test").name' generated/fleet.json); do start - "machine-$name" eval_machine "$name"; done
 fi
 wait

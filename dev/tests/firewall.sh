@@ -61,8 +61,10 @@ for entry in "$orig/agos"/*; do
   name=${entry##*/}
   [[ $name == ports || $name == live ]] || ln -s "$entry" "$bad/agos/$name"
 done
+# As in a real list, SSH comes first.
+ssh='-A agos-ports -p tcp -m tcp --dport 22 -j ACCEPT'
 write_ports() {
-  printf '%s\n' '*filter' ':agos-ports - [0:0]' "$@" COMMIT >"$bad/agos/ports"
+  printf '%s\n' '*filter' ':agos-ports - [0:0]' "$ssh" "$@" COMMIT >"$bad/agos/ports"
   printf 'ports %s\n' "$(sha256sum <"$bad/agos/ports" | cut -d' ' -f1)" >"$bad/agos/live"
 }
 open='-A agos-ports -p tcp --dport 8090 -j ACCEPT'
@@ -116,7 +118,7 @@ check_closed() {
   for table in iptables ip6tables; do
     "$table" -C INPUT -j nixos-fw || { echo "FAIL: $table INPUT has no jump to nixos-fw"; failed=1; }
     "$table" -C nixos-fw -j agos-ports || { echo "FAIL: $table has no jump to agos-ports"; failed=1; }
-    [[ $("$table" -S agos-ports) != *" -j ACCEPT"* ]] || { echo "FAIL: $table kept open ports"; failed=1; }
+    [[ $("$table" -S agos-ports) == $'-N agos-ports\n'"$ssh"$'\n-A agos-ports -j RETURN' ]] || { echo "FAIL: $table kept open ports"; failed=1; }
     [[ $# == 0 ]] || grep -q "$table-restore.*$1" <<<"$log" || { echo "FAIL: no $table-restore error for $1 in the journal"; failed=1; }
     grep -q "$table-restore" "$bad/check" || { echo "FAIL: agos-check missed $table-restore"; failed=1; }
   done
@@ -129,7 +131,7 @@ one_family() { # SOURCE HOST FAILED-TABLE
   write_ports "$open" "-A agos-ports -s $1 -p tcp --dport 8090 -j ACCEPT"
   systemctl reload firewall.service
   ip netns exec out curl -fsS --max-time 2 "http://$2:8090/version" >/dev/null
-  [[ $("$3" -S agos-ports) == $'-N agos-ports\n-A agos-ports -j RETURN' ]]
+  [[ $("$3" -S agos-ports) == $'-N agos-ports\n'"$ssh"$'\n-A agos-ports -j RETURN' ]]
   if agos-check >"$bad/check" 2>&1; then echo "FAIL: agos-check passed for $3"; exit 1; fi
   grep -q "$3-restore" "$bad/check" || { cat "$bad/check"; exit 1; }
 }
@@ -192,5 +194,7 @@ tests() {
   expect - "a missing firewall rule is reported but does not block the next change" already_broken
   expect - "a broken agos/ports leaves only SSH open when firewall starts" broken_ports_stays_closed
   expect - "an undo closes the old port for both families" in_vm 'agos undo && agos-check &&
-    [[ $(sudo iptables -S agos-ports) == "-N agos-ports" && $(sudo ip6tables -S agos-ports) == "-N agos-ports" ]]'
+    only_ssh="-N agos-ports
+-A agos-ports -p tcp -m tcp --dport 22 -j ACCEPT" &&
+    [[ $(sudo iptables -S agos-ports) == "$only_ssh" && $(sudo ip6tables -S agos-ports) == "$only_ssh" ]]'
 }

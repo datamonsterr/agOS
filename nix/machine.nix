@@ -36,28 +36,29 @@ let
       path = builtins.unsafeDiscardOutputDependency d.drvPath;
     }) downloads
   );
-  # The default entry of the boot menu names the profile and not one system, so a change of the config
-  # never writes the menu. Only when the profile has this system: see "keep" in agos/activate.sh.
-  startProfile = entry: ''
-    PATH=${
-      lib.makeBinPath [
-        pkgs.coreutils
-        pkgs.gnused
-      ]
-    }
-    system=$(realpath "$1") profile=/nix/var/nix/profiles/system
-    if [ "$(realpath "$profile")" = "$system" ]; then
-      sed -i "0,\|init=$system/init|s||init=$profile/init|" ${entry}
-    fi
+  startProfile = entries: ''
+    ${
+      lib.getExe (
+        pkgs.writeShellApplication {
+          name = "start-profile";
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.gnugrep
+            pkgs.gnused
+          ];
+          text = builtins.readFile ./start-profile.sh;
+        }
+      )
+    } "$1" ${entries}
   '';
-  # The format is in compose/ports.blood. A base system without a config opens no port.
+  # The format is in compose/ports.blood. Before the first apply only SSH is open, and only when the machine has it.
+  # The base of the installer opens no port, because it does not know its machine yet.
   portRules = rules: pkgs.writeText "agos-ports" "*filter\n:agos-ports - [0:0]\n${rules}COMMIT\n";
-  # RETURN opens nothing and tells agos-check that the list did not load. A successful restore
-  # replaces the whole chain, including that rule, also on "agos apply" and undo.
-  closedPorts = portRules ''
-    -A agos-ports -j RETURN
-    -A nixos-fw -j agos-ports
-  '';
+  openSsh = "-A agos-ports -p tcp --dport 22 -j ACCEPT\n";
+  # Only SSH, or nobody could repair the list. With "ssh: false" no server is behind it. RETURN opens nothing and
+  # tells agos-check that the list did not load. A successful restore replaces the whole chain, including these
+  # rules, also on "agos apply" and undo.
+  closedPorts = portRules (openSsh + "-A agos-ports -j RETURN\n-A nixos-fw -j agos-ports\n");
   # A bad list fails activation, but must leave firewall.service running with closedPorts.
   loadPorts = "-${lib.getExe agos.loadPorts} /run/current-system/agos/ports";
   # What NixOS does for /etc in each activation, for the folder in $1. It does not follow a link there, and
@@ -68,13 +69,15 @@ let
 in
 {
   # This is the base system. "agos apply" adds the part that is in the config, see compose/.
+  system.build.agosIndex = index;
+  system.build.agosPorts = portRules (lib.optionalString machine.ssh openSsh);
   system.systemBuilderCommands = ''
     mkdir $out/agos
     ln -s ${index} $out/agos/packages
     ln -s ${recipes} $out/agos/downloads
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
-    ln -s ${portRules ""} $out/agos/ports
+    ln -s ${config.system.build.agosPorts} $out/agos/ports
     ln -s ${pkgs.writeShellScript "agos-setup-etc" setupEtc} $out/agos/setup-etc
   '';
   # Once activation has set current-system, the links in /etc can follow it through later switches.
@@ -105,12 +108,32 @@ in
 
   system.nixos.label = lib.trim (builtins.readFile ../version.txt);
   environment.etc."agos/version".text = config.system.nixos.label;
+  environment.etc."agos/server".source = ./server.sh;
+  environment.etc."agos/tailscale".source = ./tailscale.sh;
   # Who may sign a release. setup/github.sh makes the key.
   environment.etc."agos/release.pub".source = lib.mkDefault ./release.pub;
   # A global setting that the agent writes must still win.
   environment.etc.gitconfig.text = ''
     [include]
       path = /run/current-system/home/git/config
+  '';
+  # These read the active profile before each shell reads the user's own files.
+  environment.etc."bashrc.local".source = ./shell/bashrc;
+  environment.etc."agos/bash-env".source = ./shell/bash-env;
+  environment.etc."zshenv.local".source = ./shell/zshenv;
+  environment.etc.zshrc.source = ./shell/zshrc;
+  environment.etc."fish/config.fish".source = ./shell/config.fish;
+  environment.etc."systemd/user-environment-generators/20-agos".source =
+    pkgs.writeShellScript "agos-user-environment" (builtins.readFile ./shell/user-environment);
+  # After NixOS sets PATH in 50-systemd-path.conf, before the user's later overrides.
+  environment.etc."environment.d/60-agos.conf".text = ''PATH="$__AGOS_PATH$PATH"'';
+  # OpenSSH rejects group/world-writable or non-owner/non-root ~/.ssh/config; including the
+  # profile's outbound SSH config here keeps ~/.ssh/config unmanaged and writable for user
+  # overrides (which OpenSSH reads first and applies before /etc/ssh/ssh_config).
+  programs.ssh.extraConfig = ''
+    Include /run/current-system/home/ssh/config
+    Host *
+      GlobalKnownHostsFile /etc/ssh/ssh_known_hosts /run/current-system/home/ssh/known_hosts
   '';
   systemd.services.agos-home = {
     description = "Link the home files of the running system";
@@ -207,6 +230,7 @@ in
   environment.systemPackages = [
     pkgs.blood
     agos.main
+    agos.helloScreen
     agos.apply
     agos.evaluate
     agos.guard
@@ -251,6 +275,7 @@ in
 
   # Access: SSH with a key. Agents are root on their own machine.
   services.openssh = {
+    openFirewall = false;
     enable = true;
     # Only root writes there. It has a key only during the trial of a change, see agos/guard.py.
     authorizedKeysFiles = [ "/run/agos-guard/keys/%u" ];

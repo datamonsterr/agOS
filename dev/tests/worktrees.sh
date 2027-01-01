@@ -1,13 +1,8 @@
 # shellcheck shell=bash disable=SC2034,SC2154
 # Two agents in two copies of the repository work at the same time, and each sees its own code.
-copy=$state/copy
+# shellcheck source=dev/tests/copy.bash
+. dev/tests/copy.bash
 in_copy() { (cd "$copy" && "$@"); }
-make_copy() { # FOLDER
-  rm -rf "$1"
-  mkdir "$1"
-  # There may be no Git here, see dev/remote.
-  tar -c --exclude=./.git --exclude=./.agos --exclude=./docs/node_modules --exclude=./docs/dist . | tar -x -C "$1"
-}
 each_vm_runs_its_own_code() {
   make_copy "$copy"
   (cd "$copy" && sed -i '0,/open_ports: \[.*\]/s//open_ports: [4242]/' config/machines.blood && setup/generate.sh)
@@ -44,24 +39,12 @@ live_in_copy() { # COMMAND IN ITS VM
   { in_copy dev/vm && in_copy dev/vm ssh "$1"; } >"$state/copy.log" 2>&1 || { cat "$state/copy.log"; return 1; }
   sed -n 's/^ok   S1.2 /--    /p' "$state/copy.log" | grep .
 }
-each_check_reports_its_own_code() {
-  # Two copies, because the results of a check in this folder count for dev/goals.
-  make_copy "$copy-good"
-  make_copy "$copy"
-  sed -i '0,/open_ports: \[.*\]/s//open_ports: [22]/' "$copy/config/machines.blood"
-  export AGOS_NO_NESTING=1
-  (cd "$copy" && ! dev/check config) >"$state/copy.log" 2>&1 &
-  local theirs=$!
-  (cd "$copy-good" && dev/check config) || return
-  wait "$theirs" && grep -E 'port 22|22 ' "$state/copy.log"
-}
 
 tests() {
   expect S1.5 "two copies, two VMs" each_vm_runs_its_own_code
   expect S1.5 "another VM on its port gets no command" only_its_own_vm_gets_a_command
   expect S1.2 "an edit of the base system is live" base_edit_is_live
   expect S1.2 "a new setting is live" new_setting_is_live
-  expect S1.5 "two copies, two checks" each_check_reports_its_own_code
   in_copy dev/vm down
-  rm -rf "$copy" "$copy-good"
+  rm -rf "$copy"
 }

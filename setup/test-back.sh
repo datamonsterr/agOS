@@ -113,7 +113,7 @@ machine() { # ROOT BASE [LOADER]
   echo "$root/bad" >"$root/run/agos-live"
   # shellcheck disable=SC2016
   { echo 'set -euo pipefail'; cat nix/agos/live.sh 2>/dev/null || true; cat nix/agos/activate.sh; } |
-    sed -E "/EUID == 0/d; s#~agent/#$root/home/agent/#g; s#(^|[^A-Za-z0-9_}/.])/(run|etc|boot|home|nix/var)/#\1$root/\2/#g" >"$root/activate"
+    sed -E "/EUID == 0/d; s#(^|[^A-Za-z0-9_}/.])/(run|etc|boot|home|nix/var)/#\1$root/\2/#g; s#/\.agos-remote/#$root&#g; s#~agent/#$root/home/agent/#g" >"$root/activate"
 }
 apply() { # ROOT SYSTEM BAD: what fails
   status=0
@@ -295,6 +295,32 @@ for who in guard nobody; do
     failed=1
   fi
 done
+# An install over SSH that is not confirmed: no change may write a new menu, because this one has the way back to the
+# installer. Going back may: somebody had reached this system, and now nobody can.
+unconfirmed() { # NAME BASE COMMANDS
+  root=$dir/unconfirmed-${1// /-}
+  machine "$root" "$2"
+  mkdir "$root/.agos-remote"
+  touch "$root/.agos-remote/confirm"
+  (cd "$root" && eval "$3")
+  cp "$root/boot/grub/grub.cfg" "$root/menu"
+}
+for how in "another base" "a menu that starts something else"; do
+  if [[ $how == "another base" ]]; then unconfirmed "$how" other true; else unconfirmed "$how" same 'echo "linux /kernel init=$root/bad/init" >boot/grub/grub.cfg'; fi
+  apply "$root" good none
+  if ((status == 3)) && is "$root/run/current-system" "$root/bad" && cmp -s "$root/boot/grub/grub.cfg" "$root/menu" && [[ ! -s $root/ran ]]; then echo "ok: unconfirmed, $how: nothing changes"; else
+    echo "wrong: unconfirmed, $how: it ends with $status"
+    cat "$root/said"
+    failed=1
+  fi
+done
+unconfirmed "and nobody can log in" other true
+back "$root" none works
+if ((status == 0)) && arrived "$root"; then echo "ok: unconfirmed, and nobody can log in: it goes back"; else
+  echo "wrong: unconfirmed, and nobody can log in: it ends with $status"
+  cat "$root/said"
+  failed=1
+fi
 # So that no step is forgotten when somebody gives it another name here.
 for step in "systemctl stop" "systemctl daemon-reload" "systemctl try-restart" agos-load-ports setup-etc "agos-home link" nix-env; do
   grep -qx "$step" "$dir/same-all" || { echo "wrong: this test does not see the step \"$step\""; failed=1; }

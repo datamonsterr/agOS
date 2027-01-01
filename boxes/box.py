@@ -2,6 +2,7 @@
 
 import contextlib
 import fcntl
+import json
 import os
 import re
 import shutil
@@ -74,6 +75,22 @@ def prepare():
             shutil.rmtree(BASE, ignore_errors=True)
         os.makedirs(LIVE, mode=0o700)
         open(ready, "w").close()
+
+
+def profile_environment(system):
+    # Pass one argument per value. An env-file cannot represent a quoted value with line breaks.
+    profile = os.path.join(system, "home/shell/box.json")
+    if not os.path.isfile(profile):
+        return
+    with open(profile, encoding="utf-8") as file:
+        values = json.load(file)
+    if "PATH" in values:
+        with open("@environment@", encoding="utf-8") as file:
+            path = next(line.removeprefix("PATH=").rstrip("\n") for line in file if line.startswith("PATH="))
+        values["PATH"] += ":" + path
+    for name, value in values.items():
+        yield "--env"
+        yield f"{name}={value}"
 
 
 def root_folder():
@@ -163,6 +180,7 @@ class Box:
             os.makedirs(outside, exist_ok=True)
             mounts.append(f"{outside}:{HOME}/{cache}")
         log = f"append:{self.dir}/log"
+        system = os.path.realpath("/run/current-system")
         # A unit of its own, so it goes on when the program that started the agent ends. It counts as
         # started when start.sh says so. All of the box is in its control group, also Podman's helpers.
         started = quiet(
@@ -176,9 +194,10 @@ class Box:
             *PODMAN, "run", "--detach", "--replace", "--name", self.name, "--hostname", "box",
             "--log-driver=passthrough", "--sdnotify=container", "--cgroups=split", "--init", "--shm-size=256m",
             "--userns=keep-id:uid=1000,gid=100", "--env-file=@environment@",
+            *profile_environment(system),
             # Nix keeps what the environment of a running program names. So an update and a cleanup of the
             # machine do not delete the system that this box started from.
-            "--env", f"AGOS_SYSTEM={os.path.realpath('/run/current-system')}", "--env", f"NIX_STATE_HOME={self.dir}/nix",
+            "--env", f"AGOS_SYSTEM={system}", "--env", f"NIX_STATE_HOME={self.dir}/nix",
             *(arg for mount in mounts for arg in ("--volume", mount)),
             "--rootfs", f"{root_folder()}:O", "/start")
         if started.returncode != 0:

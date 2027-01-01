@@ -1,9 +1,8 @@
 namespace compose
 
-/// Only files of the config count. A link to the base, such as the empty port rules, needs no step.
-priv fn add_live(mut t: Tree, m: fleet.Machine) {
-    let ports = m.all_ports()
-    if !ports.is_empty() { t.put_text("agos/ports", port_rules(ports)) }
+/// Only files of the config count. A link to the base needs no step.
+priv fn add_live(mut t: Tree, base: str, m: fleet.Machine) needs { std.sys.Fs } fails { std.sys.IoError } {
+    add_ports(mut t, base, m)?
 
     let lines: Vec<str> = []
     for (name, root) in [("ports", "agos/ports")] {

@@ -8,3 +8,12 @@ pub fn port_rules(ports: Vec<u64>) -> str {
     out.push("COMMIT\n")
     out
 }
+
+/// The base opens port 22, or no port. Only a different list needs a file of its own.
+priv fn add_ports(mut t: Tree, base: str, m: fleet.Machine) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ports: Vec<u64> = []
+    if m.ssh { ports.push(22) }
+    ports.append_cloned(m.all_ports())
+    let rules = port_rules(ports)
+    if std.sys.Fs.read("$base/agos/ports")? != std.bytes.of_str(rules) { t.put_text("agos/ports", rules) }
+}
