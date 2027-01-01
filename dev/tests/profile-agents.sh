@@ -158,6 +158,23 @@ pub fn test_home() -> Home { empty_home() }' || return
   '
 }
 
+h11_after_restart() {
+  local before boot
+  before=$(system) && boot=$(in_vm cat /proc/sys/kernel/random/boot_id) || return
+  halt && up "$(<"$state/vm")" && [[ $(system) == "$before" ]] &&
+    [[ $(in_vm cat /proc/sys/kernel/random/boot_id) != "$boot" ]] &&
+    in_vm '
+      set -eu
+      for dir in /etc/claude-code/.claude /etc/codex /etc/opencode; do
+        grep -q EXT_SKILL_BODY "$dir/skills/ext-skill/SKILL.md"
+      done
+      for dir in ~/.claude ~/.codex ~/.config/opencode; do
+        grep -q USER_SKILL_DESC "$dir/skills/user-skill/SKILL.md"
+      done
+      echo H11_BOOT_OK
+    ' | grep -Fx H11_BOOT_OK
+}
+
 tests() {
   setup_fakes || return
   expect H11 "instructions, inline and folder skills, commands and subagents reach all three next to user items" h11_one_source_all_three
@@ -165,4 +182,5 @@ tests() {
   expect H11 "empty agent profile keeps base Codex config and undo restores profile items" h11_empty_keeps_base_and_undo
   stop_server
   timed "profile agents"
+  expect - "the folder skill and user skills survive a restart after undo" h11_after_restart
 }
