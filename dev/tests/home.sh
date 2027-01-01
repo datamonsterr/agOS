@@ -237,6 +237,7 @@ same_home_repairs_links() {
   '
 }
 
+# "missed" is about the last start only. On the way back, systemd may start the service before its file is there.
 with_reader() { # PATH VALUE COMMAND
   apply_home "namespace fleet
 
@@ -244,7 +245,7 @@ pub fn test_home() -> Home {
     let h = empty_home()
     h.files = [HomeFile { path: \"reader/$1\", text: \"$2\", run: false }]
     h
-}" "" "Service { name: \"home-reader\", run: \"cat ~/reader/$1 >seen || touch missed; $3\" }"
+}" "" "Service { name: \"home-reader\", run: \"rm -f missed; cat ~/reader/$1 >seen || touch missed; $3\" }"
 }
 
 reader_saw() {
