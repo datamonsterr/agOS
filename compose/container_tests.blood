@@ -139,3 +139,24 @@ test "changing one container image changes only that unit" {
         assert text_of(ta, "units/second.service")? == text_of(tb, "units/second.service")?
     }
 }
+
+test "container keys wire ConditionPathExists, LoadCredential and agos/keys" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.parts = [fleet.container(
+            "secretapp",
+            "localhost/secretapp@$CTR_DIGEST_A",
+            [],
+            [],
+            [],
+            "",
+            ["API_KEY"],
+        )]
+        let t = tree(BASE, m, index(), [], Map.new())?
+        let unit = text_of(t, "units/secretapp.service")?
+        assert unit.contains("ConditionPathExists=/run/agos/keys/API_KEY\n")
+        assert unit.contains("LoadCredential=API_KEY:/run/agos/keys/API_KEY\n")
+        assert text_of(t, "agos/keys")? == "secretapp API_KEY\n"
+    }
+}
