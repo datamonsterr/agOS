@@ -199,7 +199,7 @@ if grep -rqF -- \"\$secret\" /etc /run/current-system/units /run/current-system/
   exit 1
 fi
 echo WG_TWO_NS_OK
-' _ $(printf '%q ' "$wg_name" "$wg_host_tun" "$wg_peer_tun" "${built[0]}/bin/wg")"
+' _ $(printf '%q ' "$wg_name" "$wg_host_tun" "$wg_peer_tun" "${built[0]}/bin/wg") || return 1"
   # Undo must remove the link and its route.
   in_vm 'agos undo' || return 1
   in_vm "sudo bash -se -- '$wg_name' '$wg_peer_tun'" <<'SH'
@@ -264,6 +264,8 @@ first=$(</run/agos-wg-conn/first)
 [[ $first == "pong:conn=1:ping-1" ]] || { echo "unexpected first response: $first"; exit 1; }
 echo CONN_OPEN_OK
 SH
+  local hold_rc=$?
+  ((hold_rc == 0)) || return 1
   before_link=$(in_vm "systemctl show -P ExecMainStartTimestampMonotonic wg-$wg_name.service") || return 1
   before_peers=$(in_vm "systemctl show -P ExecMainStartTimestampMonotonic wg-$wg_name-peers.service") || return 1
   before_if=$(in_vm "cat /sys/class/net/$wg_name/ifindex") || return 1
@@ -288,6 +290,8 @@ second=$(</run/agos-wg-conn/second)
 [[ $second == "pong:conn=1:ping-2" ]] || { echo "open connection broke across peer update: $second"; exit 1; }
 echo CONN_KEPT_OK
 SH
+  local kept_rc=$?
+  ((kept_rc == 0)) || return 1
   # Removing the second peer must sync it away without touching wg-mesh.
   config_wg "$part1" || return 1
   [[ $(in_vm "systemctl show -P ExecMainStartTimestampMonotonic wg-$wg_name.service") == "$before_link" ]] || { echo "wg-$wg_name restarted on peer removal"; return 1; }
@@ -326,6 +330,8 @@ if python3 -c "import socket; s=socket.create_connection(('$ptun', 19001), timeo
 fi
 echo WRONG_KEY_BLOCKED
 SH
+  local wk_rc=$?
+  ((wk_rc == 0)) || return 1
 
   # Invalid non-key text: wg-NAME-peers fails without leaking the text.
   garbage=$(in_vm 'sudo cat /run/agos-wg-test/garbage.key') || return 1
