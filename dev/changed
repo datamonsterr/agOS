@@ -30,7 +30,7 @@ fi
 # With -z, Git does not quote a name such as "é".
 files=$(mktemp)
 trap 'rm "$files"' EXIT
-git diff -z --name-only --no-renames "${1:-origin/main}...HEAD" >"$files"
+git diff -z --name-only --no-renames "${1:-refs/remotes/origin/main}...HEAD" >"$files"
 code=false docs=false
 # Not -q: it would end before it has read all.
 if grep -zvE '^(README|AGENTS|CHANGELOG)\.md$|^docs/|^\.(agents|claude)/|^version\.txt$|^\.release-please-manifest\.json$' <"$files" >/dev/null; then code=true; fi

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # The rules of this repository, as code. Prints every broken one. Needs only Git, jq and grep.
 #   BASE=REF dev/rules    compares with another version than origin/main
-#   dev/rules results FILE        only the rule for results.jsonl: FILE has every line that it reads
-#   dev/rules kept                only that rule, for what HEAD has
+#   dev/rules kept                only the rule for results.jsonl: HEAD has every line of the version where it left main
 #   dev/rules evals BRANCH        only the rule for the evals, for the changed files that it reads, with a NUL after each
 #   dev/rules protected BRANCH    the same for what HEAD changes. dev/merge asks this once more
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit
-base=${BASE:-origin/main}
+# The whole name, because Git takes a tag with the name origin/main first.
+base=${BASE:-refs/remotes/origin/main}
 broken=0
 rule() { echo "$1"; broken=1; }
 
@@ -40,20 +40,25 @@ protected() { # BRANCH
   if git diff -z --no-renames --name-only "$base...HEAD" >"$files"; then evals_alone "$1" <"$files"; else rule "Git does not say what this branch changes"; fi
   rm "$files"
 }
-# The charts are true only when no result goes away. The order of the lines means nothing.
-results_grow() { # FILE, and the old one as input
-  local lost
-  lost=$(comm -23 <(sort) <(sort "$1"))
-  [[ -z $lost ]] || rule "docs/goals/results.jsonl only grows, and these lines are gone or changed: $lost"
+# The lines that a commit has, and not those of the file in the folder: that can be a link, or not committed yet.
+results_of() { # COMMIT
+  local entry
+  entry=$(git ls-tree "$1" -- docs/goals/results.jsonl) && [[ $entry == "100644 blob "* ]] &&
+    git cat-file blob "$1:docs/goals/results.jsonl" | LC_ALL=C sort
 }
-# Since this branch started, main can have got more. So not with the newest main, as in "...HEAD" above.
+# The charts are true only when no result goes away. The order of the lines means nothing. Since this branch started,
+# main can have got more. So not with the newest main, as in "...HEAD" above. After merges there can be more than one start.
 kept() {
-  local from old
+  local starts start old new lost
   git rev-parse --verify --quiet "$base^{commit}" >/dev/null || { rule "There is no $base to compare with: git fetch origin main"; return; }
-  from=$(git merge-base "$base" HEAD) || { rule "Git does not know where this branch left $base, maybe because this clone is not whole: git fetch --unshallow"; return; }
-  if old=$(git show "$from:docs/goals/results.jsonl"); then results_grow docs/goals/results.jsonl <<<"$old"; else rule "$from has no docs/goals/results.jsonl to compare with"; fi
+  starts=$(git merge-base --all "$base" HEAD) || { rule "Git does not know where this branch left $base, maybe because this clone is not whole: git fetch --unshallow"; return; }
+  new=$(results_of HEAD) || { rule "HEAD has no docs/goals/results.jsonl that is a normal file and can be read"; return; }
+  for start in $starts; do
+    old=$(results_of "$start") || { rule "$start has no docs/goals/results.jsonl that is a normal file and can be read"; continue; }
+    lost=$(LC_ALL=C comm -23 <(echo "$old") <(echo "$new")) || { rule "The results of $start and HEAD cannot be compared"; continue; }
+    [[ -z $lost ]] || rule "docs/goals/results.jsonl only grows, and these lines are gone or changed: $lost"
+  done
 }
-if [[ ${1:-} == results ]]; then results_grow "$2"; exit "$broken"; fi
 if [[ ${1:-} == kept ]]; then kept; exit "$broken"; fi
 if [[ ${1:-} == evals ]]; then evals_alone "${2:-}"; exit "$broken"; fi
 if [[ ${1:-} == protected ]]; then protected "${2:-}"; exit "$broken"; fi

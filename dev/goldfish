@@ -105,7 +105,7 @@ case ${1:-} in
     # The text of the template is a comment, and no result. Read all of it first, or the sender fails.
     text=$(tr -d '\r' | sed -E 's/<!--.*-->//g; s/\*\*//g')
     builds=
-    base=$(git merge-base origin/main HEAD)
+    base=$(git merge-base refs/remotes/origin/main HEAD)
     [[ ! ${2:?usage: dev/goldfish line BRANCH} =~ ^(s[0-9]+\.[0-9]+-|goal/) ]] || builds=1
     # An agent chooses the name of its branch, so a new ✅ counts too.
     [[ -z $(comm -13 <(finished "$base") <(finished HEAD)) ]] || builds=1

@@ -45,13 +45,6 @@ want no "a goal branch changes an eval with a name that Git quotes" changes goal
 want no "a goal branch replaces the folder of the evals" changes goal/G5-lock eval
 want no "a fix-eval branch changes dev/evaluate" changes fix-eval/G5 dev/evaluate
 
-# Results stay for ever.
-printf '%s\n' one two >"$dir/new"
-want yes "a result is added" dev/rules results "$dir/new" <<<one
-want yes "two branches added results, and Git changed their order" dev/rules results "$dir/new" <<<$'two\none'
-want no "a result is changed" dev/rules results "$dir/new" <<<$'one\n2'
-want no "one of two equal results is gone" dev/rules results "$dir/new" <<<$'one\none'
-
 # The verdict of the review, as "gh pr view --json comments" gives it. In a repository of its own, because the
 # commit must be there. A GitHub that knows nothing else answers.
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@users.noreply.github.com GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@users.noreply.github.com
@@ -197,6 +190,42 @@ git push -q origin old/quiet
 git clone -q --depth 1 --no-single-branch -b old/quiet "file://$dir/review-origin" "$dir/shallow"
 want yes "a clone without the history cannot say it" says "git fetch --unshallow" "$dir/shallow/dev/rules" kept
 want yes "main is not there" says "There is no origin/none" env BASE=origin/none dev/rules kept
+
+# Results stay for ever. Each case is a commit after this one.
+git switch -q --detach main && printf '%s\n' one two two >$results && git commit -q -a -m "start of the cases" && git tag cases
+then_kept() { BASE=cases dev/rules kept; }
+after() { # COMMAND, for one commit
+  git switch -q --detach cases && bash -euc "$1" x "$results" && git add -A && git commit -q --allow-empty -m "$1" || echo "wrong: $1"
+}
+after 'printf "%s\n" two three one two >"$1"'
+want yes "a result is added, and Git changed the order" then_kept
+after 'printf "%s\n" one two 2 >"$1"'
+want yes "a result is changed" says "gone or changed: two" then_kept
+after 'printf "%s\n" one two >"$1"'
+want yes "one of two equal results is gone" says "gone or changed: two" then_kept
+after 'rm "$1"'
+want yes "the file is gone" says "HEAD has no docs/goals/results.jsonl" then_kept
+after 'mv "$1" " " && ln -s "../../ " "$1"'
+want yes "the file is a link" says "HEAD has no docs/goals/results.jsonl" then_kept
+want yes "the file was a link" says "has no docs/goals/results.jsonl" env BASE=HEAD dev/rules kept
+after 'echo one >"$1"'
+git show "cases:$results" >$results
+want yes "the lost lines are only in the folder" says "gone or changed: two" then_kept
+git checkout -q $results
+git switch -q --detach cases
+for tool in sort comm; do
+  mkdir "$dir/no-$tool" && printf '#!/bin/sh\nexit 1\n' >"$dir/no-$tool/$tool" && chmod +x "$dir/no-$tool/$tool"
+  want no "$tool fails" env PATH="$dir/no-$tool:$PATH" BASE=cases dev/rules kept
+done
+# Both sides merged the other one, so there are two starts. One result of each is there, and HEAD has only one.
+after 'echo left >>"$1"' && git tag left
+after 'echo right >>"$1"' && git tag right
+git merge -q -s ours -m "main" left && printf '%s\n' left right | cat <(git show "cases:$results") - >$results && git commit -q -a -m both && git tag both
+for lost in left right; do
+  git switch -q --detach left && git merge -q -s ours -m "$lost is lost" right
+  git show "both:$results" | grep -vx "$lost" >$results && git commit -q -a --allow-empty -m "$lost is lost"
+  want yes "two starts, and $lost is lost" says "gone or changed: $lost" env BASE=both dev/rules kept
+done
 cd "$repo"
 
 # What looks worse is measured again. Each file is what one look says.
@@ -708,6 +737,18 @@ want yes "and they say what was not checked" grep -q "^--   not checked here, be
 want no "no Git in CI" rules env GITHUB_ACTIONS=true
 git init -q "$dir/copy"
 want no "Git without origin/main" rules env
+# All rules together, as CI starts them: not only the one for the results alone.
+in_copy() { git -C "$dir/copy" -c user.email="$GIT_AUTHOR_EMAIL" "$@"; }
+in_copy add -A && in_copy commit -q -m start && in_copy branch old
+echo one >>"$dir/copy/$results" && in_copy commit -q -a -m "main has one more"
+in_copy update-ref refs/remotes/origin/main HEAD
+in_copy switch -q old && in_copy commit -q --allow-empty -m "nothing of the results"
+want yes "all rules, and an old branch is fine" rules env
+sed -i 1d "$dir/copy/$results" && in_copy commit -q -a -m "one result less"
+want yes "all rules, and it deletes a result" says "results.jsonl only grows" rules env
+in_copy tag origin/main
+want yes "all rules, and a tag has the name origin/main" says "results.jsonl only grows" rules env
+want yes "CI compares with the real main" grep -qx ' *BASE: refs/remotes/origin/main' "$repo/.github/workflows/ci.yml"
 rm -rf "$dir/copy/.git"
 echo "gitdir: $dir/gone" >"$dir/copy/.git"
 want no "a Git that is broken" rules env

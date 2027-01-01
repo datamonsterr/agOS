@@ -28,6 +28,11 @@ change "code=true docs=true" "echo more | tee -a docs/page.md >dev/tests/new.sh"
 change "code=false docs=true" "echo more >docs/tiếng-việt.md"
 change "code=true docs=false" "mkdir docs/é && git mv nix/machine.nix docs/é/ && git mv docs/é/machine.nix é.nix"
 change "code=true docs=true" "mkdir eval && echo new >eval/results_cases_tests.blood" # the site reads it too
+# CI takes all tags along, and Git prefers a tag.
+git checkout -q -B work main && echo more >>nix/machine.nix && git commit -q -a -m more
+git update-ref refs/remotes/origin/main main && git tag origin/main
+got=$("$changed" | paste -sd' ')
+if [[ $got == "code=true docs=false" ]]; then echo "ok: a tag with the name origin/main"; else echo "wrong: a tag with the name origin/main hides a change: $got"; failed=1; fi
 
 # Has CI done it?
 jobs() { # yes|no NAME CODE DOCS RESULTS...
