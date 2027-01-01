@@ -10,6 +10,7 @@ pub enum Problem {
     ServiceOfBase { machine: str, name: str }
     NothingToRun { machine: str, name: str }
     FileOfBase { machine: str, path: str, base: str }
+    FileOfAgents { machine: str, path: str }
     BadFolder { machine: str, from: str }
     BadSkill { machine: str, skill: str }
 }
@@ -26,6 +27,7 @@ pub fn explain(problem: Problem) -> str {
         .ServiceOfBase { machine, name } => "machine \"$machine\": service \"$name\": the base system has a service with this name, take another one"
         .NothingToRun { machine, name } => fleet.explain(.NothingToRun { name: machine.clone(), service: name.clone() })
         .FileOfBase { machine, path, base } => "machine \"$machine\": file \"$path\": $base is part of the base system"
+        .FileOfAgents { machine, path } => "machine \"$machine\": file \"$path\" conflicts with home.agents. Choose another path"
         .BadFolder { machine, from } => "machine \"$machine\": folder from \"$from\": choose a readable file or folder under the config. Use only relative links that stay inside it. Fix any errors above and run agos apply again"
         .BadSkill { machine, skill } => "machine \"$machine\": skill \"$skill\": choose a folder under the config with a readable SKILL.md starting with name: $skill and a description in its frontmatter"
     }
@@ -47,7 +49,7 @@ pub fn problems(base: str, machine: fleet.Machine, built_for: fleet.Machine, ind
             found.push(.UnknownPackage { machine: m.name.clone(), name: name.clone(), closest: closest(index, name) })
         }
     }
-    check_base(base, m, built_for, mut found)?
+    check_base(base, m, built_for, folders, mut found)?
     for f in m.home.folders {
         // The schema already reported a pasted secret without printing it.
         if !folders.contains(f.from) && !fleet.secret(f.from) {
@@ -121,6 +123,10 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
     }
     let rules = package_rules(m, index)?
     for f in files { let _ = rules.remove(f.path[5..].clone()) }
+    let agents = if m.home.agents == fleet.empty_agents() { [] } else {
+        agent_leaves(m.home, std.sys.Fs.read_text("$base/home/agents/codex/config.toml")?)
+    }
+    agent_links(mut rules, m.home.agents, agents, files, folders)?
     // setup-etc links the zone directly, so a new one needs a step, as the rules do.
     if installed { rules.insert("localtime", "/etc/zoneinfo/${m.timezone}") }
     let etc = if !files.is_empty() || !rules.is_empty() { std.sys.Fs.read_link("$base/etc")? } else { "" }
@@ -157,7 +163,7 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
     if !folders.is_empty() { t.put_text("agos/folders", std.json.encode(folders)) }
     t.put_text("agos/tools", programs)
     add_shell(mut t, m.home.shell)
-    add_agents(mut t, base, m.home, folders)?
+    add_agents(mut t, m.home.agents, agents, folders)
     add_services(mut t, base, m, index)?
     add_ports(mut t, base, m)?
     add_live(mut t, rules)

@@ -108,12 +108,34 @@ priv fn codex_config(a: fleet.Agents, base: str) -> str {
     text
 }
 
-priv fn add_agents(mut t: Tree, base: str, h: fleet.Home, folders: Map<str, str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    // take_base already kept the base's config.toml for an empty profile.
-    if h.agents == fleet.empty_agents() { return }
-    let config = std.sys.Fs.read_text("$base/home/agents/codex/config.toml")?
-    for (path, text, _) in agent_leaves(h, config) { t.put_text("home/$path", text) }
-    for skill in h.agents.skills {
+// Keep the link to a whole skill unless a File shares that folder. Never open a link inside the skill.
+priv fn link_skill(mut links: Map<str, str>, files: Vec<fleet.File>, at: str, from: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if files.any({ f => f.path.starts_with("/etc/$at/") }) && std.sys.Fs.stat(from)?.kind is .Dir {
+        for entry in std.sys.Fs.list(from)? {
+            link_skill(mut links, files, "$at/${entry.name}", "$from/${entry.name}")?
+        }
+    } else {
+        links.insert(at.clone(), "/run/current-system/home/agents/$at")
+    }
+}
+
+// Check and install the same links. The plugin and key list are private to the system tree.
+priv fn agent_links(mut links: Map<str, str>, a: fleet.Agents, leaves: Vec<(str, str, bool)>, files: Vec<fleet.File>, folders: Map<str, str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for (path, _, _) in leaves {
+        if !path.starts_with("agents/") || path.starts_with("$PLUGIN/") || path == "agents/mcp-keys" { continue }
+        if path == "agents/codex/config.toml" && a.instructions.is_empty() && a.mcp.is_empty() && a.codex.len() == 0 { continue }
+        links.insert(path["agents/".len()..].clone(), "/run/current-system/home/$path")
+    }
+    for skill in a.skills {
+        if skill.from.is_empty() { continue }
+        let .Some(from) = folders.get_cloned(skill.from) else { continue }
+        for dir in AGENT_DIRS { link_skill(mut links, files, "$dir/skills/${skill.name}", from)? }
+    }
+}
+
+priv fn add_agents(mut t: Tree, a: fleet.Agents, leaves: Vec<(str, str, bool)>, folders: Map<str, str>) {
+    for (path, text, _) in leaves { t.put_text("home/$path", text) }
+    for skill in a.skills {
         if skill.from.is_empty() { continue }
         let .Some(path) = folders.get_view(skill.from) else { assert false; return }
         for dir in AGENT_DIRS {

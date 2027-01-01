@@ -16,7 +16,6 @@ let
   };
   agos = pkgs.callPackage ./agos { };
   box = pkgs.callPackage ../boxes { podman = config.virtualisation.podman.package; };
-  agentFile = { name, ... }: { source = "/run/current-system/home/agents/${name}"; };
   # The user's config and the session can override these defaults.
   codex = pkgs.writeText "codex-config.toml" ''
     approval_policy = "never"
@@ -215,18 +214,8 @@ in
 
   # How agents hear about boxes.
   environment.etc."claude-code/CLAUDE.md".source = ../boxes/for-agents.md;
-  # OpenCode needs a real /etc/opencode directory, with the links inside it.
-  environment.etc."claude-code/.claude" = agentFile;
-  environment.etc."claude-code/managed-settings.d" = agentFile;
-  environment.etc."codex/config.toml" = agentFile;
-  environment.etc."codex/skills" = agentFile;
-  environment.etc."codex/agents" = agentFile;
-  environment.etc."codex/rules" = agentFile;
-  environment.etc."opencode/opencode.json" = agentFile;
-  environment.etc."opencode/AGENTS.md" = agentFile;
-  environment.etc."opencode/skills" = agentFile;
-  environment.etc."opencode/commands" = agentFile;
-  environment.etc."opencode/agents" = agentFile;
+  # Compose adds the profile's links next to the machine's own files.
+  environment.etc."codex/config.toml".source = "/run/current-system/home/agents/codex/config.toml";
   # Throws away the boxes that nobody needs, and after a power cut what is left of them.
   systemd.user.services.agos-box-clean = {
     description = "Throw away old boxes";
