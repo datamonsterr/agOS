@@ -86,13 +86,13 @@ test "H16 plugin links into Claude Code and is taken apart for Codex and OpenCod
         assert leaf_of(t, rel)? == .Link { to: PLUG_DIR }
 
         // Codex gets skill (copied or linked), command (not implicit), subagent (no tools), MCP and command hook only.
-        let codex_skill = first_text(t, "etc/codex/skills/plugskill/SKILL.md", "home/agents/codex/skills/plugskill/SKILL.md")?
+        let codex_skill = first_text(t, "files/codex/skills/plugskill/SKILL.md", "home/agents/codex/skills/plugskill/SKILL.md")?
         assert codex_skill.contains(PLUG_DIR) && !codex_skill.contains("$${CLAUDE_PLUGIN_ROOT}")
         let codex_cmd = text_of(t, "home/agents/codex/skills/plugcmd/SKILL.md")?
         assert codex_cmd.contains("$PLUG_DIR/bin/run") && !codex_cmd.contains("$${CLAUDE_PLUGIN_ROOT}")
         let codex_cmd_policy = text_of(t, "home/agents/codex/skills/plugcmd/agents/openai.yaml")?
         assert codex_cmd_policy.contains("allow_implicit_invocation: false")
-        let codex_agent = first_text(t, "etc/codex/agents/plugagent.toml", "home/agents/codex/agents/plugagent.toml")?
+        let codex_agent = first_text(t, "files/codex/agents/plugagent.toml", "home/agents/codex/agents/plugagent.toml")?
         assert codex_agent.contains("plugagent") && codex_agent.contains(PLUG_DIR) && !codex_agent.contains("tools")
         let codex_cfg = text_of(t, "home/agents/codex/config.toml")?
         assert codex_cfg.contains("mcp_servers.plugmcp")
