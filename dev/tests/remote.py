@@ -967,7 +967,9 @@ def stays(firmware):
         waits = ssh("agent", "systemctl show --property=RuntimeWatchdogUSec --value; cat /proc/cmdline")
         assert waits.startswith("1min\n"), f"the watchdog of an agOS that is not confirmed waits for {waits}"
         boot = ssh("agent", boot_id)
-        ssh("agent", "sudo sh -c 'echo c >/proc/sysrq-trigger'", seconds=20, check=False)
+        # Nothing ends this connection: the kernel that would do it is gone.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            ssh("agent", "sudo sh -c 'echo c >/proc/sysrq-trigger'", seconds=20, check=False)
         new_boot("agent", 200, boot)
         assert starts() == before, "the installer has started"
         # confirm.sh has seen that somebody can reach this start, and does nothing more.
