@@ -913,7 +913,7 @@ class Scripts(unittest.TestCase):
             done = subprocess.run(["bash", "-c", f"{words}{entry}\nwait", "x", *"1234567"], capture_output=True, text=True)
             self.assertEqual(done.stdout.split()[-1:], [last], f"{fails}: {done.stdout}{done.stderr}")
 
-    def confirm(self, up, check=0, route=True, tailnet=None, login=False, firmware="bios"):
+    def confirm(self, up, check=0, route=True, tailnet=None, login=(), firmware="bios"):
         """One start of agOS. Gives the files that it leaves, and whether it restarts."""
         root = self.folder
         for folder in ("way", "boot/grub", "boot/loader/entries", "ssh"):
@@ -923,11 +923,11 @@ class Scripts(unittest.TestCase):
         (root / "restarted").unlink(missing_ok=True)
         if tailnet is not None:
             (root / "way/tailnet").touch()
-        self.program("ip", "echo default via here" if route else ":")
+        self.program("ip", self.ip("echo default via here" if route else ":"))
         self.program("tailscale", f"echo '{json.dumps(dict(BackendState='Running' if tailnet else 'Starting'))}'")
         self.program("jq", 'grep -oE "Running|Starting"')
         self.program("agos-check", f"exit {check}")
-        self.program("journalctl", "echo Accepted publickey" if login else ":")
+        self.program("journalctl", self.logins(login))
         self.program("systemctl", f"touch {root}/restarted")
         self.program("grub-editenv", 'echo "$3" >"$1"')
         self.program("sync", ":")
@@ -947,6 +947,15 @@ class Scripts(unittest.TestCase):
                          ("127.0.0.1/22", f"127.0.0.1/{server.getsockname()[1]}"), ("/etc/ssh/authorized_keys.d", f"{root}/ssh"),
                          ("/run/agos-confirm.log", f"{root}/log"), ("/run/agos-reached", f"{root}/reached"))  # fmt: skip
         return (root / "restarted").exists(), done.stdout + done.stderr
+
+    def ip(self, route):
+        return f"case $* in *addr*) echo '2: eth0    inet 192.0.2.5/24 brd 192.0.2.255 scope global eth0'; echo '2: eth0    inet6 2001:db8::5/64 scope global' ;; *) {route} ;; esac"
+
+    def logins(self, addresses):
+        return "\n".join(f"echo Accepted publickey for agent from {a} port 4000 ssh2" for a in addresses) or ":"
+
+    # agos-guard tries a login from a network of its own, and an agent can log in on its own machine. Nobody came in.
+    NOT_FROM_OUTSIDE = ("198.51.100.2", "2001:db8:a905::2", "192.0.2.5", "2001:db8::5", "127.0.0.1", "::1")
 
     def left(self):
         starts = self.folder / "boot/grub/agos-starts"
@@ -1001,14 +1010,19 @@ class Scripts(unittest.TestCase):
 
     def test_somebody_who_logs_in_reaches_it(self):
         self.new_boot()
-        restarts, said = self.confirm(20, tailnet=False, login=True)
+        restarts, said = self.confirm(20, tailnet=False, login=["192.0.2.9"])
         self.assertFalse(restarts, said)
         self.assertIn("Tailscale is not signed in", said)
         # Not all is well, so the way back stays.
         self.assertTrue((self.folder / "way/reached").exists())
         self.assertTrue(self.confirm(20, tailnet=False)[0])
 
-    def way_in(self, route=True, server=True, open_login=False, last_login=False, reached=True, back_after=None, done_after=None):
+    def test_a_login_of_the_machine_itself_reaches_nothing(self):
+        self.new_boot()
+        self.assertTrue(self.confirm(20, route=False, login=self.NOT_FROM_OUTSIDE)[0])
+        self.assertFalse((self.folder / "way/reached").exists())
+
+    def way_in(self, route=True, server=True, open_login=(), last_login=(), reached=True, back_after=None, done_after=None):
         """15 minutes of an agOS that is not confirmed. After how many seconds it restarts, or None."""
         root = self.folder
         for folder in ("way", "ssh"):
@@ -1018,9 +1032,9 @@ class Scripts(unittest.TestCase):
         (root / "reached").touch() if reached else (root / "reached").unlink(missing_ok=True)
         (root / "restarted").unlink(missing_ok=True)
         now = f"read -r up _ <{root}/uptime; up=${{up%.*}}"
-        self.program("ip", "echo default via here" if route else f"{now}; [ $up -ge {1000 + back_after if back_after else 99999} ] && echo default via here")
-        self.program("ss", "echo '0 0 192.0.2.5:22 192.0.2.9:4000'" if open_login else "echo '0 0 127.0.0.1:22 127.0.0.1:4000'")
-        self.program("journalctl", "echo Accepted publickey" if last_login else ":")
+        self.program("ip", self.ip("echo default via here" if route else f"{now}; [ $up -ge {1000 + back_after if back_after else 99999} ] && echo default via here"))
+        self.program("ss", "\n".join(f"echo '0 0 192.0.2.5:22 {f'[{a}]' if ':' in a else a}:4000 '" for a in open_login) or ":")
+        self.program("journalctl", self.logins(last_login))
         self.program("systemctl", f"cp {root}/uptime {root}/restarted")
         # Then the installer is gone.
         self.program("sleep", f"{now}; echo $((up + $1)).0 1.0 >{root}/uptime; [ $up -lt {1000 + (done_after or 900)} ] || rm -r {root}/way")
@@ -1037,14 +1051,19 @@ class Scripts(unittest.TestCase):
                 after = self.way_in(**broken)
                 self.assertTrue(after and 300 <= after <= 320, after)
                 # Somebody is there, or was a moment ago.
-                self.assertIsNone(self.way_in(**broken, open_login=True))
-                self.assertIsNone(self.way_in(**broken, last_login=True))
+                self.assertIsNone(self.way_in(**broken, open_login=["192.0.2.9"]))
+                self.assertIsNone(self.way_in(**broken, open_login=["2001:db8::9"]))
+                self.assertIsNone(self.way_in(**broken, last_login=["192.0.2.9"]))
                 # Nobody has reached this start yet, so confirm.sh counts it.
                 self.assertIsNone(self.way_in(**broken, reached=False))
                 # It has confirmed itself in the meantime.
                 self.assertIsNone(self.way_in(**broken, done_after=200))
         # A router that restarts.
         self.assertIsNone(self.way_in(route=False, back_after=200))
+
+    def test_a_login_of_the_machine_itself_is_no_way_in(self):
+        self.assertTrue(self.way_in(route=False, open_login=self.NOT_FROM_OUTSIDE))
+        self.assertTrue(self.way_in(route=False, last_login=self.NOT_FROM_OUTSIDE))
 
     def test_two_names_of_one_old_file(self):
         home, new = self.folder / "home", self.folder / "source"

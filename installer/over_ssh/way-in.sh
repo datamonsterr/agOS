@@ -6,8 +6,8 @@
 way=/.agos-remote
 missing=''
 # The kernel ends a connection to a computer that is gone in 3 minutes, see confirm.nix. So each one here is alive.
-open_login() { ss -Htn state established 'sport = :22' | grep -v '127\.0\.0\.1:' | grep -q .; }
-last_login() { [[ -n $(journalctl --boot --quiet --since=-5min --lines=1 --output=cat --identifier=sshd --identifier=sshd-session --grep='^Accepted ') ]]; }
+open_login() { ss -Htn state established 'sport = :22' | sed -nE 's/^.* \[?([^] ]+)\]?:[0-9]+ *$/\1/p' | outside; }
+last_login() { logged_in --since=-5min; }
 
 since=''
 while [[ -e $way ]]; do

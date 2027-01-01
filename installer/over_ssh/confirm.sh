@@ -11,8 +11,6 @@ entries=/boot/loader/entries
 # See FIRST_STARTS in live.py. From the next start on, only the config says what the kernel gets.
 first_starts=' panic=10 boot.panic_on_fail systemd.watchdog_sec=60'
 
-# Somebody who has logged in is the best sign. The internet and the tailnet can be away at that moment.
-somebody() { [[ -n $(journalctl --boot --quiet --lines=1 --output=cat --identifier=sshd --identifier=sshd-session --grep='^Accepted ') ]]; }
 complete() {
   if reachable; then
     [[ -e $way/tailnet && $(timeout 10 tailscale status --json --peers=false | jq -r .BackendState) != Running ]] || return 0
@@ -66,7 +64,8 @@ while true; do
   read -r up _ </proc/uptime
   all=''
   if complete; then all=1; fi
-  if [[ -z $seen ]] && { [[ -n $all ]] || somebody; }; then
+  # Somebody who has logged in is the best sign. The internet and the tailnet can be away at that moment.
+  if [[ -z $seen ]] && { [[ -n $all ]] || logged_in; }; then
     seen=1
     stay
   fi
