@@ -28,14 +28,16 @@ sidebar: { order: 1 }
 | `dev/coverage audit REGEX` | Print the verdicts of the matching modules |
 | `dev/vm` | Start or switch the worktree VM and check it |
 | `dev/vm ssh` | Open a guest shell or run the supplied command |
-| `dev/vm down` | Stop the VMs of this worktree and of deleted worktrees, and delete their disks |
+| `dev/vm off` | Cut the power of this worktree's VM. The next `dev/vm` starts a new one |
+| `dev/vm state` | Print the folder that holds the files of this worktree's VM |
+| `dev/vm down` | Stop the VMs of this worktree and of deleted worktrees, and delete their disks. `dev/vm down other` stops only the VM of the other version in `dev/compare` |
 | `dev/vm edit` | Time one change to the guest tools in milliseconds |
 | `dev/vm metric [N]` | Report the 95th percentile over N edits (default 20) |
 | `dev/vm test [PART]` | Run all parts in fresh VMs or select one file from `dev/tests/` by basename without the extension |
 | `dev/stick` | Build the image of the USB stick that installs agOS: `.agos/agos-stick.iso` |
 | `dev/stick write DEVICE` | Erase a USB stick and write the image on it. Refuses any other disk |
 | `dev/stick test [PART...]` | Install virtual machines from the image: `first`, `again`, `second`, `data`. Takes 30 minutes, so CI does not run it |
-| `dev/compare` | Alternate edits against the baseline prepared with `dev/compare prepare REF` |
+| `dev/compare` | Alternate edits against the baseline prepared with `dev/compare prepare REF`. With `PAIRS="5 10"`, a slower result needs a second one from new VMs |
 | `dev/try [HOST]` | Test the latest commit and take it back unless it passes and improves speed |
 | `dev/goals [M1]` | Compare specification marks with recorded test results. With a milestone, also list what is not built and which branch works on it |
 | `dev/goals code` | Print the hash that ties a result to the code it tested |

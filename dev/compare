@@ -5,22 +5,35 @@
 #   dev/compare prepare REF   puts a Git version in .agos/base. dev/remote takes it along
 #   dev/compare               fails when this code is more than 10% slower than .agos/base
 #   dev/compare judge         only the decision, from lines "OLD NEW" in milliseconds
-# PAIRS=8 is how often each one has its turn. With PAIRS="5 10", it takes 10 more when the first 5 look slower.
+# PAIRS=8 is how often each one has its turn. With PAIRS="5 10", when it is slower in 5, both get new VMs and
+# 10 more turns, and only these decide. The exit status is 3 when it is slower, and another one when it broke.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 base=.agos/base
 
+# At most 9 digits, so that no calculation can overflow.
+is_time() { [[ $1 =~ ^[1-9][0-9]{0,8}$ ]] || { echo "not a time in milliseconds: '$1'"; return 2; }; }
+
+# Only Bash, and no other program: when one fails here, that must not look like a verdict.
 judge() {
-  local old new ratios=() wins=0 middle
-  while read -r old new; do
-    ratios+=($((new * 1000 / old)))
+  local old new ratio other ratios=() wins=0 slower=0 middle=0 below upto sign=
+  while read -r old new || [[ -n $old ]]; do
+    is_time "$old" && is_time "$new" || return 2
+    # In 0.1%, and rounded up: only what is not slower than 10% shows 10.0.
+    ratios+=($(((new * 1000 + old - 1) / old)))
     wins=$((wins + (new < old)))
+    slower=$((slower + (new * 10 > old * 11)))
   done
   ((${#ratios[@]} > 0)) || { echo "nothing to compare"; return 2; }
-  # The middle one: one slow moment of the computer must not decide.
-  middle=$(printf '%s\n' "${ratios[@]}" | sort -n | sed -n "$(((${#ratios[@]} + 1) / 2))p")
-  echo "change: $((middle / 10 - 100)) %, faster in $wins of ${#ratios[@]}"
-  ((middle <= 1100))
+  for ratio in "${ratios[@]}"; do
+    below=0 upto=0
+    for other in "${ratios[@]}"; do below=$((below + (other < ratio))) upto=$((upto + (other <= ratio))); done
+    if ((below * 2 < ${#ratios[@]} && upto * 2 >= ${#ratios[@]})); then middle=$((ratio - 1000)); break; fi
+  done
+  ((middle >= 0)) || { sign=- middle=$((-middle)); }
+  echo "change: $sign$((middle / 10)).$((middle % 10)) %, faster in $wins of ${#ratios[@]}" || return 2
+  # Most of them must be slower: one slow moment of the computer must not decide.
+  ((slower * 2 <= ${#ratios[@]})) || return 3
 }
 
 case ${1:-run} in
@@ -32,24 +45,58 @@ case ${1:-run} in
     exit
     ;;
   run) ;;
-  *) sed -n '2,9p' "$0"; exit 2 ;;
+  *) sed -n '2,10p' "$0"; exit 2 ;;
 esac
 
+# Without a round there is no result, and that must not look like a pass.
+[[ ${PAIRS:=8} =~ ^[1-9][0-9]{0,3}(\ [1-9][0-9]{0,3})*$ ]] || { echo "PAIRS must be numbers above 0, and not '$PAIRS'"; exit 2; }
 [[ -x $base/dev/vm ]] || { echo "Run this first: dev/compare prepare origin/main"; exit 2; }
 if ! grep -q '^#   dev/vm edit' "$base/dev/vm"; then echo "The other version has no dev/vm edit, so there is nothing to compare"; exit; fi
-stop() { (cd "$base" && dev/vm down); }
+# A start that is not over would bring the VM back after "down". It has its own session, so that who stops us
+# does not stop it halfway. dev/vm waits 90 s for a VM, so what takes longer hangs.
+theirs=
+# Its VM is inside our folder, so that our dev/vm can stop it. The one of the other version may have a fault that
+# is repaired since then. A dev/vm before 0.3 needs AGOS_STATE to find the folder. Without such a version, it can go.
+other=$(dev/vm state)/other
+in_base() { cd "$base" && AGOS_STATE=$other exec "$@"; }
+# Two VMs that start at once can take more than the 45 s of S1.1, which dev/tests/machine.sh tests. Here only
+# the edits count.
+export AGOS_START_LIMIT=100
+stop() {
+  trap '' TERM INT HUP
+  local end=$((SECONDS + 100))
+  while [[ -n $(jobs -rp) ]] && ((SECONDS < end)); do sleep 0.1; done
+  [[ -z $(jobs -rp) ]] || pkill -KILL --session "$theirs" || true
+  dev/vm down other
+}
 trap stop EXIT
-(cd "$base" && dev/vm) >.agos/compare.log 2>&1 &
-dev/vm || exit 1
-wait $! || { echo "The other version:"; tail -n 30 .agos/compare.log; exit 1; }
-pairs=()
-for round in ${PAIRS:-8}; do
+status=0
+for round in $PAIRS; do
+  if ((status)); then
+    echo "--    once more with new VMs, because one start can be slow for all of its life"
+    dev/vm down other
+    dev/vm off
+  fi
+  (in_base setsid dev/vm) >.agos/compare.log 2>&1 &
+  theirs=$!
+  dev/vm || exit 1
+  wait "$theirs" || { echo "The other version:"; tail -n 30 .agos/compare.log; exit 1; }
+  pairs=()
   for ((i = 0; i < round; i++)); do
     # Who starts changes, because the second one may find something in the cache.
-    if ((i % 2)); then new=$(dev/vm edit) old=$(cd "$base" && dev/vm edit); else old=$(cd "$base" && dev/vm edit) new=$(dev/vm edit); fi
+    turns=(old new)
+    ((i % 2 == 0)) || turns=(new old)
+    for turn in "${turns[@]}"; do
+      if [[ $turn == new ]]; then took=$(dev/vm edit); else took=$(in_base dev/vm edit); fi
+      is_time "$took"
+      if [[ $turn == new ]]; then new=$took; else old=$took; fi
+    done
     echo "before $old ms, now $new ms"
     pairs+=("$old $new")
   done
-  if printf '%s\n' "${pairs[@]}" | judge; then exit; fi
+  status=0
+  printf '%s\n' "${pairs[@]}" | judge || status=$?
+  # Only what is slower gets another round, and not what is broken.
+  ((status == 3)) || break
 done
-exit 1
+exit "$status"

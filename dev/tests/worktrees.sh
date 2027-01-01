@@ -1,6 +1,7 @@
 # shellcheck shell=bash disable=SC2034,SC2154
 # Two agents in two copies of the repository work at the same time, and each sees its own code.
-copy=$state-copy
+copy=$state/copy
+in_copy() { (cd "$copy" && "$@"); }
 make_copy() { # FOLDER
   rm -rf "$1"
   mkdir "$1"
@@ -10,11 +11,11 @@ make_copy() { # FOLDER
 each_vm_runs_its_own_code() {
   make_copy "$copy"
   (cd "$copy" && sed -i '0,/open_ports: \[.*\]/s//open_ports: [4242]/' config/machines.blood && setup/generate.sh)
-  (cd "$copy" && dev/vm) >"$state/copy.log" 2>&1 &
+  in_copy dev/vm >"$state/copy.log" 2>&1 &
   local theirs=$!
   dev/vm || return
   wait "$theirs" || { cat "$state/copy.log"; return 1; }
-  (cd "$copy" && dev/vm ssh 'sudo iptables -S | grep -w 4242') && ! in_vm 'sudo iptables -S | grep -w 4242'
+  in_copy dev/vm ssh 'sudo iptables -S | grep -w 4242' && ! in_vm 'sudo iptables -S | grep -w 4242'
 }
 # "dev/vm" after an edit of Nix code: a new base system, and not only the config.
 base_edit_is_live() {
@@ -28,7 +29,7 @@ new_setting_is_live() {
   live_in_copy 'grep test_setting /run/current-system/agos/config/machines.blood'
 }
 live_in_copy() { # COMMAND IN ITS VM
-  (cd "$copy" && dev/vm && dev/vm ssh "$1") >"$state/copy.log" 2>&1 || { cat "$state/copy.log"; return 1; }
+  { in_copy dev/vm && in_copy dev/vm ssh "$1"; } >"$state/copy.log" 2>&1 || { cat "$state/copy.log"; return 1; }
   sed -n 's/^ok   S1.2 /--    /p' "$state/copy.log" | grep .
 }
 each_check_reports_its_own_code() {
@@ -48,6 +49,6 @@ tests() {
   expect S1.2 "an edit of the base system is live" base_edit_is_live
   expect S1.2 "a new setting is live" new_setting_is_live
   expect S1.5 "two copies, two checks" each_check_reports_its_own_code
-  (cd "$copy" && dev/vm down)
+  in_copy dev/vm down
   rm -rf "$copy" "$copy-good"
 }

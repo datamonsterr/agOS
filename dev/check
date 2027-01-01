@@ -32,9 +32,6 @@ packages_are_ready() {
   grep -qx blood "$out/compiled" || { echo "The plan is not complete: $plan" | head -n 40; return 1; }
   if grep -vx blood "$out/compiled"; then echo "These packages are not in the official cache"; return 1; fi
 }
-slower_fails() {
-  printf '100 109\n100 90\n100 300\n' | dev/compare judge && ! printf '100 111\n100 90\n100 300\n' | dev/compare judge
-}
 eval_machine() { nix eval --raw "path:$PWD#nixosConfigurations.$1.config.system.build.toplevel.drvPath"; }
 
 what=${1:-all}
@@ -84,7 +81,7 @@ if [[ $what != nix && $what != docs ]]; then
   start - goals setup/test-goals.sh
   start - goldfish setup/test-goldfish.sh
   start - alarm setup/test-alarm.sh
-  start - speed-judge slower_fails
+  start - slower-in-each-round-fails setup/test-compare.sh
   # It runs this script on a broken copy.
   [[ -n ${AGOS_NO_NESTING:-} ]] || start S1.3 every-failure-at-once setup/test-refuse.sh
   mapfile -t scripts < <(grep -slE '^#!.*(sh|bash)$' dev/* setup/* nix/agos/*; ls dev/tests/*.*sh boxes/*.sh nix/server.sh nix/tailscale.sh)

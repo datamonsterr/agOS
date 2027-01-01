@@ -288,12 +288,13 @@ servers_answer() {
       # This file ends without a new line, and then "read" says no.
       read -r pid _ <"/proc/$main/task/$main/children" || [[ -n $pid ]]
       if ss -Hltn --cgroup | grep -F "/$service.service" | grep -vE "127\.0\.0\.1:|\[::1\]:"; then exit 1; fi
-      # Check the three values that a child of the server gets. Do not log the environment.
+      # Check the three values that a child of the server gets. Do not log the environment. As root: a program can
+      # hide it from its own user.
       (
         unset PATH XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
         while IFS= read -r -d "" value; do
           case $value in PATH=*|XDG_RUNTIME_DIR=*|DBUS_SESSION_BUS_ADDRESS=*) export "$value" ;; esac
-        done <"/proc/$pid/environ"
+        done < <(sudo cat "/proc/$pid/environ")
         test "$XDG_RUNTIME_DIR" = /run/user/1000
         for program in claude codex git; do type -P "$program" >/dev/null; done
         systemctl --user is-active default.target
@@ -340,10 +341,10 @@ install -m 600 "$probe" "$key"
 systemctl set-property --runtime tailscale.service IPAddressDeny=any
 systemctl start tailscale
 for _ in {1..80}; do
-  journalctl -bu tailscale -o cat | grep -q 'could not check the key' && break
+  journalctl -b -u tailscale -o cat | grep -q 'could not check the key' && break
   sleep 1
 done
-journalctl -bu tailscale -o cat | grep -q 'could not check the key'
+journalctl -b -u tailscale -o cat | grep -q 'could not check the key'
 cmp "$probe" "$key"
 systemctl set-property --runtime tailscale.service IPAddressDeny=
 systemctl restart tailscale
@@ -353,7 +354,7 @@ for _ in {1..60}; do
 done
 test ! -e "$key"
 test -e /run/tailscale/agos-key-refused
-if journalctl -bu tailscale -o cat | grep -Fq -f "$probe"; then exit 1; fi
+if journalctl -b -u tailscale -o cat | grep -Fq -f "$probe"; then exit 1; fi
 GUEST
   local status=$?
   ((status == 0)) || return "$status"
