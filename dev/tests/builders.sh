@@ -235,9 +235,11 @@ if grep -E '^(proxycommand|controlpath) ' <<<"$root_cfg" | grep -vE ' none$' >/d
   echo "proxycommand or controlpath was not cleared for root" >&2
   exit 1
 fi
+# setup-etc links each file to /etc/static. Recursive grep skips such links.
+builder_conf=/etc/ssh/ssh_config.d/00-agos-build.conf
 for directive in 'ProxyCommand none' 'ControlPath none'; do
-  if ! grep -rqE "^[[:space:]]*$directive$" /etc/ssh/ssh_config.d/ 2>/dev/null; then
-    echo "missing '$directive' in /etc/ssh/ssh_config.d/" >&2
+  if ! grep -qE "^[[:space:]]*$directive$" "$builder_conf"; then
+    echo "missing '$directive' in $builder_conf" >&2
     exit 1
   fi
 done
@@ -250,7 +252,7 @@ if ! grep -q '^builders = ssh-ng://agent@' /etc/nix/agos.conf 2>/dev/null; then
   echo "missing builders = ssh-ng://agent@... line in /etc/nix/agos.conf" >&2
   exit 1
 fi
-if sudo grep -rn 'PRIVATE KEY' /etc/nix/agos.conf /etc/ssh/ssh_config.d/ 2>/dev/null; then
+if sudo grep -q 'PRIVATE KEY' /etc/nix/agos.conf "$builder_conf"; then
   echo "found private key material in generated config" >&2
   exit 1
 fi
@@ -486,6 +488,10 @@ undo_removes_builder() {
 builder_ip=$1
 if grep -q 'builders' /etc/nix/agos.conf 2>/dev/null; then
   echo "builders remained in /etc/nix/agos.conf after undo" >&2
+  exit 1
+fi
+if [[ -e /etc/ssh/ssh_config.d/00-agos-build.conf || -L /etc/ssh/ssh_config.d/00-agos-build.conf ]]; then
+  echo "builder SSH file remained after undo" >&2
   exit 1
 fi
 if sudo ssh -T -G "$builder_ip" | grep -Fx 'connecttimeout 5'; then
