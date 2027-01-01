@@ -123,11 +123,11 @@ SH
   config_backup "$part" || return
   put_key backup-full "RESTIC_PASSWORD=$bkp_pass"$'\n' || return
   run_backup_unit full || { unit_journal full; return 1; }
-  # Overwrite with 7 MiB of new incompressible bytes so the old pack fills the 18 MiB disk.
+  # Add a second 7 MiB snapshot bypassing forget so the 18 MiB disk is full with an expired copy.
   in_vm "sudo python3 -c 'import random; open(\"/srv/bkp-full/data.bin\",\"wb\").write(random.Random(3).randbytes(7*1024*1024))'" || return
-  run_backup_unit full || { unit_journal full; return 1; }
-  # Third distinct 7 MiB file would exceed 18 MiB unless the old snapshot is forgotten and pruned with --max-repack-size 0.
-  in_vm "sudo python3 -c 'import random; open(\"/srv/bkp-full/data.bin\",\"wb\").write(random.Random(4).randbytes(7*1024*1024))'" || return
+  in_vm "sudo /etc/backup/full backup --tag full /srv/bkp-full" || return
+  # Overwrite with a 1 MiB file so after forget --prune --max-repack-size 0 frees the old 7 MiB pack, the retry fits.
+  in_vm "sudo python3 -c 'import random; open(\"/srv/bkp-full/data.bin\",\"wb\").write(random.Random(4).randbytes(1*1024*1024))'" || return
   check_full_disk_recovers full /mnt/agos-bkp-full || return
   check_repo_snapshots_count full 1 || return
   drop_ext4_mount /mnt/agos-bkp-full /run/agos-bkp-full.img || return

@@ -227,6 +227,7 @@ check_failed_and_agos_check() { # NAME
 
 check_unmounted_disk_refused() { # NAME MNT_DIR
   local name=$1 mnt=$2 log
+  in_vm "systemctl cat 'backup-$name.service' >/dev/null" || { echo "backup-$name.service does not exist"; return 1; }
   in_vm "sudo bash -c 'mountpoint -q \"$mnt\" && { echo \"$mnt is mounted\"; exit 1; } || true; rm -rf \"$mnt\" && mkdir -p \"$mnt\"'" || return
   if run_backup_unit "$name" >/dev/null 2>&1; then
     echo "backup-$name succeeded even though $mnt is not mounted"
@@ -239,6 +240,7 @@ check_unmounted_disk_refused() { # NAME MNT_DIR
 
 check_wrong_password_fails() { # NAME WRONG_PASS
   local name=$1 wrong=$2 jlog
+  in_vm "systemctl cat 'backup-$name.service' >/dev/null" || { echo "backup-$name.service does not exist"; return 1; }
   clear_on_fail_limit "$name" || return
   put_key "backup-$name" "RESTIC_PASSWORD=$wrong"$'\n' || return
   if run_backup_unit "$name" >/dev/null 2>&1; then
@@ -267,6 +269,7 @@ check_no_marker_keeps_repo() { # NAME EXPECTED_OLD_ID
 
 check_missing_repo_with_marker() { # NAME REPO_DIR
   local name=$1 repo=$2 jlog
+  in_vm "systemctl cat 'backup-$name.service' >/dev/null" || { echo "backup-$name.service does not exist"; return 1; }
   in_vm "sudo test -e '/var/lib/backup-$name/made'" || {
     echo "missing marker /var/lib/backup-$name/made"
     return 1
