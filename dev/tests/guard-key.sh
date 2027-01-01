@@ -34,7 +34,7 @@ new_key() {
 }
 
 tests() {
-  apply . >/dev/null
+  like_a_machine
   know "${built[0]}" "${built[2]}"
   expect S5.1 "the only SSH key left is one that nobody has: back in 90 s" whole wrong_key
   expect S5.1 "a new key stays when somebody logs in with it" whole new_key

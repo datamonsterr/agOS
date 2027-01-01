@@ -32,7 +32,7 @@ second_is_off() {
 }
 
 tests() {
-  apply . >/dev/null
+  like_a_machine
   # First, while the config has no other machine.
   expect S5.1 "the default route is gone: back in 90 s" whole no_way_out
   start_again

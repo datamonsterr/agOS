@@ -18,7 +18,7 @@ menu_is_ahead() {
 }
 
 tests() {
-  apply . >/dev/null
+  like_a_machine
   know "${built[@]}"
   expect S5.1 "the program that switched was killed" whole killed
   start_again

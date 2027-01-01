@@ -103,7 +103,7 @@ there_are_two() {
   apply "$try" >/dev/null
 }
 tests() {
-  apply . >/dev/null
+  like_a_machine
   there_are_two
   expect S5.1 "another machine cannot log in, and this one can: back in 90 s" whole second_cannot_log_in
   start_again

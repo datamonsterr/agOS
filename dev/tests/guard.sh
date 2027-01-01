@@ -49,6 +49,16 @@ comes_back() { # LIMIT [MAYBE]: with MAYBE, it can be too short to see
   if [[ -n $lost ]]; then echo "nobody can log in"; else echo "it did not break at all"; fi
   return 1
 }
+# The first step of each file. sshd refuses who fails too often for a while, as on a real machine, and nix/dev-vm.nix turns
+# that off. Without it, no test sees whether the guard starts sshd again after a lockout.
+like_a_machine() {
+  apply . >/dev/null
+  expect - "sshd refuses who fails too often" penalties
+}
+penalties() {
+  in_vm 'sudo mkdir -p /var/lib/agos-test && echo "PerSourcePenalties yes" | sudo tee /var/lib/agos-test/sshd_config && sudo systemctl restart sshd &&
+    sudo "$(readlink "/proc/$(systemctl show -P MainPID sshd)/exe")" -T | tee /dev/stderr | grep -q "^persourcepenalties .*authfail:"'
+}
 # What was on trial before is good. Else the way back is older than the system before this change.
 trusted() { in_vm 'agos guard accept; sudo rm -f /nix/var/agos-guard/went-back; date >work'; }
 went_back() { in_vm sudo cat /nix/var/agos-guard/went-back; }
@@ -264,7 +274,7 @@ saw_it() {
 
 tests() {
   # Blood compiles for the first time.
-  apply . >/dev/null
+  like_a_machine
   expect S5.1 "a change stays when the router is away for 40 s" whole router_starts_again
   start_again
   expect S5.1 "the network card goes down: back in 90 s" whole card_down

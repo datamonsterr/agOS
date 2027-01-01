@@ -55,6 +55,9 @@ in
   # QEMU gives everything from this computer one address. A few early tries during a start, and SSH would
   # refuse all of it for a while.
   services.openssh.settings.PerSourcePenalties = "no";
+  # A real machine does refuse. dev/tests/guard.sh asks for that here. sshd takes the first value that it reads, and
+  # this is above the settings.
+  services.openssh.extraConfig = "Include /var/lib/agos-test/sshd_config";
   users.users.agent.openssh.authorizedKeys.keys = [ keys.snakeOilEd25519PublicKey ];
   environment.etc."agos/release.pub".source = "${releaseKey}/public";
   system.build.releaseKey = releaseKey;

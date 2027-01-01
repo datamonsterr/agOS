@@ -31,7 +31,7 @@ SH
   in_vm 'sudo rm -f /var/lib/fill/most; sudo ls -l /var/lib/fill; sudo test -s /var/lib/fill/rest && sudo rm /var/lib/fill/rest' && return "$r"
 }
 tests() {
-  apply . >/dev/null
+  like_a_machine
   expect - "without space for the way back, nothing changes" whole no_space_no_change
   expect - "only root can hold the locks or change what the guard knows" whole only_root
   expect S5.1 "the disk is full: back in 90 s" whole disk_is_full

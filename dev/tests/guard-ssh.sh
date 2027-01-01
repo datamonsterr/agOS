@@ -5,7 +5,7 @@
 builds=()
 
 tests() {
-  apply . >/dev/null
+  like_a_machine
   expect - "the SSH server stops" whole ssh_stopped
   start_again
   expect S5.1 "a firewall rule closes SSH on the real card only" whole port_closed
