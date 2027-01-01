@@ -82,7 +82,8 @@ grep -qxF "after $HOME" "$HOME/synced" || { echo "FAIL what it wrote at its firs
 echo "ok   what it wrote at its first start is on the disk"
 # The console shows the states once, so it says when that was, unless all is well.
 mkdir -p "$work/system/units" "$work/system/agos"
-touch "$work/system/units/t3code.service" "$work/system/agos/ports"
+touch "$work/system/units/t3code.service"
+echo '-A agos-ports -p udp --dport 22 -j ACCEPT' >"$work/system/agos/ports4"
 echo 1 >"$work/version"
 printf '#!/bin/sh\necho active\n' >"$HOME/.local/bin/systemctl"
 printf '#!/bin/sh\necho "2: eth0    inet 192.0.2.15/24 scope global eth0"\n' >"$HOME/.local/bin/ip"
@@ -95,6 +96,8 @@ hello() {
 }
 hello "^Run agos hello to see this again" "the console shows servers that run"
 hello "^  192\.0\.2\.15$" "the console shows the address of the machine"
+echo '-A agos-ports -p tcp --dport 22 -j ACCEPT' >"$work/system/agos/ports4"
+hello "^  ssh agent@192\.0\.2\.15$" "the console offers SSH only for TCP 22"
 cp "$STATE_DIRECTORY/agos-state" "$work/state-before"
 echo "downloading, 1 of 198 MB" >"$STATE_DIRECTORY/agos-state"
 hello "^This was at [0-9:]{8}\. Run agos hello to see how the servers are now" "the console says that a download goes on after it"

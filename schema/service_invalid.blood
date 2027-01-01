@@ -35,7 +35,7 @@ pub fn ServiceInvalid.explain(s: ServiceInvalid) -> str {
         .BadConnectTarget { name, service, to } =>
             "machine \"$name\": service \"$service\": connect target \"$to\" is not valid"
         .NoSocket { name, service } =>
-            "machine \"$name\": service \"$service\": OnConnect needs open_ports or a [Socket] section in more"
+            "machine \"$name\": service \"$service\": OnConnect needs ports, open_ports or a [Socket] section in more"
         .ReservedDirective { name, service, key } =>
             "machine \"$name\": service \"$service\": \"$key\" in more is not allowed because agOS sets it"
         .RetargetedUnit { name, service, section, key } =>

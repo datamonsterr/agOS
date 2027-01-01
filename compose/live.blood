@@ -14,7 +14,7 @@ priv fn live_folder(path: str, rules: Map<str, str>) -> str {
 priv fn add_live(mut t: Tree, rules: Map<str, str>) {
     let folders: Map<str, Tree> = Map.new()
     t.leaves.for_each { path, item =>
-        let name = if path == "agos/ports" && item is .File { .. } { "ports" } else { live_folder(path, rules) }
+        let name = if (path == "agos/ports4" || path == "agos/ports6") && item is .File { .. } { "ports" } else { live_folder(path, rules) }
         if !name.is_empty() {
             let files = folders.remove(name) ?? Tree.new()
             files.put(path, item.clone())

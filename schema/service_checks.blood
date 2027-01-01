@@ -107,7 +107,7 @@ priv fn check_more(name: str, s: Service, mut found: Vec<Invalid>) {
             }
         }
     }
-    if s.when is .OnConnect { .. } && s.open_ports.is_empty() && !socket {
+    if s.when is .OnConnect { .. } && s.open_ports.is_empty() && s.ports.is_empty() && !socket {
         found.push(ServiceInvalid.NoSocket { name: name.clone(), service: s.name.clone() }.to_invalid())
     }
 }

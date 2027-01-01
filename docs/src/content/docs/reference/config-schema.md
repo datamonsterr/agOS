@@ -17,7 +17,7 @@ sidebar: { order: 2 }
 | `timezone` | A name from `/etc/zoneinfo`, such as `Asia/Ho_Chi_Minh`. Defaults to `UTC` |
 | `ssh` | Open TCP port 22 for keys. Defaults to true. When off, no SSH server runs |
 | `ssh_keys` | Public key strings. The shape check requires an `ssh-`, `ecdsa-` or `sk-` prefix, a space followed by `AAAA` and at least 80 bytes |
-| `open_ports` | Unique integers 1–65535 except 22. Use `ssh` for port 22. Listed ports face every network |
+| `open_ports` | TCP ports open to every network. Use `ssh` for port 22. See [Ports](#ports) |
 | `packages` | Indexed package names from the first column of `agos search WORD` |
 | `services` | List of `Service`, see below. Empty when left out |
 | `files` | List of files in `/etc`, with optional `mode`, `owner` and `group`. Empty when left out |
@@ -29,7 +29,7 @@ sidebar: { order: 2 }
 
 ## Parts
 
-Use a `Part` to share a group of settings across machines. Its `packages`, `services`, `files` and `open_ports` follow the same rules as the machine's lists. Each defaults to `[]`.
+Use a `Part` to share a group of settings across machines. Its `packages`, `services`, `files` and `open_ports` follow the same rules as the machine's lists. It also has [`ports`](#ports). Each defaults to `[]`.
 
 ```blood
 namespace fleet
@@ -39,7 +39,52 @@ pub fn status_page(port: u64) -> Part {
 }
 ```
 
-Set `parts: [status_page(8080)]` on a machine. The machine's own settings come first, followed by the parts in order. Each package is kept once. Service names, file paths and ports must be unique across all parts and the machine, including the files and ports of services. A conflict names both places, such as `machine` and `parts[0]`. Changes to parts go live with `agos apply`.
+Set `parts: [status_page(8080)]` on a machine. The machine's own settings come first, followed by the parts in order. Each package is kept once. Service names, file paths and port rules must be unique across all parts and the machine, including the files and ports of services. A conflict names both places, such as `machine` and `parts[0]`. Changes to parts go live with `agos apply`.
+
+## Ports
+
+Use `open_ports: [8090]` for TCP from everywhere. On a `Part` or `Service`, use `ports` for UDP, ranges or a source restriction. The same firewall rules apply to ports published by Podman. Use the port on the host. Closing it leaves existing connections open.
+
+```blood
+Part { ports: [
+    Port { number: 8092, from: "192.0.2.2" },
+    Port { number: 8093, from: "2001:db8:2::/64" },
+    Port { number: 8094, from: "p1" },
+    Port { number: 8105, to: 8107, udp: true },
+] }
+```
+
+- `from` accepts an address, a network in CIDR notation or an incoming interface. Use an IP address for a host because agOS treats `example.com` as an interface name. An address or network opens only its IP family. An interface or an empty source covers both. For all TCP ports on one interface use `Port { number: 1, to: 65535, from: "tailscale0" }`. Add a second rule with `udp: true` for UDP. Check your [tailnet access rules](/agOS/guides/installed-machine/) too.
+- Port numbers run from 1 to 65535. Both ends of a range count. Use `ssh` for TCP 22. A range may include 22, and UDP 22 is allowed.
+- Rules add up. Ranges can overlap. A repeated port or range with the same protocol and source text is an error, even across `open_ports` and `ports`. Setting `to` equal to `number` gives a single port.
+
+### Forward a port
+
+Add these entries to `services` to forward TCP 8120 and UDP 8123. Replace the destination addresses with those of your container, VM or other machine. The destination sees the address of the forwarding machine.
+
+```blood
+Service {
+    name: "fwd-addr", run: "",
+    when: .OnConnect { to: "192.0.2.2:8097" },
+    ports: [Port { number: 8120 }]
+},
+Service {
+    name: "fwd-udp", packages: ["socat"],
+    run: "exec socat -T 5 UDP4-LISTEN:8123,reuseaddr,fork UDP4:192.0.2.2:8099",
+    ports: [Port { number: 8123, udp: true }]
+}
+```
+
+The TCP forwarder accepts up to 256 simultaneous connections and can lose replies if a client closes its sending side before reading the response.
+The UDP example keeps a separate source port for each client until that client has been idle for five seconds.
+
+### Block access to a network
+
+Set `more: "[Service]\nIPAddressDeny=192.0.2.0/24\n"` on a service to block that network. Use `IPAddressDeny=any` to block all IP traffic, including localhost. For a person with a fixed numeric user ID, apply the setting to their slice. This example affects the agent (UID 1000), including sessions already open.
+
+```blood
+Service { name: "user-1000.slice", run: "", more: "[Slice]\nIPAddressDeny=any\n" }
+```
 
 ## Home profiles
 
@@ -224,7 +269,8 @@ For secrets use `Key { name: "Authorization", from: "MY_TOKEN", before: "Bearer 
 | `packages` | Programs for `run` and `on_fail`, in addition to the base system and profile commands. List any machine tools you need here too |
 | `when` | `.Always` by default. Start at boot and again when the program ends |
 | `user` | `.Agent` by default, `.Root`, `.Own` for a private user, or `.Named { name: "alice" }` for an existing account |
-| `open_ports` | Open to every network. `agos-check` checks the listeners for `.Always` and the socket unit for `.OnConnect` |
+| `open_ports` | TCP ports open to every network |
+| `ports` | [Port rules](#ports). For both lists, `agos-check` checks each single TCP or UDP listener for `.Always` and the socket unit for `.OnConnect`. Ranges need no listener |
 | `files` | Files in `/etc` for this service. Changing one restarts the service if it is running |
 | `env` | A list of `EnvVar { name: "LANG", value: "C" }`. Each name occurs once. Values keep spaces, quotes, dollar signs and line breaks. Other control characters are refused |
 | `keys` | Names of files under `/run/agos/keys`. The service waits until all are present |
@@ -269,7 +315,7 @@ Service {
 
 - `.At { calendar: "Mon 03:00" }` uses a [systemd time](https://www.freedesktop.org/software/systemd/man/latest/systemd.time.html). A missed time runs once after boot unless you set `[Timer]\nPersistent=false` in `more`.
 - `.OnChange { path: "/run/agos-watch/flag" }` uses `PathChanged=` for a file or directory. Several quick changes can start a single run. If a switch changes both the watched file and the command, the old command can see the new file. Change the command first when order matters.
-- `.OnConnect {}` gives the program the listening sockets from `open_ports` or `[Socket]` in `more`. If the program keeps exiting before it accepts a connection, systemd can hit the socket's trigger limit and stop listening until you run `sudo systemctl restart NAME.socket` or reboot. A socket file goes away when the socket stops. Set `to` to `HOST:PORT`, `[IPV6]:PORT` or an absolute socket path to put a proxy in front. With `run`, the proxy waits for the local backend to listen before forwarding the first connection. Set `run: ""` to forward to an existing listener.
+- `.OnConnect {}` gives the program the listening sockets from `open_ports`, `ports` or `[Socket]` in `more`. The port lists accept only single TCP ports here. If the program keeps exiting before it accepts a connection, systemd can hit the socket's trigger limit and stop listening until you run `sudo systemctl restart NAME.socket` or reboot. A socket file goes away when the socket stops. Set `to` to `HOST:PORT`, `[IPV6]:PORT` or an absolute socket path to put a proxy in front. With `run`, the proxy waits for the local backend to listen before forwarding the first connection. Set `run: ""` to forward to an existing listener.
 - `.OnDemand` waits for a start request. Use `sudo systemctl start NAME.service`, a udev rule with `TAG+="systemd", ENV{SYSTEMD_WANTS}+="NAME.service"` or a D-Bus activation file with `SystemdService=NAME.service`.
 
 ### Failures and overrides

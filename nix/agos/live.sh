@@ -7,7 +7,7 @@ live_diff() { # NEW OLD...
   shift
   # Before agos/live a change of ports left a regular file instead of the link to the base rules.
   for from in "$new" "$@"; do
-    [[ -e $from/agos/live || -L $from/agos/ports ]] || changes[ports]=1
+    [[ -e $from/agos/live || -L $from/agos/ports || -L $from/agos/ports4 ]] || changes[ports]=1
   done
   if [[ -e $new/agos/live ]]; then
     while read -r folder hash; do next[$folder]=$hash; done <"$new/agos/live"
@@ -18,7 +18,8 @@ live_diff() { # NEW OLD...
       while read -r folder hash; do previous[$folder]=$hash; done <"$from/agos/live"
     fi
     # Without a line, each has the rules of its base, and these bases can differ.
-    [[ -n ${next[ports]-}${previous[ports]-} || $new/agos/ports -ef $from/agos/ports ]] || changes[ports]=1
+    [[ -n ${next[ports]-}${previous[ports]-} || $new/agos/ports -ef $from/agos/ports ||
+       ( $new/agos/ports4 -ef $from/agos/ports4 && $new/agos/ports6 -ef $from/agos/ports6 ) ]] || changes[ports]=1
     for folder in "${!next[@]}" "${!previous[@]}"; do
       [[ ${next[$folder]-} == "${previous[$folder]-}" ]] || changes[$folder]=1
     done

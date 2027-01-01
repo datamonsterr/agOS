@@ -251,7 +251,9 @@ survives_restart() {
 legacy_ports() {
   in_vm 'set -euo pipefail
     old=$(mktemp -d)
-    tar -C /run/current-system --exclude=./agos/live -c . | tar -C "$old" -x
+    tar -C /run/current-system --exclude=./agos/live --exclude=./agos/ports4 --exclude=./agos/ports6 -c . | tar -C "$old" -x
+    chmod u+w "$old/agos"
+    sed "/agos-forward/d" /run/current-system/agos/ports4 >"$old/agos/ports"
     [[ ! -e $old/agos/live && -f $old/agos/ports ]]
     legacy=$(sudo nix store add "$old")
     sudo agos-activate "$legacy"' || return

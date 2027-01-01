@@ -81,12 +81,23 @@ let
   '';
   # The format is in compose/ports.blood. Before the first apply only SSH is open, and only when the machine has it.
   # The base of the installer opens no port, because it does not know its machine yet.
-  portRules = rules: pkgs.writeText "agos-ports" "*filter\n:agos-ports - [0:0]\n${rules}COMMIT\n";
+  portRules =
+    input: forward:
+    pkgs.writeText "agos-ports" ''
+      *filter
+      :agos-ports - [0:0]
+      :agos-forward - [0:0]
+      ${input}-A agos-forward -i podman+ -j RETURN
+      -A agos-forward -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+      ${forward}-A agos-forward -j DROP
+      COMMIT
+    '';
   openSsh = "-A agos-ports -p tcp --dport 22 -j ACCEPT\n";
+  forwardSsh = "-A agos-forward -p tcp -m conntrack --ctstate DNAT --ctorigdstport 22 -j RETURN\n";
   # Only SSH, or nobody could repair the list. With "ssh: false" no server is behind it. RETURN opens nothing and
   # tells agos-check that the list did not load. A successful restore replaces the whole chain, including these
   # rules, also on "agos apply" and undo.
-  closedPorts = portRules (openSsh + "-A agos-ports -j RETURN\n-A nixos-fw -j agos-ports\n");
+  closedPorts = portRules (openSsh + "-A agos-ports -j RETURN\n-A nixos-fw -j agos-ports\n") "";
   # A bad list fails activation, but must leave firewall.service running with closedPorts.
   loadPorts = "-${lib.getExe agos.loadPorts} /run/current-system/agos/ports";
   refreshKeys = {
@@ -131,7 +142,9 @@ in
 {
   # This is the base system. "agos apply" adds the part that is in the config, see compose/.
   system.build.agosIndex = index;
-  system.build.agosPorts = portRules (lib.optionalString machine.ssh openSsh);
+  system.build.agosPorts = portRules (lib.optionalString machine.ssh openSsh) (
+    lib.optionalString machine.ssh forwardSsh
+  );
   system.systemBuilderCommands = ''
     mkdir $out/agos
     mkdir -p $out/home/agents/codex
@@ -140,7 +153,8 @@ in
     ln -s ${recipes} $out/agos/downloads
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
-    ln -s ${config.system.build.agosPorts} $out/agos/ports
+    ln -s ${config.system.build.agosPorts} $out/agos/ports4
+    ln -s ${config.system.build.agosPorts} $out/agos/ports6
     ln -s ${pkgs.writeShellScript "agos-setup-etc" setupEtc} $out/agos/setup-etc
     find -L ${config.system.build.modulesClosure}/lib/modules -name '*.ko*' -printf '%f\n' \
       | sed 's/\.ko.*//;s/-/_/g' | sort -u >$out/agos/initrd-modules
@@ -183,8 +197,13 @@ in
   # Some bad rules load in a chain but then prevent the jump from INPUT. Load the config after
   # that jump is in place, both on start and on reload.
   networking.firewall.extraCommands = ''
-    for restore in iptables-restore ip6tables-restore; do
-      "$restore" --noflush <${closedPorts} || echo "$restore could not link agos-ports" >&2
+    jump() {
+      "$table" -w -C FORWARD "$@" -j agos-forward 2>/dev/null || "$table" -w -I FORWARD "$@" -j agos-forward
+    }
+    for table in iptables ip6tables; do
+      "$table-restore" -w --noflush <${closedPorts} || { echo "$table-restore could not link agos-ports" >&2; continue; }
+      jump -o podman+
+      jump -m conntrack --ctstate DNAT
     done
   '';
   # Drop references to chains like nixos-fw-accept before NixOS recreates them.

@@ -132,15 +132,35 @@ rec {
     name = "agos-load-ports";
     runtimeInputs = [ iptables ];
     text = ''
-      # Each COMMIT takes effect at once. Check the whole list before either restore.
-      format=$'^\\*filter\n:agos-ports - \\[0:0\\]\n(-A agos-ports [[:print:]]+\n)*COMMIT$'
-      if ! rules=$(<"$1") || [[ ! $rules =~ $format ]]; then
-        echo "Cannot load $1. Expected one filter list for agos-ports." >&2
-        exit 1
+      # One COMMIT, and only our own chains. Even --noflush replaces a chain named by a colon.
+      prefix=$1
+      shift
+      header=$'^\\*filter\n:agos-ports - \\[0:0\\]\n'
+      input=$'(-A agos-ports [[:print:]]+\n)*'
+      forward=$':agos-forward - \\[0:0\\]\n'
+      format=$header$forward$input$'(-A agos-forward [[:print:]]+\n)*-A agos-forward -j DROP\nCOMMIT$'
+      legacy=
+      if [[ -e $prefix ]]; then
+        legacy=1
+        format=$header$input'COMMIT$'
       fi
       failed=0
-      for restore in iptables-restore ip6tables-restore; do
-        "$restore" --noflush <<<"$rules" || { echo "$restore could not load $1" >&2; failed=1; }
+      for family in 4 6; do
+        restore=iptables-restore
+        [[ $family == 4 ]] || restore=ip6tables-restore
+        file=$prefix$family
+        [[ -z $legacy ]] || file=$prefix
+        if ! rules=$(<"$file") || [[ ! $rules =~ $format ]]; then
+          echo "Cannot load $file with $restore. Expected one filter list for the agOS chains." >&2
+          failed=1
+          continue
+        fi
+        # Before ports4 and ports6, published ports were left to Podman.
+        [[ -z $legacy ]] || rules="''${rules/:agos-ports/$':agos-forward - [0:0]\n:agos-ports'}"
+        if ! message=$("$restore" -w 5 --noflush "$@" <<<"$rules" 2>&1) || [[ -n $message ]]; then
+          echo "$restore could not load $file: $message" >&2
+          failed=1
+        fi
       done
       exit "$failed"
     '';
