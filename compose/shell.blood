@@ -1,6 +1,6 @@
 namespace compose
 
-priv fn word(value: str, kind: fleet.ShellKind) -> str {
+priv fn shell_word(value: str, kind: fleet.ShellKind) -> str {
     if kind is .Fish {
         let raw = value.replace("\\", "\\\\").replace("'", "\\'")
         return "'$raw'"
@@ -12,7 +12,7 @@ priv fn word(value: str, kind: fleet.ShellKind) -> str {
 priv fn shell_rc(s: fleet.Shell, kind: fleet.ShellKind) -> str {
     let text = ""
     let between = if kind is .Fish { " " } else { "=" }
-    for a in s.aliases { text.push("alias ${a.name}$between${word(a.command, kind)}\n") }
+    for a in s.aliases { text.push("alias ${a.name}$between${shell_word(a.command, kind)}\n") }
     for line in s.start { if line.shell == kind { text.push("${line.text}\n") } }
     text
 }
@@ -37,13 +37,13 @@ priv fn variables(s: fleet.Shell) -> Vec<fleet.EnvVar> {
 priv fn shell_env(s: fleet.Shell, kind: fleet.ShellKind) -> str {
     let text = ""
     for v in variables(s) {
-        let value = word(expand_home(v.value, "/home/agent"), kind)
+        let value = shell_word(expand_home(v.value, "/home/agent"), kind)
         if kind is .Fish { text.push("set -gx ${v.name} $value\n") }
         else { text.push("export ${v.name}=$value\n") }
     }
     // A child shell usually inherits the prefix.
     if !s.path.is_empty() {
-        let prefix = word(path_prefix(s), kind)
+        let prefix = shell_word(path_prefix(s), kind)
         if kind is .Fish {
             text.push("if test $prefix != \"$$PATH[1..${s.path.len()}]\"\n    set -gx PATH $prefix $$PATH\nend\n")
         } else {

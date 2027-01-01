@@ -95,7 +95,7 @@ report_deferred() {
 switch() {
   local new=$1 back=${2:-} from path unit systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0
   local -A gone=() wanted=() restart=() changed=() dropins=()
-  local environment= env_file=home/shell/environment.conf
+  local environment='' env_file=home/shell/environment.conf
   for path in "$new"/units/*.wants/*; do wanted[${path##*/}]=1; done
   mapfile -t systems <"$live"
   if [[ -d $new/home/merge || -e ~agent/.local/state/agos/settings ]]; then home=1; fi
