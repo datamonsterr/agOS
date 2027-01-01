@@ -164,6 +164,23 @@ EOF
   '
 }
 
+step_writes_before_success() {
+  local step='Step { name: "write", run: "echo ready >~/.local/state/written" }'
+  prepare_session "$(user_svc_body '' '' "$step")" || return
+  sed -i 's/"uv",/"uv", "strace",/' "$try/config/machines.blood" || return
+  apply "$try" || return
+  check_vm STEP_SYNC '
+    set -eu
+    systemctl --user start agos-steps.service
+    work=$(mktemp -d)
+    strace -qq -e trace=sync,rename -o "$work/calls" /run/current-system/agos/run-steps "$work"
+    cat "$work/calls"
+    test -s "$work/write"
+    awk '\''/^sync\(\).* = 0/ { synced=1 } /^rename\(.*\/write".* = 0/ && synced { saved=1 } END { exit !saved }'\'' "$work/calls"
+    echo STEP_SYNC
+  '
+}
+
 steps_order_and_no_overlap() {
   local first='Step { name: "first", run: "test ! -e /tmp/step-lock && touch /tmp/step-lock; echo first-start >>~/.local/state/step-order; sleep 0.5; echo first-end >>~/.local/state/step-order; rm -f /tmp/step-lock; exit 1" }'
   local second='Step { name: "second", run: "test ! -e /tmp/step-lock || { echo OVERLAP >>~/.local/state/step-order; exit 2; }; echo second-start >>~/.local/state/step-order; echo second-end >>~/.local/state/step-order" }'
@@ -317,6 +334,7 @@ tests() {
   expect - "H10 H14 an SSH agent and a step that reads Git settings" profile_example
   expect H14 "runs a program once after a change of the profile, and says so when it fails" step_runs_once_and_reports_failure
   expect - "H14 step reading .gitconfig reruns when git folder email changes; .config/git/ignore stays separate" step_reads_git_folder_and_ignore
+  expect - "H14 save step output on disk before recording success" step_writes_before_success
   expect - "H14 two steps run in order without overlap even when the first fails" steps_order_and_no_overlap
   expect - "H14 step of 10 s does not delay switch; change while running still runs; refused system skips step; undo reruns old step" steps_async_change_refused_and_undo
   expect - "H14 full disk prevents step from running; cut mid-step lets it run again" steps_full_disk_and_cut
