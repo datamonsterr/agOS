@@ -8,12 +8,15 @@ priv fn shell_word(value: str, kind: fleet.ShellKind) -> str {
     std.os.shell_quote(value)
 }
 
-/// Only interactive shells source this, before the user's own startup file.
+/// Claude Code also asks a non-interactive login Bash for its aliases.
 priv fn shell_rc(s: fleet.Shell, kind: fleet.ShellKind) -> str {
     let text = ""
     let between = if kind is .Fish { " " } else { "=" }
     for a in s.aliases { text.push("alias ${a.name}$between${shell_word(a.command, kind)}\n") }
-    for line in s.start { if line.shell == kind { text.push("${line.text}\n") } }
+    let start = ""
+    for line in s.start { if line.shell == kind { start.push("${line.text}\n") } }
+    if kind is .Bash && !start.is_empty() { text.push("[[ $$- == *i* ]] || return 0\n") }
+    text.push(start)
     text
 }
 
