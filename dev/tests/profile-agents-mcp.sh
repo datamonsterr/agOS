@@ -162,6 +162,8 @@ h12_missing_key_variable_isolated() {
   in_vm "
     set -eu
     unset MY_KEY SAME_KEY
+    # Reload keeps the environment of the running OpenCode server. Start a new one without the keys.
+    opencode service stop </dev/null
     rm -f /tmp/agos-agents/mcp.log /tmp/agos-agents/http.log
 
     # agos check reports missing keys on a line that does not fail the check, and sees shell.env.
