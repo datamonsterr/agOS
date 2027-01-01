@@ -67,7 +67,7 @@ u2_device_part() {
 }
 
 # As in update.sh, give the disposable VM one extra package in its index.
-package_device_and_bus() (
+package_rules() (
   local service
   in_vm 'bash -se' <<'SH' | grep -Fx installed || return
 sudo modprobe loop
@@ -108,16 +108,18 @@ SH
   [[ $(grep -Fc 'udev cannot run /nonexistent/agos-package-tool' "$state/rules") == 1 ]] &&
     grep -Fq '95-agos-bad.rules' "$state/rules" &&
     ! grep -Eq 'cannot run .*(REMOVE_CMD|AGOS_CMD)' "$state/rules" || return
-  in_vm 'test -r /dev/loop1 && ! test -r /dev/loop0 &&
-    test -e /etc/udev/rules.d/93-agos-local.rules &&
-    [[ $(systemctl show -P ActiveState onbus) == inactive ]] &&
+  in_vm 'test -r /dev/loop1 && ! test -r /dev/loop0 && test -e /etc/udev/rules.d/93-agos-local.rules'
+)
+
+bus_call_starts_service() {
+  in_vm '[[ $(systemctl show -P ActiveState onbus) == inactive && $(systemctl show -P ExecMainStartTimestampMonotonic onbus) == 0 ]] &&
     busctl --system --timeout=5 call org.agos.Live / org.freedesktop.DBus.Peer Ping &&
     systemctl is-active onbus.service' || return
   config_files "" || return
   in_vm '! test -e /etc/udev/rules.d/91-agos-package.rules &&
     ! test -e /etc/udev/rules.d/92-agos-package.rules &&
     ! busctl --system --activatable list | grep -q org.agos.Live'
-)
+}
 
 u2_dbus_broken_xml_goes_back() {
   local good bad before
@@ -153,7 +155,8 @@ tests() {
   expect U4 "a rule with a mode and one by hand keep all base rules after undo, and reserved paths stay refused" u4_udev_hand_rule_and_refusals
   expect U18 "a udev rule gives the agent a device with uaccess and starts an OnDemand service via SYSTEMD_WANTS" u18_uaccess_and_on_demand_wants
   expect U2 "a device starts an OnDemand service only when it appears" u2_device_part
-  expect U18 "package rules beside a local rule give the agent a device and a bus call starts the service" package_device_and_bus
+  expect U18 "package rules beside a local rule give the agent a device" package_rules
+  expect U2 "a D-Bus call starts the package's inactive service and removal stops activation" bus_call_starts_service
   expect U2 "a D-Bus policy with broken XML goes back" u2_dbus_broken_xml_goes_back
   expect - "a hanging udev rule does not hold the lock forever" hanging_rule_does_not_hold_lock
 }
