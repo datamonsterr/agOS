@@ -10,7 +10,7 @@ packages() {
   rm -rf "$try"
   mkdir "$try"
   cp -r workspace.blood config schema compose "$try"
-  sed -i "0,/packages: .*/s//packages: $1/" "$try/config/machines.blood"
+  sed -i "0,/packages: .*/s||packages: $1|" "$try/config/machines.blood"
   apply "$try"
 }
 tool_is_live() { packages '["hello", "git"]' && in_vm 'hello && git --version && ! type -P rg'; }
@@ -23,6 +23,140 @@ claude_comes_from_its_maker() {
   in_vm 'file=$(awk -F "\t" "\$1 == \"claude-code\" { print \$2 }" /run/current-system/agos/packages)
     recipe=$(readlink -e "/run/current-system/agos/downloads/${file##*/}") && echo "$recipe" &&
     sudo nix-store --realise --check "$recipe" && "$file" --version && [[ ! -e ~/.local/bin/claude ]]'
+}
+# A program that only its maker has, a copy that nobody has, and a maker who writes down who asks. Nix's own download
+# must never run in the process that also copies: now and then it would hang, see agos/apply.sh.
+maker() {
+  in_vm 'bash -se' <<'SH'
+set -euo pipefail
+mkdir -p maker/files maker/downloads
+cd maker
+printf '#!/bin/sh\necho from its maker\n' >good
+cp good program && chmod 755 program
+cat >serve.py <<'PY'
+import glob, http.server, subprocess
+
+class Maker(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        with open("asked", "a") as log:
+            print("GET", self.path, file=log)
+            for file in glob.glob("/proc/[0-9]*/cmdline"):
+                try:
+                    words = open(file, "rb").read().decode().split("\0")
+                except OSError:
+                    continue
+                if words[0].endswith("nix-store"):
+                    print(*words, file=log)
+            copied = subprocess.run(["/run/current-system/sw/bin/nix-store", "--check-validity", *open("copies").read().split()])
+            print("copies", "missing" if copied.returncode else "there", file=log)
+        super().do_GET()
+
+http.server.ThreadingHTTPServer(("127.0.0.1", 8097), lambda *a: Maker(*a, directory="files")).serve_forever()
+PY
+base=$(readlink /run/current-system/base || readlink /run/current-system)
+# The config has no Python at this moment, but the store does.
+python=$(awk -F '\t' '$1 == "python3" { print $2 }' "$base/agos/packages")
+awk -F '\t' '$1 == "sl" || $1 == "strace" { print $2 }' "$base/agos/packages" >copies
+# It could be a cache too, and then it sees who asks.
+echo "StoreDir: /nix/store" >files/nix-cache-info
+systemd-run --quiet --user --unit=maker --working-directory="$PWD" "${python%% *}/bin/python3" serve.py
+recipe=$(nix-instantiate --add-root recipe --expr "import <nix/fetchurl.nix> {
+  name = \"own-tool\"; url = \"http://127.0.0.1:8097/own-tool\"; hash = \"$(nix hash path program)\"; executable = true; }")
+recipe=$(readlink -f "$recipe")
+own=$(nix-store --query --outputs "$recipe")
+cp -P "$base"/agos/downloads/* downloads/
+ln -s "$recipe" "downloads/${own##*/}"
+{
+  cat "$base/agos/packages"
+  printf 'own-tool\t%s\town-tool\n' "$own"
+  printf 'no-copy\t/nix/store/%032d-no-copy\t\n' 0
+} | LC_ALL=C sort -t $'\t' -k 1,1 >packages
+sudo mount --bind packages "$(realpath "$base/agos/packages")"
+sudo mount --bind downloads "$(realpath "$base/agos/downloads")"
+SH
+}
+# A failed download of one kind or the other says what is missing, and the machine stays as it was.
+refused_download() { # PACKAGES, WHAT IT SAYS
+  local before
+  before=$(system)
+  if packages "$1" >"$state/err" 2>&1; then cat "$state/err"; return 1; fi
+  cat "$state/err"
+  grep -E "$2" "$state/err" && [[ $(system) == "$before" && $(default) == "$before" ]]
+}
+missing_copy_is_refused() {
+  refused_download '["hello", "git", "no-copy", "own-tool"]' 'could not download .*-no-copy, nothing changed' &&
+    ! grep 'could not download .*-own-tool' "$state/err" && in_vm '[[ ! -e maker/asked ]]'
+}
+# A cleanup can remove a live program after "agos apply" looked. Here the live tools link to one that is not there. Its
+# recipe would get another program, and must not run: this process may ask a cache.
+vanished_program_is_refused() {
+  local status=0
+  in_vm 'mkdir maker/bin && cp -P /run/current-system/tools/bin/* maker/bin/ &&
+    path=$(awk -F "\t" "\$1 == \"no-copy\" { print \$2 }" maker/packages) && ln -s "$path" maker/bin/no-copy &&
+    ln -s "$(readlink -e maker/recipe)" "maker/downloads/${path##*/}" &&
+    sudo mount --bind maker/bin "$(realpath /run/current-system/tools/bin)"' || return
+  missing_copy_is_refused && in_vm 'agos apply agos/config; [[ $? == 3 ]]' || status=1
+  in_vm 'sudo umount "$(realpath /run/current-system/tools/bin)" && rm maker/downloads/*-no-copy' && return "$status"
+}
+missing_download_is_refused() {
+  refused_download '["hello", "git", "own-tool"]' 'could not download .*-own-tool, nothing changed' && in_vm '[[ -s maker/asked ]]'
+}
+# Who asks a cache has a thread for it, and then the fork of the download could hang again. The first process may ask.
+download_asks_no_cache() {
+  in_vm 'rm -f maker/asked
+    ! sudo NIX_CONFIG="extra-substituters = http://127.0.0.1:8097" agos-apply agos/config && cat maker/asked &&
+    grep "^GET /own-tool" maker/asked &&
+    awk "/^GET/ { cache = /nix-cache-info|narinfo/ } /-own-tool\.drv/ { seen = 1; if (cache) asks = 1 } END { exit asks || !seen }" maker/asked'
+}
+wrong_download_is_refused() {
+  in_vm 'echo something else >maker/files/own-tool' && refused_download '["hello", "git", "own-tool"]' 'hash mismatch'
+}
+# "sl" is not on the machine yet, so Nix copies it and what it needs. The live config names the program in a comment,
+# and that does not make it live.
+own_process_for_downloads() {
+  local own
+  own=$(in_vm 'awk -F "\t" "\$1 == \"own-tool\" { print \$2 }" maker/packages') &&
+    packages "[\"hello\", \"git\"] // $own" && in_vm "grep -rF $own /run/current-system/agos/config" || return
+  in_vm 'cp maker/good maker/files/own-tool && rm -f maker/asked && ! type -P sl' &&
+    packages '["hello", "git", "sl", "strace", "own-tool"]' &&
+    in_vm 'cat maker/asked && type -P sl && own-tool | grep "from its maker" && grep -- "-own-tool.drv" maker/asked &&
+      grep -x "copies there" maker/asked && ! grep -- "-sl-" maker/asked && ! grep -x "copies missing" maker/asked'
+}
+# One process more would make each edit slower, and so would a question to a cache.
+no_process_without_download() {
+  in_vm 'rm -f maker/asked
+    sudo NIX_CONFIG="extra-substituters = http://127.0.0.1:8097" strace -f -s 4096 -qq -e trace=execve -o maker/trace agos-apply agos/config && [[ ! -e maker/asked ]]' &&
+    in_vm 'grep -E "execve\(.*/nix-store\".*--realise" maker/trace | grep -v ENOENT' >"$state/realise" || return
+  cat "$state/realise"
+  [[ $(wc -l <"$state/realise") == 1 ]] && grep -- '-own-tool"' "$state/realise" && ! grep '\.drv' "$state/realise"
+}
+no_process_for_a_service() {
+  packages '["hello", "git", "strace"], services: [Service { name: "own", run: "own-tool; exec sleep infinity", packages: ["own-tool"] }]' &&
+    in_vm '! type -P own-tool' && no_process_without_download
+}
+# Another order is another system, and everything for it is here.
+applies_without_network() {
+  local before status=0
+  before=$(system)
+  in_vm 'ip route show default >maker/route && systemctl --user stop maker && sudo ip route del default &&
+    ! ip route get 1.1.1.1' || return
+  packages '["own-tool", "strace", "sl", "git", "hello"]' || status=1
+  in_vm 'sudo ip route add $(<maker/route)' || return
+  echo "$before $(system)"
+  [[ $status == 0 && $(system) != "$before" ]] && in_vm own-tool
+}
+# Also after a test that failed, or only half of maker().
+maker_is_gone() {
+  in_vm 'systemctl --user stop maker
+    [[ ! -s maker/route || -n $(ip route show default) ]] || sudo ip route add $(<maker/route)
+    base=$(readlink /run/current-system/base || readlink /run/current-system)
+    for at in packages downloads; do
+      at=$(realpath "$base/agos/$at")
+      ! findmnt --mountpoint "$at" || sudo umount "$at"
+    done
+    rm -rf maker'
+  packages '["hello", "git"]' && in_vm 'ip route show default | grep . && [[ ! -e maker ]] &&
+    ! systemctl --user is-active maker && ! findmnt --raw --noheadings --output TARGET | grep -E "agos-(packages|downloads)$"'
 }
 same_config_does_nothing() { packages '["hello", "git"]' | grep "live already"; }
 undo_is_fast() {
@@ -89,6 +223,17 @@ tests() {
   expect - "agos apply leaves no file of root in the folder" folder_stays_mine
   expect - "a package that the machine does not have is downloaded (S3.8)" new_package_is_downloaded
   expect S2.2 "Claude Code is downloaded from its maker" claude_comes_from_its_maker
+  expect - "a program from its maker, and a package that no cache has" maker
+  expect - "a package that the cache does not have changes nothing" missing_copy_is_refused
+  expect - "a live program that a cleanup removed changes nothing, and its recipe does not run" vanished_program_is_refused
+  expect - "a download that its maker does not have changes nothing" missing_download_is_refused
+  expect - "a download from its maker asks no cache" download_asks_no_cache
+  expect - "a download with another hash changes nothing" wrong_download_is_refused
+  expect - "a download from its maker has its own process, after the copies" own_process_for_downloads
+  expect - "an apply without a download starts no process for it" no_process_without_download
+  expect - "nor for a program that only a service uses" no_process_for_a_service
+  expect - "a config goes live without the network when everything is there" applies_without_network
+  expect - "the maker is gone, and the normal packages are back" maker_is_gone
   expect S3.3 "undo takes 1 s or less" undo_is_fast
   expect S3.3 "undo goes back step by step" undo_goes_back_in_steps
   expect S3.2 "a package that does not exist is refused, with the closest names" unknown_tool_is_refused
