@@ -55,7 +55,7 @@ pub fn Service.is_user_slice(s: Service) -> bool {
 
 pub fn Service.is_drop_in(s: Service) -> bool {
     s.run.is_empty() && s.when is .Always && s.user is .Agent && s.packages.is_empty() &&
-        s.open_ports.is_empty() && s.on_fail.is_empty() &&
+        s.open_ports.is_empty() && s.on_fail.is_empty() && s.keys.is_empty() &&
         (!s.env.is_empty() || !s.files.is_empty() || !s.more.trim().is_empty())
 }
 
