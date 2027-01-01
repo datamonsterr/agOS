@@ -230,7 +230,7 @@ test "U16 certificates writes one deduplicated bundle at three paths, env in sys
     }
 }
 
-test "U17 hosts appends IPv4 and IPv6 after base and refuses base host names" {
+test "hosts appends IPv4 and IPv6 after base and refuses base host names" {
     provide { std.sys.MemFs } {
         ew_store()?
         let t_hosts = tree(EW_BASE, ew_machine_with([fleet.Part {

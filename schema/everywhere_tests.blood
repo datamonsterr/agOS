@@ -89,8 +89,9 @@ test "U16 certificates require exactly one CERTIFICATE PEM block and no private 
     assert !explain(mixed_found[0]).contains("MIIEFAKEKEYBODY")
 }
 
-test "U17 hosts accepts valid IPv4 and IPv6 lines and refuses bad addresses, localhost and machine name" {
+test "hosts accepts valid IPv4 and IPv6 lines and refuses bad addresses, localhost and machine name" {
     let ok = ew_machine([Part { hosts: [
+        "127.0.0.1 shop.test",
         "192.0.2.10 app.internal",
         "198.51.100.20 api.internal api-alt.internal",
         "2001:db8::10 v6.internal",
@@ -104,8 +105,6 @@ test "U17 hosts accepts valid IPv4 and IPv6 lines and refuses bad addresses, loc
         "999.0.2.1 app.internal",
         "192.0.2.10 localhost",
         "192.0.2.10 sub.localhost",
-        "127.0.0.1 other.internal",
-        "::1 other.internal",
         "192.0.2.10 box",
         "192.0.2.10 good.internal bad\nline",
         "192.0.2.10 good.internal\\",
