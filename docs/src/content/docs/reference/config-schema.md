@@ -63,7 +63,7 @@ pub fn box_home() -> Home {
 
 `home.files` takes `HomeFile { path, text, run }` entries. Set `run` to make a file executable. Everybody can read the store, so keep secrets out of the profile, including Git settings.
 
-Give every file, settings file and folder its own path below the home folder. A path cannot contain empty, `.` or `..` parts or control characters. No entry can contain another. Leave `.gitconfig`, `.config/git/config`, `.local/state/agos/home`, `.local/state/agos/settings` and `.local/state/agos/settings.new` free for Git and agOS, including their parents and descendants. A nonempty `git.ignore` list also reserves `.config/git/ignore`.
+Give every file, settings file and folder its own path below the home folder. A path cannot contain empty, `.` or `..` parts or control characters. No entry can contain another. Leave `.gitconfig`, `.config/git/config`, `.local/state/agos/home` and `.local/state/agos/settings` free for Git and agOS, including their parents and descendants. A nonempty `git.ignore` list also reserves `.config/git/ignore`.
 
 Each `HomeFile` in the home of `agent` links to a read-only file. Its text changes with the system. If a program replaces the link with a file, the next `agos apply` refuses the whole change. [Move the file aside or change the profile](/agOS/guides/apply-and-undo/#check-and-switch) before trying again.
 

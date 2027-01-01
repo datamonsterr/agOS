@@ -693,11 +693,13 @@ test "INI and Lines refuse keys and values that their readers lose (H6)" {
 
 test "H7 home paths cannot take over the settings state file" {
     let m = sample()
-    for path in [".local/state/agos/settings", ".local/state/agos/settings/b", ".local/state/agos/settings.new"] {
+    for path in [".local/state/agos/settings", ".local/state/agos/settings/b"] {
         m.home.folders = [folder_of(path, "dir")]
         assert problems(m) == [.HomeFileTwice { name: "box", path: path.clone() }]
     }
     m.home.settings = [settings_of("a", .Json, true, jval("{}")?)]
+    m.home.folders = [folder_of(".local/state/agos/settings.new", "dir")]
+    assert problems(m) == []
     for path in ["a.agos-new", "a.agos-new/b"] {
         m.home.folders = [folder_of(path, "dir")]
         assert problems(m) == [.HomeFileTwice { name: "box", path: path.clone() }]

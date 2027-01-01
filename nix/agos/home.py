@@ -107,27 +107,50 @@ def settle(paths):
             os.close(fd)
 
 
+def stage_id(info):
+    # After a collision the next attempt can get the very same inode. A hard
+    # link changes ctime, but leaves the size and the time of the write intact.
+    return f"{info.st_ino}-{info.st_size}-{info.st_mtime_ns}"
+
+
 def discard_stages():
     # Only a finished list can have a name. A cut before the first rename leaves no state file.
     if kind(directory) == "folder":
         with os.scandir(directory) as entries:
             for e in entries:
-                if e.name == f"home.new-{e.inode()}" and e.is_file(follow_symlinks=False):
-                    with open(e.path, "rb") as f:
-                        if f.readline() == header.encode():
-                            os.unlink(e.path)
+                if not e.name.startswith(("home.new-", "settings.new-")) or not e.is_file(follow_symlinks=False):
+                    continue
+                suffix = ".new-" + stage_id(e.stat(follow_symlinks=False))
+                if e.name in ("home" + suffix, f"home.new-{e.inode()}"):
+                    prefix = header.encode()
+                elif e.name == "settings" + suffix:
+                    prefix = b'{"agos-settings":'
+                else:
+                    continue
+                with open(e.path, "rb") as f:
+                    if f.read(len(prefix)) == prefix:
+                        os.unlink(e.path)
+
+
+def stage(folder, text, mode=0o600):
+    # The kernel drops an unfinished write on close, even after a cut.
+    os.makedirs(folder, exist_ok=True)
+    f = open(os.open(folder, os.O_TMPFILE | os.O_WRONLY, 0o600), "w", encoding="utf-8")
+    try:
+        f.write(text)
+        f.flush()
+        os.fchmod(f.fileno(), mode)
+        os.fsync(f.fileno())
+        return f
+    except OSError:
+        f.close()
+        raise
 
 
 def save_list(path, text):
-    os.makedirs(directory, exist_ok=True)
-    # The kernel drops an unfinished write on close, even after a cut. linkat creates the
-    # staging name exclusively and never follows an existing symlink at the destination.
-    with open(os.open(directory, os.O_TMPFILE | os.O_WRONLY, 0o600), "w") as f:
-        f.write(text)
-        f.flush()
+    with stage(directory, text) as f:
         fd = f.fileno()
-        os.fsync(fd)
-        name = f"home.new-{os.fstat(fd).st_ino}" if path == state else "settings.new"
+        name = f"{os.path.basename(path)}.new-{stage_id(os.fstat(fd))}"
         folder = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.link(f"/proc/self/fd/{fd}", name, dst_dir_fd=folder)
@@ -194,10 +217,12 @@ def interrupted(path):
         warn(f"Check ~/{tmp} for a file saved during the removal of ~/{path}")
 
 
-def writable(path):
+def writable(path, info=None):
     folder = existing_parent(path)
     if not os.access(folder, os.R_OK | os.W_OK | os.X_OK):
-        warn(f"~/{folder} is not writable for agent. Correct its owner or mode and run agos apply again for ~/{path}")
+        raise PermissionError(errno.EACCES, "folder is not writable for agent", folder)
+    if info and not os.access(path, os.W_OK):
+        raise PermissionError(errno.EACCES, "file is not writable for agent", path)
 
 
 def remove(item):
@@ -295,26 +320,6 @@ def stamp(info):
         return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
-def can_write(path, tmp, interrupted=False):
-    folder = existing_parent(path)
-    if not os.access(folder, os.R_OK | os.W_OK | os.X_OK):
-        raise PermissionError(errno.EACCES, "folder is not writable for agent", folder)
-    if plain(path) and not os.access(path, os.W_OK):
-        raise PermissionError(errno.EACCES, "file is not writable for agent", path)
-    if plain(tmp) and not interrupted:
-        raise FileExistsError(errno.EEXIST, "is in the way", tmp)
-
-
-def stage(path, tmp, text, mode):
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
-        f.flush()
-        os.fchmod(f.fileno(), mode)
-        os.fsync(f.fileno())
-
-
 def record(saved, writing):
     import json
     created = [p for p in parents(settings) if not kind(p)]
@@ -344,30 +349,10 @@ def previous():
         for path in saved.keys() | writing.keys():
             if any(part in ("", ".", "..") for part in path.split("/")):
                 raise ValueError("invalid path in settings list")
-        # A program save after a cut looks just like our rename. Keep both sets of
-        # keys, newest first, until we can restore the ones that are still ours.
-        for path, entry in writing.items():
-            if entry is not None:
-                saved[path] = [*entry, *saved.get(path, [])[1:]]
         for entry in saved.values():
             created, *owned = entry
             if not isinstance(created, bool) or not owned or not all(isinstance(o, str) for o in owned):
                 raise ValueError("invalid entry in settings list")
-    if writing and not check:
-        for path in writing:
-            tmp = path + ".agos-new"
-            if plain(tmp):
-                os.unlink(tmp)
-        settle(writing)
-    tmp = settings + ".new"
-    info = plain(tmp)
-    if info:
-        with open(tmp, "rb") as f:
-            prefix = b'{"agos-settings":'
-            if stat.S_IMODE(info.st_mode) != 0o600 or f.read(len(prefix)) != prefix:
-                raise ValueError(f"~/{tmp} is in the way")
-        if not check:
-            os.unlink(tmp)
     return saved, writing
 
 
@@ -414,20 +399,20 @@ def merge(proc, path, active, saved):
     return info, text, entry
 
 
-def publish(path, info, text):
+def publish(path, info, fd):
     tmp = path + ".agos-new"
-    if text is not None:
-        stage(path, tmp, text, stat.S_IMODE(info.st_mode) if info else 0o600)
+    if fd is not None:
+        os.link(f"/proc/self/fd/{fd}", tmp, dst_dir_fd=home)
     # The program may have saved its own copy while compose was running.
     try:
         unchanged = stamp(plain(path)) == stamp(info)
     except ValueError:
         unchanged = False
     if not unchanged:
-        if text is not None:
+        if fd is not None:
             os.unlink(tmp)
         return False
-    if text is not None:
+    if fd is not None:
         os.replace(tmp, path)
     elif info:
         os.unlink(path)
@@ -445,9 +430,21 @@ def settings_changes(proc, todo, active, saved, writing):
 
     def plan_setting(path):
         try:
+            tmp = path + ".agos-new"
+            # A program can win the race to the temporary name, or edit it
+            # after a cut. Only remove the file we actually staged.
+            if path in writing and not check:
+                info = plain(tmp)
+                if info and stage_id(info) == writing[path]:
+                    os.unlink(tmp)
+                settle([path])
+                del writing[path]
             change = merge(proc, path, path in active, saved)
             if change:
-                can_write(path, path + ".agos-new", path in writing)
+                writable(path, change[0])
+                info = plain(tmp)
+                if info and stage_id(info) != writing.get(path):
+                    raise FileExistsError(errno.EEXIST, "is in the way", tmp)
                 changes[path] = change
         except (ValueError, PermissionError, FileExistsError) as e:
             message = f"~/{path}: {e}. Fix the file and run agos apply again"
@@ -462,8 +459,38 @@ def settings_changes(proc, todo, active, saved, writing):
     return changes
 
 
+def publish_settings(changes, saved, writing):
+    from contextlib import ExitStack
+    # A program save after a cut looks just like our rename. Record both sets
+    # of keys, newest first. The temporary file's ID is only for cleanup.
+    journal, staged = saved.copy(), writing.copy()
+    files, touched, retry = {}, set(), set()
+    with ExitStack() as stack:
+        for path, (info, text, entry) in changes.items():
+            if entry is not None:
+                journal[path] = [*entry, *saved.get(path, [])[1:]]
+            staged[path] = None
+            if text is not None:
+                touched.update(p for p in parents(path) if not kind(p))
+                mode = stat.S_IMODE(info.st_mode) if info else 0o600
+                f = stack.enter_context(stage(os.path.dirname(path) or ".", text, mode))
+                files[path] = f.fileno()
+                staged[path] = stage_id(os.fstat(f.fileno()))
+        record(journal, staged)
+        for path, (info, text, entry) in changes.items():
+            if publish(path, info, files.get(path)):
+                if info or text is not None:
+                    touched.add(path)
+                remember(saved, path, entry)
+            else:
+                retry.add(path)
+    settle(touched)
+    record(saved, writing)
+    return retry
+
+
 def merge_settings(path):
-    if not os.path.isdir(merge_root) and not kind(settings) and not kind(settings + ".new"):
+    if not os.path.isdir(merge_root) and not kind(settings):
         return
     import subprocess
     active = {os.path.relpath(os.path.join(folder, name), merge_root)
@@ -477,43 +504,25 @@ def merge_settings(path):
         else:
             notice(message)
         return
-    todo = active | saved.keys()
+    todo = active | saved.keys() | writing.keys()
     if check:
         managed.update(saved)
-    if todo or writing:
-        can_write(path, path + ".new", True)
     if not todo:
-        if writing and not check:
-            record(saved, {})
         return
+    writable(path, plain(path))
     # At check time the running release may not know the merge command yet.
     with subprocess.Popen([system + "/agos/compose", "merge"], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True, encoding="utf-8") as proc:
         for _ in range(5):
+            interrupted = bool(writing)
             changes = settings_changes(proc, todo, active, saved, writing)
             if check:
                 break
             if not changes:
-                if writing:
-                    record(saved, {})
+                if interrupted:
+                    record(saved, writing)
                 break
-            # Save both lists before the first rename, shorten only after the last is durable.
-            writing = {p: entry for p, (_, _, entry) in changes.items()}
-            record(saved, writing)
-            todo = set()
-            touched = set()
-            for path, (info, text, entry) in changes.items():
-                if text is not None:
-                    touched.update(p for p in parents(path) if not kind(p))
-                if publish(path, info, text):
-                    if info or text is not None:
-                        touched.add(path)
-                    remember(saved, path, entry)
-                else:
-                    todo.add(path)
-            settle(touched)
-            record(saved, {})
-            writing = {}
+            todo = publish_settings(changes, saved, writing)
             if not todo:
                 break
         else:
@@ -547,7 +556,7 @@ try:
     if check:
         each(removed, remove)
         if old != desired:
-            writable(state)
+            each([state], writable)
         # Only a local obstruction is a reason for the updater to retry this release.
         sys.exit(1 if failed else 3 if pending else 0)
     # A restart must know both layouts before a link moves. Children go before their folders.

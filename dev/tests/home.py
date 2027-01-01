@@ -412,6 +412,14 @@ runpy.run_path(os.environ["HOME_LINKS"])
             dest.write_text(text, encoding="utf-8")
         return root
 
+    def link_with_hook(self, profile, hook, *args):
+        code = "import os, runpy, sys\n" + hook + """
+sys.addaudithook(intervene)
+runpy.run_path(os.environ["HOME_LINKS"])
+"""
+        return subprocess.run([sys.executable, "-IS", "-c", code, "link", profile, *args], cwd=self.home,
+                              env=dict(os.environ, HOME=str(self.home)), capture_output=True, text=True, timeout=10)
+
     def test_h7_first_upgrade_uses_the_new_compose(self):
         # The running release may have no merge command. Check which binary actually ran.
         candidate = self.merge_system({"prefs": '{"theme":"light"}'})
@@ -464,8 +472,7 @@ runpy.run_path(os.environ["HOME_LINKS"])
             with self.subTest(stop_at=stop_at):
                 a.write_text('{"k":"personal"}')
                 self.apply(first)
-                result = subprocess.run([sys.executable, "-IS", "-c", """
-import os, runpy, sys
+                result = self.link_with_hook(second, """
 target = int(sys.argv.pop())
 seen = 0
 def intervene(op, args):
@@ -474,10 +481,7 @@ def intervene(op, args):
         seen += 1
         if seen == target:
             os._exit(77)
-sys.addaudithook(intervene)
-runpy.run_path(os.environ["HOME_LINKS"])
-""", "link", str(second), str(stop_at)], input="", text=True, cwd=self.home,
-                                        env=dict(os.environ, HOME=str(self.home)), capture_output=True, timeout=10)
+""", str(stop_at))
                 self.assertEqual(result.returncode, 77, result.stderr)
                 a.write_text(json.dumps({**json.loads(a.read_text()), "program": 2}))
                 self.apply(second)
@@ -550,15 +554,12 @@ runpy.run_path(os.environ["HOME_LINKS"])
             with self.subTest(later=later):
                 target.write_text('{"theme":"dark","n":1}')
                 self.apply(first)
-                # Kill the linker after the list is durable, before it has even opened the new file.
-                result = subprocess.run([sys.executable, "-IS", "-c", """
-import os, runpy, sys
-def cut(op, args):
-    if op == "open" and args[0] == "prefs.agos-new":
+                # Kill the linker after the list is durable, before the new file has a name.
+                result = self.link_with_hook(later, """
+def intervene(op, args):
+    if op == "os.link" and args[1] == "prefs.agos-new":
         os._exit(77)
-sys.addaudithook(cut)
-runpy.run_path(os.environ["HOME_LINKS"])
-""", "link", later], env=dict(os.environ, HOME=str(self.home)), capture_output=True, timeout=10)
+""")
                 self.assertEqual(result.returncode, 77, result.stderr)
                 self.assertEqual(json.loads(target.read_text()), {"theme": "light", "n": 1})
                 target.write_text('{"theme":"light","n":2}')
@@ -632,7 +633,7 @@ runpy.run_path(os.environ["HOME_LINKS"])
     def test_h7_foreign_temporary_files_and_settings_list_stay(self):
         profile = self.merge_system({"file": '{"theme":1}'})
         self.state.parent.mkdir(parents=True)
-        for conflict in (self.home / "file.agos-new", self.state.parent / "settings.new", self.state.parent / "settings"):
+        for conflict in (self.home / "file.agos-new", self.state.parent / "settings"):
             with self.subTest(conflict=conflict):
                 conflict.write_text("mine")
                 self.assertIn(conflict.name, self.apply(profile, "check", False))
@@ -644,14 +645,97 @@ runpy.run_path(os.environ["HOME_LINKS"])
         tmp = self.state.parent / "settings.new"
         tmp.parent.mkdir(parents=True)
         tmp.touch(mode=0o600)
+        info = tmp.stat()
+        tmp = tmp.rename(tmp.with_name(f"settings.new-{info.st_ino}-{info.st_size}-{info.st_mtime_ns}"))
         profile = self.merge_system({"file": '{"theme":1}'})
-        proc = self.start(profile, "check")
-        _, error = proc.communicate(timeout=10)
-        self.assertEqual(proc.returncode, 3, error)
-        self.assertIn("settings.new", error)
-        self.assertIn("settings.new", self.apply(profile, "link", success=None))
+        self.apply(profile, "check")
+        self.apply(profile)
         self.assertEqual(tmp.read_bytes(), b"")
+        self.assertEqual((self.home / "file").read_text(), '{"theme":1}')
+
+    def test_h7_a_file_at_the_temporary_name_stops_publication(self):
+        profile = self.merge_system({"file": '{"theme":1}'})
+        result = self.link_with_hook(profile, """
+def intervene(op, args):
+    if op == "os.link" and args[1].startswith("settings.new-"):
+        with open(".local/state/agos/" + args[1], "x") as f:
+            f.write("mine")
+""")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("settings.new-", result.stderr)
+        tmp, = self.state.parent.iterdir()
+        self.assertEqual(tmp.read_text(), "mine")
         self.assertFalse((self.home / "file").exists())
+        self.apply(profile)
+        self.assertEqual(tmp.read_text(), "mine")
+
+    def test_h7_a_temporary_file_that_wins_the_race_survives_recovery(self):
+        profile = self.merge_system({"file": '{"theme":1}'})
+        result = self.link_with_hook(profile, """
+def intervene(op, args):
+    if op == "os.rename" and args[1] == ".local/state/agos/settings":
+        with open("file.agos-new", "x") as f:
+            f.write("mine")
+""")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("file.agos-new", result.stderr)
+        self.assertFalse((self.home / "file").exists())
+        self.apply(profile, success=None)
+        self.assertEqual((self.home / "file.agos-new").read_text(), "mine")
+        self.assertFalse((self.home / "file").exists())
+
+    def cut_before_file(self, profile):
+        result = self.link_with_hook(profile, """
+def intervene(op, args):
+    if op == "os.rename" and args[1] == "dir/file":
+        os._exit(77)
+""")
+        self.assertEqual(result.returncode, 77, result.stderr)
+        tmp = self.home / "dir/file.agos-new"
+        self.assertTrue(tmp.exists())
+        return tmp
+
+    def test_h7_a_personal_edit_to_the_temporary_file_survives_a_cut(self):
+        profile = self.merge_system({"dir/file": '{"n":1}'})
+        tmp = self.cut_before_file(profile)
+        tmp.write_text("mine")
+        self.assertIn("dir/file.agos-new", self.apply(profile, success=None))
+        self.assertEqual(tmp.read_text(), "mine")
+        self.assertFalse((self.home / "dir/file").exists())
+
+    def test_h7_a_blocked_folder_after_a_cut_does_not_stop_the_other_files(self):
+        profile = self.merge_system({"dir/file": '{"n":1}'})
+        self.apply(profile)
+        updated = self.merge_system({"dir/file": '{"n":2}', "other": '{"n":3}'})
+        tmp = self.cut_before_file(updated)
+        folder = self.home / "dir"
+        folder.chmod(0)
+        try:
+            self.assertIn("dir/file", self.apply(updated, "check"))
+            self.assertIn("dir/file", self.apply(updated))
+            self.assertEqual((self.home / "other").read_text(), '{"n":3}')
+        finally:
+            folder.chmod(0o700)
+        self.apply(updated)
+        self.assertFalse(tmp.exists())
+        self.assertEqual((folder / "file").read_text(), '{"n":2}')
+
+    def test_h7_a_private_copy_of_the_list_is_not_ours_to_remove(self):
+        backup = self.state.with_name("settings.new")
+        backup.parent.mkdir(parents=True)
+        backup.touch(mode=0o600)
+        text = '{"agos-settings": {}, "writing": {}}'
+        backup.write_text(text)
+        profile = self.merge_system({"file": '{"theme":1}'})
+        for mode in ("check", "link"):
+            with self.subTest(mode=mode):
+                self.apply(profile, mode)
+                self.assertEqual(backup.read_text(), text)
+                self.assertEqual((self.home / "file").exists(), mode == "link")
+        backup.write_text("personal")
+        self.apply(self.empty, "check")
+        self.apply(self.empty)
+        self.assertEqual(backup.read_text(), "personal")
 
     def test_h7_undo_restores_values_and_removes_only_our_files(self):
         import json
@@ -693,8 +777,7 @@ runpy.run_path(os.environ["HOME_LINKS"])
         import json
         profile = self.merge_system({"one": '{"key":1}', "two": '{"key":2}'})
         (self.home / "one").write_text('{"other":0}')
-        result = subprocess.run([sys.executable, "-IS", "-c", """
-import os, runpy, sys
+        result = self.link_with_hook(profile, """
 changed = False
 def intervene(op, args):
     global changed
@@ -705,10 +788,7 @@ def intervene(op, args):
         with open("edit", "w") as f:
             f.write('{"other":3}')
         os.replace("edit", "one")
-sys.addaudithook(intervene)
-runpy.run_path(os.environ["HOME_LINKS"])
-""", "link", str(profile)], input="", text=True, cwd=self.home, env=dict(os.environ, HOME=str(self.home)),
-                                capture_output=True, timeout=10)
+""")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), ["started"])
         self.assertEqual(json.loads((self.home / "one").read_text()), {"key": 1, "other": 3})

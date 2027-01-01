@@ -139,7 +139,7 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
     for path in [".gitconfig", ".config/git/config", ".local/state/agos/home"] { let _ = paths.insert(path.clone()) }
     // These share their parents with a path above or with the file being replaced.
     let reserved: Set<str> = Set.new()
-    for path in [".local/state/agos/settings", ".local/state/agos/settings.new"] { let _ = reserved.insert(path.clone()) }
+    let _ = reserved.insert(".local/state/agos/settings")
     if !m.home.git.ignore.is_empty() { let _ = paths.insert(".config/git/ignore") }
     for file in m.home.files {
         if home_path(mut found, mut paths, m.name, file.path) && secret(file.text) {
