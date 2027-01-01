@@ -207,7 +207,9 @@ Use unique names of 1–64 lowercase ASCII letters, digits and internal hyphens.
 
 Projects can override merged defaults such as the model. The [settings](#settings) rules for edits and undo apply. Keep each merged file out of other home entries.
 
-Each `Mcp { name, kind, keys }` in `mcp` takes `.Program { command, args }` or `.Url { url }`. A program also accepts plain variables in `env`. For secrets use `Key { name: "Authorization", from: "MY_TOKEN", before: "Bearer " }`. The program reads `MY_TOKEN` at startup. Use exactly `"Bearer "` for Authorization and no prefix for other HTTP headers. Program variables can have any prefix. Keep values out of the public config, including `shell.env`. `agos check` warns about variables missing from the agent's login shell. In Claude Code the tools are called `mcp__plugin_agos_SERVER__TOOL`.
+Each `Mcp { name, kind, keys }` in `mcp` takes `.Program { command, args }` or `.Url { url }`. A program also accepts plain variables in `env`. In Claude Code the tools are called `mcp__plugin_agos_SERVER__TOOL`.
+
+For secrets use `Key { name: "Authorization", from: "MY_TOKEN", before: "Bearer " }`. The agent reads `MY_TOKEN` at startup. Use exactly `"Bearer "` for Authorization and no prefix for other HTTP headers. Program variables can have any prefix. Keep secrets out of the public config, including `shell.env`. `agos check` warns about variables missing from the agent's login shell. When keys change, run `opencode service stop` before starting OpenCode again. A reload keeps the old environment.
 
 ## Service
 
