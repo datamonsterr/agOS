@@ -55,7 +55,12 @@ def check(path, root):
 
 config = Path(sys.argv[1]).resolve(strict=True)
 fleet = json.load(sys.stdin, parse_int=str, parse_float=str)
-names = {f["from"] for m in fleet["machines"] if m["name"] == sys.argv[2] for f in m["home"]["folders"]}
+names = set()
+for machine in fleet["machines"]:
+    if machine["name"] == sys.argv[2]:
+        home = machine["home"]
+        names.update(f["from"] for f in home["folders"])
+        names.update(s["from"] for s in home["agents"]["skills"] if s["from"])
 folders = {}
 for name in sorted(names):
     try:

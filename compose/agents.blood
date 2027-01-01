@@ -107,3 +107,17 @@ priv fn codex_config(a: fleet.Agents, base: str) -> str {
     }
     text
 }
+
+priv fn add_agents(mut t: Tree, base: str, h: fleet.Home, folders: Map<str, str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    // take_base already kept the base's config.toml for an empty profile.
+    if h.agents == fleet.empty_agents() { return }
+    let config = std.sys.Fs.read_text("$base/home/agents/codex/config.toml")?
+    for (path, text, _) in agent_leaves(h, config) { t.put_text("home/$path", text) }
+    for skill in h.agents.skills {
+        if skill.from.is_empty() { continue }
+        let .Some(path) = folders.get_view(skill.from) else { assert false; return }
+        for dir in AGENT_DIRS {
+            t.put("home/agents/$dir/skills/${skill.name}", .Link { to: path.to_owned() })
+        }
+    }
+}

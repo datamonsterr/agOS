@@ -11,6 +11,7 @@ pub enum Problem {
     NothingToRun { machine: str, name: str }
     FileOfBase { machine: str, path: str, base: str }
     BadFolder { machine: str, from: str }
+    BadSkill { machine: str, skill: str }
 }
 
 pub fn explain(problem: Problem) -> str {
@@ -26,6 +27,7 @@ pub fn explain(problem: Problem) -> str {
         .NothingToRun { machine, name } => fleet.explain(.NothingToRun { name: machine.clone(), service: name.clone() })
         .FileOfBase { machine, path, base } => "machine \"$machine\": file \"$path\": $base is part of the base system"
         .BadFolder { machine, from } => "machine \"$machine\": folder from \"$from\": choose a readable file or folder under the config. Use only relative links that stay inside it. Fix any errors above and run agos apply again"
+        .BadSkill { machine, skill } => "machine \"$machine\": skill \"$skill\": choose a folder under the config with a readable SKILL.md starting with name: $skill and a description in its frontmatter"
     }
 }
 
@@ -51,6 +53,14 @@ pub fn problems(base: str, machine: fleet.Machine, built_for: fleet.Machine, ind
         if !folders.contains(f.from) && !fleet.secret(f.from) {
             found.push(.BadFolder { machine: m.name.clone(), from: f.from.clone() })
         }
+    }
+    for skill in m.home.agents.skills {
+        if skill.from.is_empty() || fleet.secret(skill.name) { continue }
+        if folders.get_view(skill.from) is .Some(path) {
+            let file: Option<str> = try std.sys.Fs.read_text("$path/SKILL.md")
+            if file is .Some(text) && skill.matches(text) { continue }
+        }
+        found.push(.BadSkill { machine: m.name.clone(), skill: skill.name.clone() })
     }
     found
 }
@@ -97,7 +107,7 @@ pub fn package_paths(machine: fleet.Machine, index: Index) -> Vec<str> {
 pub struct Source { pub path: str, pub text: str }
 
 /// The heart: the new system from the base system, one machine of the config and the package index.
-pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>, folders: Map<str, str>) -> Tree needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>, folders: Map<str, str>) -> Tree needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let m = fleet.join_parts(machine)
     let t = Tree.new()
     let own = self_path("agos-${m.name}")
@@ -147,6 +157,7 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
     if !folders.is_empty() { t.put_text("agos/folders", std.json.encode(folders)) }
     t.put_text("agos/tools", programs)
     add_shell(mut t, m.home.shell)
+    add_agents(mut t, base, m.home, folders)?
     add_services(mut t, base, m, index)?
     add_ports(mut t, base, m)?
     add_live(mut t, rules)
@@ -169,7 +180,7 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
 }
 
 /// The same, ready for the store.
-pub fn system(base: str, m: fleet.Machine, index: Index, source: Vec<Source>, folders: Map<str, str>) -> Ready needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn system(base: str, m: fleet.Machine, index: Index, source: Vec<Source>, folders: Map<str, str>) -> Ready needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let known = package_paths(m, index)
     known.push(base.clone())
     known.append_cloned(folders.values())

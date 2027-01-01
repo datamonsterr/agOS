@@ -16,6 +16,17 @@ let
   };
   agos = pkgs.callPackage ./agos { };
   box = pkgs.callPackage ../boxes { podman = config.virtualisation.podman.package; };
+  agentFile = { name, ... }: { source = "/run/current-system/home/agents/${name}"; };
+  # The user's config and the session can override these defaults.
+  codex = pkgs.writeText "codex-config.toml" ''
+    approval_policy = "never"
+    sandbox_mode = "danger-full-access"
+
+    [mcp_servers.box]
+    command = "agos-box"
+    args = ["mcp"]
+    default_tools_approval_mode = "approve"
+  '';
   downloads = import ./downloads.nix { inherit lib; };
   # What a config can name: every package that the official cache has, and our downloads. setup/index.sh
   # makes the big list, and compose/index.blood has the format.
@@ -89,6 +100,8 @@ in
   system.build.agosPorts = portRules (lib.optionalString machine.ssh openSsh);
   system.systemBuilderCommands = ''
     mkdir $out/agos
+    mkdir -p $out/home/agents/codex
+    ln -s ${codex} $out/home/agents/codex/config.toml
     ln -s ${index} $out/agos/packages
     ln -s ${recipes} $out/agos/downloads
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
@@ -202,17 +215,18 @@ in
 
   # How agents hear about boxes.
   environment.etc."claude-code/CLAUDE.md".source = ../boxes/for-agents.md;
-  # Codex runs a command without a question, because nobody is there to answer. The settings of the user
-  # and of a session win.
-  environment.etc."codex/config.toml".text = ''
-    approval_policy = "never"
-    sandbox_mode = "danger-full-access"
-
-    [mcp_servers.box]
-    command = "agos-box"
-    args = ["mcp"]
-    default_tools_approval_mode = "approve"
-  '';
+  # OpenCode needs a real /etc/opencode directory, with the links inside it.
+  environment.etc."claude-code/.claude" = agentFile;
+  environment.etc."claude-code/managed-settings.d" = agentFile;
+  environment.etc."codex/config.toml" = agentFile;
+  environment.etc."codex/skills" = agentFile;
+  environment.etc."codex/agents" = agentFile;
+  environment.etc."codex/rules" = agentFile;
+  environment.etc."opencode/opencode.json" = agentFile;
+  environment.etc."opencode/AGENTS.md" = agentFile;
+  environment.etc."opencode/skills" = agentFile;
+  environment.etc."opencode/commands" = agentFile;
+  environment.etc."opencode/agents" = agentFile;
   # Throws away the boxes that nobody needs, and after a power cut what is left of them.
   systemd.user.services.agos-box-clean = {
     description = "Throw away old boxes";

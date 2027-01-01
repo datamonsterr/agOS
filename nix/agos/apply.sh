@@ -15,7 +15,8 @@ if [[ ${1:-} == --evaluated ]]; then
   intact=${2:-}
 else
   fleet=$(agos-evaluate --with-source "${1:-.}")
-  if [[ $fleet == *'"folders":[{"path":'* ]]; then
+  # A folder skill has no inline text. Inline skills need no trip to the store.
+  if [[ $fleet == *'"folders":[{"path":'* || $fleet == *'"text":"","from":"'* ]]; then
     # An update has only the saved Blood sources and the paths this system keeps in the store.
     if [[ ${1:-.} -ef /run/current-system/agos/config && -f /run/current-system/agos/folders ]]; then
       folders=$(</run/current-system/agos/folders)
