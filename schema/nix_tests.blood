@@ -162,7 +162,10 @@ test "old Nix names cannot set an option a second time" {
         ("cores", "build-cores", "2"),
         ("max-jobs", "build-max-jobs", "1"),
         ("timeout", "build-timeout", "30"),
+        ("max-silent-time", "build-max-silent-time", "30"),
         ("filetransfer-retry-attempts", "download-attempts", "2"),
+        ("http-connections", "binary-caches-parallel-connections", "4"),
+        ("max-substitution-jobs", "substitution-max-jobs", "2"),
         ("keep-derivations", "gc-keep-derivations", "true"),
         ("keep-outputs", "gc-keep-outputs", "true"),
         ("substituters", "binary-caches", "https://cache.nixos.org/"),
@@ -171,6 +174,8 @@ test "old Nix names cannot set an option a second time" {
         let found = problems(nix_machine([Part { nix: "$old = $value\n" }, Part { nix: "$key = $value\n" }]))
         assert found.len() == 1
         assert explain(found[0]).contains("setting \"$key\" is set twice")
+        let reversed = problems(nix_machine([Part { nix: "$key = $value\n$old = $value\n" }]))
+        assert reversed == found
     }
 }
 

@@ -50,6 +50,24 @@ priv fn builders(name: str, value: str, files: Vec<File>) -> Option<NixInvalid> 
     .None
 }
 
+// Names that Nix still takes for the settings a config may change. The last one wins, also over the new name.
+priv fn new_name(key: str) -> str {
+    match key {
+        "build-cores" => "cores"
+        "build-max-jobs" => "max-jobs"
+        "build-timeout" => "timeout"
+        "build-max-silent-time" => "max-silent-time"
+        "download-attempts" => "filetransfer-retry-attempts"
+        "binary-caches-parallel-connections" => "http-connections"
+        "substitution-max-jobs" => "max-substitution-jobs"
+        "gc-keep-derivations" => "keep-derivations"
+        "gc-keep-outputs" => "keep-outputs"
+        "binary-caches" => "substituters"
+        "binary-cache-public-keys" => "trusted-public-keys"
+        _ => key.clone()
+    }
+}
+
 priv fn nix_line(name: str, place: str, raw: str, files: Vec<File>, mut seen: Set<str>, mut keys: Set<str>) -> Option<NixInvalid> {
     let line = raw.replace("\t", " ")
     let text = line[0..(line.find("#") ?? line.len())].trim()
@@ -71,8 +89,9 @@ priv fn nix_line(name: str, place: str, raw: str, files: Vec<File>, mut seen: Se
     if key.is_empty() || !only_has(key, "-_") || !text.contains("=") {
         return .Some(.BadNixLine { name: name.clone(), place: place.clone(), line: "" })
     }
-    if !key.starts_with("extra-") && !seen.insert(key.clone()) {
-        return .Some(.DuplicateSetting { name: name.clone(), key })
+    let setting = new_name(key)
+    if !key.starts_with("extra-") && !seen.insert(setting.clone()) {
+        return .Some(.DuplicateSetting { name: name.clone(), key: setting })
     }
     let value = text[(text.find("=") ?? 0) + 1..].trim()
     match plain {
