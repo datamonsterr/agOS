@@ -377,8 +377,8 @@ SH
     printf '%s\n' "$out"
     return 1
   fi
-  if ! grep -qiE 'expir|not valid|certificate' <<<"$out"; then
-    echo "expired certificate failed without certificate/expiry message:"
+  if ! grep -qi 'expired' <<<"$out"; then
+    echo "expired certificate failed without expired message:"
     printf '%s\n' "$out"
     return 1
   fi
