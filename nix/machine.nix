@@ -64,8 +64,18 @@ let
   # What NixOS does for /etc in each activation, for the folder in $1. It does not follow a link there, and
   # would find nothing and delete /etc/sudoers and the SSH keys.
   setupEtc =
-    lib.replaceStrings [ "${config.system.build.etc}/etc" ] [ "\"$(realpath \"$1\")\"" ]
+    lib.replaceStrings
+      [ "${config.system.build.etc}/etc" "${setupEtcScript}" ]
+      [ "\"$(realpath \"$1\")\"" "${liveSetupEtcScript}" ]
       config.system.build.etcActivationCommands;
+  setupEtcScript = ../core/nixos/modules/system/etc/setup-etc.pl;
+  # NixOS deletes a link to a folder before it makes the new one. Here systemd reads its units at the same time.
+  # Without /etc/systemd/system it loses D-Bus, and nobody can log in. Rename replaces such a link in one step.
+  liveSetupEtcScript = builtins.toFile "setup-etc.pl" (
+    lib.replaceStrings [ "-l $_ && -d $target" ] [ "-l $_ && -d $target && ! -l $target" ] (
+      builtins.readFile setupEtcScript
+    )
+  );
 in
 {
   # This is the base system. "agos apply" adds the part that is in the config, see compose/.
