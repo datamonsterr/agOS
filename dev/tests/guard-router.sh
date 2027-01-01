@@ -17,6 +17,6 @@ router_stays_away() {
 }
 tests() {
   apply . >/dev/null
-  expect S5.1 "the router stays away: the old system is live in 90 s, without a restart" router_stays_away
+  expect S5.1 "the router stays away: the old system is live in 90 s, without a restart" whole router_stays_away
   timed "router away"
 }

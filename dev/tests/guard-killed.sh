@@ -20,10 +20,10 @@ menu_is_ahead() {
 tests() {
   apply . >/dev/null
   know "${built[@]}"
-  expect S5.1 "the program that switched was killed" killed
+  expect S5.1 "the program that switched was killed" whole killed
   start_again
-  expect S5.1 "a restart does not end the trial" restart_in_the_trial
+  expect S5.1 "a restart does not end the trial" whole restart_in_the_trial
   start_again
-  expect S5.1 "the power goes while the boot menu gets the new system" menu_is_ahead
+  expect S5.1 "the power goes while the boot menu gets the new system" whole menu_is_ahead
   timed "lock out and go back"
 }

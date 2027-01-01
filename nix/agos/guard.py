@@ -840,20 +840,28 @@ def go(step, trial, file, why, spare):
         most = min(BACK * 2 ** trial["attempts"], TRIAL)
         trial["attempts"] += 1
         save(trial)
-        # The number that agos-activate expects when somebody has the lock for it.
+        # The number that agos-activate expects when somebody has the lock for it. Afterwards it is only reserved again:
+        # a second number would keep the lock when "file" is closed, and nobody could ever switch again.
         os.dup2(file.fileno(), 9)
         try:
             done = run(str(TOOLS / "agos-activate"), "--back", trial["want"], seconds=most,
                        env={**os.environ, "AGOS_LOCKED": "1", "AGOS_STEP": str(max(8, most // 3)), "AGOS_MENU": "1" if trial["menu"] else ""}, pass_fds=(9,))
         finally:
-            if file.fileno() != 9:
-                os.close(9)
+            reserve_number()
         say((done.stdout + done.stderr).strip())
     if trial["want"] == trial["good"]:
         with within(max(AFTER, spare - uptime())):
             if "sshd.service" in trial["before"]["units"]:
                 run("systemctl", "restart", "--no-block", "sshd.service")
             restore(trial["before"])
+
+
+def reserve_number():
+    """Nobody else here may get 9, the number of the lock for agos-activate: who has it would close the lock, see outside()."""
+    null = os.open("/dev/null", os.O_RDWR)
+    if null != 9:
+        os.dup2(null, 9, inheritable=False)
+        os.close(null)
 
 
 def sshd_is_new(trial):
@@ -920,6 +928,8 @@ def ago(when):
 
 
 def watch():
+    # Before the first file and the first thread.
+    reserve_number()
     with lock(LOCKS / "watch", wait=False) as mine:
         if not mine:
             return

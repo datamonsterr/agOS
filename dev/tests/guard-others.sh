@@ -76,7 +76,7 @@ tests() {
   # Its name must be in the system that runs before the change.
   with_second ""
   apply "$try" >/dev/null
-  expect S5.1 "another machine cannot log in, and this one can: back in 90 s" second_cannot_log_in
-  expect S5.1 "a change stays when the other machine and the internet are away" second_is_off
+  expect S5.1 "another machine cannot log in, and this one can: back in 90 s" whole second_cannot_log_in
+  expect S5.1 "a change stays when the other machine and the internet are away" whole second_is_off
   timed "ask another machine"
 }

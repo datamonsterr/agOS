@@ -780,6 +780,68 @@ def who_has_the_lock():
         check(who, (alive, bool(file)) == want[:2] and want[2] <= took <= want[3], (who, alive, bool(file), took))
 
 
+def the_lock_is_number_9():
+    """The thread that cleans up after a look closes its own number while the way back runs, or just before. When that was 9, it closed the
+    lock that agos-activate got, and the guard ended in the middle of going back. Here the files and the threads are real."""
+    for early in (False, True):
+        # As in a new process.
+        with contextlib.suppress(OSError):
+            os.close(9)
+        m = Machine(refuses={BAD})
+        m.begin(BAD)
+        m.switch(BAD)
+        ended, got = threading.Event(), []
+
+        def clean():
+            """What still cleans up does it now."""
+            ended.set()
+            for thread in threading.enumerate():
+                if thread not in (threading.main_thread(), threading.current_thread()) and thread not in lookers:
+                    thread.join()
+            ended.clear()
+
+        def look(before=None):
+            lookers.update(t for t in threading.enumerate() if t._target is not g.close)
+            clean()
+            with g.outside([]):
+                ways = m.look(before)
+                # The next number is 9, or a later one when somebody has it.
+                low = [os.dup(0)]
+                while low[-1] < 9:
+                    low.append(os.dup(0))
+                os.close(low.pop())
+            for number in low:
+                os.close(number)
+            return ways
+
+        def run(*command, **more):
+            if command[:3] in (("ip", "link", "del"), ("ip", "netns", "del")):
+                ended.wait(10)
+                return subprocess.CompletedProcess(command, 0, "", "")
+            if command[0].endswith("agos-activate"):
+                if early:
+                    clean()
+                child = subprocess.Popen(["sleep", "10"], pass_fds=more["pass_fds"])
+                clean()
+                got.append(g.owner(Path(f"/proc/{child.pid}/fd/9")))
+                child.kill()
+                child.wait()
+            return m.run(*command, **more)
+
+        lookers, before = set(), len(SAID)
+        real, g.open_outside = g.open_outside, lambda targets: ""
+        g.look, g.run = look, run
+        try:
+            over = m.watch(400)
+            ended.set()
+            free = subprocess.run(["flock", "--nonblock", g.SWITCH_LOCK, "true"]).returncode == 0
+        finally:
+            g.open_outside = real
+        check(f"{early=}: it goes back, and the service does not end before", over == "over" and m.system() == GOOD and not [s for s in SAID[before:] if "ended" in s], (over, m.system(), SAID[before:]))
+        check(f"agos-activate has the lock, {early=}", got == [os.getpid()], got)
+        check("afterwards another program gets the lock", free)
+
+
 def who_came_while_it_waited():
     """It takes time to get the lock, and somebody logs in meanwhile."""
     m = Machine(refuses=[BAD])
@@ -1123,7 +1185,7 @@ def firewall():
     check("the last step takes away a jump to a new chain", "-D INPUT -j ts-input" in done and "-D INPUT -j old" not in done, done)
 
 
-TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, who_came_while_it_waited,
+TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
          always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall)

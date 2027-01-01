@@ -46,14 +46,14 @@ no_way_out() {
 
 tests() {
   apply . >/dev/null
-  expect - "without space for the way back, nothing changes" no_space_no_change
-  expect - "only root can hold the locks or change what the guard knows" only_root
-  expect S5.1 "the disk is full: back in 90 s" disk_is_full
+  expect - "without space for the way back, nothing changes" whole no_space_no_change
+  expect - "only root can hold the locks or change what the guard knows" whole only_root
+  expect S5.1 "the disk is full: back in 90 s" whole disk_is_full
   start_again
-  expect S5.1 "only the command of a service changes, and the network is gone" only_a_command
+  expect S5.1 "only the command of a service changes, and the network is gone" whole only_a_command
   start_again
-  expect S5.1 "an undo that was killed is finished" undo_killed
+  expect S5.1 "an undo that was killed is finished" whole undo_killed
   start_again
-  expect S5.1 "the default route is gone: back in 90 s" no_way_out
+  expect S5.1 "the default route is gone: back in 90 s" whole no_way_out
   timed "full disk"
 }

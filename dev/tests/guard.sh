@@ -52,18 +52,7 @@ comes_back() { # LIMIT [MAYBE]: with MAYBE, it can be too short to see
 # What was on trial before is good. Else the way back is older than the system before this change.
 trusted() { in_vm 'agos guard accept; sudo rm -f /nix/var/agos-guard/went-back; date >work'; }
 went_back() { in_vm sudo cat /nix/var/agos-guard/went-back; }
-# A login works as soon as the network is back. A moment later the guard starts sshd again, so that it forgets the logins
-# that failed, and who connects just then is refused. Only that moment may refuse: after 10 s it is a failure.
-settled() {
-  local i
-  for ((i = 0; i < 10; i++)); do
-    in_vm 'sudo flock /run/agos-activate.lock true; for i in $(seq 50); do [[ -n $(systemctl list-jobs --no-legend sshd.service) ]] || exit 0; sleep 0.1; done; echo "sshd does not start"; exit 1' && return
-    sleep 1
-  done
-  return 1
-}
 as_before() { # SYSTEM
-  settled || return
   in_vm 'for i in $(seq 50); do sudo flock /run/agos-activate.lock true; [[ $(readlink /run/current-system) == '"$1"' ]] && break; sleep 0.2; done
     sudo journalctl -q -o short-monotonic -t agos-guard | tail -n 25; test -s work && agos-check >/run/user/$UID/check || { cat /run/user/$UID/check; exit 1; }' || return
   echo "live $(system), default $(default), before $1"
@@ -74,6 +63,13 @@ stays() { # SYSTEM
   in_vm 'sudo agos-guard; sudo journalctl -q -b -o cat -t agos-guard | tail -n 20'
   echo "live $(system), and it was $1"
   [[ $(system) == "$1" && $(default) == "$1" ]]
+}
+# systemd starts a guard again that has ended, so the machine comes back also then, and only this sees it. No case ends
+# it on purpose.
+whole() { # CASE...
+  "$@" || return
+  in_vm 'sudo journalctl -q -o short-monotonic _PID=1 | grep -E "agos-guard[^ ]*\.service: (Main process exited|Failed with|Scheduled restart)" || exit 0
+    echo "the guard ended by itself:"; sudo journalctl -q -o short-monotonic -t agos-guard | grep -A 20 Traceback | tail -n 25; exit 1'
 }
 # A machine that lost its network or its SSH server must not stop the tests after it.
 start_again() {
@@ -233,10 +229,10 @@ saw_it() {
 tests() {
   # Blood compiles for the first time.
   apply . >/dev/null
-  expect S5.1 "a change stays when the router is away for 40 s" router_starts_again
+  expect S5.1 "a change stays when the router is away for 40 s" whole router_starts_again
   start_again
-  expect S5.1 "the network card goes down: back in 90 s" card_down
+  expect S5.1 "the network card goes down: back in 90 s" whole card_down
   start_again
-  expect - "undo after that does not go to what was taken back" undo_after_going_back
+  expect - "undo after that does not go to what was taken back" whole undo_after_going_back
   timed "lock out and go back"
 }
