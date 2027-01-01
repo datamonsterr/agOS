@@ -319,9 +319,34 @@ if [[ -e $default/agos && ( $old == "$new" ||
   old=$default
 fi
 ran+=("$default")
+# Check home/ssh/config before switching: /etc/ssh/ssh_config includes it, so one bad
+# keyword or value breaks every outgoing ssh and Git-over-SSH command on the machine.
+validate_ssh_config() {
+  local cfg=$1 err line n
+  [[ -f $cfg ]] || return 0
+  err=$(ssh -T -G -F "$cfg" agos-validate 2>&1 >/dev/null) && return 0
+  err=${err//$'\r'/}
+  say "invalid home/ssh/config"
+  printf '%s\n' "$err" >&2 || true
+  local -a lines=()
+  mapfile -t lines <"$cfg"
+  local -A shown=()
+  while IFS= read -r line; do
+    if [[ $line =~ line\ ([0-9]+): ]]; then
+      n=${BASH_REMATCH[1]}
+      if [[ -z ${shown[$n]-} ]] && ((n >= 1 && n <= ${#lines[@]})); then
+        shown[$n]=1
+        printf '  line %d: %s\n' "$n" "${lines[n - 1]}" >&2 || true
+      fi
+    fi
+  done <<<"$err"
+  return 1
+}
+
 # Check the candidate units together while reading the old system's state.
 verify=() verifier=
 if [[ $what != --undo ]]; then
+  validate_ssh_config "$new/home/ssh/config" || exit 1
   for path in "$new"/units/*.{service,timer,socket,path,mount} "$new"/units/*.d/zz-agos.conf; do
     unit=${path#"$new/units/"}
     # sshd with "ssh: false". systemd has nothing to read there, also not when it has a drop-in.

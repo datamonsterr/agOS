@@ -153,6 +153,7 @@ rec {
       gnugrep
       loadPorts
       nix
+      openssh
       systemd
       util-linux
     ];
