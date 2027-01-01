@@ -17,6 +17,7 @@
   iptables,
   iputils,
   jq,
+  kmod,
   nix,
   openssh,
   podman,
@@ -170,12 +171,20 @@ rec {
       findutils
       gnugrep
       guard
+      kmod
       loadPorts
       nix
       openssh
+      python3
       systemd
       util-linux
     ];
+    runtimeEnv = {
+      LIVE_FILES = "${./live.py}";
+      SSHD = "${lib.getExe' openssh "sshd"}";
+      SYSTEMD_SYSCTL = "${systemd}/lib/systemd/systemd-sysctl";
+      UDEV_LIB = "${systemd}/lib/udev";
+    };
     text = builtins.readFile ./live.sh + builtins.readFile ./activate.sh;
   };
   update = writeShellApplication {

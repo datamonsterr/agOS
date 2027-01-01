@@ -49,11 +49,14 @@ priv fn is_etc_path(path: str) -> bool {
 }
 
 /// The system writes these itself while it runs.
-priv fn is_of_system(path: str) -> bool {
-    if path == "/etc/ssh" { return true }
+priv fn is_of_system(path: str, folder: bool = false) -> bool {
+    if !path.starts_with("/etc/") { return false }
+    if path == "/etc/ssh" || path.starts_with("/etc/sudoers") { return true }
+    let ssh = if folder { "ssh" } else { "ssh/authorized_keys.d" }
     for own in [
         "passwd", "group", "shadow", "gshadow", "subuid", "subgid", "machine-id", "resolv.conf", "hostname", "static",
-        "adjtime", ".clean", "NIXOS", "localtime", "localtime.mode", "hostname.mode", "ssh/authorized_keys.d",
+        "adjtime", ".clean", "NIXOS", "localtime", "localtime.mode", "hostname.mode", "pam.d", "systemd/system",
+        "systemd/user", ssh, "agos", "udev/hwdb.d",
     ] { if path == "/etc/$own" || path.starts_with("/etc/$own/") { return true } }
     false
 }
@@ -80,9 +83,11 @@ priv fn service_problems(m: Machine, services: Vec<str>, paths: Vec<str>, mut fo
     for i in 0..files.len() {
         let path = files[i].path.clone()
         let name = m.name.clone()
-        if !is_etc_path(path) { found.push(.BadFilePath { name, path }) }
+        if secret(path) { found.push(FileInvalid.SecretInFile { name, path: "/etc" }.to_invalid()) }
+        else if !is_etc_path(path) { found.push(.BadFilePath { name, path }) }
         else if is_of_system(path) { found.push(.FileOfSystem { name, path }) }
         else {
+            check_file(name, files[i], mut found)
             for j in 0..files.len() {
                 // Also when one of them would have to be a folder.
                 if (j < i && files[j].path == path) || files[j].path.starts_with("$path/") {

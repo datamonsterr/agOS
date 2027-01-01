@@ -68,6 +68,12 @@ let
       [ "${config.system.build.etc}/etc" "${setupEtcScript}" ]
       [ "\"$(realpath \"$1\")\"" "${liveSetupEtcScript}" ]
       config.system.build.etcActivationCommands;
+  # Use the files of the NixOS module, with one link per file even in the base.
+  # An undo must never try to replace a folder holding a hand-written rule with a link.
+  entries = target: {
+    inherit target;
+    source = "${config.environment.etc.${target}.source}/*";
+  };
   setupEtcScript = ../core/nixos/modules/system/etc/setup-etc.pl;
   # NixOS deletes a link to a folder before it makes the new one. Here systemd reads its units at the same time.
   # Without /etc/systemd/system it loses D-Bus, and nobody can log in. Rename replaces such a link in one step.
@@ -89,7 +95,20 @@ in
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
     ln -s ${config.system.build.agosPorts} $out/agos/ports
     ln -s ${pkgs.writeShellScript "agos-setup-etc" setupEtc} $out/agos/setup-etc
+    find -L ${config.system.build.modulesClosure}/lib/modules -name '*.ko*' -printf '%f\n' \
+      | sed 's/\.ko.*//;s/-/_/g' | sort -u >$out/agos/initrd-modules
   '';
+  environment.etc."udev/rules.d".enable = false;
+  environment.etc."agos-rules" = entries "udev/rules.d";
+  environment.etc."dbus-1".enable = false;
+  environment.etc."agos-bus" = entries "dbus-1";
+  services.dbus.packages = [
+    "/run/current-system/tools"
+    "/run/current-system"
+  ];
+  # The files of an unconfirmed system must not yet delete anything.
+  systemd.services.systemd-tmpfiles-clean.serviceConfig.ExecCondition =
+    "${lib.getExe' pkgs.util-linux "flock"} --nonblock /run/agos-activate.lock ${lib.getExe' pkgs.coreutils "true"}";
   # Once activation has set current-system, the links in /etc can follow it through later switches.
   boot.postBootCommands = "ln -sfnT /run/current-system/etc /etc/static";
   # The services of the config, before those of the base.

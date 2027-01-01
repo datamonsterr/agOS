@@ -1,0 +1,30 @@
+namespace fleet
+
+/// Reasons that a machine's files in /etc are refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum FileInvalid {
+    BadFileMode { name: str, path: str, mode: str }
+    BadFileOwner { name: str, path: str, owner: str }
+    BadFileGroup { name: str, path: str, group: str }
+    SecretInFile { name: str, path: str }
+    BadLiveRecord { name: str, path: str, reason: str }
+}
+
+pub fn FileInvalid.explain(f: FileInvalid) -> str {
+    match f {
+        .BadFileMode { name, path, mode } =>
+            "machine \"$name\": file \"$path\": mode \"$mode\" must be empty or 3 or 4 octal digits such as \"0440\""
+        .BadFileOwner { name, path, owner } =>
+            "machine \"$name\": file \"$path\": owner \"$owner\" is not a valid user name"
+        .BadFileGroup { name, path, group } =>
+            "machine \"$name\": file \"$path\": group \"$group\" is not a valid group name"
+        .SecretInFile { name, path } =>
+            "machine \"$name\": remove the private key from \"$path\". Everybody on the machine can read the store"
+        .BadLiveRecord { name, path, reason } =>
+            "machine \"$name\": file \"$path\": $reason"
+    }
+}
+
+pub fn FileInvalid.to_invalid(f: FileInvalid) -> Invalid {
+    .Area { text: f.explain() }
+}

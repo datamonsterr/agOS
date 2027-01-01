@@ -87,15 +87,6 @@ live=/run/agos-live
 no_home=/run/agos-no-home
 [[ -e $live ]] || realpath /run/booted-system >"$live"
 shopt -s nullglob globstar dotglob
-# Most links in /etc follow /run/current-system. setup-etc copies the keys and links the zone directly.
-same_files() {
-  local file keys=files/ssh/authorized_keys.d/agent old_files=("$1"/files/**/*) new_files=("$2"/files/**/*)
-  ((${#old_files[@]} == ${#new_files[@]})) || return 1
-  for file in "${old_files[@]}"; do [[ -e $2/files/${file#"$1/files/"} ]] || return 1; done
-  if [[ -e $1/agos/installed ]]; then
-    [[ $(<"$1/$keys") == "$(<"$2/$keys")" && $(readlink "$1/etc/localtime") == "$(readlink "$2/etc/localtime")" ]]
-  fi
-}
 same_text() {
   [[ -f $1/$3 && -f $2/$3 && $(<"$1/$3") == "$(<"$2/$3")" ]]
 }
@@ -135,7 +126,12 @@ remember_stops() {
 declare -A base_state=() running_base=()
 deferred=()
 report_deferred() {
+  local line
   ((${#deferred[@]} == 0)) || say "changes to ${deferred[*]} take effect after a restart"
+  [[ -r $log ]] || return 0
+  while IFS= read -r line; do
+    [[ $line != 'agos-files: '* ]] || say "${line#agos-files: }"
+  done <"$log"
 }
 # With "back" it goes on when a step fails or hangs: on the way back, the other steps are still right. Compare with
 # Bash alone. A change of the tools comes here too, and 45 processes made it 10% slower.
@@ -145,6 +141,10 @@ switch() {
   local environment='' env_file=home/shell/environment.conf
   for path in "$new"/units/*.wants/*; do wanted[${path##*/}]=1; done
   mapfile -t systems <"$live"
+  live_diff "$new" "${systems[@]}" "$default"
+  # With "ssh: false" its file changes, but nothing may start it.
+  [[ ! $new/units/sshd.service -ef /dev/null ]] || unset 'changes[sshd]'
+  [[ -z ${changes[etc]-} ]] || etc=
   if [[ -d $new/home/merge || -e ~agent/.local/state/agos/settings ]]; then home=1; fi
   if [[ -d $new/home/shell/rc && ! -e ~agent/.bashrc && ! -L ~agent/.bashrc ]]; then home=1; fi
   for from in "${systems[@]}"; do
@@ -174,7 +174,6 @@ switch() {
     if [[ -f $from/$env_file || -f $new/$env_file ]] && { [[ -z $base ]] || ! same_text "$from" "$new" "$env_file"; }; then
       environment=1
     fi
-    [[ $from/etc -ef $new/etc ]] || same_files "$from" "$new" || etc=
     # A cut may have left links of any of these systems. Compare names, never the files in the user's home.
     if [[ -d $from/home/merge ]]; then home=1; fi
     if [[ -e $from/agos/home || -e $new/agos/home ]]; then
@@ -235,16 +234,16 @@ switch() {
     # Only what we made can differ, so NixOS has nothing to look for.
     ln -sfn "$new" /run/current-system.new && mv -T /run/current-system.new /run/current-system || failed=1
   else
-    timeout "$limit" "$new/bin/switch-to-configuration" test || failed=1
+    write_etc "$limit" "$new/bin/switch-to-configuration" test || failed=1
     etc=same
   fi
   ((failed == 0)) || [[ -n $back ]] || return 1
   # The units and port rules do not need the new /etc links. Wait for all three before starting services.
-  [[ -n $etc ]] || { limited "$new/agos/setup-etc" "$new/etc" & jobs+=($!); }
+  [[ -n $etc ]] || { write_etc "$([[ $what == --back ]] && echo "$limit" || echo 10)" "$new/agos/setup-etc" "$new/etc" & jobs+=($!); }
   # A pending automatic restart can use the reloaded command immediately.
   # When its home links change, wait for the linker before reloading.
   [[ -n $units || -n $home ]] || { limited systemctl daemon-reload & jobs+=($!); }
-  live_folders "$new" "${systems[@]}" || failed=1
+  [[ -z ${changes[ports]-} ]] || limited agos-load-ports "$new/agos/ports" || failed=1
   for job in "${jobs[@]}"; do wait "$job" || failed=1; done
   # Both activations above and an older base can leave /etc/static on a single generation.
   [[ -n $base && -n $etc && /etc/static -ef /run/current-system/etc ]] || ln -sfnT /run/current-system/etc /etc/static || failed=1
@@ -265,7 +264,19 @@ switch() {
   ((failed == 0)) || [[ -n $back ]] || return 1
   [[ -z $environment ]] || reload_environment || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
+  # A device or the bus can start a service immediately. Load its unit first.
+  live_folders "${back:-apply}" "$new" "${systems[@]}" "$default" || failed=1
+  ((failed == 0)) || [[ -n $back ]] || return 1
   local policy source recover=() retry=()
+  if [[ -n ${changes[sshd]-} ]]; then
+    running_base[sshd.service]=1
+    unset 'dropins[sshd.service]' # already restarted with the new settings
+    # On the way back, with the other services: nothing that hangs in the steps above may keep it from that.
+    if [[ $what == --back ]]; then
+      restart[sshd.service]=1
+      [[ -n $silent ]] || recover+=(sshd.service)
+    fi
+  fi
   for unit in "${!dropins[@]}"; do
     # NixOS writes these policies in the unit or in overrides.conf, including for aliases.
     source=$new/etc/systemd/system/$unit
@@ -411,6 +422,7 @@ if [[ $what == --back ]]; then
   ((failed)) || say "back on $new"
   exit "$failed"
 fi
+live_diff "$new" "${ran[@]}"
 # Check home/ssh/config before switching: /etc/ssh/ssh_config includes it, so one bad
 # keyword or value breaks every outgoing ssh and Git-over-SSH command on the machine.
 validate_ssh_config() {
@@ -484,6 +496,7 @@ unchanged() {
   for from in "${ran[@]}"; do same_text "$from" "$new" "units/$1" || return 1; done
 }
 while read -r unit _ state _; do
+  [[ $unit != sshd.service || -z ${changes[sshd]-} ]] || continue
   if [[ -e $new/units/$unit ]]; then
     unchanged "$unit" || continue
     [[ $state == activating ]] || stopped+=("$unit")
@@ -527,6 +540,7 @@ if [[ -n $verifier ]] && { ! wait "$verifier" || [[ -s $log ]]; }; then
   cat "$log" >&2
   exit 1
 fi
+live_folders check "$new" "${ran[@]}" || { say "cannot load the new files"; exit 1; }
 # With the next check, because it only looks too. The switch waits for it.
 guard "$new" apply &
 guarded=$!

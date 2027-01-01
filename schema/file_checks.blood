@@ -1,0 +1,117 @@
+namespace fleet
+
+priv fn octal_mode(mode: str) -> bool {
+    if mode.len() != 3 && mode.len() != 4 { return false }
+    for i in 0..mode.len() { if mode.byte(i) < '0' || mode.byte(i) > '7' { return false } }
+    true
+}
+
+priv fn valid_age(age: str) -> bool {
+    let i: u64 = 0
+    let positive = false
+    while i < age.len() {
+        let start = i
+        while i < age.len() && std.text.is_ascii_digit(age.byte(i)) {
+            if age.byte(i) != '0' { positive = true }
+            i += 1
+        }
+        if i == start { return false }
+        let unit = i
+        while i < age.len() && std.text.is_ascii_alpha(age.byte(i)) { i += 1 }
+        match age[unit..i] {
+            "us" | "usec" | "ms" | "msec" | "s" | "sec" | "second" | "seconds" |
+            "m" | "min" | "minute" | "minutes" | "h" | "hr" | "hour" | "hours" |
+            "d" | "day" | "days" | "w" | "week" | "weeks" | "M" | "month" | "months" |
+            "y" | "year" | "years" => {}
+            _ => return false
+        }
+    }
+    positive
+}
+
+priv fn tmpfile_problem(line: str) -> str {
+    let words = line.split(" ")
+    if words.len() < 6 { return "incomplete tmpfiles entry" }
+    let path = words[1]
+    if !path.starts_with("/") || (path != "/" && !is_etc_path("/etc$path")) { return "use an absolute path without . or .. parts" }
+    if words[0] == "w" {
+        if !path.starts_with("/sys/") { return "sys_value needs a file under /sys" }
+        return ""
+    }
+    if words.len() != 6 || !is_user_name(words[3]) || !octal_mode(words[2]) {
+        return "a folder needs one path, an octal mode and a user name"
+    }
+    if is_of_system(path, true) { return "folder cannot change $path. The system manages this path" }
+    let reserved: Vec<str> = [
+        "/", "/etc", "/nix", "/usr", "/boot", "/run", "/root", "/tmp",
+        "/var", "/var/lib", "/var/tmp", "/var/log", "/home",
+    ]
+    if reserved.contains(path) || (path.starts_with("/home/") && path.split("/").len() == 3) {
+        if path == "/tmp" { return "for /tmp use a File in /etc/tmpfiles.d with text such as d /tmp 1777 root root 10d" }
+        return "folder cannot change $path. Choose a folder below it"
+    }
+    if words[5] != "-" && !valid_age(words[5]) { return "give delete_after a positive age with a unit, such as 10d" }
+    ""
+}
+
+priv fn sysctl_problem(line: str) -> str {
+    if line == "" || line.starts_with("#") || line.starts_with(";") { return "" }
+    let pair = std.text.split_once(line, "=") catch { NotFound => return "expected a kernel key and = value" }
+    let key = pair.before.trim().replace("/", ".")
+    if key.starts_with("-") { key = key[1..].trim() }
+    if key == "" || !only_has(key, "._-") || key.starts_with(".") || key.ends_with(".") || key.contains("..") {
+        return "give one kernel key without wildcards"
+    }
+    if key == "kernel.modules_disabled" || key == "kernel.kexec_load_disabled" || key == "vm.drop_caches" ||
+        key == "vm.compact_memory" || key.ends_with(".route.flush") {
+        return "cannot restore this kernel key on undo"
+    }
+    ""
+}
+
+priv fn live_problem(f: File) -> str {
+    for suffix in [".mode", ".uid", ".gid"] {
+        if f.path.ends_with(suffix) { return "$suffix is reserved for the rights of a file" }
+    }
+    for dir in ["sysctl.d", "modprobe.d", "modules-load.d", "tmpfiles.d", "udev/rules.d", "dbus-1/system.d"] {
+        let prefix = "/etc/$dir/"
+        if !f.path.starts_with(prefix) { continue }
+        let file = f.path[prefix.len()..]
+        let suffix = if dir == "udev/rules.d" { ".rules" } else { ".conf" }
+        if file.contains("/") || file.starts_with(".") || !file.ends_with(suffix) { return "use a file ending in $suffix directly in $prefix" }
+        if has_control(f.text, true) { return "remove control characters" }
+        let lines = f.text.lines()
+        if (file.starts_with("00-agos-") && dir == "tmpfiles.d") ||
+            (file.starts_with("90-agos-") && (dir == "sysctl.d" || dir == "modules-load.d")) ||
+            (file.starts_with("zz-agos-") && dir == "modprobe.d" && f.text.starts_with("options ")) {
+            if lines.len() != 1 { return "a setting must fit on one line" }
+        }
+        for raw in lines {
+            let line = raw.trim()
+            if line.ends_with("\\") { return "remove the trailing backslash" }
+            if dir == "sysctl.d" {
+                let reason = sysctl_problem(line)
+                if reason != "" { return reason }
+            }
+            if dir == "tmpfiles.d" && file.starts_with("00-agos-") { return tmpfile_problem(line) }
+        }
+    }
+    ""
+}
+
+priv fn check_file(machine: str, f: File, mut found: Vec<Invalid>) {
+    let name = machine.clone()
+    let path = f.path.clone()
+    if secret(f.text) || secret(f.mode) || secret(f.owner) || secret(f.group) {
+        found.push(FileInvalid.SecretInFile { name, path }.to_invalid())
+    } else if f.mode != "" && !octal_mode(f.mode) {
+        found.push(FileInvalid.BadFileMode { name, path, mode: f.mode.clone() }.to_invalid())
+    } else if !is_user_name(f.owner) {
+        found.push(FileInvalid.BadFileOwner { name, path, owner: f.owner.clone() }.to_invalid())
+    } else if !is_user_name(f.group) {
+        found.push(FileInvalid.BadFileGroup { name, path, group: f.group.clone() }.to_invalid())
+    } else {
+        let reason = live_problem(f)
+        if reason != "" { found.push(FileInvalid.BadLiveRecord { name, path, reason }.to_invalid()) }
+    }
+}

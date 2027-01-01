@@ -78,6 +78,24 @@ sudo journalctl -q -b -o short-monotonic -t agos-guard | tail -n 12
 exit "$failed"
 SH
 }
+# A file that sshd takes, and that refuses every key. Nobody can see that before the switch.
+sshd_refuses_keys() {
+  local before text
+  trusted
+  before=$(system)
+  config ""
+  text=$({ in_vm cat /etc/ssh/sshd_config; echo "PubkeyAcceptedAlgorithms ecdsa-sha2-nistp521"; } | jq -Rs .) || return
+  cat >>"$try/config/mine.blood" <<BLOOD
+pub fn files() -> Vec<File> { [File { path: "/etc/ssh/sshd_config", text: $text }] }
+BLOOD
+  sed -i '0,/services: services()/s//&, files: files()/' "$try/config/machines.blood"
+  applied "$short" &
+  job=$!
+  comes_back 90 || { wait "$job"; return 1; }
+  wait "$job"
+  sshd_starts && as_before "$before" && went_back | tee -a /dev/stderr | grep -q " went back to $before: " &&
+    in_vm '! sudo "$(readlink "/proc/$(systemctl show -P MainPID sshd)/exe")" -T | grep -i "^pubkeyacceptedalgorithms ecdsa-sha2-nistp521$"'
+}
 there_are_two() {
   second_machine || { echo "FAIL S5.1  a second machine"; failed=1; }
   # Its name must be in the system that runs before the change.
@@ -88,6 +106,8 @@ tests() {
   apply . >/dev/null
   there_are_two
   expect S5.1 "another machine cannot log in, and this one can: back in 90 s" whole second_cannot_log_in
+  start_again
+  expect S5.1 "a new file for sshd refuses every key: back in 90 s" whole sshd_refuses_keys
   start_again
   expect - "a change that turns SSH off stays" whole ssh_is_off_on_purpose
   timed "ask another machine"

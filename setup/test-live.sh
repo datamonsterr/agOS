@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Which switches load the ports: each one that changes them, and no other. Systems are small folders here.
+# Which switches have to load the ports: each one that changes them, and no other. Systems are small folders here.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
@@ -15,20 +15,19 @@ own web 80
 own web-tools 80
 # shellcheck source=/dev/null
 . nix/agos/live.sh
-limited() { "$@"; } # Only a limit on the time, in activate.sh
-agos-load-ports() { echo "load ${1#"$work/"}"; }
 switch() { # WANTED NEW OLD...
   local wanted=$1 out
   shift
   # Without a PATH, each process that it starts is an error.
-  out=$(PATH='' live_folders "${@/#/$work/}" 2>&1) || out+=" and it failed"
+  # shellcheck disable=SC2154 # live_diff fills it
+  out=$(PATH='' live_diff "${@/#/$work/}" 2>&1 && echo "${changes[ports]+load}") || out+=" and it failed"
   if [[ $out == "$wanted" ]]; then echo "ok   $*"; else echo "FAIL $*: \"$out\", and not \"$wanted\""; failed=1; fi
 }
-switch "load open/agos/ports" open closed
-switch "load closed-tools/agos/ports" closed-tools open
-switch "load open/agos/ports" open open closed
+switch load open closed
+switch load closed-tools open
+switch load open open closed
 switch "" closed-tools closed
 switch "" web-tools web
-switch "load web/agos/ports" web closed
-switch "load closed/agos/ports" closed web
+switch load web closed
+switch load closed web
 exit "$failed"

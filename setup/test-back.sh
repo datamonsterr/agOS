@@ -13,6 +13,7 @@ cat >"$dir/commands/command" <<'STUB'
 name=${0##*/}
 for word; do [[ $word == -* || $word == */* ]] || { [[ $name != systemctl && $name != switch-to-configuration && $name != agos-home ]] || name+=" $word"; break; }; done
 echo "$name" >>"$ROOT/ran"
+[[ $name != "systemctl restart" ]] || echo "$*" >>"$ROOT/restarted"
 if [[ $name == "$BAD" && $HOW == slow ]]; then
   sleep 9
 elif [[ $name == "$BAD" || $BAD == "every systemctl" && $name == systemctl* ]]; then
@@ -71,7 +72,7 @@ for path in entries.iterdir():
         path.rename(root / "gone" / path.name)
 PYTHON
 } >"$dir/builder"
-for name in systemctl nix-env sync agos-load-ports agos-check agos-guard unshare; do ln -s command "$dir/commands/$name"; done
+for name in systemctl nix-env sync agos-files agos-load-ports agos-check agos-guard unshare; do ln -s command "$dir/commands/$name"; done
 
 # Everything that it reaches on a machine is below $root instead.
 machine() { # ROOT BASE [LOADER]
@@ -83,7 +84,7 @@ machine() { # ROOT BASE [LOADER]
     mkdir -p "$root/$system"/{etc,agos,bin,sw/bin,units/multi-user.target.wants,files}
     if [[ $2 != other ]]; then ln -s "$root/base" "$root/$system/base"; fi
     echo "$system" | tee "$root/$system"/{agos/{ports,home},etc/file,files/"$system",units/{both,quiet,$system}.service} >/dev/null
-    echo "ports $system" >"$root/$system/agos/live"
+    printf '%s\n' "ports $system" "sysctl $system" "sshd $system" >"$root/$system/agos/live"
     for n in both "$system"; do ln -s "../$n.service" "$root/$system/units/multi-user.target.wants/"; done
     # Each system has its own linker, see agos-activate.
     for n in agos/setup-etc bin/switch-to-configuration sw/bin/agos-home; do ln -s "$dir/commands/command" "$root/$system/$n"; done
@@ -113,7 +114,7 @@ machine() { # ROOT BASE [LOADER]
   echo "$root/bad" >"$root/run/agos-live"
   # shellcheck disable=SC2016
   { echo 'set -euo pipefail'; cat nix/agos/live.sh 2>/dev/null || true; cat nix/agos/activate.sh; } |
-    sed -E "/EUID == 0/d; s#(^|[^A-Za-z0-9_}/.])/(run|etc|boot|home|nix/var)/#\1$root/\2/#g; s#/\.agos-remote/#$root&#g; s#~agent/#$root/home/agent/#g" >"$root/activate"
+    sed -E "/EUID == 0/d; s#python3 -IS \"[$]LIVE_FILES\"#agos-files#; s#(^|[^A-Za-z0-9_}/.])/(run|etc|boot|home|nix/var)/#\1$root/\2/#g; s#/\.agos-remote/#$root&#g; s#~agent/#$root/home/agent/#g" >"$root/activate"
 }
 apply() { # ROOT SYSTEM BAD: what fails
   status=0
@@ -145,6 +146,7 @@ one() { # BASE HOW BAD
   machine "$root" "$1"
   back "$root" "$3" "$2"
   ((seconds < 20)) || wrong+=" it took $seconds s."
+  grep -qs "sshd\.service" "$root/restarted" || wrong+=" sshd does not start again with its old settings."
   [[ $3 == "switch-to-configuration test" ]] || is "$root/run/current-system" "$root/good" || wrong+=" the good system does not run."
   [[ $keeps == *" $3 "* ]] || is "$root/nix/var/nix/profiles/system" "$root/good" || wrong+=" the good system is not the default."
   # What depends on a step that did not work cannot follow: nobody makes a system the default that has no start.
@@ -178,7 +180,7 @@ for base in same other dropins; do
   machine "$root" "$base"
   back "$root" none works
   sort -u "$root/ran" >"$dir/$base-all"
-  if ((status)) || ! is "$root/run/current-system" "$root/good" || ! is "$root/nix/var/nix/profiles/system" "$root/good"; then
+  if ((status)) || ! grep -q agos-files "$root/ran" || ! grep -q "sshd\.service" "$root/restarted" || ! is "$root/run/current-system" "$root/good" || ! is "$root/nix/var/nix/profiles/system" "$root/good"; then
     echo "wrong: it does not go back at all, $base base"
     cat "$root/said"
     exit 1
