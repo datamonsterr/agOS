@@ -97,15 +97,19 @@ u10_folder_age_and_undo() {
 }
 
 u2_sshd_part() {
-  local base_sshd good_sshd allow_sshd before
+  local base_sshd good_sshd bad_sshd before deny
   base_sshd=$(in_vm cat /etc/ssh/sshd_config) || return
   good_sshd=$(blood_str "${base_sshd}"$'\nPort 2223\n') || return
-  allow_sshd=$(blood_str "${base_sshd}"$'\nAllowUsers no_such_user\n') || return
   config_files "Part { files: [File { path: \"/etc/ssh/sshd_config\", text: $good_sshd }] }" || return
   in_vm 'ss -Hlt "sport = :2223" | grep -q .' || return
   before=$(system) || return
   [[ -n $before ]] || return
-  ! config_files "Part { files: [File { path: \"/etc/ssh/sshd_config\", text: $allow_sshd }] }" >"$state/refused" 2>&1 || return
+  for deny in 'AllowUsers no_such_user' 'DenyUsers agent' 'AllowGroups root' 'DenyGroups users' 'PubkeyAuthentication no' 'AuthorizedKeysFile none'; do
+    bad_sshd=$(blood_str "$deny"$'\n'"$base_sshd"$'\n') || return
+    ! config_files "Part { files: [File { path: \"/etc/ssh/sshd_config\", text: $bad_sshd }] }" >"$state/refused" 2>&1 || return
+    grep -q 'keep port 22 and public key login' "$state/refused" || { cat "$state/refused"; return 1; }
+    ! grep -q 'so this machine is back on' "$state/refused" || return
+  done
   [[ $(system) == "$before" ]] && in_vm 'ss -Hlt "sport = :2223" | grep -q .'
 }
 
@@ -114,5 +118,5 @@ tests() {
   expect U4 "replacing sshd_config adds a port, lock-outs are refused pre-switch, and logrotate becomes a link" u4_replace_sshd_and_logrotate
   expect U4 "a directory with a local file blocks a replacement before the new service starts" file_in_the_way
   expect U10 "a folder has owner and mode, 2 s age deletes only old files, bad ages and paths are refused, undo keeps it" u10_folder_age_and_undo
-  expect - "sshd_config replacement adds a port and refuses AllowUsers before switching (U2, partial)" u2_sshd_part
+  expect - "sshd_config replacement adds a port and refuses login restrictions before switching (U2, partial)" u2_sshd_part
 }
