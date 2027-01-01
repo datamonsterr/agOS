@@ -14,6 +14,23 @@ priv fn environment(s: fleet.Service) -> str {
     out
 }
 
+priv fn key_conditions(s: fleet.Service) -> str {
+    let out = ""
+    for key in s.keys { out.push("ConditionPathExists=/run/agos/keys/$key\n") }
+    out
+}
+
+priv fn credentials(s: fleet.Service) -> str {
+    let out = ""
+    for key in s.keys { out.push("LoadCredential=$key:/run/agos/keys/$key\n") }
+    out
+}
+
+priv fn trigger_header(s: fleet.Service, section: str) -> str {
+    let unit = if s.keys.is_empty() { "" } else { "[Unit]\n${key_conditions(s)}" }
+    "$unit[$section]\n"
+}
+
 /// Keep the old order of lines. A switch restarts a service when its text changes.
 priv fn service_section(s: fleet.Service, path: str, start: str, state: bool) -> str {
     let user = match s.user {
@@ -56,9 +73,11 @@ pub fn service_unit(s: fleet.Service, path: str, scripts: str) -> str {
     let out = "[Unit]\nDescription=${s.name}, from the config\nAfter=network.target\nStartLimitIntervalSec=0\n"
     if s.user is .Agent { out.push("After=agos-home.service\n") }
     if !s.on_fail.is_empty() { out.push("OnFailure=agos-failed@${s.name}.service\n") }
+    out.push(key_conditions(s))
     out.push("${files_mark(s)}$scripts")
     let start = if s.when is .OnConnect { to } && s.run.is_empty() { proxy(to) } else { "/bin/sh -c ${argument(s.run)}" }
     out.push(service_section(s, path, start, true))
+    out.push(credentials(s))
     out.push(environment(s))
     if !s.on_fail.is_empty() { out.push(note_stop(s.name)) }
     out.push(match s.when {
@@ -71,7 +90,7 @@ pub fn service_unit(s: fleet.Service, path: str, scripts: str) -> str {
 }
 
 priv fn add_socket(mut t: Tree, s: fleet.Service, to: str, path: str) {
-    let out = "[Socket]\nRemoveOnStop=yes\n"
+    let out = "${trigger_header(s, "Socket")}RemoveOnStop=yes\n"
     for port in s.open_ports { out.push("ListenStream=$port\n") }
     if !to.is_empty() && !s.run.is_empty() {
         let name = "agos-proxy@${s.name}.service"
@@ -125,12 +144,14 @@ priv fn scripts_mark(base: str, run: str) -> str needs { std.sys.Fs } fails { st
 /// systemd starts the wanted units at boot. agos-check reads the same list and their ports.
 priv fn add_services(mut t: Tree, base: str, m: fleet.Machine, index: Index) needs { std.sys.Fs } fails { std.sys.IoError } {
     let list = ""
+    let keys = ""
     for s in m.services {
         if s.is_drop_in() {
             drop_in(mut t, s)
             continue
         }
         let programs = service_path(mut t, s, index)?
+        if !s.keys.is_empty() { keys.push("${s.name} ${std.text.join(s.keys, " ")}\n") }
         t.put_text("units/${s.name}.service", service_unit(s, programs, scripts_mark(base, s.run)?))
         if !s.on_fail.is_empty() { t.put_text("units/agos-failed@${s.name}.service", failure_unit(s, programs)) }
         let (target, unit) = match s.when {
@@ -145,7 +166,7 @@ priv fn add_services(mut t: Tree, base: str, m: fleet.Machine, index: Index) nee
                 ("sockets", "${s.name}.socket")
             }
             .OnChange { path } => {
-                t.put_text("units/${s.name}.path", "[Path]\nPathChanged=${path.replace("%", "%%")}\n${more(s, true)}")
+                t.put_text("units/${s.name}.path", "${trigger_header(s, "Path")}PathChanged=${path.replace("%", "%%")}\n${more(s, true)}")
                 ("paths", "${s.name}.path")
             }
             .OnDemand => continue
@@ -162,6 +183,7 @@ priv fn add_services(mut t: Tree, base: str, m: fleet.Machine, index: Index) nee
         list.push("agos-update.timer\n")
     }
     if list != "" { t.put_text("agos/services", list) }
+    if keys != "" { t.put_text("agos/keys", keys) }
     // The base always has sshd, and this turns it off. A closed port is not enough: Tailscale lets everything of
     // its network in, before our firewall.
     if !m.ssh { t.put("units/sshd.service", .Link { to: "/dev/null" }) }
