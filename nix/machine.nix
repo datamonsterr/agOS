@@ -61,6 +61,14 @@ let
   closedPorts = portRules (openSsh + "-A agos-ports -j RETURN\n-A nixos-fw -j agos-ports\n");
   # A bad list fails activation, but must leave firewall.service running with closedPorts.
   loadPorts = "-${lib.getExe agos.loadPorts} /run/current-system/agos/ports";
+  refreshKeys = {
+    startLimitIntervalSec = 0;
+    path = [ pkgs.systemd ];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${lib.getExe pkgs.python3} -IS ${./agos/keys.py}";
+    };
+  };
   # What NixOS does for /etc in each activation, for the folder in $1. It does not follow a link there, and
   # would find nothing and delete /etc/sudoers and the SSH keys.
   setupEtc =
@@ -120,14 +128,16 @@ in
     pathConfig.PathChanged = "/run/agos/keys";
     startLimitIntervalSec = 0;
   };
-  systemd.services.agos-keys = {
+  systemd.services.agos-keys = refreshKeys // {
     description = "Start services with their new keys";
-    startLimitIntervalSec = 0;
-    path = [ pkgs.systemd ];
-    serviceConfig = {
-      Type = "oneshot";
-      ExecStart = "${lib.getExe pkgs.python3} -IS ${./agos/keys.py}";
-    };
+    onSuccess = [ "agos-keys-check.service" ];
+    onFailure = [ "agos-keys-check.service" ];
+  };
+  # PathChanged can miss a rename between the last stat and the exit of the service.
+  # Check once with the path watching again, before handling the next notification.
+  systemd.services.agos-keys-check = refreshKeys // {
+    description = "Check for keys replaced during a restart";
+    before = [ "agos-keys.service" ];
   };
   # firewall-start runs with -e and has yet to block anything. Only link a closed chain here.
   # Some bad rules load in a chain but then prevent the jump from INPUT. Load the config after

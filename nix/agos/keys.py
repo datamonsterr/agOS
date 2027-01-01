@@ -63,15 +63,6 @@ with open("/run/agos-activate.lock", "a") as lock:
         with open("agos/keys") as f:
             services = {name: keys for name, *keys in map(str.split, f) if wanted.get(name) != name + ".timer"}
 
-        # A second rename can arrive while systemctl is waiting for a stop.
-        previous = {}
-        failed = False
-        while True:
-            current = ready(services)
-            changes = {name: t for name, t in current.items() if previous.get(name) != t}
-            if not changes:
-                break
-            failed |= refresh(changes, wanted)
-            previous = current
-        if failed:
+        changed = ready(services)
+        if changed and refresh(changed, wanted):
             raise SystemExit(1)
