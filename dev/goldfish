@@ -23,8 +23,8 @@ tree() {
 
 # The criteria of a commit, without their marks.
 criteria() { git show "$1:SPEC.md" | { grep -E '^\| S[0-9]+\.[0-9]+ \|' || true; } | sed -E 's/ \| [^|]* \|$//' | LC_ALL=C sort; }
-# The criteria that a commit marks as done.
-finished() { git show "$1:SPEC.md" | { grep '✅ |$' || true; } | { grep -oE '^\| S[0-9]+\.[0-9]+ ' || true; } | LC_ALL=C sort; }
+# The criteria that a commit marks as done, also by hand.
+finished() { git show "$1:SPEC.md" | { grep -E '(✅|✋) \|$' || true; } | { grep -oE '^\| S[0-9]+\.[0-9]+ ' || true; } | LC_ALL=C sort; }
 
 # Two agents that change one file cost a rebase, and maybe a design. So the plan knows it before the code.
 others() {

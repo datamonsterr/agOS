@@ -94,6 +94,7 @@ is "easier, while building it" 1 "S3.4" spec '| S3.4 | One agent succeeds | ✅ 
 is "a criterion is gone" 1 "S3.4" spec '' goal/g5-lock "$reviewed"
 is "easier and done, from a branch with another name" 1 "S3.4" spec '| S3.4 | One agent succeeds | ✅ |\n' fix/x "$reviewed"
 is "done, from a branch with another name" 1 "nobody else read the plan" spec '| S3.4 | Two agents both succeed | ✅ |\n' fix/x "It works"
+is "done by hand, from a branch with another name" 1 "nobody else read the plan" spec '| S3.4 | Two agents both succeed | ✋ |\n' fix/x "It works"
 is "done and reviewed, from a branch with another name" 0 "" spec '| S3.4 | Two agents both succeed | ✅ |\n' fix/x "$reviewed"
 is "a change of its own, not reviewed" 1 "nobody else read the plan" spec '| S3.4 | One agent succeeds | ⬜ |\n' spec/s3.4 "It works"
 is "a change of its own, reviewed" 0 "" spec '| S3.4 | One agent succeeds | ⬜ |\n' spec/s3.4 "$reviewed"
