@@ -269,6 +269,21 @@ pub fn test_home() -> Home {
     [[ $(system) == "$before" ]] || { echo "system changed after broken $sh start line"; cat "$state/err"; return 1; }
     grep -iq "$sh" "$state/err" || { echo "no diagnostic naming $sh"; cat "$state/err"; return 1; }
   done
+  # These two fragments together parse. Each start text must stand on its own.
+  if apply_shell 'namespace fleet
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.shell.start = [
+        StartLines { shell: .Bash, text: "if true; then" },
+        StartLines { shell: .Bash, text: "echo bad; fi" },
+    ]
+    h
+}' >"$state/err" 2>&1; then
+    echo "two broken start texts were accepted together"
+    return 1
+  fi
+  [[ $(system) == "$before" ]] && grep -Fq "shell.start[0]" "$state/err" &&
+    grep -Fq "shell.start[1]" "$state/err" || { cat "$state/err"; return 1; }
   check_vm __SSH_OK__ 'true && echo __SSH_OK__'
 }
 
@@ -302,7 +317,7 @@ pub fn test_home() -> Home {
   check_vm __CLAUDE_OK__ '
     set -eu
     rm -f /tmp/cc-alias-out /tmp/cc-alias-log
-    coproc MODEL { exec python3 /tmp/model.py "cc-hi >/tmp/cc-alias-out"; }
+    coproc MODEL { exec python3 /tmp/model.py "cc-hi >/tmp/cc-alias-out && test -z \"\${CC_START-}\" || echo failed >>/tmp/cc-alias-out"; }
     read -r port <&"${MODEL[0]}"
     ANTHROPIC_BASE_URL=http://127.0.0.1:$port ANTHROPIC_API_KEY=none timeout 60 claude -p "Run it" </dev/null >/tmp/cc-alias-log 2>&1 || true
     kill "$MODEL_PID"; wait "$MODEL_PID" || true
@@ -311,7 +326,7 @@ pub fn test_home() -> Home {
       cat /tmp/cc-alias-log
       exit 1
     fi
-    grep -Fx "CLAUDE_ALIAS_OK" /tmp/cc-alias-out || { echo "unexpected /tmp/cc-alias-out:"; cat /tmp/cc-alias-out; exit 1; }
+    [[ $(</tmp/cc-alias-out) == CLAUDE_ALIAS_OK ]] || { echo "unexpected /tmp/cc-alias-out:"; cat /tmp/cc-alias-out; exit 1; }
     rm -f /tmp/cc-alias-out /tmp/cc-alias-log /tmp/model.py
     echo __CLAUDE_OK__
   ' || return
@@ -337,6 +352,11 @@ pub fn test_home() -> Home {
     grep -Fq "USER_BASHRC_OK=1" ~/.bashrc || { echo "~/.bashrc was overwritten:"; cat ~/.bashrc; exit 1; }
     got=$(bash -ic "printf \"%s|%s\" \"\${USER_BASHRC_OK:-MISSING}\" \"\$(cc-hi)\"" </dev/null 2>/dev/null)
     [[ $got == "1|USER_BASHRC_WINS" ]] || { echo "expected 1|USER_BASHRC_WINS, got: $got"; exit 1; }
+    mv ~/.bashrc ~/.my-bashrc
+    ln -s .my-bashrc ~/.bashrc
+    agos-home link /run/current-system
+    [[ $(readlink ~/.bashrc) == .my-bashrc ]] && grep -Fq "USER_BASHRC_OK=1" ~/.my-bashrc || exit 1
+    mv -Tf ~/.my-bashrc ~/.bashrc
     echo __USER_WINS_OK__
   '
 }
