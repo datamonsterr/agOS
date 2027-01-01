@@ -66,13 +66,13 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U1 | add and remove a program | 1,273 | ✅ |
 | U2 | run a program as a service: again after a crash and at boot, or when something connects to it, calls it over D-Bus or changes a file. With its own user, folder, limits, environment and rights, a step before the first start, and only the files and devices that it names | 1,027 | ⬜ |
 | U3 | run a program at a time of day or every few minutes, also when the machine was off at that time | 596 | ✅ |
-| U4 | put a file in `/etc` with an owner and rights | 888 | ⬜ |
+| U4 | put a file in `/etc` with an owner and rights | 888 | ✅ |
 | U5 | open a port to every network, or only to one interface or address, forward one to a container, VM or other machine, and stop one user or service from reaching a network | 891 | ⬜ |
 | U6 | add a user or a group, put a user in a group, and give it the ID ranges that containers without root need | 1,205 | ⬜ |
 | U7 | change a kernel setting (sysctl), or a value in `/sys` also when its device appears later | 664 | ⬜ |
 | U8 | load or block a kernel module, set its options, and add one that CI built, or firmware | 1,051 | ⬜ |
 | U9 | set an environment variable for every program, also for services and commands over SSH | 891 | ⬜ |
-| U10 | have a folder made with an owner and rights, and old files in it deleted | 812 | ⬜ |
+| U10 | have a folder made with an owner and rights, and old files in it deleted | 812 | ✅ |
 | U11 | run a container image as a service | 317 | ⬜ |
 | U12 | start a virtual machine with KVM, UEFI and a network, and throw it away or have it back after a restart | 477 | ⬜ |
 | U13 | run and build programs for another processor, such as arm64, and start a file of another format, such as an AppImage | 401 | ⬜ |
