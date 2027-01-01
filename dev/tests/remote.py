@@ -679,21 +679,32 @@ exec chrt -f 99 sh -c 'for c in $(seq 0 $(($(nproc) - 1))); do taskset -c $c chr
 def hangs(machine):
     """A real one: nothing answers any more, and then the watchdog of the computer ends it."""
     assert machine.says(), "its console did not answer before the hang"
-    started, resets = time.monotonic(), machine.events.count("WATCHDOG")
-    # It can hang before it says that the command has ended.
-    said = ""
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        said = ssh("root", f"exec 2>&1\n{HANG}", seconds=10, check=False)
-    answers = machine.says()
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        answers = answers or "here" in ssh("root", "echo here", seconds=10, check=False)
-    machine.ask("query-status")
-    assert not answers and machine.events.count("WATCHDOG") == resets, f"the machine did not hang: {said}"
+    resets, tried = machine.events.count("WATCHDOG"), []
+    for _ in range(6):
+        started = time.monotonic()
+        # It can hang before it says that the command has ended. And an installer that has just started can refuse a login.
+        try:
+            done = subprocess.run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-l", "root", "studio", HANG], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+            tried.append(f"ssh ended with {done.returncode}: {done.stdout}{done.stderr}")
+        except subprocess.TimeoutExpired:
+            tried.append("ssh did not end")
+        # The loops need a moment until they have all processors.
+        time.sleep(5)
+        answers = ["its console"] if machine.says() else []
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            answers += ["SSH"] if "here" in ssh("root", "echo here", seconds=10, check=False) else []
+        machine.ask("query-status")
+        assert machine.events.count("WATCHDOG") == resets, "the watchdog was faster than this test"
+        if not answers:
+            break
+        tried[-1] += f", and then {' and '.join(answers)} answered"
+    else:
+        raise AssertionError("the machine did not hang: " + "; ".join(tried))
     while machine.events.count("WATCHDOG") == resets:
         assert time.monotonic() - started < 200, "the machine hangs, and its watchdog does nothing"
         time.sleep(1)
         machine.ask("query-status")
-    print(f"--    {machine.name}: it hung, and its watchdog restarted it after {time.monotonic() - started:.0f} s")
+    print(f"--    {machine.name}: it hung ({'; '.join(tried)}), and its watchdog restarted it after {time.monotonic() - started:.0f} s")
 
 
 def killed():
