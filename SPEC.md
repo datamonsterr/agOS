@@ -93,7 +93,7 @@ A "no" names the line of the config that would allow it, and an agent may propos
 
 | | Done when | |
 |---|---|---|
-| S5.1 | After a switch, another machine must be able to log in. If none can, the old system is back in 90 s or less, also when the program that switched was killed. A machine that is alone tests itself. Could nobody log in before the switch either, it warns and nothing goes back | ⬜ |
+| S5.1 | After a switch, another machine must be able to log in. If none can, the old system is back in 90 s or less, also when the program that switched was killed. A machine that is alone tests itself. Could nobody log in before the switch either, it warns and nothing goes back | ✅ |
 | S5.2 | `agos undo --on MACHINE` takes 10 s or less from any other machine, also when its config, its `agos` command, a store path or its SSH server is broken. Then the agent there fixes the config and applies it again | ⬜ |
 | S5.3 | A service of an agent goes on after its session, and the machine can say who started it and why. GOAT 2 is such a service, with its version in the config: a switch or one killed agent ends no other agent, and an update of GOAT 2 waits until no agent works | ⬜ |
 | S5.4 | A new system becomes the default only after it started and passed `agos-check`. Before that, the last good one starts by itself, with UEFI and with BIOS | ⬜ |

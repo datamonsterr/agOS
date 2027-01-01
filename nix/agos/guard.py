@@ -36,6 +36,7 @@ TRIAL = 300
 HANGS = 600  # no switch takes that long
 STEP = 6  # one command, or the time that a card needs for its connection
 LOOK = 9  # all commands of one look together
+SWITCH = 5  # most switches are done by then. A look before the end of one would say nothing, and make it slower
 # Not below /var/lib: there, a service can take a folder of any name for itself.
 HOME = Path("/nix/var/agos-guard")
 STATE, REASON, RESERVE, TOOLS = HOME / "trial.json", HOME / "went-back", HOME / "reserve", HOME / "tools"
@@ -454,7 +455,7 @@ def logged_in(cursor, after):
     """Somebody who came from outside since the last look, and after that time: who came before a switch has seen the
     system before."""
     done = run("journalctl", "--boot", "--quiet", "--output=short-unix", "--show-cursor", "--identifier=sshd", "--identifier=sshd-session", "_UID=0",
-               *([f"--after-cursor={cursor}"] if cursor else ["--lines=0"]))
+               *([f"--after-cursor={cursor}"] if cursor else [f"--since=@{int(after)}"]))
     own = {a["local"] for card in ip("addr") for a in card["addr_info"]} | {THERE, THERE6}
     found = re.search(r"(?m)^-- cursor: (.*)$", done.stdout)
     who = {address for at, address in re.findall(r"(?m)^(\d+\.\d+) \S+ \S+: Accepted \S+ for \S+ from (\S+) port", done.stdout) if float(at) > after}
@@ -744,7 +745,8 @@ def watch():
         if not mine:
             return
         FIRST.unlink(missing_ok=True)
-        cursor = logged_in(None, 0)[1]
+        # Who came before us was counted, when somebody watched then.
+        cursor, started = None, time.time()
         trial = load()
         if trial and trial["boot"] != read(BOOT):
             with lock(SWITCH_LOCK):
@@ -769,8 +771,14 @@ def watch():
                         save(trial)
                 nap(10)
                 continue
+            if trial and at - trial["since"] < SWITCH:
+                with lock(SWITCH_LOCK, wait=False) as free:
+                    pass
+                if not free:
+                    time.sleep(0.1)
+                    continue
             now = switch_of(trial) if trial else None
-            here, next_cursor, wrong, ours, new_keys = one_look(trial, cursor, now[-1]) if trial else (False, cursor, None, False, [])
+            here, next_cursor, wrong, ours, new_keys = one_look(trial, cursor, max(now[-1], started)) if trial else (False, cursor, None, False, [])
             with lock(SWITCH_LOCK, wait=False) as free:
                 trial = load()
                 if not trial:

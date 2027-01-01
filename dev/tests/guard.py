@@ -97,6 +97,9 @@ class Machine:
         if self.now > self.until:
             raise Late
 
+    def time(self):
+        return time.time()
+
     def nap(self, seconds):
         self.sleep(seconds)
 
@@ -349,6 +352,18 @@ def evidence_is_of_this_switch():
         check("only who came after the switch counts", g.STATE.exists() == stays, (age, SAID[-4:]))
 
 
+def who_came_long_ago():
+    """The service was killed while nobody can log in, and its journal has somebody from before that."""
+    m = Machine(refuses=[BAD])
+    trial_of(m, BAD)
+    os.utime(g.LIVE, (0, 0))
+    os.utime(g.CURRENT, (0, 0), follow_symlinks=False)
+    m.logins.append(time.time() - 1)
+    real_write(g.SEEN, str(m.now - 20))
+    m.watch(1000)
+    check("that does not count again", m.system() == GOOD and m.back_at - m.lost_at <= 20, (m.system(), m.back_at - m.lost_at))
+
+
 def who_came_from_outside():
     Machine()
     g.logged_in = real_logged_in
@@ -358,6 +373,20 @@ def who_came_from_outside():
     for at, who, want in ((100.5, "192.0.2.9", True), (99.5, "192.0.2.9", False), (100.5, "192.0.2.1", False), (100.5, g.THERE, False), (100.5, "2001:db8::9", True)):
         said[:] = [line.format(f"{at:.6f}", who)]
         check("a login", g.logged_in("c", 100.0) == (want, "s=1;i=2"), (at, who, g.logged_in("c", 100.0)))
+
+
+def quiet_while_it_switches():
+    """A look would take time from the switch. But one that hangs must not stop all looks."""
+    for held, looks in ((2, 0), (100, 1)):
+        m = Machine(refuses=[BAD])
+        m.until = m.now + 1000
+        m.begin(BAD)
+        start, seen = m.now, []
+        real = m.look
+        g.look = lambda before=None: seen.append(m.now) or real(before)
+        with g.lock(g.SWITCH_LOCK):
+            m.watch(held)
+        check("no look for 5 s, and then one", bool(seen) == bool(looks) and all(at - start >= 4.9 for at in seen), (held, seen, start))
 
 
 def menu_of_the_boot_loader():
@@ -642,7 +671,7 @@ def firewall():
 
 
 TESTS = (every_decision, old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
-         no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, who_came_from_outside, menu_of_the_boot_loader, look_has_an_end,
+         no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
          keys_belong_to_a_system, always_with_the_lock, no_restart_while_somebody_can_log_in, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall)
 if not WANTED:
     # They do not need each other.
