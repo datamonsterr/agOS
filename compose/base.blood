@@ -36,7 +36,7 @@ priv fn in_base(base: str, path: str) -> Option<str> needs { std.sys.Fs } fails 
 priv fn agent_conflict(file: str, path: str) -> bool {
     if file == path || file.starts_with("$path/") || path.starts_with("$file/") { return true }
     // setup-etc stages links in .tmp, reads .mode, and uses .uid and .gid for copies.
-    file == "$path.tmp" || file == "$path.mode" || path == "$file.tmp" ||
+    file == "$path.tmp" || file == "$path.mode" || (agent_copy(path) && (file == "$path.uid" || file == "$path.gid")) || path == "$file.tmp" ||
         path == "$file.mode" || path == "$file.uid" || path == "$file.gid"
 }
 

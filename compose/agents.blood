@@ -140,6 +140,28 @@ priv fn agent_links(mut links: Map<str, str>, a: fleet.Agents, leaves: Vec<(str,
     }
 }
 
+// Claude skips a linked rule. Codex follows a link to a skill folder but skips a linked SKILL.md.
+priv fn agent_copy(path: str) -> bool {
+    path == "/etc/claude-code/.claude/rules/profile.md" ||
+        (path.starts_with("/etc/codex/skills/") && path.ends_with("/SKILL.md") && path.split("/").len() == 6)
+}
+
+priv fn copy_agents(mut files: Vec<fleet.File>, mut links: Map<str, str>, a: fleet.Agents, leaves: Vec<(str, str)>, folders: Map<str, str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for (path, text) in leaves {
+        let at = path["agents/".len()..].clone()
+        if !agent_copy("/etc/$at") { continue }
+        let _ = links.remove(at)
+        files.push(fleet.File { path: "/etc/$at", text: text.clone(), mode: "0444" })
+    }
+    for skill in a.skills {
+        if skill.from.is_empty() { continue }
+        let at = "codex/skills/${skill.name}/SKILL.md"
+        if links.remove(at).is_none() { continue }
+        let .Some(from) = folders.get_view(skill.from) else { assert false; return }
+        files.push(fleet.File { path: "/etc/$at", text: std.sys.Fs.read_text("$from/SKILL.md")?, mode: "0444" })
+    }
+}
+
 priv fn add_agents(mut t: Tree, a: fleet.Agents, leaves: Vec<(str, str)>, folders: Map<str, str>) {
     for (path, text) in leaves { t.put_text("home/$path", text) }
     for skill in a.skills {
