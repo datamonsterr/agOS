@@ -193,11 +193,13 @@ slow_stop_on_undo() {
   '
 }
 
+boot_service_probe() {
+  boot_probe_service 'svc=; for _ in $$(seq 1 50); do svc=$$(runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user show -P ActiveState boot-svc.service 2>/dev/null || true); [ \"$$svc\" = active ] && break; sleep 0.1; done; extra=\"svc=$$svc\"'
+}
+
 survives_restart_without_login() {
   local svc='Service { name: "boot-svc", run: "sleep infinity" }'
-  local probe
-  probe=$(boot_probe_service 'svc=; for _ in $$(seq 1 50); do svc=$$(runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user show -P ActiveState boot-svc.service 2>/dev/null || true); [ \"$$svc\" = active ] && break; sleep 0.1; done; extra=\"svc=$$svc\"')
-  apply_session "$(user_svc_body '' "$svc")" "$probe" || return
+  apply_session "$(user_svc_body '' "$svc")" "$(boot_service_probe)" || return
 
   halt
   up "$(<"$state/vm")" || return
@@ -211,8 +213,12 @@ survives_restart_without_login() {
 }
 
 undo_removes_user_services() {
+  local before after
   check_vm BOOT_SVC_WAS_ACTIVE 'set -eu; systemctl --user is-active boot-svc.service; echo BOOT_SVC_WAS_ACTIVE' || return
-  apply_session "$(user_svc_body '' '')" || return
+  # Time only the change to the home profile. The machine probe must keep running.
+  before=$(in_vm 'systemctl show -P InvocationID boot-probe.service' </dev/null) || return
+  [[ -n $before ]] || { echo "empty InvocationID for boot-probe.service"; return 1; }
+  apply_session "$(user_svc_body '' '')" "$(boot_service_probe)" || return
   check_vm UNDO_CLEAN '
     set -eu
     if systemctl --user is-active --quiet boot-svc.service; then
@@ -222,7 +228,9 @@ undo_removes_user_services() {
     echo UNDO_CLEAN
   ' || return
   undo_within 1 || return
-  check_vm UNDO_RESTORED 'set -eu; systemctl --user is-active boot-svc.service; echo UNDO_RESTORED'
+  check_vm UNDO_RESTORED 'set -eu; systemctl --user is-active boot-svc.service; echo UNDO_RESTORED' || return
+  after=$(in_vm 'systemctl show -P InvocationID boot-probe.service' </dev/null) || return
+  [[ $before == "$after" ]] || { echo "boot-probe.service changed: $before -> $after"; return 1; }
 }
 
 first_home_unit() {
