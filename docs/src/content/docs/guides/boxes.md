@@ -114,6 +114,17 @@ agos box --name second shot
 
 The extra name selects another box for the same files. A new box defaults to 2G. `--memory` sets the limit at startup or changes it on a running box. When a box has no memory left, its biggest program ends, the command says so, and the rest of the box goes on. `agos box list` shows what each box uses and how many programs ended this way. Outside Git you must supply a name and get no worktree mount.
 
+## Devices and phones
+
+`agos box run` accepts repeatable `--device` flags to pass host hardware or phone sockets into a new box:
+
+- `--device kvm` passes `/dev/kvm` for Android emulators or nested QEMU.
+- `--device gpu` passes `/dev/dri` for GPU acceleration.
+- `--device usbmux` bridges `/run/usbmuxd` (or `/var/run/usbmuxd`) into the box for iOS tooling, surviving `usbmuxd` restarts on reconnect (`usbmuxd` starts on demand via udev when an Apple USB device attaches).
+- `--device adb` bridges the host ADB server (`ADB_SERVER_SOCKET` or `127.0.0.1:5037`) into `/run/box/adb.sock` and sets `ADB_SERVER_SOCKET` inside the box.
+
+Boxes started without `--device` pass no extra devices, start no bridge process and incur no overhead. Adding a device to an already-running box requires `agos box rm` or `--name`.
+
 ## Clean up
 
 The cleanup timer discards a box, its installed apps and its default screenshot when the worktree disappears or after 30 minutes without use. A foreground command counts as use until it exits.

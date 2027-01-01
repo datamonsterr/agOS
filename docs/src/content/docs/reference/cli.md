@@ -28,9 +28,12 @@ sidebar: { order: 1 }
 | `dev/coverage audit REGEX` | Print the verdicts of the matching modules |
 | `dev/vm` | Start or switch the worktree VM and check it |
 | `dev/vm ssh` | Open a guest shell or run the supplied command |
-| `dev/vm off` | Cut the power of this worktree's VM. The next `dev/vm` starts a new one |
+| `dev/vm restart` | Cut the power of the VM and start its default system. With `AGOS_VM_MB=4096` it gets that much memory |
+| `dev/vm off` | Cut the power of this worktree's VM. `dev/vm on` starts its disk again, and the next `dev/vm` starts a new one |
+| `dev/vm on` | Start that disk again and do not wait until it answers |
+| `dev/vm port` | Print the port of SSH on this computer |
 | `dev/vm state` | Print the folder that holds the files of this worktree's VM |
-| `dev/vm down` | Stop the VMs of this worktree and of deleted worktrees, and delete their disks. `dev/vm down other` stops only the VM of the other version in `dev/compare` |
+| `dev/vm down` | Stop the VMs of this worktree and of deleted worktrees, and delete their disks. `dev/vm down other` stops only the VM of the other version in `dev/compare` and `dev/eval` |
 | `dev/vm edit` | Time one change to the guest tools in milliseconds |
 | `dev/vm metric [N]` | Report the 95th percentile over N edits (default 20) |
 | `dev/vm test [PART]` | Run all parts in fresh VMs or select one file from `dev/tests/` by basename without the extension |
@@ -42,6 +45,13 @@ sidebar: { order: 1 }
 | `installer/remote USER@HOST --start-agos` | When the installer has come back and agOS had worked: start that agOS again. `--erase SERIAL --discard-agos` installs again and loses what is new on its disk |
 | `dev/vm test remote` | Do that to virtual machines with a stock Ubuntu. Takes some hours, so CI does not run it. `AGOS_PARTS="bios-install"` selects parts |
 | `dev/compare` | Alternate edits against the baseline prepared with `dev/compare prepare REF`. With `PAIRS="5 10"`, a slower result needs a second one from new VMs |
+| `dev/eval [G5 ...]` | Measure goals from `docs/goals/goals.json` in a new VM. Only the reference box counts |
+| `dev/eval record` | Append the last results to `docs/goals/results.jsonl`. Only for a commit of `origin/main` |
+| `dev/eval status` | Show where each goal stands. Succeeds only when one commit and one eval meet all targets and agOS has not changed since |
+| `dev/eval compare G5 ...` | Measure `.agos/base` and this code in turns and fail when a metric is worse, also after new starts: by more than 10% in the middle of the turns, or by more than the noise of this computer (`eval/limits.blood`) over all samples. A smaller loss passes, and one over 10% is printed. `G5.ten` is one metric |
+| `dev/eval table G5 ...` | Measure this agOS with the evals of `.agos/base` and with its own, for a change of the evals |
+| `dev/eval hash [HEAD]` | Print the fingerprint of the evals and targets that a review passes |
+| `dev/try --goal G5[.ten] [HOST]` | Keep the latest commit only if the named metric (or the first of the goal) is better, and `dev/eval compare` sees no metric get worse or miss a target that it met. The log is in `.agos/proof-COMMIT.log` |
 | `dev/try [HOST]` | Test the latest commit and take it back unless it passes and improves speed |
 | `dev/goals [M1]` | Compare specification marks with recorded test results. With a milestone, also list what is not built and which branch works on it |
 | `dev/goals code` | Print the hash that ties a result to the code it tested |
@@ -51,8 +61,9 @@ sidebar: { order: 1 }
 | `dev/goldfish line BRANCH` | Read the text of a pull request, and fail when a branch builds a criterion or a goal, or changes a criterion, without a review. A branch cannot do both. A new ✅ counts as building, whatever the name of the branch. CI runs it |
 | `dev/why [RUN]` | Print every failure of the last CI run of this branch |
 | `dev/changed [REF]` | Print whether a change needs the system tests and the docs build |
+| `dev/changed jobs CODE DOCS JOB=RESULT ...` | Fail when CI skipped a job that the change needs, or ran one that it does not. CI runs it |
 | `dev/rules` | Check repository rules and look for private data. Set `BASE` to compare with another version than `origin/main` |
-| `dev/merge` | Rebase the branch, wait for green CI and merge the pull request by squash. Print the failures when CI is red |
+| `dev/merge` | Rebase the branch, wait for green CI and merge the pull request by squash. A `fix-eval/` branch also needs a comment from the skill `eval-review`, read before and after CI. Print the failures when CI is red |
 | `dev/remote HOST --remove` | Delete the remote development container, downloads and cached copies |
 | `dev/goals tests M0` | List criteria missing a test in M0 |
 | `dev/remote HOST dev/vm` | Run the VM loop on a disposable Docker and KVM host |
@@ -77,7 +88,7 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 | `agos-check` | Print each check with status, ID, name and time |
 | `agos-check --all` | Also start a container and exercise memory exhaustion |
 | `sudo agos-update` | Check the latest release and switch if eligible. After exit 3, the next run retries the same release |
-| `agos box run -- COMMAND` | Run in the worktree’s box, creating it if needed |
+| `agos box run [--device DEV] -- COMMAND` | Run in the worktree’s box, creating it if needed. Repeatable `--device` (`kvm`, `gpu`, `usbmux`, `adb`) opts into host device or phone socket passthrough |
 | `agos box add NAME` | Install a package from the official NixOS cache in the box |
 | `agos box shot [FILE]` | Write a PNG and print its path |
 | `agos box open URL` | Open a page in the box’s Chromium profile (CDP listens on box loopback port 9222) |

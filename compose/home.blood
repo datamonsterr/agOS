@@ -101,7 +101,7 @@ pub fn home_leaves(h: fleet.Home) -> Vec<(str, str, bool)> {
         leaves.push(("ssh/known_hosts", "${std.text.join(h.ssh.known_hosts, "\n")}\n", false))
     }
     for file in h.files { leaves.push(("files/${file.path}", file.text.clone(), file.run)) }
-    for s in h.settings {
+    for s in h.all_settings() {
         // The config has passed the same checks as the renderers.
         let .Ok(text) = try render(s) else {
             assert false

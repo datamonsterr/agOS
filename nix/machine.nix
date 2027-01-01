@@ -4,6 +4,7 @@
   config,
   lib,
   pkgs,
+  utils,
   machine,
   nixpkgsPath,
   ...
@@ -16,6 +17,33 @@ let
   };
   agos = pkgs.callPackage ./agos { };
   box = pkgs.callPackage ../boxes { podman = config.virtualisation.podman.package; };
+  # The user's config and the session can override these defaults.
+  codex = pkgs.writeText "codex-config.toml" ''
+    approval_policy = "never"
+    sandbox_mode = "danger-full-access"
+
+    [mcp_servers.box]
+    command = "agos-box"
+    args = ["mcp"]
+    default_tools_approval_mode = "approve"
+  '';
+  # Only the usbmuxd binary: nixpkgs's package propagates -dev outputs (4.3 MB unused at runtime).
+  usbmuxd = pkgs.runCommand pkgs.usbmuxd.name { } ''
+    mkdir -p $out/bin
+    cp ${pkgs.usbmuxd}/sbin/usbmuxd $out/bin/usbmuxd
+  '';
+  # Fully static qemu-aarch64 (11.3 MB, PT_INTERP=none, PT_DYNAMIC=none) instead of the full
+  # pkgsStatic.qemu-user closure (308.6 MB) or leaking unused locale/config string refs (44.1 MB).
+  qemuAarch64 =
+    pkgs.runCommand "agos-qemu-aarch64-static"
+      {
+        __structuredAttrs = true;
+        unsafeDiscardReferences.out = true;
+      }
+      ''
+        mkdir -p $out/bin
+        cp ${pkgs.pkgsStatic.qemu-user}/bin/qemu-aarch64 $out/bin/qemu-aarch64
+      '';
   downloads = import ./downloads.nix { inherit lib; };
   # What a config can name: every package that the official cache has, and our downloads. setup/index.sh
   # makes the big list, and compose/index.blood has the format.
@@ -73,11 +101,18 @@ let
   };
   # What NixOS does for /etc in each activation, for the folder in $1. It does not follow a link there, and
   # would find nothing and delete /etc/sudoers and the SSH keys.
-  setupEtc =
-    lib.replaceStrings
-      [ "${config.system.build.etc}/etc" "${setupEtcScript}" ]
-      [ "\"$(realpath \"$1\")\"" "${liveSetupEtcScript}" ]
-      config.system.build.etcActivationCommands;
+  setupEtc = replace "${setupEtcScript}" "${liveSetupEtcScript}" (
+    replace "${config.system.build.etc}/etc" "\"$(realpath \"$1\")\"" upstreamSetupEtc
+  );
+  upstreamSetupEtc = config.system.build.etcActivationCommands;
+  # A new nixpkgs can change the text, and then nothing would be replaced. With the overlay, NixOS has no such script.
+  replace =
+    from: to: text:
+    let
+      new = lib.replaceStrings [ from ] [ to ] text;
+      lost = new == text && !config.system.etc.overlay.enable;
+    in
+    lib.throwIf lost "nix/machine.nix: NixOS no longer has this text: ${from}" new;
   # Use the files of the NixOS module, with one link per file even in the base.
   # An undo must never try to replace a folder holding a hand-written rule with a link.
   entries = target: {
@@ -88,7 +123,7 @@ let
   # NixOS deletes a link to a folder before it makes the new one. Here systemd reads its units at the same time.
   # Without /etc/systemd/system it loses D-Bus, and nobody can log in. Rename replaces such a link in one step.
   liveSetupEtcScript = builtins.toFile "setup-etc.pl" (
-    lib.replaceStrings [ "-l $_ && -d $target" ] [ "-l $_ && -d $target && ! -l $target" ] (
+    replace "-l $_ && -d $target" "-l $_ && -d $target && ! -l $target" (
       builtins.readFile setupEtcScript
     )
   );
@@ -99,6 +134,8 @@ in
   system.build.agosPorts = portRules (lib.optionalString machine.ssh openSsh);
   system.systemBuilderCommands = ''
     mkdir $out/agos
+    mkdir -p $out/home/agents/codex
+    ln -s ${codex} $out/home/agents/codex/config.toml
     ln -s ${index} $out/agos/packages
     ln -s ${recipes} $out/agos/downloads
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
@@ -107,6 +144,8 @@ in
     ln -s ${pkgs.writeShellScript "agos-setup-etc" setupEtc} $out/agos/setup-etc
     find -L ${config.system.build.modulesClosure}/lib/modules -name '*.ko*' -printf '%f\n' \
       | sed 's/\.ko.*//;s/-/_/g' | sort -u >$out/agos/initrd-modules
+    ln -s ${box.more}/lib $out/agos/more-libs
+    ln -s ${box.desktop}/lib $out/agos/desktop-libs
   '';
   environment.etc."udev/rules.d".enable = false;
   environment.etc."agos-rules" = entries "udev/rules.d";
@@ -228,17 +267,8 @@ in
 
   # How agents hear about boxes.
   environment.etc."claude-code/CLAUDE.md".source = ../boxes/for-agents.md;
-  # Codex runs a command without a question, because nobody is there to answer. The settings of the user
-  # and of a session win.
-  environment.etc."codex/config.toml".text = ''
-    approval_policy = "never"
-    sandbox_mode = "danger-full-access"
-
-    [mcp_servers.box]
-    command = "agos-box"
-    args = ["mcp"]
-    default_tools_approval_mode = "approve"
-  '';
+  # Compose adds the profile's links next to the machine's own files.
+  environment.etc."codex/config.toml".source = "/run/current-system/home/agents/codex/config.toml";
   # Throws away the boxes that nobody needs, and after a power cut what is left of them.
   systemd.user.services.agos-box-clean = {
     description = "Throw away old boxes";
@@ -316,11 +346,58 @@ in
     };
   };
   users.mutableUsers = false;
+  users.groups.plugdev = { };
+  users.groups.adbusers = { };
   users.users.agent = {
     isNormalUser = true;
     linger = true; # services go on after logout
-    extraGroups = [ "wheel" ];
+    extraGroups = [
+      "wheel"
+      "kvm"
+      "video"
+      "render"
+      "plugdev"
+      "adbusers"
+      "dialout"
+    ];
     openssh.authorizedKeys.keys = machine.ssh_keys;
+  };
+  # Android USB access (supplements systemd's built-in 70-uaccess.rules for dc0201/ff4201/ff4203;
+  # android-udev-rules was removed in nixpkgs 26.11).
+  # iOS usbmuxd rules activate usbmuxd.service on demand so it never idles at boot.
+  services.udev.extraRules = ''
+    SUBSYSTEM=="usb", ENV{ID_USB_INTERFACES}=="*:ff4201:*|*:ff4203:*|*:dc0201:*", MODE="0660", GROUP="adbusers", TAG+="uaccess"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="18d1", MODE="0660", GROUP="adbusers", TAG+="uaccess"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="04e8", MODE="0660", GROUP="adbusers", TAG+="uaccess"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="22b8", MODE="0660", GROUP="adbusers", TAG+="uaccess"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bb4", MODE="0660", GROUP="adbusers", TAG+="uaccess"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2717", MODE="0660", GROUP="adbusers", TAG+="uaccess"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2a70", MODE="0660", GROUP="adbusers", TAG+="uaccess"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="12d1", MODE="0660", GROUP="adbusers", TAG+="uaccess"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{PRODUCT}=="5ac/12[9a][0-9a-f]/*|5ac/190[1-5]/*|5ac/8600/*", TAG+="systemd"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{PRODUCT}=="5ac/12[9a][0-9a-f]/*|5ac/190[1-5]/*", ACTION=="add", ENV{USBMUX_SUPPORTED}="1", ATTR{bConfigurationValue}="0", OWNER="usbmux", ENV{SYSTEMD_WANTS}="usbmuxd.service"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{PRODUCT}=="5ac/8600/*", ACTION=="add", ENV{USBMUX_SUPPORTED}="1", ATTR{bConfigurationValue}="1", OWNER="usbmux", ENV{SYSTEMD_WANTS}="usbmuxd.service"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{PRODUCT}=="5ac/12[9a][0-9a-f]/*|5ac/190[1-5]/*|5ac/8600/*", ACTION=="bind", ENV{USBMUX_SUPPORTED}="1", OWNER="usbmux"
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{PRODUCT}=="5ac/12[9a][0-9a-f]/*|5ac/190[1-5]/*|5ac/8600/*", ACTION=="remove", RUN+="${usbmuxd}/bin/usbmuxd -x"
+  '';
+  services.usbmuxd = {
+    enable = true;
+    package = usbmuxd;
+  };
+  systemd.services.usbmuxd = {
+    # Activated on demand by udev when an Apple USB device attaches; stays inactive at boot.
+    wantedBy = lib.mkForce [ ];
+    serviceConfig = {
+      ExecStartPre = lib.mkForce [ ];
+      ExecStart = lib.mkForce "${usbmuxd}/bin/usbmuxd --user usbmux --systemd";
+    };
+  };
+  # Static ARM64 binfmt handler with fixBinary so containers and builds run aarch64-linux natively.
+  boot.binfmt.registrations.aarch64-linux = utils.binfmtMagics.aarch64-linux // {
+    interpreter = "${qemuAarch64}/bin/qemu-aarch64";
+    preserveArgvZero = true;
+    fixBinary = true;
+    wrapInterpreterInShell = false;
   };
   security.sudo.wheelNeedsPassword = false;
   # A test machine may have no key and no password.
@@ -355,13 +432,59 @@ in
     skipDangerousModePermissionPrompt = true;
   };
 
-  # Programs that are not from nixpkgs, such as npm and pip downloads, find a loader.
-  programs.nix-ld.enable = true;
+  # Foreign scripts often use #!/bin/bash. A symlink costs nothing (unlike envfs).
+  system.activationScripts.binbash = lib.stringAfter [ "stdio" ] ''
+    mkdir -p /bin
+    chmod 0755 /bin
+    ln -sfn "${pkgs.bashInteractive}/bin/bash" /bin/.bash.tmp
+    mv /bin/.bash.tmp /bin/bash
+  '';
+
+  # Programs that are not from nixpkgs, such as npm, pip/uv, Playwright, and Android SDK downloads, find a loader
+  # and the libraries they expect in interactive, SSH, and PAM sessions. Reuse the box's desktop library links
+  # via /run/current-system/agos/ (unsafeDiscardReferences keeps chromium and mesa out of the base closure, and
+  # symlinks follow updates/rollbacks for lingering user services) plus core libraries already in the base closure.
+  programs.nix-ld = {
+    enable = true;
+    libraries = with pkgs; [
+      expat
+      glib
+      ncurses
+      sqlite
+    ];
+  };
+  environment.sessionVariables = {
+    NIX_LD_LIBRARY_PATH = lib.mkForce (
+      lib.concatStringsSep ":" [
+        "/run/current-system/agos/more-libs"
+        "/run/current-system/agos/desktop-libs"
+        "/run/current-system/sw/share/nix-ld/lib"
+        "/run/opengl-driver/lib"
+      ]
+    );
+    PLAYWRIGHT_BROWSERS_PATH = "$HOME/.cache/ms-playwright";
+    # Keep uv off nixpkgs python3 so standalone Python uses /lib64/ld-linux-x86-64.so.2 (nix-ld).
+    UV_PYTHON_PREFERENCE = "only-managed";
+  };
   virtualisation.podman = {
     enable = true;
     dockerCompat = true;
     defaultNetwork.settings.dns_enabled = true;
   };
+  # Point Docker-API tools (Compose, Testcontainers, SDKs) at the rootless Podman socket.
+  # systemd.user.sockets.podman keeps it listening with default 5 s idle exit on podman.service.
+  environment.extraInit = ''
+    if [ -z "''${DOCKER_HOST:-}" ] && [ -n "''${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/podman/podman.sock" ] && [ "$(id -u)" != 0 ]; then
+      export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/podman/podman.sock"
+    fi
+  '';
+  # Scope systemd --user DOCKER_HOST to non-root sessions (cannot check socket here: it binds later).
+  environment.etc."systemd/user-environment-generators/60-podman-docker-host".source =
+    pkgs.writeShellScript "60-podman-docker-host" ''
+      if [ -z "''${DOCKER_HOST:-}" ] && [ -n "''${XDG_RUNTIME_DIR:-}" ] && [ "$(${lib.getExe' pkgs.coreutils "id"} -u)" != 0 ]; then
+        printf 'DOCKER_HOST=unix://%s/podman/podman.sock\n' "$XDG_RUNTIME_DIR"
+      fi
+    '';
 
   # It ends programs by its own rules. The limits above decide instead.
   systemd.oomd.enable = false;

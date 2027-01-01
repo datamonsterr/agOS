@@ -14,6 +14,7 @@ sidebar: { order: 3 }
 | `config/` | Fleet and agent tools. Today only the test VM |
 | `schema/` | Machine fields, validation and tests. A new setting needs a check, a message and a test |
 | `compose/` | Package lookup and system assembly in Blood |
+| `eval/` | Measurements for the goals in `docs/goals/`, in Blood |
 | `nix/index.json` | Revision, download URL and hash for the package index built by `setup/index.sh` |
 | `nix/downloads.json` | Programs that only their maker may give away, such as Claude Code: URL and hash |
 | `nix/release.pub` | The public key of the releases |

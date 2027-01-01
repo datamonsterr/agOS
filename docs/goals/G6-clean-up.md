@@ -8,7 +8,10 @@
 - `ten`: ten boxes with a server at once. Each is a sample, p95 of 30 or more.
 - `worktree`: from the end of `git worktree remove` until nothing of its box is left. The worst of 5 or more.
 - `left`: processes, mounts, containers, network namespaces, listening ports and files of the boxes. Counted at the moment when `rm` returns, so
-  work that goes on in the background counts as left. The worst of 10 or more.
+  work that goes on in the background counts as left. With ten boxes it is counted once, right after the last of the ten commands has ended: a look
+  after each one would disturb the times of the others. The worst of 10 or more.
+- The first box after a start of the machine may leave what all boxes share: one Podman process, the D-Bus of the user, the store with images and
+  layers, and caches. Nothing that has the name of a box.
 
 ## Why these targets
 

@@ -2,10 +2,10 @@
 
 **Must:** an agent clicks and gets a picture of the result so fast that it never needs a `sleep`.
 
-**Measured:** through one running `agos box mcp`, 20 times or more, with pictures of 1440x900.
+**Measured:** through one running `agos box mcp`, in sessions of five and 20 times or more, with pictures of 1440x900.
 
 - `see`: p95 from the click until a screenshot shows the new colour. The page picks a random colour, so an old picture cannot pass.
-- `shot`: p95 of one screenshot.
+- `shot`: p95 of one screenshot. A click before it, which is not timed, gives the page a new colour that the picture must show.
 
 ## Why these targets
 

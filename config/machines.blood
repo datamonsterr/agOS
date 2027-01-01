@@ -4,7 +4,7 @@ namespace fleet
 pub fn agent_tools() -> Vec<str> {
     [
         "claude-code", "codex", "git", "gh", "ripgrep", "fd", "jq", "curl", "file", "unzip", "tmux",
-        "gcc", "gnumake", "python3", "nodejs", "bun", "uv",
+        "gcc", "gnumake", "python3", "nodejs", "bun", "uv", "docker-compose",
         // The browser of the boxes. Apps from npm, pip and AppImages use its libraries too.
         "chromium",
     ]

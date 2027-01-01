@@ -1,0 +1,548 @@
+namespace fleet
+
+priv fn sample_agent_machine() -> Machine {
+    Machine {
+        name: "box"
+        role: .Agent
+        boot: .Uefi
+        state_version: "26.11"
+        ssh_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOnlyForThisTestOnlyForThisTestOnlyForThisTes test"]
+        open_ports: []
+        packages: ["claude-code", "codex"]
+        watchdog_secs: 30
+        auto_update: true
+        agent_memory_percent: 80
+    }
+}
+
+priv fn ajval(text: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse(text)?
+}
+
+priv fn valid_skill(name: str) -> Skill {
+    Skill { name: name.clone(), text: "---\nname: $name\ndescription: Does a thing\n---\nBody\n" }
+}
+
+priv fn simple_prompt(name: str) -> Prompt {
+    Prompt { name: name.clone(), description: "Desc", text: "Body" }
+}
+
+priv fn url_mcp(name: str, keys: Vec<Key>) -> Mcp {
+    Mcp { name: name.clone(), kind: .Url { url: "http://127.0.0.1:8080/mcp" }, env: [], keys: keys.clone() }
+}
+
+priv fn prog_mcp(name: str, keys: Vec<Key>) -> Mcp {
+    Mcp { name: name.clone(), kind: .Program { command: "echo", args: ["hi"] }, env: [], keys: keys.clone() }
+}
+
+test "a machine without agent settings gets empty_agents and has no problems" {
+    let m = sample_agent_machine()
+    assert m.home.agents == empty_agents()
+    assert agents_problems(m) == []
+}
+
+test "agent names only allow lowercase letters, digits and hyphens" {
+    let too_long = "a".repeat(65)
+    let max_ok = "a".repeat(64)
+    let bad = ["", "-lead", "trail-", too_long.clone(), "MySkill", "my_skill", "my skill", "a/b", "a.b", "café"]
+    for item in bad {
+        let m = sample_agent_machine()
+        m.home.agents.skills = [Skill { name: item.clone(), from: "skills/x" }]
+        assert agents_problems(m) == [.BadAgentName { name: "box", kind: "skill", item: item.clone() }]
+
+        let m2 = sample_agent_machine()
+        m2.home.agents.commands = [simple_prompt(item)]
+        assert agents_problems(m2) == [.BadAgentName { name: "box", kind: "command", item: item.clone() }]
+
+        let m3 = sample_agent_machine()
+        m3.home.agents.subagents = [simple_prompt(item)]
+        assert agents_problems(m3) == [.BadAgentName { name: "box", kind: "subagent", item: item.clone() }]
+
+        let m4 = sample_agent_machine()
+        m4.home.agents.mcp = [url_mcp(item, [])]
+        assert agents_problems(m4) == [.BadAgentName { name: "box", kind: "mcp", item: item.clone() }]
+    }
+
+    let ok = sample_agent_machine()
+    ok.home.agents.skills = [valid_skill("a"), valid_skill("my-skill-1"), valid_skill("09"), valid_skill(max_ok)]
+    ok.home.agents.commands = [simple_prompt("run-tests-2")]
+    ok.home.agents.subagents = [simple_prompt("reader-agent")]
+    ok.home.agents.mcp = [url_mcp("web-mcp", [])]
+    assert agents_problems(ok) == []
+}
+
+test "duplicate agent names are refused within each kind and across skills and commands" {
+    let m = sample_agent_machine()
+    m.home.agents.skills = [valid_skill("dup"), valid_skill("dup")]
+    assert agents_problems(m) == [.DuplicateAgentName { name: "box", kind: "skill", item: "dup" }]
+
+    let m2 = sample_agent_machine()
+    m2.home.agents.commands = [simple_prompt("dup"), simple_prompt("dup")]
+    assert agents_problems(m2) == [.DuplicateAgentName { name: "box", kind: "command", item: "dup" }]
+
+    let m3 = sample_agent_machine()
+    m3.home.agents.subagents = [simple_prompt("dup"), simple_prompt("dup")]
+    assert agents_problems(m3) == [.DuplicateAgentName { name: "box", kind: "subagent", item: "dup" }]
+
+    let m4 = sample_agent_machine()
+    m4.home.agents.mcp = [url_mcp("dup", []), prog_mcp("dup", [])]
+    assert agents_problems(m4) == [.DuplicateAgentName { name: "box", kind: "mcp", item: "dup" }]
+
+    let m5 = sample_agent_machine()
+    m5.home.agents.skills = [valid_skill("shared")]
+    m5.home.agents.commands = [simple_prompt("shared")]
+    let found5 = agents_problems(m5)
+    assert found5.len() == 1 && found5[0] is .DuplicateAgentName { name: "box", item: "shared", .. }
+
+    // Same name across different namespaces (subagents, mcp vs skills) is allowed.
+    let ok = sample_agent_machine()
+    ok.home.agents.skills = [valid_skill("helper")]
+    ok.home.agents.subagents = [simple_prompt("helper")]
+    ok.home.agents.mcp = [url_mcp("helper", [])]
+    assert agents_problems(ok) == []
+}
+
+test "inline skills must start with frontmatter matching folder name and non-empty description" {
+    let bad_texts = [
+        "No frontmatter here\n",
+        "\n---\nname: s\ndescription: ok\n---\nBody\n",
+        "---\nname: s\ndescription: ok\n",
+        "---\ndescription: ok\n---\nBody\n",
+        "---\nname: other\ndescription: ok\n---\nBody\n",
+        "---\nname: s\n---\nBody\n",
+        "---\nname: s\ndescription:   \n---\nBody\n",
+    ]
+    for text in bad_texts {
+        let m = sample_agent_machine()
+        m.home.agents.skills = [Skill { name: "s", text: text.clone() }]
+        assert agents_problems(m) == [.BadSkillFrontmatter { name: "box", skill: "s" }]
+    }
+
+    let ok = sample_agent_machine()
+    ok.home.agents.skills = [
+        valid_skill("s"),
+        Skill { name: "quoted", text: "---\nname: \"quoted\"\ndescription: \"Quoted desc\"\nextra: 1\n---\nBody\n" },
+        Skill { name: "from-disk", from: "skills/from-disk" },
+    ]
+    assert agents_problems(ok) == []
+}
+
+test "program settings cannot override fields with their own property or base settings" {
+    let claude_conflicts = [
+        ("env.CLAUDE_CODE_PLUGIN_DIRS", "{\"env\":{\"CLAUDE_CODE_PLUGIN_DIRS\":\"/tmp/p\"}}"),
+        ("env.DISABLE_UPDATES", "{\"env\":{\"DISABLE_UPDATES\":\"0\"}}"),
+        ("env.DISABLE_INSTALLATION_CHECKS", "{\"env\":{\"DISABLE_INSTALLATION_CHECKS\":\"0\"}}"),
+        ("env.FORCE_AUTOUPDATE_PLUGINS", "{\"env\":{\"FORCE_AUTOUPDATE_PLUGINS\":\"0\"}}"),
+        ("permissions.defaultMode", "{\"permissions\":{\"defaultMode\":\"default\"}}"),
+        ("skipDangerousModePermissionPrompt", "{\"skipDangerousModePermissionPrompt\":false}"),
+    ]
+    for (key, body) in claude_conflicts {
+        let m = sample_agent_machine()
+        m.home.agents.claude = ajval(body)?
+        assert agents_problems(m) == [.AgentSettingConflict { name: "box", program: "claude", key: key.clone() }]
+    }
+
+    let codex_conflicts = [
+        ("developer_instructions", "{\"developer_instructions\":\"hi\"}"),
+        ("mcp_servers", "{\"mcp_servers\":{\"x\":{\"command\":\"echo\"}}}"),
+        ("approval_policy", "{\"approval_policy\":\"on-request\"}"),
+        ("sandbox_mode", "{\"sandbox_mode\":\"read-only\"}"),
+    ]
+    for (key, body) in codex_conflicts {
+        let m = sample_agent_machine()
+        m.home.agents.codex = ajval(body)?
+        assert agents_problems(m) == [.AgentSettingConflict { name: "box", program: "codex", key: key.clone() }]
+    }
+
+    let opencode_conflicts = [
+        ("instructions", "{\"instructions\":[\"/tmp/a.md\"]}"),
+        ("mcp", "{\"mcp\":{\"servers\":{}}}"),
+    ]
+    for (key, body) in opencode_conflicts {
+        let m = sample_agent_machine()
+        m.home.agents.opencode = ajval(body)?
+        assert agents_problems(m) == [.AgentSettingConflict { name: "box", program: "opencode", key: key.clone() }]
+    }
+
+    let ok = sample_agent_machine()
+    ok.home.agents.claude = ajval("{\"model\":\"claude-sonnet-5-5\",\"env\":{\"FOO\":\"bar\"},\"permissions\":{\"deny\":[\"Bash(rm *)\"]},\"hooks\":{},\"statusLine\":{\"type\":\"command\",\"command\":\"echo ok\"}}")?
+    ok.home.agents.codex = ajval("{\"model\":\"gpt-prof\",\"tui\":{\"status_line\":[\"model-name\"]},\"hooks\":{}}")?
+    ok.home.agents.opencode = ajval("{\"model\":\"fake/m\",\"permissions\":[{\"action\":\"shell\",\"resource\":\"rm *\",\"effect\":\"deny\"}]}")?
+    assert agents_problems(ok) == []
+}
+
+test "a skill must set exactly one of text and from" {
+    let m_neither = sample_agent_machine()
+    m_neither.home.agents.skills = [Skill { name: "empty", text: "" }]
+    assert agents_problems(m_neither) == [.BadSkillSource { name: "box", skill: "empty" }]
+
+    let m_both = sample_agent_machine()
+    m_both.home.agents.skills = [Skill { name: "both", text: "---\nname: both\ndescription: ok\n---\nbody\n", from: "skills/both" }]
+    assert agents_problems(m_both) == [.BadSkillSource { name: "box", skill: "both" }]
+
+    let ok = sample_agent_machine()
+    ok.home.agents.skills = [valid_skill("inline"), Skill { name: "disk", from: "skills/disk" }]
+    assert agents_problems(ok) == []
+}
+
+test "program settings must be JSON objects" {
+    for raw in ["[]", "\"x\"", "1", "true", "null"] {
+        let v = ajval(raw)?
+        let m1 = sample_agent_machine()
+        m1.home.agents.claude = v.clone()
+        assert agents_problems(m1) == [.AgentSettingsNotTable { name: "box", program: "claude" }]
+
+        let m2 = sample_agent_machine()
+        m2.home.agents.codex = v.clone()
+        assert agents_problems(m2) == [.AgentSettingsNotTable { name: "box", program: "codex" }]
+
+        let m3 = sample_agent_machine()
+        m3.home.agents.opencode = v.clone()
+        assert agents_problems(m3) == [.AgentSettingsNotTable { name: "box", program: "opencode" }]
+    }
+}
+
+test "duplicate variables or headers in one MCP server are refused" {
+    let m_env = sample_agent_machine()
+    m_env.home.agents.mcp = [
+        Mcp { name: "loc", kind: .Program { command: "echo", args: [] }, env: [EnvVar { name: "A", value: "1" }, EnvVar { name: "A", value: "2" }], keys: [] },
+    ]
+    assert agents_problems(m_env) == [.DuplicateMcpKey { name: "box", server: "loc", key: "A" }]
+
+    let m_mix = sample_agent_machine()
+    m_mix.home.agents.mcp = [
+        Mcp { name: "loc", kind: .Program { command: "echo", args: [] }, env: [EnvVar { name: "A", value: "1" }], keys: [Key { name: "A", from: "MY_A" }] },
+    ]
+    assert agents_problems(m_mix) == [.DuplicateMcpKey { name: "box", server: "loc", key: "A" }]
+
+    let m_key = sample_agent_machine()
+    m_key.home.agents.mcp = [prog_mcp("loc", [Key { name: "K", from: "A" }, Key { name: "K", from: "B" }])]
+    assert agents_problems(m_key) == [.DuplicateMcpKey { name: "box", server: "loc", key: "K" }]
+
+    let m_hdr = sample_agent_machine()
+    m_hdr.home.agents.mcp = [url_mcp("web", [Key { name: "X-Key", from: "A" }, Key { name: "x-key", from: "B" }])]
+    assert agents_problems(m_hdr) == [.DuplicateMcpKey { name: "box", server: "web", key: "x-key" }]
+}
+
+test "invalid MCP env or key names and from variable names are refused" {
+    for bad in ["", "1FOO", "FOO-BAR", "FOO BAR", "A.B", "A;B", "A=B", "$$(id)"] {
+        let m1 = sample_agent_machine()
+        m1.home.agents.mcp = [
+            Mcp { name: "loc", kind: .Program { command: "echo", args: [] }, env: [EnvVar { name: bad.clone(), value: "1" }], keys: [] },
+        ]
+        assert agents_problems(m1) == [.BadMcpEnvName { name: "box", server: "loc", variable: bad.clone() }]
+
+        let m2 = sample_agent_machine()
+        m2.home.agents.mcp = [url_mcp("web", [Key { name: "X-Key", from: bad.clone() }])]
+        assert agents_problems(m2) == [.BadMcpEnvName { name: "box", server: "web", variable: bad.clone() }]
+
+        let m3 = sample_agent_machine()
+        m3.home.agents.mcp = [prog_mcp("loc", [Key { name: bad.clone(), from: "MY_KEY" }])]
+        assert agents_problems(m3) == [.BadMcpEnvName { name: "box", server: "loc", variable: bad.clone() }]
+
+        let m4 = sample_agent_machine()
+        m4.home.agents.mcp = [prog_mcp("loc", [Key { name: "MCP_KEY", from: bad.clone() }])]
+        assert agents_problems(m4) == [.BadMcpEnvName { name: "box", server: "loc", variable: bad.clone() }]
+    }
+
+    let ok = sample_agent_machine()
+    ok.home.agents.mcp = [
+        Mcp { name: "loc", kind: .Program { command: "echo", args: [] }, env: [EnvVar { name: "_OK_1", value: "x" }], keys: [Key { name: "MCP_KEY", from: "MY_KEY_2" }] },
+    ]
+    assert agents_problems(ok) == []
+}
+
+test "mcp server named box is refused because the base system owns it" {
+    let m = sample_agent_machine()
+    m.home.agents.mcp = [prog_mcp("box", [])]
+    assert agents_problems(m) == [.ReservedMcpName { name: "box", server: "box" }]
+
+    let m2 = sample_agent_machine()
+    m2.home.agents.mcp = [url_mcp("box", [])]
+    assert agents_problems(m2) == [.ReservedMcpName { name: "box", server: "box" }]
+}
+
+test "env on a url MCP server is refused" {
+    let m = sample_agent_machine()
+    m.home.agents.mcp = [
+        Mcp {
+            name: "web"
+            kind: .Url { url: "http://127.0.0.1:8080/mcp" }
+            env: [EnvVar { name: "FOO", value: "bar" }]
+            keys: []
+        },
+    ]
+    assert agents_problems(m) == [.EnvOnUrlMcp { name: "box", server: "web" }]
+}
+
+test "before on a url header is only allowed as Bearer for Authorization" {
+    for header in ["X-Key", "X-Api-Key", "Proxy-Authorization"] {
+        let m = sample_agent_machine()
+        m.home.agents.mcp = [url_mcp("web", [Key { name: header.clone(), from: "MY_KEY", before: "Bearer " }])]
+        assert agents_problems(m) == [.BadKeyBefore { name: "box", server: "web", header: header.clone() }]
+    }
+
+    for before in ["Token ", "Bearer", "bearer ", ""] {
+        let m = sample_agent_machine()
+        m.home.agents.mcp = [url_mcp("web", [Key { name: "Authorization", from: "MY_KEY", before: before.clone() }])]
+        assert agents_problems(m) == [.BadKeyBefore { name: "box", server: "web", header: "Authorization" }]
+    }
+
+    let ok = sample_agent_machine()
+    ok.home.agents.mcp = [
+        url_mcp("web", [
+            Key { name: "Authorization", from: "MY_KEY", before: "Bearer " },
+            Key { name: "X-Key", from: "MY_KEY", before: "" },
+        ]),
+        url_mcp("other", [Key { name: "authorization", from: "ALT_KEY", before: "Bearer " }]),
+        prog_mcp("loc", [
+            Key { name: "AUTH_VAL", from: "MY_KEY", before: "Bearer " },
+        ]),
+    ]
+    assert agents_problems(ok) == []
+}
+
+test "private keys and tokens in agent settings are refused without printing them, task-list is allowed" {
+    let suffix = "1234567890abcdefghij"
+    let aws = "1234567890ABCDEF"
+    let secrets = [
+        "PRIVATE KEY-----",
+        "sk-$suffix",
+        "ghp_$suffix",
+        "github_pat_$suffix",
+        "xoxb-$suffix",
+        "xoxp-$suffix",
+        "AKIA$aws",
+    ]
+    for s in secrets {
+        let cases: Vec<Agents> = []
+        let a0 = empty_agents(); a0.instructions = s.clone(); cases.push(a0)
+        let a1 = empty_agents(); a1.skills = [Skill { name: "s", text: "---\nname: s\ndescription: $s\n---\nok\n" }]; cases.push(a1)
+        let a2 = empty_agents(); a2.skills = [Skill { name: "s", from: "dir/$s" }]; cases.push(a2)
+        let a3 = empty_agents(); a3.commands = [Prompt { name: "c", description: "d", text: s.clone() }]; cases.push(a3)
+        let a4 = empty_agents(); a4.subagents = [Prompt { name: "a", description: s.clone(), text: "b" }]; cases.push(a4)
+        let a5 = empty_agents(); a5.mcp = [Mcp { name: "m", kind: .Program { command: "x", args: [s.clone()] }, env: [], keys: [] }]; cases.push(a5)
+        let a6 = empty_agents(); a6.mcp = [Mcp { name: "m", kind: .Url { url: "https://example.com/$s" }, env: [], keys: [] }]; cases.push(a6)
+        let a7 = empty_agents(); a7.mcp = [Mcp { name: "m", kind: .Program { command: "x", args: [] }, env: [EnvVar { name: "V", value: s.clone() }], keys: [] }]; cases.push(a7)
+        let a8 = empty_agents(); a8.claude = ajval("{\"model\":\"$s\"}")?; cases.push(a8)
+        let a9 = empty_agents(); a9.codex = ajval("{\"model\":\"$s\"}")?; cases.push(a9)
+        let a10 = empty_agents(); a10.opencode = ajval("{\"model\":\"$s\"}")?; cases.push(a10)
+        let a11 = empty_agents(); a11.codex_rules = "prefix_rule(pattern=[\"$s\"], decision=\"forbidden\")"; cases.push(a11)
+        let a12 = empty_agents(); a12.subagents = [Prompt { name: "a", description: "d", text: "b", claude: ajval("{\"tools\":\"$s\"}")? }]; cases.push(a12)
+        for a in cases {
+            let m = sample_agent_machine()
+            m.home.agents = a.clone()
+            let found = agents_problems(m)
+            assert found.len() == 1 && found[0] is .SecretInAgents { .. }
+            assert !found[0].explain().contains(s)
+        }
+    }
+
+    let ok = sample_agent_machine()
+    ok.home.agents.instructions = "Manage task-list, disk-check and ask-why safely."
+    ok.home.agents.skills = [valid_skill("task-list")]
+    assert agents_problems(ok) == []
+}
+
+test "several agent problems are reported together" {
+    let m = sample_agent_machine()
+    m.home.agents.skills = [Skill { name: "Bad", text: "no frontmatter" }]
+    m.home.agents.codex = ajval("{\"sandbox_mode\":\"read-only\"}")?
+    m.home.agents.mcp = [url_mcp("web", [Key { name: "X-Key", from: "MY_KEY", before: "Bearer " }])]
+    let found = agents_problems(m)
+    assert found.len() >= 3
+    assert found.contains(.AgentSettingConflict { name: "box", program: "codex", key: "sandbox_mode" })
+    assert found.contains(.BadKeyBefore { name: "box", server: "web", header: "X-Key" })
+    assert found.any { p => p is .BadAgentName { name: "box", kind: "skill", item: "Bad" } }
+}
+
+test "agent explanations name the machine and what to fix" {
+    assert AgentsInvalid.BadAgentName { name: "box", kind: "skill", item: "Bad" }.explain().contains("\"box\"")
+    assert AgentsInvalid.BadAgentName { name: "box", kind: "skill", item: "Bad" }.explain().contains("Bad")
+    assert AgentsInvalid.DuplicateAgentName { name: "box", kind: "command", item: "dup" }.explain().contains("dup")
+    assert AgentsInvalid.ReservedMcpName { name: "box", server: "box" }.explain().contains("\"box\"")
+    assert AgentsInvalid.EnvOnUrlMcp { name: "box", server: "web" }.explain().contains("web")
+    assert AgentsInvalid.BadSkillSource { name: "box", skill: "s" }.explain().contains("s")
+    assert AgentsInvalid.BadSkillFrontmatter { name: "box", skill: "s" }.explain().contains("s")
+    assert AgentsInvalid.AgentSettingsNotTable { name: "box", program: "claude" }.explain().contains("claude")
+    assert AgentsInvalid.AgentSettingConflict { name: "box", program: "codex", key: "sandbox_mode" }.explain().contains("sandbox_mode")
+    assert AgentsInvalid.DuplicateMcpKey { name: "box", server: "loc", key: "A" }.explain().contains("loc")
+    assert AgentsInvalid.BadMcpEnvName { name: "box", server: "loc", variable: "1A" }.explain().contains("1A")
+    assert AgentsInvalid.BadKeyBefore { name: "box", server: "web", header: "X-Key" }.explain().contains("X-Key")
+    assert AgentsInvalid.SecretInAgents { name: "box", path: "agents.instructions" }.explain().contains("agents.instructions")
+}
+
+test "problems reports agent errors through validate" {
+    let m = sample_agent_machine()
+    m.home.agents.skills = [Skill { name: "Bad", text: "no frontmatter" }]
+    m.home.agents.mcp = [prog_mcp("box", [])]
+    let found = problems(m)
+    assert found.contains(AgentsInvalid.BadAgentName { name: "box", kind: "skill", item: "Bad" }.to_invalid())
+    assert found.contains(AgentsInvalid.ReservedMcpName { name: "box", server: "box" }.to_invalid())
+}
+
+test "agents settings conflict with home.settings for the same file" {
+    let m = sample_agent_machine()
+    m.home.agents.claude = ajval("{\"model\":\"claude-sonnet-5-5\"}")?
+    m.home.settings = [
+        Settings { path: ".claude/settings.json", format: .Json, keep: true, value: ajval("{\"theme\":\"dark\"}")? },
+    ]
+    assert problems(m) == [.HomeFileTwice { name: "box", path: ".claude/settings.json" }]
+
+    let m2 = sample_agent_machine()
+    m2.home.agents.opencode = ajval("{\"model\":\"fake/m\"}")?
+    m2.home.settings = [
+        Settings { path: ".config/opencode/opencode.json", format: .Json, keep: true, value: ajval("{\"theme\":\"dark\"}")? },
+    ]
+    assert problems(m2) == [.HomeFileTwice { name: "box", path: ".config/opencode/opencode.json" }]
+}
+
+test "profile and prompt settings must be writable without replacing generated fields" {
+    let p = simple_prompt("reader")
+    let m = sample_agent_machine()
+    for bad in ["{\"tui\":{\"status_line\":null}}", "{\"model\":\"a\",\"model\":\"b\"}"] {
+        m.home.agents.codex = ajval(bad)?
+        assert !agents_problems(m).is_empty()
+    }
+    m.home.agents = empty_agents()
+    for bad in ["[]", "{\"name\":\"other\"}", "{\"description\":\"other\"}", "{\"developer_instructions\":\"other\"}"] {
+        p.codex = ajval(bad)?
+        m.home.agents.subagents = [p.clone()]
+        assert !agents_problems(m).is_empty()
+    }
+    p.codex = ajval("{}")?
+    p.claude = ajval("{\"description\":\"other\"}")?
+    m.home.agents.commands = [p.clone()]
+    m.home.agents.subagents = []
+    assert !agents_problems(m).is_empty()
+    p.claude = ajval("{}")?
+    p.opencode = ajval("42")?
+    m.home.agents.commands = [p.clone()]
+    assert !agents_problems(m).is_empty()
+}
+
+test "a program command or URL and valid header names are required" {
+    let m = sample_agent_machine()
+    for bad in ["", "X:Key", "X Key", "X\nKey"] {
+        m.home.agents.mcp = [url_mcp("web", [Key { name: bad.clone(), from: "KEY" }])]
+        assert !agents_problems(m).is_empty()
+    }
+    for kind in [McpKind.Program { command: "", args: [] }, McpKind.Url { url: "" }] {
+        m.home.agents.mcp = [Mcp { name: "empty", kind: kind.clone() }]
+        assert !agents_problems(m).is_empty()
+    }
+}
+
+test "a secret in a name, key source, prefix or prompt setting never reaches an error" {
+    let m = sample_agent_machine()
+    let suffix = "1234567890abcdefghij"
+    let s = "sk-$suffix"
+    let p = simple_prompt("check")
+    p.opencode = ajval("{\"$s\":\"x\"}")?
+    m.home.agents.commands = [p.clone()]
+    m.home.agents.subagents = [simple_prompt(s)]
+    m.home.agents.mcp = [
+        prog_mcp(s, []), prog_mcp("first", [Key { name: "K", from: s.clone() }]),
+        prog_mcp("second", [Key { name: "K", from: "V", before: "key\n$s" }]),
+    ]
+    let found = problems(m)
+    assert found.len() >= 5
+    for problem in found { assert !explain(problem).contains(s) }
+}
+
+test "agent merge paths and their temporary files cannot also be home files" {
+    let m = sample_agent_machine()
+    m.home.agents.claude = ajval("{\"model\":\"x\"}")?
+    for path in [".claude", ".claude/settings.json", ".claude/settings.json.agos-new"] {
+        m.home.files = [HomeFile { path: path.clone(), text: "{}", run: false }]
+        assert problems(m).any { p => p is .HomeFileTwice { .. } }
+    }
+}
+
+test "a profile cannot replace the tables the base also writes" {
+    for (key, json) in [("env", "{\"env\":123}"), ("permissions", "{\"permissions\":[]}")] {
+        let m = sample_agent_machine()
+        m.home.agents.mcp = [prog_mcp("docs", [])]
+        m.home.agents.claude = ajval(json)?
+        assert agents_problems(m) == [.AgentSettingsNotTable { name: "box", program: "claude.$key" }]
+    }
+}
+
+test "OpenCode cannot define commands, agents or skills twice" {
+    for key in ["commands", "agents", "skills"] {
+        let m = sample_agent_machine()
+        m.home.agents.opencode = ajval("{\"$key\":{}}")?
+        assert agents_problems(m) == [.AgentSettingConflict { name: "box", program: "opencode", key: key.clone() }]
+    }
+}
+
+test "only a top-level skill name and a non-empty description count" {
+    let skill = Skill { name: "reader" }
+    for line in ["name:reader\ndescription: text", "name: reader\ndescription: |",
+                 "name: reader\ndescription: >-\n  ", "name: reader\ndescription: null",
+                 "name: reader\ndescription: # fill in", "name: reader\ndescription: []"] {
+        assert !skill.matches("---\n$line\n---\nActual body\n")
+    }
+    assert skill.matches("---\nname: reader # public\ndescription: >-\n  Check a file.\n---\n")
+    assert skill.matches("---\nname: 'reader'\ndescription: 'Read #1'\n---\n")
+}
+
+test "OpenCode permissions are a list of action, resource and effect tables" {
+    let m = sample_agent_machine()
+    for value in [
+        "{\"shell\":{\"touch *\":\"deny\"}}", "null", "\"deny\"", "[42]", "[{}]",
+        "[{\"resource\":\"touch *\",\"effect\":\"deny\"}]",
+        "[{\"action\":\"shell\",\"effect\":\"deny\"}]",
+        "[{\"action\":\"shell\",\"resource\":\"touch *\"}]",
+        "[{\"action\":\"shell\",\"resource\":\"touch *\",\"effect\":false}]",
+        "[{\"action\":\"shell\",\"resource\":\"touch *\",\"effect\":\"deny\"},{}]",
+    ] {
+        m.home.agents.opencode = ajval("{\"permissions\":$value}")?
+        let found = problems(m)
+        assert found.len() == 1
+        let why = explain(found[0])
+        for key in ["permissions", "action", "resource", "effect"] { assert why.contains(key) }
+    }
+    m.home.agents.opencode = ajval("{\"permissions\":[{\"action\":\"shell\",\"resource\":\"touch *\",\"effect\":\"deny\"}]}")?
+    assert problems(m) == []
+}
+
+test "the singular permission setting is for OpenCode subagents only" {
+    let m = sample_agent_machine()
+    let value = ajval("{\"permission\":{\"edit\":\"deny\"}}")?
+    m.home.agents.opencode = value.clone()
+    let found = problems(m)
+    assert found.len() == 1 && explain(found[0]).contains("permissions")
+    m.home.agents = empty_agents()
+    let reader = simple_prompt("reader")
+    reader.opencode = value
+    m.home.agents.subagents = [reader]
+    assert problems(m) == []
+}
+
+test "an indented or multiline quoted description is not empty" {
+    let skill = Skill { name: "reader" }
+    for description in ["\n  Read a file.", " \"Read a\n  file.\"", " 'Read a\n  file.'"] {
+        assert skill.matches("---\nname: reader\ndescription:$description\n---\nBody\n")
+    }
+    for description in ["\n  \n", "\n  # todo", " \"Read a\n  file.", " \"\n  \"", "\nother: text"] {
+        assert !skill.matches("---\nname: reader\ndescription:$description\n---\nBody\n")
+    }
+}
+
+test "an MCP key cannot read from a plain variable of the same server" {
+    let m = sample_agent_machine()
+    let server = prog_mcp("docs", [Key { name: "TOKEN", from: "SOURCE" }])
+    let plain = EnvVar { name: "SOURCE", value: "plain" }
+    server.env = [plain.clone()]
+    m.home.agents.mcp = [server.clone()]
+    let found = problems(m)
+    assert found.len() == 1
+    let why = explain(found[0])
+    for word in ["docs", "SOURCE", "env", "from"] { assert why.contains(word) }
+    server.env = []
+    let other = prog_mcp("other", [])
+    other.env = [plain]
+    m.home.agents.mcp = [server, other]
+    assert problems(m) == []
+}
