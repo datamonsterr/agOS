@@ -108,6 +108,52 @@ agos undo </dev/null
 SH
 }
 
+# Both run at once, so systemd can read its units between any two steps of setup-etc. This stops setup-etc at the first
+# step after which the units are gone, and lets systemd read them there.
+units_stay_while_files_change() {
+  local new probe='Service { name: "probe", run: "touch started; exec sleep infinity" }'
+  new=$(stage_config "Part { services: [$probe], files: [$part_file], open_ports: [8092] }" "") || return
+  in_vm "sudo bash -se -- $new" <<'SH'
+gate=$(mktemp -d)
+trap 'rm -rf "$gate"' EXIT
+cat >"$gate/Hold.pm" <<'PERL'
+package Hold;
+sub mark { open my $file, ">", "$ENV{gate}/$_[0]" }
+BEGIN {
+    *CORE::GLOBAL::unlink = sub {
+        my $count = CORE::unlink(@_ ? @_ : $_);
+        mark("used");
+        unless (-e "/etc/systemd/system" or -e "$ENV{gate}/gone") {
+            mark("gone");
+            for (1 .. 500) { last if -e "$ENV{gate}/reloaded"; select undef, undef, undef, 0.01 }
+        }
+        return $count;
+    };
+}
+1;
+PERL
+cat >"$gate/hold" <<'BASH'
+if [[ $0 == */agos/setup-etc && /run/current-system -ef $target ]]; then
+  export PERL5OPT="-I$gate -MHold"
+  trap 'touch "$gate/done"' EXIT
+fi
+systemctl() {
+  [[ $1 == daemon-reload && /run/current-system -ef $target ]] || { command systemctl "$@"; return; }
+  local i status=0
+  for ((i = 0; i < 500; i++)); do [[ ! -e $gate/gone && ! -e $gate/done ]] || break; sleep 0.01; done
+  command systemctl "$@" || status=$?
+  touch "$gate/reloaded"
+  return "$status"
+}
+BASH
+status=0
+BASH_ENV="$gate/hold" gate=$gate target=$1 agos-activate "$1" </dev/null || status=$?
+[[ ! -e $gate/gone ]] || echo "setup-etc took /etc/systemd/system away while systemd could read it"
+[[ $status == 0 && -e $gate/used && -e $gate/done && -e $gate/reloaded && ! -e $gate/gone && -e /var/lib/probe/started ]]
+agos undo </dev/null
+SH
+}
+
 only_ports_run_firewall() {
   local part='Part { open_ports: [8092] }' tools files services ports
   config_parts "$part" '["strace", "hello"]' >/dev/null || return
@@ -235,6 +281,7 @@ tests() {
   expect - "only settings of the base change the VM base key" base_key_follows_base_settings
   make_outside
   expect - "files, units and ports run at once and a failed step prevents a service start" parallel_switch_steps
+  expect - "systemd finds its units at every step of setup-etc" units_stay_while_files_change
   expect - "only a port change runs the firewall, and a tools change runs no step" only_ports_run_firewall
   expect - "a part with a service, a file and a port goes live, away, and undo brings it back" part_goes_live_and_away_and_undo
   expect - "a second part with the same port is refused before anything changes" duplicate_port_is_refused
