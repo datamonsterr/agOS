@@ -9,10 +9,14 @@
 #                       (20). Prints none when an edit fails
 #   dev/vm edit     one such edit in the running VM. Prints its milliseconds, for dev/compare
 #   dev/vm ssh ...  a shell or a command in the VM
-#   dev/vm off      only the power cut. The next dev/vm starts a new one
+#   dev/vm restart  a power cut, and then the system that is the default
+#   dev/vm off      only the power cut. Its disk stays for "on", and the next dev/vm starts a new one
+#   dev/vm on       start that disk again, and do not wait until it answers
+#   dev/vm port     the port of its SSH on this computer
 #   dev/vm state    the folder of its VM
 #   dev/vm down     stop it and delete its disk, and also the VMs of folders that are gone.
-#                   "down other": only the VM of the other version in dev/compare
+#                   "down other": only the VM of the other version in dev/compare and dev/eval
+# AGOS_VM_MB=4096 gives a VM that starts now this much memory, and not 2048.
 set -euo pipefail
 export LC_ALL=C # EPOCHREALTIME has a dot
 cd "$(dirname "$0")/.."
@@ -160,14 +164,15 @@ awake() {
     { echo "Something paused the VM from outside, maybe to save memory. Free some, or run dev/vm down"; return 1; }
 }
 
-up() { # VM KEY for a new disk, VM alone for the default, VM "" SYSTEM for a boot menu entry
-  local vm=$1 params='' free
+# VM KEY for a new disk, VM alone for the default, VM "" SYSTEM for a boot menu entry. A fourth word: do not wait
+up() {
+  local vm=$1 params='' free mb=${AGOS_VM_MB:-2048} start
   # A test can reboot long after the previous timing line.
   lap=${EPOCHREALTIME/./}
   down_orphans
   free=$(awk '/^MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
-  ((free >= ${AGOS_FREE_MB:-3500})) ||
-    { echo "FAIL -     only $free MB of memory are free, and a VM needs 3500. Stop another one first"; exit 1; }
+  ((free >= ${AGOS_FREE_MB:-$((mb + 1452))})) ||
+    { echo "FAIL -     only $free MB of memory are free, and a VM needs $((mb + 1452)). Stop another one first"; exit 1; }
   if [[ -n ${2:-} ]]; then
     rm -f "$state/disk.qcow2"
     install -m 600 "$2" "$state/key"
@@ -179,6 +184,13 @@ up() { # VM KEY for a new disk, VM alone for the default, VM "" SYSTEM for a boo
   rm -f "$state"/host "$state"/host.*
   port=$first_port
   while grep -qE ":$(printf %04X "$port") [0-9A-F]+:0000 0A" /proc/net/tcp*; do port=$((port + 1)); done
+  start=$(echo "$vm"/bin/run-*-vm)
+  if ((mb != 2048)); then
+    # QEMU wants the same size for the memory and for the file that it shares with its helpers.
+    sed -E "s/(-m |,size=)2048(M,| )/\1$mb\2/g" "$start" >"$state/start-vm"
+    chmod +x "$state/start-vm"
+    start=$state/start-vm
+  fi
   # As root in a container, the file sharing of QEMU wants rights that a container should not have.
   local as=()
   if [[ $EUID == 0 ]]; then
@@ -186,13 +198,26 @@ up() { # VM KEY for a new disk, VM alone for the default, VM "" SYSTEM for a boo
     chown 1000 "$state"
     as=(setpriv --reuid=1000 --regid="$(stat -c %g /dev/kvm)" --clear-groups env HOME="$state")
   fi
-  # The redirects are around all of it. A process that keeps our output open would hang "dev/vm | tee",
-  # and one that keeps file 8 open would hold the lock for as long as the VM runs.
+  # The redirects are around all of it: a process that keeps our output open would hang "dev/vm | tee".
   # It writes down who it is and then becomes the VM, so there is never a VM that nobody knows.
   # The file of QEMU is for a dev/vm before 0.3, after a switch to an older branch.
-  (cd "$state" && me=$BASHPID && since=$(began "$me") && echo "$me $since $port" >process && TMPDIR=$state NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid ${extra_qemu:-}" QEMU_KERNEL_PARAMS="$params agos.vm=$state:" \
-    QEMU_NET_OPTS="hostfwd=tcp:127.0.0.1:$port-:22" exec setsid "${as[@]}" "$vm"/bin/run-*-vm) \
-    </dev/null >"$state/console.log" 2>&1 8>&- &
+  (
+    cd "$state" || exit
+    # Not only file 8. A VM that inherits any lock of the caller, as in "flock FILE dev/vm", holds it for as
+    # long as it runs.
+    for file in /proc/"$BASHPID"/fd/*; do
+      file=${file##*/}
+      ((file < 3 || file == 255)) || eval "exec $file>&-"
+    done
+    me=$BASHPID && since=$(began "$me") && echo "$me $since $port" >process || exit
+    TMPDIR=$state NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid ${extra_qemu:-}" QEMU_KERNEL_PARAMS="$params agos.vm=$state:" \
+      QEMU_NET_OPTS="hostfwd=tcp:127.0.0.1:$port-:22" exec setsid "${as[@]}" "$start"
+  ) </dev/null >"$state/console.log" 2>&1 &
+  if [[ -n ${4:-} ]]; then
+    # Who stops it a moment later must find it.
+    while kill -0 $! 2>/dev/null && ! { running && [[ $pid == "$!" ]]; }; do sleep 0.01; done
+    return 0
+  fi
   local starting=$SECONDS
   while ((SECONDS - starting < 90)); do
     in_vm true 2>/dev/null && { timed "boot"; return; }
@@ -210,7 +235,7 @@ up() { # VM KEY for a new disk, VM alone for the default, VM "" SYSTEM for a boo
 # Everything that the base system is made of. What compose adds is not, see notInBase in flake.nix.
 base_key() { # fleet JSON on stdin
   {
-    find flake.nix flake.lock blood-toolchain.json version.txt boxes core nix schema compose -type f ! -name '*_tests.blood' -print0 | sort -z | xargs -0 sha256sum
+    find flake.nix flake.lock blood-toolchain.json version.txt boxes core nix schema compose -type f ! -name '*_tests.blood' ! -path nix/eval.nix -print0 | sort -z | xargs -0 sha256sum
     jq -c --slurpfile live schema/live-settings.json 'map(delpaths($live[0] | map([.])))'
   } | sha256sum
 }
@@ -293,10 +318,17 @@ case ${1:-loop} in
     ;;
   ssh) shift; in_vm "$@"; exit ;;
   off) halt; exit ;;
+  on | restart)
+    [[ -s $state/vm ]] || { echo "There is no VM. Start one with dev/vm"; exit 1; }
+    halt
+    if [[ $1 == on ]]; then up "$(<"$state/vm")" "" "" now; else up "$(<"$state/vm")"; fi
+    exit
+    ;;
+  port) running && echo "${port:-$first_port}"; exit ;;
   state) echo "$state"; exit ;;
   edit) edit_to_live && echo "$(((${EPOCHREALTIME/./} - total) / 1000))"; exit ;;
   loop | test | metric) ;;
-  *) sed -n '2,15p' "$0"; exit 2 ;;
+  *) sed -n '2,19p' "$0"; exit 2 ;;
 esac
 
 # Two runs that measure time wait for each other.

@@ -4,17 +4,35 @@
 # back any other. Each try is one line in .agos/tries.tsv, also a failed one: read it before the next.
 #
 #   dev/try [HOST]     HOST: run it there, through dev/remote
+#   dev/try --goal G5 [HOST]    not edit to live, but the first metric of this goal must be better, or the
+#                      one that you name, as in G5.ten. No other metric of any goal may get worse, as
+#                      far as "dev/eval compare" can see it in the noise, or miss a target that it met
+# The whole log of a commit that it keeps is in .agos/proof-COMMIT.log.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+goal=
+if [[ ${1:-} == --goal ]]; then
+  goal=${2:?usage: dev/try --goal G5 [HOST]}
+  metric=
+  [[ $goal != *.* ]] || metric=${goal#*.}
+  goal=${goal%%.*}
+  shift 2
+  metric=$(jq -er --arg id "$goal" --arg key "$metric" '.[] | select(.id == $id).metrics | (if $key == "" then .[0] else (.[] | select(.key == $key)) end) | .key' docs/goals/goals.json) ||
+    { echo "docs/goals/goals.json has no such goal or metric"; exit 2; }
+  mapfile -t others < <(jq -r --arg id "$goal" '.[].id | select(. != $id)' docs/goals/goals.json)
+fi
 [[ -z $(git status --porcelain) ]] || { echo "Commit your change first"; exit 2; }
 run=()
 [[ -z ${1:-} ]] || run=(dev/remote "$1")
 commit=$(git rev-parse --short HEAD) title=$(git log -1 --format=%s)
 mkdir -p .agos
+proof=.agos/proof-$commit.log
+: >"$proof"
 
 finish() { # RESULT REASON
   printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%F_%H:%M)" "$commit" "$1" "$2" "$title" | tee -a .agos/tries.tsv
   [[ $1 == keep ]] && exit
+  rm "$proof"
   # Hours may have passed, and a reset would also delete what somebody did here since then.
   [[ $(git rev-parse --short HEAD) == "$commit" && -z $(git status --porcelain) ]] ||
     { echo "Not taken back, because something here changed during the test. Do it yourself: git revert $commit"; exit 1; }
@@ -23,16 +41,40 @@ finish() { # RESULT REASON
   exit 1
 }
 
+compare() { # TURNS
+  if [[ -n $goal ]]; then "${run[@]}" env TURNS="$1" METRIC="$metric" KEEP_MET=1 dev/eval compare "$goal"; else "${run[@]}" env PAIRS="$1" dev/compare; fi
+}
+# "change: -12 %, faster in 8 of 8 (p95 of all 4000 ms, now 3500 ms, better)". After a second look, only that one counts.
+answer() { if [[ -n $goal ]]; then grep -E "^(ok  |FAIL|--  ) $goal $metric change:" .agos/try.log | tail -n 1 | sed -n "s/^ok   $goal $metric change:/change:/p"; else grep '^change:' .agos/try.log; fi; }
+
+# Every step writes its own log, and the proof has them all.
+step() { # COMMAND...
+  local status=0
+  "$@" >.agos/try.log 2>&1 || status=$?
+  { echo "== $*"; cat .agos/try.log; } >>"$proof"
+  return "$status"
+}
+
 # Also when it breaks before the first check, such as a computer that does not answer.
 failures() { grep -A 20 '^FAIL' .agos/try.log || tail -n 30 .agos/try.log; }
-"${run[@]}" dev/check >.agos/try.log 2>&1 || { failures; finish drop "a check failed"; }
+step "${run[@]}" dev/check || { failures; finish drop "a check failed"; }
 dev/compare prepare HEAD~1
 for pairs in 8 24; do
-  if ! "${run[@]}" env PAIRS=$pairs dev/compare >.agos/try.log 2>&1; then tail -n 30 .agos/try.log; finish drop "slower or broken"; fi
-  read -r _ change _ _ _ wins _ all < <(grep '^change:' .agos/try.log) || finish drop "no number"
+  if ! step compare "$pairs"; then tail -n 30 .agos/try.log; finish drop "slower or broken"; fi
+  read -r _ change _ _ _ wins _ all whole < <(answer) || finish drop "no number"
   # A real gain wins nearly every pair. When it wins only most of them, look again for longer.
-  if ((wins * 10 >= all * 9)); then break; fi
+  if ((wins * 10 >= all * 9)); then
+    # Each turn can win a little, and one slow box in all of them still makes the result of the goal worse.
+    [[ -z $goal || $whole == *", better)" ]] || finish drop "$change %, but not over all samples: $whole"
+    break
+  fi
   ((wins * 10 >= all * 7 && pairs == 8)) || finish drop "$change %, faster in only $wins of $all"
 done
-"${run[@]}" dev/vm test >.agos/try.log 2>&1 || { failures; finish drop "$change %, but a test in the VM failed"; }
-finish keep "$change %"
+step "${run[@]}" dev/vm test || { failures; finish drop "$change %, but a test in the VM failed"; }
+if [[ -n $goal ]] && ! step "${run[@]}" env KEEP_MET=1 dev/eval compare "${others[@]}"; then
+  tail -n 30 .agos/try.log
+  finish drop "$change %, but it makes another goal worse"
+fi
+# The proof has it too, but nobody reads that of a commit that stays.
+grep " the slow end is " "$proof" | sort -u || true
+finish keep "${goal:+$goal $metric }$change %"

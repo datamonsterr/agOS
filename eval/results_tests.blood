@@ -1,0 +1,233 @@
+namespace eval
+
+const GOALS: str = r#"[{ "id": "G5", "title": "Box ready", "page": "x", "due": "2027-02-21", "spec": ["S8.1"], "metrics": [
+    { "key": "one", "label": "One box, p95", "unit": "ms", "target": 300, "samples": 2 },
+    { "key": "left", "label": "Left", "unit": "count", "target": 0, "samples": 1, "of": "max" }] }]"#
+
+priv fn metric(key: str) -> Metric fails { Wrong } { find_metric(read_goals(GOALS)?, "G5", key)? }
+
+test "goals.json: p95 when it does not say another way" {
+    assert metric("one")?.of == "p95"
+    assert metric("left")?.of == "max"
+    assert (try metric("none")) == .Err(Wrong { text: "goals.json has no G5 none" })
+}
+
+priv fn measured(move samples: Vec<f64>) -> Raw { Raw { goal: "G5", metric: "one", samples } }
+priv fn here() -> Source { Source { time: "2027-01-01T02:00:00Z", eval: "abc", host: "reference" } }
+
+test "a line of results.jsonl has what the site wants" {
+    let line = std.json.encode(finish(measured([691.4, 718.2]), metric("one")?, here())?)
+    assert line == r#"{"time":"2027-01-01T02:00:00Z","commit":"","eval":"abc","host":"reference","goal":"G5","metric":"one","unit":"ms","of":"p95","value":718.2,"samples":[691.4,718.2]}"#
+}
+
+test "too few samples are no result" {
+    assert (try finish(measured([]), metric("one")?, here())) is .Err(_)
+    assert (try finish(measured([691.0]), metric("one")?, here())) == .Err(Wrong { text: "G5 one has 1 samples, and needs 2" })
+}
+
+priv fn line(time: str, of: str, value: str, samples: str) -> str {
+    "{\"time\":\"$time\",\"commit\":\"0123abc\",\"eval\":\"0123456789ab\",\"host\":\"reference\",\"goal\":\"G5\",\"metric\":\"one\",\"unit\":\"ms\",$of\"value\":$value$samples}\n"
+}
+const NOON: str = "2027-01-01T12:00:00Z"
+const P95: str = "\"of\":\"p95\","
+const TWO: str = ",\"samples\":[691,718]"
+
+test "a line of results.jsonl must follow from itself" {
+    let good = line(NOON, P95, "718", TWO)
+    assert read_results(good)?.len() == 1
+    assert (try read_results(line(NOON, P95, "691", TWO))) is .Err(_)
+    assert (try read_results(line(NOON, P95, "718", ""))) is .Err(_)
+    assert (try read_results(line(NOON, "", "718", TWO))) is .Err(_)
+    assert (try read_results(line(NOON, "\"of\":\"best\",", "691", TWO))) is .Err(_)
+    assert (try read_results(line("2027-02-31T12:00:00Z", P95, "718", TWO))) is .Err(_)
+    for (from, to) in [("\"ms\"", "\"MB\""), ("reference", "my-laptop"), ("0123abc", "main"), ("0123456789ab", "probe"), (":00Z", ":00.5Z"), ("01T12", "01 12"), ("00Z", "00+00:00")] {
+        assert good.contains(from) && (try read_results(good.replace(from, to))) is .Err(_)
+    }
+    // The same time, host, goal and metric twice, whatever else is in them.
+    assert (try read_results("$good${line(NOON, "\"of\":\"median\",", "704.5", TWO)}")) is .Err(_)
+    assert read_results("$good${line("2027-01-01T13:00:00Z", P95, "718", TWO)}")?.len() == 2
+}
+
+test "a result of an older definition is no error, and does not count" {
+    let m = metric("one")?
+    let few = read_results(line(NOON, P95, "718", ",\"samples\":[718]"))?
+    assert !counts(few[0], "G5", m) && standing(few, "G5", m).status == .Unknown
+    let median = read_results(line(NOON, "\"of\":\"median\",", "704.5", TWO))?
+    assert !counts(median[0], "G5", m)
+    let now = read_results(line(NOON, P95, "718", TWO))?
+    assert counts(now[0], "G5", m)
+    let other_unit: Metric = Metric { unit: "MiB", ..metric("one")? }
+    assert !counts(now[0], "G5", other_unit)
+}
+
+test "a value that only looks like its target misses it" {
+    let m: Metric = Metric { key: "cpu", unit: "%", target: 0.1, samples: 3, of: "median", ..metric("one")? }
+    let r = finish(measured([0.104, 0.104, 0.104]), m, here())?
+    assert r.value == 0.104 && Status.of(r.value, m.target) != .Met
+    assert shown(r.value, "%", 0.1) == "0.104 %" && shown(0.1, "%", 0.1) == "0.1 %" && shown(0.2222, "%", 0.1) == "0.22 %"
+    assert shown(100.3, "ms", 100.0) == "100.3 ms" && shown(100.0000000001, "ms", 100.0) != "100 ms" && shown(718.4, "ms", 500.0) == "718 ms"
+}
+
+priv fn result(value: f64, move eval: str, move host: str) -> Result {
+    Result { time: "2027-01-01T02:00:00Z", commit: "c", eval, host, goal: "G5", metric: "one", unit: "ms", of: "p95", value, samples: [value, value] }
+}
+
+test "the newest result on the reference box counts" {
+    let m = metric("one")?
+    assert standing([], "G5", m).status == .Unknown
+    assert standing([result(200.0, "a", "github"), result(200.0, "a", "other")], "G5", m).status == .Unknown
+    let two: Vec<Result> = [result(200.0, "a", "reference"), result(320.0, "b", "reference"), result(1.0, "b", "github")]
+    assert standing(two, "G5", m).status == .Close
+    assert !standing(two, "G5", m).lost
+}
+
+test "the newest is not always the last line" {
+    let late: Result = Result { time: "2027-01-03T00:00:00Z", ..result(900.0, "a", "reference") }
+    assert standing([late, result(200.0, "a", "reference")], "G5", metric("one")?).status == .Missed
+}
+
+test "lost: met before with the same eval" {
+    let all: Vec<Result> = [result(200.0, "a", "reference"), result(500.0, "a", "reference")]
+    let now = standing(all, "G5", metric("one")?)
+    assert now.status == .Missed && now.lost
+}
+
+test "a wrong line is named" {
+    let text = "${std.json.encode(result(1.0, "a", "other"))}\nnonsense\n"
+    assert (try read_lines<Result>(text, "results.jsonl")) == .Err(Wrong { text: "results.jsonl, line 2 is wrong: nonsense" })
+}
+
+test "numbers for people" {
+    assert number(718.0) == "718"
+    assert number(0.22) == "0.22"
+}
+
+test "rounds of a metric are one result, and pairs keep their order" {
+    let old: Vec<Raw> = [measured([1.0, 9.0, 2.0]), measured([4.0])]
+    let new: Vec<Raw> = [measured([3.0]), Raw { goal: "G5", metric: "box", samples: [7.0], part: true }, measured([5.0])]
+    assert merge(old) == [measured([1.0, 9.0, 2.0, 4.0])]
+    let p = pairs_of(old, new, "G5", metric("one")?)?
+    // p95 of the first round, and not its middle.
+    assert p.len() == 2 && p[0].old == 9.0 && p[0].new == 3.0 && p[1].old == 4.0 && p[1].new == 5.0
+    assert (try pairs_of(old, [measured([3.0])], "G5", metric("one")?)) is .Err(_)
+    // Only a later round has something to say.
+    let noted: Raw = Raw { note: .Some("why"), ..measured([1.0]) }
+    assert merge([measured([0.5]), noted])[0].note == .Some("why")
+}
+
+test "nine faster boxes do not hide one that takes twice as long" {
+    let m = metric("one")?
+    let old: Vec<Raw> = [measured([4000.0 for _ in 0..10]) for _ in 0..8]
+    let new: Vec<Raw> = []
+    for _ in 0..8 {
+        let ms: Vec<f64> = [3000.0 for _ in 0..9]
+        ms.push(8000.0)
+        new.push(measured(ms))
+    }
+    let v = judge(pairs_of(old, new, "G5", m)?, false)
+    assert v.worse && v.wins == 0 && value_of(new, "G5", m)? > value_of(old, "G5", m)?
+}
+
+test "a slow end counts, even when nearly each turn is won" {
+    // One turn of eight is slow, and the new version wins all others.
+    let m = metric("one")?
+    let old: Vec<Raw> = [measured([3900.0 for _ in 0..10]) for _ in 0..8]
+    let new: Vec<Raw> = [measured([2000.0 for _ in 0..10]) for _ in 0..7]
+    new.push(measured([8000.0 for _ in 0..10]))
+    let c = compared(old, new, "G5", m, .Some(40.0))?
+    assert c.turns.wins == 7 && !c.turns.worse && c.before == 3900.0 && c.now == 8000.0 && c.worst && c.worse
+    // The same code can look like this where the limit is higher, and where there is none.
+    assert !compared(old, new, "G5", m, .Some(110.0))?.worse && !compared(old, new, "G5", m, .None)?.worse
+    // And the other way around it is a gain.
+    assert !compared(new, old, "G5", m, .Some(40.0))?.worst
+}
+
+test "a slow end that is not refused is said" {
+    let m = metric("one")?
+    let old: Vec<Raw> = [measured([1000.0 for _ in 0..10]) for _ in 0..8]
+    let new: Vec<Raw> = [measured([900.0 for _ in 0..10]) for _ in 0..7]
+    new.push(measured([1230.0 for _ in 0..10]))
+    assert slow_end(compared(old, new, "G5", m, .None)?, .None) == .Some("the slow end is 23 % worse, too noisy to refuse")
+    assert slow_end(compared(old, new, "G5", m, .Some(40.0))?, .Some(40.0)) == .Some("the slow end is 23 % worse, too noisy to refuse under 40 %")
+    // What is refused has its own line, and a tenth more is nothing to say.
+    assert slow_end(compared(old, new, "G5", m, .Some(20.0))?, .Some(20.0)) is .None
+    new[7] = measured([1100.0 for _ in 0..10])
+    assert slow_end(compared(old, new, "G5", m, .None)?, .None) is .None
+    assert slow_end(compared(new, old, "G5", m, .None)?, .None) is .None
+}
+
+test "exactly the noise is not worse" { assert !is_worse(100.0, 140.0, 40.0) && is_worse(100.0, 141.0, 40.0) && is_worse(0.1, 0.12, 15.0) }
+
+priv fn named(key: str) -> Metric fails { Wrong } { Metric { key: key.clone(), ..metric("one")? } }
+
+test "each metric of the plan has a limit where it is measured" {
+    for key in ["see", "shot"] { assert noise_of("github", "G2", named(key)?)? is .Some(_) }
+    assert noise_of("github", "G6", named("rm")?)? is .None
+    assert noise_of("github", "G5", metric("left")?)? == .Some(0.0)
+    assert (try noise_of("github", "G5", named("new")?)) is .Err(_)
+    for goal in ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"] {
+        for p in plan(goal)? {
+            for w in gives(goal, p.key)? {
+                if w.metric == "left" || w.metric == "kills" { continue }
+                if noise_of("reference", goal, named(w.metric)?)? is .Some(limit) { assert limit >= 10.0 && limit <= 75.0 }
+            }
+        }
+    }
+}
+
+priv fn both(rounds: u64) -> Vec<Want> { [Want { metric: "one", rounds, samples: 1 }, Want { metric: "left", rounds, samples: 1 }] }
+priv fn left_over(n: f64) -> Raw { Raw { goal: "G5", metric: "left", samples: [n] } }
+
+test "what is missing is an error, and nothing good" {
+    let g = read_goals(GOALS)?[0].clone()
+    complete([measured([3.0]), left_over(0.0), measured([4.0]), left_over(1.0)], g, both(2))?
+    let bad: Vec<Vec<Raw>> = [
+        []
+        [measured([3.0]), measured([4.0])]
+        [measured([3.0]), left_over(0.0), measured([4.0])]
+        [measured([3.0]), left_over(0.0), measured([]), left_over(0.0)]
+        [measured([3.0]), left_over(0.0), measured([0.0]), left_over(0.0)]
+        [measured([3.0]), left_over(0.0), measured([4.0, 5.0]), left_over(0.0)]
+        [measured([3.0]), left_over(0.0), measured([4.0]), left_over(-1.0)]
+        [measured([3.0]), left_over(0.0), measured([4.0]), left_over(0.0), measured([5.0])]
+        [measured([3.0]), left_over(0.0), measured([4.0]), left_over(0.0), Raw { goal: "G5", metric: "new", samples: [1.0] }]
+        [measured([3.0]), left_over(0.0), measured([4.0]), Raw { goal: "G5", metric: "left", samples: [0.0], part: true }]
+    ]
+    let passed = [i for i in 0..bad.len() if (try complete(bad[i], g, both(2))) is .Ok(_)]
+    if passed != [] { fail Wrong { text: "passed: $passed" } }
+    assert (try complete([], g, [])) is .Err(_)
+}
+
+test "an agent that was killed has fewer commands, and only then" {
+    let g = read_goals("[{\"id\":\"G1\",\"title\":\"x\",\"metrics\":[{\"key\":\"command\",\"label\":\"x\",\"unit\":\"ms\",\"target\":1,\"samples\":1},{\"key\":\"kills\",\"label\":\"x\",\"unit\":\"count\",\"target\":0,\"samples\":1}]}]")?[0].clone()
+    let want: Vec<Want> = [Want { metric: "command", rounds: 1, samples: 3 }, Want { metric: "kills", rounds: 1, samples: 1 }]
+    let few: Raw = Raw { goal: "G1", metric: "command", samples: [1.0, 2.0] }
+    complete([few.clone(), Raw { goal: "G1", metric: "kills", samples: [1.0] }], g, want)?
+    assert (try complete([few, Raw { goal: "G1", metric: "kills", samples: [0.0] }], g, want)) is .Err(_)
+}
+
+test "each key of a plan says what it gives" {
+    for goal in ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"] { for p in plan(goal)? { assert gives(goal, p.key)?.len() > 0 } }
+    assert wanted("G6", [("rm", 3), ("ten", 2)])? == [
+        Want { metric: "rm", rounds: 3, samples: 1 }, Want { metric: "left", rounds: 5, samples: 1 }, Want { metric: "ten", rounds: 2, samples: 10 }
+    ]
+}
+
+test "a result is old after 14 days" {
+    let now = std.time.parse_rfc3339("2027-01-20T00:00:00Z")?
+    assert is_old("2027-01-05T00:00:00Z", now)?
+    assert !is_old("2027-01-07T00:00:00Z", now)?
+}
+
+test "all goals are met only by one commit and one eval" {
+    let same: Vec<Result> = [result(1.0, "a", "reference"), result(2.0, "a", "reference")]
+    assert one_commit(same) == .Some("c")
+    let two_evals: Vec<Result> = [result(1.0, "a", "reference"), result(1.0, "b", "reference")]
+    assert one_commit(two_evals) == .None
+    let two_commits: Vec<Result> = [result(1.0, "a", "reference"), Result { commit: "d", ..result(1.0, "a", "reference") }]
+    assert one_commit(two_commits) == .None
+    assert one_commit([]) == .None
+    assert goal_status([.Met, .Met], same) == .Met
+    assert goal_status([.Met, .Met], two_commits) == .Mixed
+    assert goal_status([.Met, .Missed], two_commits) == .Missed
+}

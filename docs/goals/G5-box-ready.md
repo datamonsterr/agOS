@@ -6,7 +6,7 @@
 written, the screen answers and a port on localhost opens.
 
 - `one`: p95 of 20 or more, one after the other.
-- `ten`: ten worktrees at once. Each box is a sample, p95 of 30 or more.
+- `ten`: ten worktrees at once. Each box is a sample, p95 of 90 or more, out of three starts of the VM with three rounds each.
 
 ## Why these targets
 
@@ -23,9 +23,14 @@ written, the screen answers and a port on localhost opens.
 
 The first box after a start of the machine took twice as long (1.4 s). [Boot to work](/agOS/goals/g8-boot/) counts that one.
 
+`ten` waits for the disk, and not for the processor. Ten boxes make about 1,400 flushes, and about 3,000 in the first round after a start. So the
+first three rounds after a start are the slow ones, and later a round of five is slow too, when the disk is. In an experiment on the reference box
+(1 January 2027) the disk of the VM did not pass on any flush: then all 14 rounds were between 3.0 and 3.4 s, instead of 5.5 to 15.7 s. Drawn at
+random from 40 such rounds, the number of three starts moves by 13%, and the one of a single start by 34%.
+
 ## Ideas
 
-- Find out what the ten wait for: a lock of Podman's storage, `newuidmap`, the network, the processor or the disk.
+- Write less, or flush less: the storage of Podman does not need to survive a power cut, because every box is thrown away. The ten wait for that disk.
 - Red Hat's article lists the network and the seccomp profile as costs.
 - A spare box that is ready and gets its worktree later. Its memory then counts in [Idle](/agOS/goals/g7-idle/).
 

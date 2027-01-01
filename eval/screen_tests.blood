@@ -1,0 +1,11 @@
+namespace eval
+
+test "a colour as in CSS" {
+    assert hex(0x12ab34) == "12ab34"
+    assert hex(0x00000f) == "00000f"
+}
+
+test "a picture from before the click is no number" {
+    assert time_if_new(40.0, 0x12ab34, "12ab34")? == 40.0
+    assert (try time_if_new(40.0, 0x12ab34, "12ab35")) is .Err(_)
+}
