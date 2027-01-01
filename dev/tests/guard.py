@@ -12,6 +12,8 @@ import sys
 import tempfile
 import threading
 
+# No compiled files between the sources.
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("guard", Path(__file__).parents[2] / "nix/agos/guard.py")
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
