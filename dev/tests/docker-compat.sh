@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034,SC2154
-# Rootless Podman Docker-API socket (DOCKER_HOST) and Compose compatibility. dev/vm runs this.
+# Rootless Docker commands, API socket (DOCKER_HOST) and Compose via Podman. dev/vm runs this.
 builds=()
 # shellcheck source=dev/tests/trace.bash
 . dev/tests/trace.bash
@@ -42,8 +42,9 @@ exits_after_idle() {
     ! pgrep -u agent -x podman >/dev/null'
 }
 
-docker_api_and_bind_mount() {
+docker_cli_and_api() {
   as_agent '
+    [[ $EUID == 1000 ]]
     shell_root=$(sed -nE "s/^SHELL_ROOT='\''?([^'\''\" ]+).*/\1/p" "$(type -P agos-check)")
     [[ -d $shell_root/bin ]] || { echo "SHELL_ROOT not found: $shell_root"; exit 1; }
     tar -C "$shell_root" -c bin | podman import - agos-docker-test:latest >/dev/null
@@ -86,7 +87,7 @@ print("api:", info.get("ApiVersion"), "engine:", info.get("Version"))
 
 status, created = req("POST", "/containers/create", {
     "Image": "localhost/agos-docker-test:latest",
-    "Cmd": ["/bin/sh", "-c", "echo api-ok; echo owned > /data/file"],
+    "Cmd": ["/bin/sh", "-c", "echo api-ok; echo owned > /data/api"],
     "HostConfig": {"Binds": [f"{work}/bind:/data"]},
 })
 assert status == 201, (status, created)
@@ -100,9 +101,15 @@ try:
 finally:
     assert req("DELETE", f"/containers/{cid}?force=true")[0] in (200, 204)
 PY
-    owner=$(stat -c "%u:%g" "$work/bind/file")
-    echo "bind-mount owner=$owner"
-    [[ $owner == "1000:100" ]]'
+    image=$(timeout 30 docker images -q localhost/agos-docker-test:latest)
+    [[ -n $image ]]
+    timeout 30 docker run --rm -v "$work/bind:/data" "$image" /bin/sh -c "echo cli-ok > /data/cli"
+    grep -qx cli-ok "$work/bind/cli"
+    for file in "$work/bind/api" "$work/bind/cli"; do
+      owner=$(stat -c "%u:%g" "$file")
+      echo "$file owner=$owner"
+      [[ $owner == "1000:100" ]]
+    done'
 }
 
 ryuk_socket_mount() {
@@ -185,11 +192,11 @@ podman_reset_preserves_box() {
 
 tests() {
   make_project
-  expect - "podman.service was never started at boot (socket-activated)" not_started_at_boot
-  expect - "DOCKER_HOST points to the rootless podman socket for agent only" docker_host_in_all_sessions
-  expect - "Docker HTTP API and bind-mount ownership work without root" docker_api_and_bind_mount
-  expect - "socket bind-mount works for Ryuk-style containers" ryuk_socket_mount
-  expect - "docker compose runs a local multi-service stack as agent" compose_local_stack
-  expect - "podman.service exits cleanly after idle timeout" exits_after_idle
-  expect - "podman system reset preserves running boxes and socket" podman_reset_preserves_box
+  expect U25 "podman.service was never started at boot (socket-activated)" not_started_at_boot
+  expect U25 "DOCKER_HOST points to the rootless podman socket for agent only" docker_host_in_all_sessions
+  expect U25 "docker images, docker run and the Docker HTTP API preserve bind-mount ownership without root" docker_cli_and_api
+  expect U25 "socket bind-mount works for Ryuk-style containers" ryuk_socket_mount
+  expect U25 "docker compose runs a local multi-service stack as agent" compose_local_stack
+  expect U25 "podman.service exits cleanly after idle timeout" exits_after_idle
+  expect U25 "podman system reset preserves running boxes and socket" podman_reset_preserves_box
 }

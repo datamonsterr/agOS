@@ -87,7 +87,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U22 | have a database for a project, ready with a user and a password file | 330 | ⬜ |
 | U23 | set a fixed address or a wireless network, without losing the machine when it is wrong | 1,062 | ⬜ |
 | U24 | join a private network without a person, such as Tailscale or WireGuard | 836 | ⬜ |
-| U25 | start the containers of a project with Docker commands, Compose files and the Docker socket, without root | 885 | ⬜ |
+| U25 | start the containers of a project with Docker commands, Compose files and the Docker socket, without root | 885 | ✅ |
 | U26 | give one program more rights than its user has (setuid or a capability), and not the whole command | 146 | ⬜ |
 | U27 | add the driver libraries for graphics, video and computing on a GPU or NPU, for programs and containers | 895 | ⬜ |
 | U28 | choose where the memory goes when it is full: a swap file, a swap disk or compressed memory | 947 | ⬜ |
@@ -114,7 +114,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | H5 | sets environment variables and the search path, also for the user's services and commands over SSH | 1,020 | ✅ |
 | H6 | writes the settings of any tool as JSON, TOML, YAML, INI or lines of key and value from Blood values, and starts it in each shell | 1,081 | ✅ |
 | H7 | sets keys in a file that a program also changes itself: ours win, and the others stay | 461 | ✅ |
-| H8 | sets the SSH client: hosts, order, keys, and known hosts | 852 | ⬜ |
+| H8 | sets the SSH client: hosts, order, keys, and known hosts | 852 | ✅ |
 | H9 | loads the environment of a project when a shell enters its folder, without a question | 957 | ✅ |
 | H10 | runs services, sockets and timers of the user, and starts them again when their settings change | 960 | ⬜ |
 | H11 | gives Claude Code, Codex and OpenCode the same instructions, skills, commands and subagents from one source, next to those that an agent adds | 625 | ✅ |
