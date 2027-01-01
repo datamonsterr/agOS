@@ -1,0 +1,96 @@
+# shellcheck shell=bash disable=SC2154
+# udev rules and on-demand services for devices and D-Bus.
+# shellcheck source=dev/tests/files.bash
+. dev/tests/files.bash
+
+u4_udev_hand_rule_and_refusals() {
+  local base_count before marker
+  base_count=$(in_vm 'ls -1 /etc/udev/rules.d | wc -l') || return
+  in_vm 'printf "# hand\n" | sudo tee /etc/udev/rules.d/80-agos-hand.rules >/dev/null' || return
+  config_files 'Part { files: [File { path: "/etc/udev/rules.d/90-agos-mode.rules", text: "# ours\n", mode: "0644" }] }' || return
+  in_vm 'test -e /etc/udev/rules.d/90-agos-mode.rules && test -e /etc/udev/rules.d/80-agos-hand.rules' || return
+  undo_within 1 || return
+  in_vm "test -e /etc/udev/rules.d/80-agos-hand.rules &&
+    ! test -e /etc/udev/rules.d/90-agos-mode.rules &&
+    test -e /etc/udev/rules.d/00-path.rules &&
+    test -e /etc/udev/rules.d/73-seat-late.rules &&
+    [[ \$(ls -1 /etc/udev/rules.d | grep -vx '80-agos-hand.rules' | wc -l) == $base_count ]]" || return
+  in_vm 'sudo rm -f /etc/udev/rules.d/80-agos-hand.rules' || return
+  before=$(system) || return
+  for path in /etc/sudoers.d/99-agos /etc/pam.d/agos /etc/systemd/system/agos.service /etc/systemd/user/agos.service /etc/ssh/authorized_keys.d/agent /etc/agos/x /etc/udev/hwdb.d/99-agos.hwdb /etc/fonts/conf.d/99-agos.conf; do
+    ! config_files "Part { files: [File { path: \"$path\", text: \"x\\n\" }] }" >/dev/null 2>&1 || return
+  done
+  marker="PRIVATE ""KEY-----"
+  ! config_files "Part { files: [File { path: \"/etc/agos-file-test/key\", text: \"${marker}\n\", mode: \"0600\" }] }" >"$state/refused" 2>&1 || return
+  ! grep -qF "$marker" "$state/refused" && [[ $(system) == "$before" ]] || return
+  config_files 'Part { files: [File { path: "/etc/systemd/network/90-agos-note.conf", text: "# ok\n" }] }'
+}
+
+u18_uaccess_and_on_demand_wants() {
+  local rule wants svc
+  in_vm 'test -e /dev/loop0 && test -e /dev/loop1 && ! test -r /dev/loop0 && ! test -r /dev/loop1' || return
+  rule='ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="loop0", TAG+="uaccess"'
+  wants='ACTION=="add", SUBSYSTEM=="net", KERNEL=="agosdev0", TAG+="systemd", ENV{SYSTEMD_WANTS}+="dev-seen.service"'
+  svc='Service { name: "dev-seen", run: "echo seen >> seen", when: .OnDemand }'
+  in_vm 'sudo ip link del agosdev0 2>/dev/null || true' || return
+  config_files "Part { services: [$svc], files: [File { path: \"/etc/udev/rules.d/99-agos-loop.rules\", text: $(blood_str "$rule"$'\n') }, File { path: \"/etc/udev/rules.d/99-agos-wants.rules\", text: $(blood_str "$wants"$'\n') }] }" || return
+  in_vm 'grep -qF "TAG==\"uaccess\", GROUP=\"users\"" /etc/udev/rules.d/* &&
+    test -r /dev/loop0 &&
+    ! test -r /dev/loop1 &&
+    [[ $(systemctl show -P ActiveState dev-seen.service) == inactive ]] &&
+    [[ $(systemctl show -P ExecMainStartTimestampMonotonic dev-seen.service) == 0 ]] &&
+    sudo ip link add agosdev0 type dummy &&
+    for _ in $(seq 1 50); do [[ $(systemctl show -P ExecMainStartTimestampMonotonic dev-seen.service) -gt 0 ]] && break; sleep 0.1; done &&
+    [[ $(systemctl show -P ExecMainStartTimestampMonotonic dev-seen.service) -gt 0 ]] &&
+    sudo test -s /var/lib/dev-seen/seen' || return
+  in_vm 'sudo ip link del agosdev0; sudo modprobe -r dummy 2>/dev/null || true' || return
+  undo_within 1 || return
+  in_vm '! test -r /dev/loop0'
+}
+
+u2_device_part() {
+  local wants svc
+  wants='ACTION=="add", SUBSYSTEM=="net", KERNEL=="agosu2", TAG+="systemd", ENV{SYSTEMD_WANTS}+="u2-dev.service"'
+  svc='Service { name: "u2-dev", run: "echo triggered >> hit", when: .OnDemand }'
+  in_vm 'sudo ip link del agosu2 2>/dev/null || true' || return
+  config_files "Part { services: [$svc], files: [File { path: \"/etc/udev/rules.d/99-agos-u2.rules\", text: $(blood_str "$wants"$'\n') }] }" || return
+  in_vm '[[ $(systemctl show -P ActiveState u2-dev.service) == inactive && $(systemctl show -P ExecMainStartTimestampMonotonic u2-dev.service) == 0 ]] &&
+    sudo ip link add agosu2 type dummy &&
+    for _ in $(seq 1 50); do [[ $(systemctl show -P ExecMainStartTimestampMonotonic u2-dev.service) -gt 0 ]] && break; sleep 0.1; done &&
+    [[ $(systemctl show -P ExecMainStartTimestampMonotonic u2-dev.service) -gt 0 ]] &&
+    sudo test -s /var/lib/u2-dev/hit' || return
+  in_vm 'sudo ip link del agosu2; sudo modprobe -r dummy 2>/dev/null || true'
+}
+
+u2_dbus_broken_xml_goes_back() {
+  local good bad before
+  good='<busconfig><policy context="default"><allow send_destination="org.agos.Test"/></policy></busconfig>'
+  bad='<busconfig><policy context="default"><unclosed></busconfig>'
+  config_files "Part { files: [File { path: \"/etc/dbus-1/system.d/org.agos.Test.conf\", text: $(blood_str "$good"$'\n') }] }" || return
+  before=$(system) || return
+  [[ -n $before ]] || return
+  ! config_files "Part { files: [File { path: \"/etc/dbus-1/system.d/org.agos.Test.conf\", text: $(blood_str "$bad"$'\n') }] }" >"$state/refused" 2>&1 || return
+  [[ $(system) == "$before" ]] && in_vm 'grep -qF "org.agos.Test" /etc/dbus-1/system.d/org.agos.Test.conf && ! grep -qF "unclosed" /etc/dbus-1/system.d/org.agos.Test.conf' || return
+  config_files "" || return
+  in_vm '! test -e /etc/dbus-1/system.d/org.agos.Test.conf'
+}
+
+hanging_rule_does_not_hold_lock() {
+  local rule start elapsed
+  rule='ACTION=="add|change", SUBSYSTEM=="net", KERNEL=="agoshang0", IMPORT{program}="/bin/sh -c '\''sleep 30'\''"'
+  in_vm 'sudo ip link del agoshang0 2>/dev/null || true; sudo modprobe -r dummy 2>/dev/null || true' || return
+  in_vm 'sudo ip link add agoshang0 type dummy' || return
+  start=$SECONDS
+  config_files "Part { files: [File { path: \"/etc/udev/rules.d/99-agos-hang.rules\", text: $(blood_str "$rule"$'\n') }] }" >"$state/hang.out" 2>&1 || true
+  elapsed=$((SECONDS - start))
+  in_vm 'sudo ip link del agoshang0 2>/dev/null || true; sudo modprobe -r dummy 2>/dev/null || true' || return
+  ((elapsed >= 8 && elapsed < 25)) && in_vm 'sudo flock -n /run/agos-activate.lock true'
+}
+
+tests() {
+  expect U4 "a rule with a mode and one by hand keep all base rules after undo, and reserved paths stay refused" u4_udev_hand_rule_and_refusals
+  expect U18 "a udev rule gives the agent a device with uaccess and starts an OnDemand service via SYSTEMD_WANTS" u18_uaccess_and_on_demand_wants
+  expect - "a device starts an OnDemand service only when it appears (U2, partial)" u2_device_part
+  expect - "a D-Bus policy with broken XML goes back (U2, partial)" u2_dbus_broken_xml_goes_back
+  expect - "a hanging udev rule does not hold the lock forever" hanging_rule_does_not_hold_lock
+}
