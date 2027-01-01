@@ -251,15 +251,21 @@ UNIT
   return 1
 )
 
-retained_job_after_cut() (
+retained_job_after_cut() {
   local name=systemd-tmpfiles-resetup
   in_vm "sudo systemctl start $name && [[ \$(systemctl show -P SubState $name) == exited ]]" || return
   write_units "$steady, Service { name: \"$name\", run: \"\", more: \"[Service]\\nExecStartPre=/bin/sh -c 'test ! -e /run/deny-job'\\n\" }" || return
   cut_switch check || return
-  trap 'in_vm "sudo rm -f /run/deny-job; sudo systemctl reset-failed $name"' EXIT
-  in_vm "sudo touch /run/deny-job && ! sudo systemctl restart $name && systemctl is-failed $name" &&
-    in_vm agos undo && in_vm "systemctl is-active $name && test ! -e /run/current-system/units/$name.service.d/zz-agos.conf"
-)
+  in_vm "bash -se -- $name" <<'SH'
+trap 'sudo rm -f /run/deny-job && sudo systemctl reset-failed "$1"' EXIT
+sudo touch /run/deny-job
+if sudo systemctl restart "$1"; then exit 1; fi
+systemctl is-failed "$1"
+agos undo
+systemctl is-active "$1"
+test ! -e "/run/current-system/units/$1.service.d/zz-agos.conf"
+SH
+}
 
 # The hash order of these particular names happens to put the socket first even
 # in a single invocation. Check the two actual calls, independently of that order.
