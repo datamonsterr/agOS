@@ -172,6 +172,28 @@ user_override_wins() {
   check_vm OURS_BACK 'set -eu; grep -Fxq ours-v2 ~/.local/state/manual; echo OURS_BACK'
 }
 
+restore_timer_job() {
+  local svc='Service { name: "future", run: "touch ~/.local/state/too-early", when: .At { calendar: "2040-01-01" } }'
+  apply_session "$(user_svc_body '' "$svc")" || return
+  in_vm '
+    set -eu
+    mkdir -p ~/.config/systemd/user
+    job=$HOME/.config/systemd/user/future.service
+    printf "[Service]\nType=oneshot\nExecStart=/run/current-system/sw/bin/true\n" >"$job"
+    systemctl --user daemon-reload
+    [[ $(systemctl --user show -P FragmentPath future.service) == "$job" ]]
+    rm "$job"
+  ' </dev/null || return
+  apply_session "$(user_svc_body '' "$svc")" "" 'File { path: "/etc/agos-timer-bump", text: "1\n" }' || return
+  check_vm TIMER_RESTORED '
+    set -eu
+    systemctl --user is-active future.timer
+    [[ $(systemctl --user show -P FragmentPath future.service) -ef /run/systemd/user/future.service ]]
+    test ! -e ~/.local/state/too-early
+    echo TIMER_RESTORED
+  '
+}
+
 user_service_on_fail() {
   local boom_v1='Service { name: "boom", run: "echo BOOM_JOURNAL_TOKEN; trap '\''exit 11'\'' TERM; sleep 60 & wait", on_fail: "id=$$MONITOR_INVOCATION_ID; { printf '\''HOOK_START id=%s\\n'\'' \"$$id\"; cat; } >>~/.local/state/boom-hook" }'
   local boom_v2=${boom_v1/sleep 60/sleep 61}
@@ -478,6 +500,7 @@ tests() {
   expect H10 "runs services, sockets and timers of the user, and starts them again when their settings change" user_services_sockets_timers_and_restart
   expect - "H10 agent can stop, read logs and disable user service without root; next apply starts it" agent_stop_journal_and_disable
   expect - "H10 ~/.config/systemd/user wins, refuses new service, ignores later override, restores when deleted" user_override_wins
+  expect - "H10 removing a personal timer job restores the profile job without running it" restore_timer_job
   expect - "H10 user on_fail runs once an hour with journal output and not during a switch" user_service_on_fail
   expect - "H10 apply explains why it cannot lock out a running failure hook" hook_lock_is_busy
   expect - "H10 user service failures refuse change and restore old text; previously broken or activating services are named" user_service_failure_and_broken
