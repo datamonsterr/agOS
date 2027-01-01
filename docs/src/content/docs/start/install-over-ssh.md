@@ -80,6 +80,7 @@ Run the same command again, at any time. It asks the machine how far it is, and 
 | A power cut or a hang while it installs | The installer is the first thing on the new disk. It starts from there and answers `ssh root@HOST` |
 | Nobody can reach the new agOS | It restarts after 5 minutes. After two such starts the installer comes back and answers `ssh root@HOST` |
 | You can reach agOS, but `agos-check` fails | It stays, and so does the installer on its disk. When all is well, run `sudo systemctl restart agos-confirm` on it |
+| Then nobody can get in any more, for 5 minutes | It restarts, and after two starts that nobody can reach, the installer comes back. An open SSH login or one in the last 5 minutes stops this, and the internet can be away |
 
 The machine keeps its SSH host key and its login in all of these. So an agent can log in, look for the cause, and go on: `/.agos-remote/log` in the installer says what has failed. Change the cause there, or change the config or `installer/` in your checkout, and run the same command again. After a failed install, it sends the config and the program of your computer again.
 
@@ -103,7 +104,8 @@ If you do not want to go on after a failure, the old Linux still has the files o
 
 ### When a person must go to the machine
 
-- After a power cut in the first moments of the erase, until the installer is on the new disk. This takes some seconds, and up to a minute on a slow disk.
+- After a power cut or a hang in the first moments of the erase, until the installer is on the new disk. This takes about a minute. Then it needs a stick.
+- While the network is away. The installer waits for it, and nobody can log in before.
 - When a kernel stops so early that its watchdog does not run yet, or when the computer has no watchdog.
 - When the new disk itself is broken.
 

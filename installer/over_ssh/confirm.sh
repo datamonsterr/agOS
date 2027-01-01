@@ -14,19 +14,9 @@ first_starts=' panic=10 boot.panic_on_fail systemd.watchdog_sec=60'
 # Somebody who has logged in is the best sign. The internet and the tailnet can be away at that moment.
 somebody() { [[ -n $(journalctl --boot --quiet --lines=1 --output=cat --identifier=sshd --identifier=sshd-session --grep='^Accepted ') ]]; }
 complete() {
-  local banner
-  # shellcheck disable=SC2016 # the other shell reads it
-  banner=$(timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/22 && head -c 4 <&3' 2>/dev/null) || true
-  if [[ $banner != SSH- ]]; then
-    missing="SSH does not answer"
-  elif [[ ! -s /etc/ssh/authorized_keys.d/agent ]]; then
-    missing="agent has no SSH key"
-  elif ! ip route show default | grep -q .; then
-    missing="there is no network"
-  elif [[ -e $way/tailnet && $(timeout 10 tailscale status --json --peers=false | jq -r .BackendState) != Running ]]; then
+  if reachable; then
+    [[ -e $way/tailnet && $(timeout 10 tailscale status --json --peers=false | jq -r .BackendState) != Running ]] || return 0
     missing="Tailscale is not signed in"
-  else
-    return 0
   fi
   if [[ $missing != "$said" ]]; then echo "Not all is well: $missing"; fi
   said=$missing
@@ -36,6 +26,8 @@ complete() {
 stay() {
   date >"$way/reached"
   rm -f "$way/unreached"
+  # From here on, way-in.sh looks whether that stays so.
+  touch /run/agos-reached
   sync -f "$way"
   if [[ -e $starts ]]; then grub-editenv "$starts" set agos_starts=ok; fi
   local entry

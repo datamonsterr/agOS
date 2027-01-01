@@ -935,8 +935,8 @@ def new_boot(user, seconds, before):
 
 
 def stays(firmware):
-    """Somebody can reach this agOS, but agos-check fails. Nothing takes it away: no short starts, and no other install. When
-    nobody can reach it for two long starts, the installer comes back, and says what is new on the disk."""
+    """Somebody can reach this agOS, but agos-check fails. Nothing takes it away: no short starts, and no other install. Then
+    its network goes away while it runs. By itself, the installer comes back, and says what is new on the disk."""
     name, boot_id = f"{firmware}-stays", "cat /proc/sys/kernel/random/boot_id"
     with vm(name, firmware, disk(firmware, name)) as machine:
         wait_for("user", 300)
@@ -959,19 +959,24 @@ def stays(firmware):
         ssh("agent", "sudo sh -c 'echo c >/proc/sysrq-trigger'", seconds=20, check=False)
         new_boot("agent", 200, boot)
         assert starts() == before, "the installer has started"
+        # confirm.sh has seen that somebody can reach this start, and does nothing more.
+        wait_for("agent", 400, "test -e /run/agos-reached && ! systemctl is-active -q agos-confirm && test $(systemctl show -P ActiveState agos-confirm) != activating")
+        assert ssh("agent", "systemctl is-active agos-way-in", check=False).strip() == "active", "nobody looks whether this machine can be reached"
         machine.cable(False)
         started = time.monotonic()
-        machine.ask("system_reset")
         while starts() == before:
             time.sleep(5)
             assert time.monotonic() - started < 1500, "the installer did not come back"
-        print(f"--    {name}: the installer is back {time.monotonic() - started:.0f} s after the last start that somebody could reach")
+        print(f"--    {name}: the installer is back {time.monotonic() - started:.0f} s after the network went away, by itself")
         machine.cable(True)
         wait_for("root", 200, "test -e /etc/agos-installer.json")
         said = Command("--erase", SERIAL[firmware], log=name).end(300, 1)
         assert "Nothing was erased" in said and re.search(r" 1  ~/new-work$", said, re.M) and "--start-agos" in said, said
         Command("--start-agos", log=name).end(900, 1)
         assert ssh("agent", "cat ~/new-work").strip() == "made in agOS", "the new work is gone"
+        said = ssh("agent", "sudo journalctl -u agos-way-in -u agos-confirm -o cat")
+        for words in ("Restarting, because nobody can get in: there is no network", "Nobody could reach this machine for the second time"):
+            assert words in said, f"{words!r} is not in the journal:\n{said}"
         # Somebody takes the cause away, and then it is an agOS as every other one.
         ssh("agent", f"cd ~/agos/config && sed -i 's/{BROKEN}//' machines.blood && agos apply", seconds=900)
         ssh("agent", "sudo systemctl restart agos-confirm", seconds=400)

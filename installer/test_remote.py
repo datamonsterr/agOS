@@ -342,6 +342,16 @@ class Steps(unittest.TestCase):
                     sent.clear()
                     self.assertEqual(machine.record["config"], str(own))
 
+    def test_a_failure_before_the_erase_brings_the_old_linux_back(self):
+        machine = Fake(self.folder, dict(id="1", facts=ready()), "memory", ["root"])
+        reason = "the tailnet does not take the login of this machine"
+        for phase, says in (("ready", "back to the old Linux"), ("recovery", f"{reason}. studio stays in the installer")):
+            with self.subTest(phase=phase), mock.patch.object(remote, "follow_steps", return_value=(1, reason)), \
+                    mock.patch.object(remote, "back_to_linux", side_effect=remote.Stop("back to the old Linux")) as back, \
+                    self.assertRaisesRegex(remote.Stop, says):  # fmt: skip
+                remote.prepare(machine, None, dict(STATE, phase=phase))
+            self.assertEqual(back.called, phase == "ready")
+
     def test_a_restart_during_the_install(self):
         state = dict(STATE, id="1", phase="recovery", on_disk=True, cut_off=True)
         machine = Fake(self.folder, dict(id="1", facts=ready(), erased=1, files="x"), "memory", ["root"], state)
@@ -581,6 +591,21 @@ class Live(unittest.TestCase):
                 live.erase("test1")
         return live.state(), live.decided()
 
+    def test_a_tailnet_that_does_not_take_the_login(self):
+        """Nothing is erased yet, so the old Linux comes back, with its tailnet as it was."""
+        machine = json.loads((self.folder / "facts.json").read_text())
+        for tailnet, said in ((True, "the tailnet does not take the login"), (False, None)):
+            (self.folder / "facts.json").write_text(json.dumps(dict(machine, tailnet=tailnet)))
+            live.state(phase="ready", got=False, step="")
+            with mock.patch.multiple(live, wait_for_network=mock.DEFAULT, use_early=mock.DEFAULT, download=mock.DEFAULT, enough_memory=mock.DEFAULT,
+                                     next_address=mock.Mock(return_value=""), tailnet_runs=mock.Mock(return_value=False)) as done:  # fmt: skip
+                if said:
+                    with self.assertRaisesRegex(live.Failed, said):
+                        live.get()
+                else:
+                    live.get()
+            self.assertEqual((live.state()["got"], done["download"].called), (not said, not said))
+
     def test_nothing_is_written_yet(self):
         # The disk is in use, or has changed. Then the old Linux is still there.
         def fails(*_, **__):
@@ -769,9 +794,10 @@ class Scripts(unittest.TestCase):
                         connection.sendall(b"SSH-2.0-test\r\n")
 
         threading.Thread(target=banner, daemon=True).start()
-        done = self.bash((HERE / "over_ssh/confirm.sh").read_text(), ("/proc/uptime", f"{root}/uptime"), ("/.agos-remote", f"{root}/way"), ("/boot", f"{root}/boot"),
+        script = "\n".join((HERE / f"over_ssh/{name}").read_text() for name in ("reach.sh", "confirm.sh"))
+        done = self.bash(script, ("/proc/uptime", f"{root}/uptime"), ("/.agos-remote", f"{root}/way"), ("/boot", f"{root}/boot"),
                          ("127.0.0.1/22", f"127.0.0.1/{server.getsockname()[1]}"), ("/etc/ssh/authorized_keys.d", f"{root}/ssh"),
-                         ("/run/agos-confirm.log", f"{root}/log"))  # fmt: skip
+                         ("/run/agos-confirm.log", f"{root}/log"), ("/run/agos-reached", f"{root}/reached"))  # fmt: skip
         return (root / "restarted").exists(), done.stdout + done.stderr
 
     def left(self):
@@ -833,6 +859,44 @@ class Scripts(unittest.TestCase):
         # Not all is well, so the way back stays.
         self.assertTrue((self.folder / "way/reached").exists())
         self.assertTrue(self.confirm(20, tailnet=False)[0])
+
+    def way_in(self, route=True, server=True, open_login=False, last_login=False, reached=True, back_after=None, done_after=None):
+        """15 minutes of an agOS that is not confirmed. After how many seconds it restarts, or None."""
+        root = self.folder
+        for folder in ("way", "ssh"):
+            (root / folder).mkdir(exist_ok=True)
+        (root / "ssh/agent").write_text("key")
+        (root / "uptime").write_text("1000.5 1.0\n")
+        (root / "reached").touch() if reached else (root / "reached").unlink(missing_ok=True)
+        (root / "restarted").unlink(missing_ok=True)
+        now = f"read -r up _ <{root}/uptime; up=${{up%.*}}"
+        self.program("ip", "echo default via here" if route else f"{now}; [ $up -ge {1000 + back_after if back_after else 99999} ] && echo default via here")
+        self.program("ss", "echo '0 0 192.0.2.5:22 192.0.2.9:4000'" if open_login else "echo '0 0 127.0.0.1:22 127.0.0.1:4000'")
+        self.program("journalctl", "echo Accepted publickey" if last_login else ":")
+        self.program("systemctl", f"cp {root}/uptime {root}/restarted")
+        # Then the installer is gone.
+        self.program("sleep", f"{now}; echo $((up + $1)).0 1.0 >{root}/uptime; [ $up -lt {1000 + (done_after or 900)} ] || rm -r {root}/way")
+        self.program("timeout", 'echo "SSH-"' if server else "exit 1")
+        script = "\n".join((HERE / f"over_ssh/{name}").read_text() for name in ("reach.sh", "way-in.sh"))
+        done = self.bash(script, ("/proc/uptime", f"{root}/uptime"), ("/.agos-remote", f"{root}/way"), ("/etc/ssh/authorized_keys.d", f"{root}/ssh"), ("/run/agos-reached", f"{root}/reached"))
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return float((root / "restarted").read_text().split()[0]) - 1000 if (root / "restarted").exists() else None
+
+    def test_the_way_in_breaks_while_agos_runs(self):
+        self.assertIsNone(self.way_in())
+        for broken in (dict(route=False), dict(server=False)):
+            with self.subTest(**broken):
+                after = self.way_in(**broken)
+                self.assertTrue(after and 300 <= after <= 320, after)
+                # Somebody is there, or was a moment ago.
+                self.assertIsNone(self.way_in(**broken, open_login=True))
+                self.assertIsNone(self.way_in(**broken, last_login=True))
+                # Nobody has reached this start yet, so confirm.sh counts it.
+                self.assertIsNone(self.way_in(**broken, reached=False))
+                # It has confirmed itself in the meantime.
+                self.assertIsNone(self.way_in(**broken, done_after=200))
+        # A router that restarts.
+        self.assertIsNone(self.way_in(route=False, back_after=200))
 
     def test_two_names_of_one_old_file(self):
         home, new = self.folder / "home", self.folder / "source"
