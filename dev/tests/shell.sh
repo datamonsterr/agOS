@@ -267,6 +267,7 @@ pub fn test_home() -> Home {
       return 1
     fi
     [[ $(system) == "$before" ]] || { echo "system changed after broken $sh start line"; cat "$state/err"; return 1; }
+    grep -iq "$sh" "$state/err" || { echo "no diagnostic naming $sh"; cat "$state/err"; return 1; }
   done
   check_vm __SSH_OK__ 'true && echo __SSH_OK__'
 }
@@ -894,6 +895,34 @@ for sh in ("bash", "zsh", "fish"):
 PY' </dev/null
 }
 
+shell_after_restart() {
+  apply_shell 'namespace fleet
+
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.shell = Shell {
+        aliases: [Alias { name: "hello", command: "echo ready" }]
+        env: [EnvVar { name: "AGOS_GEN", value: "after-boot" }]
+        projects: ["~/dev"]
+    }
+    h
+}' "$direnv_pkgs" || return
+  local before
+  before=$(system)
+  in_vm '[[ -f ~/.bashrc && ! -s ~/.bashrc ]] && rm ~/.bashrc &&
+    mkdir -p ~/dev/restart && echo "export PROJECT=restored" >~/dev/restart/.envrc' || return
+  halt
+  up "$(<"$state/vm")" && [[ $(system) == "$before" ]] &&
+    check_vm __RESTORED__ '
+      set -eu
+      [[ -f ~/.bashrc && ! -s ~/.bashrc && $AGOS_GEN == after-boot ]]
+      [[ $(bash -ic hello </dev/null 2>/dev/null) == ready ]]
+      [[ $(systemd-run --user --quiet --wait --collect --pipe printenv AGOS_GEN) == after-boot ]]
+      [[ $(cd ~/dev/restart && bash -c "printenv PROJECT" </dev/null) == restored ]]
+      echo __RESTORED__
+    '
+}
+
 tests() {
   expect H4 "aliases, commands and start lines work in Bash, Zsh and Fish" aliases_commands_and_start_roundtrip
   expect H4 "a configured service can run a profile command" command_in_service
@@ -909,5 +938,6 @@ tests() {
   expect H9 "trusted project loads and unloads while neighbour, untrusted and escaping .envrc stay blocked" direnv_trusted_neighbour_and_leave
   expect H9 "use flake loads a project devShell with nix-direnv" direnv_use_flake
   expect H6 "starship with profile settings draws the prompt in Bash, Zsh and Fish" starship_prompt_all_shells
+  expect - "after a restart aliases, the user service environment and trusted projects return" shell_after_restart
   timed "shell profiles"
 }
