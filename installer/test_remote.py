@@ -1018,7 +1018,7 @@ class Scripts(unittest.TestCase):
         root = self.folder
         (root / "grub").mkdir()
         menu = root / "grub/custom.cfg"
-        for name, text in (("findmnt", "echo id"), ("grub-mkrelpath", "echo /agos-remote"), ("sha256sum", ":"), ("sync", ":"), ("systemctl", ":"), ("systemd-run", ":"),
+        for name, text in (("findmnt", "echo id"), ("grub-mkrelpath", "echo /agos-remote"), ("sha256sum", "cat >/dev/null"), ("sync", ":"), ("systemctl", ":"), ("systemd-run", ":"),
                            ("grub-reboot", ":"), ("grub-editenv", "echo next_entry=agos-remote")):  # fmt: skip
             self.program(name, text)
         script = "set -- 1 2 3 4 id ext4 words\n" + (HERE / "over_ssh/start.sh").read_text()
