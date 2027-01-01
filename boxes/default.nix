@@ -11,8 +11,11 @@
   bash,
   bashInteractive,
   cacert,
+  cairo,
   coreutils,
   dejavu_fonts,
+  ffmpeg,
+  glib,
   gsettings-desktop-schemas,
   gtk3,
   libnotify,
@@ -28,6 +31,7 @@
   nix-ld,
   noto-fonts-color-emoji,
   openbox,
+  pango,
   patchelf,
   podman,
   python3,
@@ -112,6 +116,10 @@ let
     chmod u+w $out/bin/Xvnc
     remove-references-to -t ${tigervnc} $out/bin/Xvnc
   '';
+  # Only the program. Its libraries are in the base system already, because Xvnc needs them.
+  encoder =
+    runCommand "agos-box-ffmpeg" { }
+      "install -D ${lib.getBin ffmpeg}/bin/ffmpeg $out/bin/ffmpeg";
   # The same for the window manager: 55 MB that only its developers need.
   windows = runCommand openbox.name { } ''
     cp -r ${openbox} $out
@@ -201,11 +209,16 @@ runCommand "agos-box"
     cp ${./box.py} $code/box.py
     cp ${./screen.py} $code/screen.py
     cp ${./mcp.py} $code/mcp.py
+    cp ${./record.py} $code/record.py
+    cp ${./video.py} $code/video.py
     cp ${./LICENSE.t3os} $code/LICENSE.t3os
     substituteInPlace $code/box.py --replace-fail @coreutils@ ${coreutils}/bin \
       --replace-fail @environment@ ${environment} --replace-fail @podman@ ${lib.getExe podman} \
       --replace-fail @skeleton@ ${skeleton} --replace-fail @systemd@ ${systemd}/bin --replace-fail @tools@ ${tools}/bin
     substituteInPlace $code/screen.py --replace-fail @libx11@ ${lib.getLib libx11}/lib --replace-fail @tools@ ${tools}/bin
+    substituteInPlace $code/record.py --replace-fail @coreutils@ ${coreutils}/bin --replace-fail @fonts@ ${fonts}
+    substituteInPlace $code/video.py --replace-fail @cairo@ ${lib.getLib cairo}/lib --replace-fail @pango@ ${lib.getLib pango}/lib \
+      --replace-fail @glib@ ${lib.getLib glib}/lib --replace-fail @ffmpeg@ ${encoder}/bin/ffmpeg
     pyflakes $code
     # Python starts in half of the time without the folders of other packages.
     ${lib.getExe python3} -m compileall -q $code

@@ -9,7 +9,7 @@ wrong_key() {
   local before
   trusted
   before=$(system)
-  in_vm "sudo agos-activate ${built[0]}" || return
+  in_vm "sudo agos-activate ${built[0]}" | tee -a /dev/stderr | grep "Log in with a new one in 45 seconds" || return
   ! in_vm true || { echo "the old key still opens it"; return 1; }
   comes_back 90 && as_before "$before" && went_back | tee -a /dev/stderr | grep "^${built[0]} went back to $before: none of the SSH keys"
 }

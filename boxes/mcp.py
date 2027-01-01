@@ -10,7 +10,7 @@ import json
 import sys
 
 from apps import add
-from screen import ACTIONS, Failed
+from screen import ACTIONS, Failed, parameters
 
 INTRODUCTION = """A box: a small Linux with a screen of its own, where you can try apps, servers and web pages.
 Only the current Git worktree is shared with it. It starts at your first use. In the shell, use
@@ -32,12 +32,14 @@ TOOLS = {"screenshot": screenshot, "launch": launch, "add": add, **ACTIONS}
 
 
 def describe(name, function):
-    names = function.__code__.co_varnames[1:function.__code__.co_argcount]
-    required = len(names) - len(function.__defaults__ or ())
+    names, kinds, defaults, has_subtitle = parameters(function)
     types = {int: "integer", str: "string"}
+    properties = {each: {"type": types[kinds[each]]} for each in names}
+    if has_subtitle:
+        properties["say"] = {"type": "string"}
     return {"name": name, "description": " ".join(function.__doc__.split()),
-            "inputSchema": {"type": "object", "required": list(names[:required]),
-                            "properties": {each: {"type": types[function.__annotations__[each]]} for each in names}}}
+            "inputSchema": {"type": "object", "required": [each for each in names if each not in defaults],
+                            "properties": properties}}
 
 
 def serve(find_box):

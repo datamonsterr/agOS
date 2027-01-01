@@ -190,10 +190,21 @@ try() {
   [[ -z $undone ]] || nix-env --profile "$profile" --delete-generations $undone || return
   keep "$new" --set "$new"
 }
+# True when somebody has to show that they have a new key, see judge in guard.py.
+new_keys() {
+  local line file=etc/ssh/authorized_keys.d/agent had=
+  [[ -s $old/$file && ! -s /home/agent/.ssh/authorized_keys ]] || return
+  while read -r _ line _; do
+    [[ -z $line ]] || had=1
+    [[ -z $line || $(cat "$new/$file" 2>/dev/null) != *"$line"* ]] || return
+  done <"$old/$file"
+  [[ -n $had ]]
+}
 wait "$guarded" || { say "nothing has changed"; exit 1; }
 if try >>"$log" 2>&1; then
   report_home
   say "now on $new"
+  ! new_keys || say "none of the SSH keys from before opens this machine any more. Log in with a new one in 45 seconds, or this change goes back"
   # agOS never changes a running kernel.
   [[ $(realpath /run/booted-system/kernel) == $(realpath "$new/kernel") ]] || say "restart needed for the new kernel"
 else

@@ -10,3 +10,4 @@ docs/src/data/status.json
 docs/src/data/criteria-index.json
 docs/src/data/goals.json
 docs/src/content/docs/goals/g*.md
+__pycache__/

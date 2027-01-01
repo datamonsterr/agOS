@@ -79,6 +79,9 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 | `agos box scroll X Y [DIRECTION] [AMOUNT]` | Scroll up, down, left or right at a point. Defaults to three steps down |
 | `agos box type TEXT` | Type into the focused window. A newline presses Return |
 | `agos box key KEYS` | Send a chord such as `alt+Tab` or a sequence such as `"ctrl+a BackSpace"` |
+| `agos box record start [TITLE]` | Record the next steps as single pictures. `record say TEXT` adds a step without the mouse, and `record stop [FILE.mp4]` makes the video and prints its path, seconds and size |
+| `agos box look X Y WIDTH HEIGHT` | While recording, show this area of the screen near and with a frame |
+| `agos box click ... --say TEXT` | Set the subtitle of this step in the video. All mouse and keyboard commands, `open` and `look` have it |
 | `agos box watch [BOX]` | Watch and control the current box or one named by `agos box list` |
 | `agos box mcp` | Serve box tools over MCP, including screenshots |
 | `agos box list` | List boxes with the memory that each uses and may use |
