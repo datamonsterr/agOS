@@ -204,6 +204,7 @@ test "plugin-files, access-tokens, and netrc-file are refused without printing s
         "extra-plugin-files = /tmp/evil.so\n",
         "plugin-files=/tmp/evil.so\n",
         "plugin-files\t= /tmp/evil.so\n",
+        "plugin-files = /tmp/evil.so # comment\n",
     ] {
         let found = problems(nix_machine([Part { nix: bad.clone() }]))
         assert found.len() == 1
@@ -225,7 +226,7 @@ test "plugin-files, access-tokens, and netrc-file are refused without printing s
 
 test "cache URLs with @ or options other than priority above 40 are refused" {
     let pw = "s3cr3tpassw0rd"
-    for setting in ["substituters", "extra-substituters"] {
+    for setting in ["substituters", "extra-substituters", "binary-caches", "extra-binary-caches"] {
         for url in [
             "http://127.0.0.1:18940?trusted=1",
             "http://127.0.0.1:18940?trusted=true",
@@ -248,7 +249,7 @@ test "cache URLs with @ or options other than priority above 40 are refused" {
 }
 
 test "files at agos.conf or machines and NIX_CONFIG on nix-daemon are refused" {
-    for path in ["/etc/nix/agos.conf", "/etc/nix/machines"] {
+    for path in ["/etc/nix/nix.conf", "/etc/nix/agos.conf", "/etc/nix/machines"] {
         let found = problems(nix_machine([Part { files: [File { path: path.clone(), text: "max-jobs = 1\n" }] }]))
         assert found.len() == 1
         assert explain(found[0]).contains(path)
@@ -389,6 +390,8 @@ test "build_on refuses invalid hosts, host keys, and zero jobs" {
         Builder { host: ".b1", host_key: test_host_key(), jobs: 1 },
         Builder { host: "b1", host_key: "not-a-key", jobs: 1 },
         Builder { host: "b1", host_key: "ssh-rsa AAAA", jobs: 1 },
+        Builder { host: "b1", host_key: "ssh-ed25519 AAAA", jobs: 1 },
+        Builder { host: "b1", host_key: "${test_host_key()}\n${test_host_key_2()}", jobs: 1 },
         Builder { host: "b1", host_key: test_host_key(), jobs: 0 },
     ]
     for b in bad_builders {
