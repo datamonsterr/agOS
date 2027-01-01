@@ -995,6 +995,13 @@ def new_config(firmware):
 
 
 BROKEN = 'Service { name: "broken", run: "exit 1" }'
+MORE = 'parts: [sysctl("vm.swappiness", "10"), folder("/srv/new")]'
+
+
+def has_more():
+    """What MORE asks for is live, and not only in a file."""
+    found = ssh("agent", "cat /proc/sys/vm/swappiness; stat -c '%U %a' /srv/new 2>&1", check=False).splitlines()
+    assert found == ["10", "agent 755"], f"the kernel setting or the folder of the config is not there: {found}"
 
 
 def new_boot(user, seconds, before):
@@ -1051,8 +1058,9 @@ def stays(firmware):
         said = ssh("agent", "sudo journalctl -u agos-way-in -u agos-confirm -o cat")
         for words in ("Restarting, because nobody can get in: there is no network", "Nobody could reach this machine for the second time"):
             assert words in said, f"{words!r} is not in the journal:\n{said}"
-        # Somebody takes the cause away, and then it is an agOS as every other one.
-        ssh("agent", f"cd ~/agos/config && sed -i 's/, {BROKEN}//' machines.blood && agos apply", seconds=900)
+        # Somebody takes the cause away, and then it is an agOS as every other one. The same change has files in /etc too.
+        ssh("agent", f"cd ~/agos/config && sed -i 's|, {BROKEN}||; s|^ *services: .*|&\\n        {MORE}|' machines.blood && agos apply", seconds=900)
+        has_more()
         ssh("agent", "sudo systemctl restart agos-confirm", seconds=400)
         text = Command(log=name).end(300)
         assert "runs agOS: ssh agent@studio" in text, text
@@ -1061,6 +1069,7 @@ def stays(firmware):
         time.sleep(5)
         new_boot("agent", 200, boot)
         assert "systemd.watchdog_sec" not in ssh("agent", "cat /proc/cmdline"), "it still starts as an agOS that is not confirmed"
+        has_more()
         assert ssh("agent", "cat ~/new-work").strip() == "made in agOS", "the new work is gone"
 
 
