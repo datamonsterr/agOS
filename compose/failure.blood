@@ -28,7 +28,8 @@ priv fn failure_unit(s: fleet.Service, path: str) -> str {
     let start = "-/run/current-system/sw/bin/env"
     for v in s.env { start.push(" ${argument("${v.name}=${v.value}")}") }
     start.push(" /bin/sh -c ${argument(run)} sh ${argument(s.on_fail)}")
-    let out = "[Unit]\nStartLimitIntervalSec=0\nConditionPathIsDirectory=!${stop_mark(s.name)}\n"
+    let out = "[Unit]\nStartLimitIntervalSec=0\nConditionPathExists=!${stop_mark(s.name)}\n"
+    out.push(key_conditions(s))
     out.push(service_section(s, path, start, false))
     out.push(credentials(s))
     out.push("Type=oneshot\nRuntimeDirectory=$dir\nRuntimeDirectoryMode=0700\n")

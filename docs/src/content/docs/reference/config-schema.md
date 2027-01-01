@@ -216,7 +216,9 @@ Service {
 
 List only names in the config. As root, rename each finished file into `/run/agos/keys` (mode `0700`). Supply the files again after boot. Names can contain ASCII letters, digits, `_`, `.` and `-`, and cannot start with `.` or `-`. List each name once per service. In `more`, reserve `LoadCredential` and `LoadCredentialEncrypted` for other names. Keys cannot go on a base unit's drop-in.
 
-The program and its `on_fail` hook read `$CREDENTIALS_DIRECTORY/NAME`. To set variables, use a file of `NAME=value` lines with `EnvironmentFile`. This example compares a file called `token` (no final newline) with `TOKEN` from `client.env` without printing either value. Run it with `sudo systemctl start key-check`.
+The program and its `on_fail` hook read `$CREDENTIALS_DIRECTORY/NAME`. If a key is missing when the program fails, the hook skips that failure.
+
+To set variables, use a file of `NAME=value` lines with `EnvironmentFile`. This example compares a file called `token` (no final newline) with `TOKEN` from `client.env` without printing either value. Run it with `sudo systemctl start key-check`.
 
 ```blood
 Service {
