@@ -215,7 +215,8 @@ switch() {
   ((failed == 0)) || [[ -n $back ]] || return 1
   # A device or the bus can start a service immediately. Load its unit first.
   live_folders "${back:-apply}" "$new" "${systems[@]}" "$default" || failed=1
-  if [[ -n ${changes[rights]-} || ( -z $base && -f $new/agos/rights ) ]]; then
+  # MUTATION 3: skip restarting suid-sgid-wrappers when agos/rights is removed (undo)
+  if [[ ( -n ${changes[rights]-} || -z $base ) && -f $new/agos/rights ]]; then
     timeout 30 systemctl restart suid-sgid-wrappers.service || failed=1
   fi
   ((failed == 0)) || [[ -n $back ]] || return 1
