@@ -334,6 +334,7 @@ steps_survive_restart_without_login() {
     done
     # Remove the second step hash so it must run at boot, while boot-step stays done.
     rm -f ~/.local/state/agos/steps/missing-boot-step
+    sync -f ~
     echo BEFORE_REBOOT
   ' || return
 
@@ -348,6 +349,7 @@ steps_survive_restart_without_login() {
       [[ -s ~/.local/state/agos/steps/missing-boot-step ]] && [[ $(wc -l <~/.local/state/missing-boot-count 2>/dev/null || echo 0) == 2 ]] && break
       sleep 0.1
     done
+    wc -l ~/.local/state/{boot-step,missing-boot-count}
     [[ $(wc -l <~/.local/state/missing-boot-count) == 2 ]]
     test -s ~/.local/state/agos/steps/missing-boot-step
     [[ $(wc -l <~/.local/state/boot-step) == 1 ]]
