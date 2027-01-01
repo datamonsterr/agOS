@@ -52,6 +52,7 @@ group, port, answer_ip, target = "224.0.0.251", 5353, "203.0.113.53", "ew-peer.l
 ans_bytes = bytes(int(x) for x in answer_ip.split("."))
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
 sock.bind(("", port))
 mreq = struct.pack("4sl", socket.inet_aton(group), socket.INADDR_ANY)
 sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
