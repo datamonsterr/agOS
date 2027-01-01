@@ -493,6 +493,24 @@ undo_removes_user_services() {
   check_vm UNDO_RESTORED 'set -eu; systemctl --user is-active boot-svc.service; echo UNDO_RESTORED'
 }
 
+first_home_unit() {
+  # An older release did not create the link at boot.
+  apply_session "$(user_svc_body '' '')" || return
+  in_vm '
+    set -eu
+    [[ $(readlink /run/systemd/user) == /run/current-system/home/units ]]
+    sudo unlink /run/systemd/user
+    systemctl --user daemon-reload
+  ' </dev/null || return
+  apply_session "$(user_svc_body '' 'Service { name: "first", run: "sleep infinity" }')" || return
+  check_vm FIRST_UNIT '
+    set -eu
+    [[ $(readlink /run/systemd/user) == /run/current-system/home/units ]]
+    systemctl --user is-active first.service
+    echo FIRST_UNIT
+  '
+}
+
 tests() {
   # The test programs write their observations here. A fresh home can have no state yet.
   in_vm 'mkdir -p ~/.local/state' </dev/null || return
@@ -510,4 +528,5 @@ tests() {
   expect - "H10 undo restores other services while a slow one is still stopping" slow_stop_on_undo
   expect - "H10 after restart without login: user service runs with zero user sessions" survives_restart_without_login
   expect - "H10 undo removes user services" undo_removes_user_services
+  expect - "H10 the first unit works on a machine booted without the user link" first_home_unit
 }
