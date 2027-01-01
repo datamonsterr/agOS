@@ -71,6 +71,7 @@ for _ in $(seq 1 50); do
 done
 [[ -s /tmp/ew-tls/port ]] || { echo "TLS server did not start"; cat /tmp/ew-tls/server.log; exit 1; }
 cat /tmp/ew-tls/port
+echo
 echo "TLS_READY"
 SH
 }
