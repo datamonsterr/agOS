@@ -15,19 +15,120 @@ pub fn web_page(port: u64, html: str) -> Service {
     }
 }
 
+priv fn tn_quote(s: str) -> str {
+    let escaped = s.replace("'", "'\\''")
+    "'$escaped'"
+}
+
+priv fn tn_bad_line(s: str, allow_lf: bool) -> bool {
+    if s.ends_with("\\") { return true }
+    for c: u32 in s.chars() {
+        if (c < 32 && !(allow_lf && c == 10)) || (c >= 127 && c <= 159) { return true }
+    }
+    false
+}
+
+priv fn tn_is_key_name(key: str) -> bool {
+    !key.is_empty() && !key.starts_with(".") && !key.starts_with("-") && only_has(key, "-_.")
+}
+
+priv fn tn_is_cidr(addr: str) -> bool {
+    if addr.is_empty() || tn_bad_line(addr, false) { return false }
+    let pair = std.text.split_once(addr, "/") catch { NotFound => return false }
+    if pair.before.is_empty() || pair.after.is_empty() || pair.after.starts_with("+") { return false }
+    let prefix = std.num.parse_u64(pair.after) ?? 999
+    if pair.before.contains(":") { prefix <= 128 } else { prefix <= 32 }
+}
+
+priv fn tn_valid_peer(peer: str) -> bool {
+    if peer.trim().is_empty() || tn_bad_line(peer, true) { return false }
+    for raw in peer.lines() {
+        if raw.trim().ends_with("\\") { return false }
+    }
+    if peer.contains("PrivateKey") { return false }
+    peer.contains("[Peer]") && peer.contains("PublicKey") && peer.contains("AllowedIPs")
+}
+
 /// Keep the daemon and its state on this machine. The agent can sign in without sudo.
 pub fn tailscale(key: str = "", flags: str = "") -> Service {
+    let files: Vec<File> = []
+    if flags.contains("--advertise-routes") || flags.contains("--advertise-exit-node") {
+        files.push(File { path: "/etc/sysctl.d/90-agos-net.ipv4.ip_forward.conf", text: "net.ipv4.ip_forward = 1\n" })
+        files.push(File { path: "/etc/sysctl.d/90-agos-net.ipv6.conf.all.forwarding.conf", text: "net.ipv6.conf.all.forwarding = 1\n" })
+    }
+    let run = if key.is_empty() && flags.is_empty() {
+        "exec bash /etc/agos/tailscale"
+    } else {
+        "exec bash /etc/agos/tailscale ${tn_quote(key)} ${tn_quote(flags)}"
+    }
     Service {
         name: "tailscale"
         user: .Root
         packages: ["tailscale"]
-        run: "exec bash /etc/agos/tailscale"
+        run
+        files
+        more: "[Service]\nRestartPreventExitStatus=2\n"
     }
 }
 
 /// Join a WireGuard network without networkd. `wg-NAME` owns the link and `wg-NAME-peers` syncs peers and routes.
 pub fn wireguard(name: str, address: str, key: str, peers: Vec<str>) -> Part {
-    Part {}
+    let refused: Vec<str> = []
+    if name.is_empty() || name.len() > 15 || !is_host_name(name) {
+        refused.push(WireGuardInvalid.BadName { interface: name.clone() }.explain())
+    }
+    if !tn_is_cidr(address) {
+        refused.push(WireGuardInvalid.BadAddress { interface: name.clone(), address: address.clone() }.explain())
+    }
+    if !tn_is_key_name(key) {
+        refused.push(WireGuardInvalid.BadKeyName { interface: name.clone(), key: key.clone() }.explain())
+    }
+    for peer in peers {
+        if !tn_valid_peer(peer) {
+            refused.push(WireGuardInvalid.BadPeer { interface: name.clone() }.explain())
+        }
+    }
+    if !refused.is_empty() { return Part { refused } }
+
+    let conf_path = "/etc/wireguard/$name.conf"
+    let conf_text = std.text.join(peers, "\n")
+    if !conf_text.is_empty() && !conf_text.ends_with("\n") { conf_text.push("\n") }
+
+    let q_name = tn_quote(name)
+    let q_addr = tn_quote(address)
+    let q_conf = tn_quote(conf_path)
+    let cred = "$$CREDENTIALS_DIRECTORY/$key"
+
+    let link_run = "ip link show dev $q_name >/dev/null 2>&1 || ip link add dev $q_name type wireguard; ip addr replace $q_addr dev $q_name && ip link set up dev $q_name"
+    let link_more = "[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\nExecStop=-/bin/sh -c \"ip link del dev $name\"\n"
+
+    let peers_run = "set -eu; { printf '[Interface]\\nPrivateKey = %s\\n' \"$$(cat \"$cred\")\"; cat $q_conf; } | wg syncconf $name /dev/stdin >/dev/null 2>&1 || { rc=$$?; echo \"wg syncconf $name failed (exit $$rc)\" >&2; exit \"$$rc\"; }; "
+    peers_run.push("awk -F= '/^[[:space:]]*AllowedIPs[[:space:]]*=/{v=$$2; gsub(/[[:space:]]/,\"\",v); n=split(v,a,\",\"); for(i=1;i<=n;i++) if(a[i]!=\"\") print a[i]}' $q_conf | while IFS= read -r cidr; do ip route replace \"$$cidr\" dev $q_name; done")
+    let peers_more = "[Unit]\nAfter=wg-$name.service\nRequires=wg-$name.service\nPartOf=wg-$name.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\n"
+
+    Part {
+        packages: ["wireguard-tools"]
+        services: [
+            Service {
+                name: "wg-$name"
+                user: .Root
+                packages: ["wireguard-tools"]
+                keys: [key.clone()]
+                run: link_run
+                env: [EnvVar { name: "WG_PEER_COUNT", value: "${peers.len()}" }]
+                more: link_more
+            },
+            Service {
+                name: "wg-$name-peers"
+                user: .Root
+                packages: ["wireguard-tools"]
+                keys: [key.clone()]
+                files: [File { path: conf_path, text: conf_text }]
+                run: peers_run
+                more: peers_more
+            },
+        ]
+    }
 }
 
 priv fn server(name: str) -> Service {
