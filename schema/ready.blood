@@ -37,15 +37,87 @@ pub fn goat2() -> Service { server("goat2") }
 pub fn t3code() -> Service { server("t3code") }
 pub fn orca() -> Service { server("orca") }
 
+priv fn is_pg_db_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 63 || name.starts_with("-") || name.starts_with(".") { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn is_redis_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 20 || name.starts_with("-") || name.ends_with("-") { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
 /// Run PostgreSQL 18 as `agent` with state in `/var/lib/postgres-18`, on 127.0.0.1 and a Unix socket.
 /// `postgres-18-setup` creates each missing role and database and stores its random password in
 /// `/var/lib/postgres-18/passwords/DATABASE` (mode 0600, owned by `agent`).
 pub fn postgres_18(databases: Vec<str>) -> Part {
-    Part {}
+    let refused: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for db in databases {
+        if db == "postgres" || db == "template0" || db == "template1" {
+            refused.push(DatabaseInvalid.ReservedDatabase { database: db.clone() }.explain())
+        } else if !is_pg_db_name(db) {
+            refused.push(DatabaseInvalid.BadDatabaseName { database: db.clone() }.explain())
+        } else if !seen.insert(db.clone()) {
+            refused.push(DatabaseInvalid.DuplicateDatabase { database: db.clone() }.explain())
+        }
+    }
+    if !refused.is_empty() { return Part { refused } }
+    let pg_run = "set -eu\numask 077\ndata=/var/lib/postgres-18/data\nsock=/var/lib/postgres-18/run\nmkdir -p \"$$sock\" /var/lib/postgres-18/passwords\nchmod 700 /var/lib/postgres-18/passwords \"$$sock\"\nif [ ! -s \"$$data/PG_VERSION\" ]; then\n  rm -rf /var/lib/postgres-18/data.init.*\n  tmp=$$(mktemp -d /var/lib/postgres-18/data.init.XXXXXX)\n  rmdir \"$$tmp\"\n  initdb -D \"$$tmp\" --locale-provider=builtin --locale=C.UTF-8 --auth-local=peer --auth-host=scram-sha-256 --encoding=UTF8\n  printf \"\\nlisten_addresses = '127.0.0.1'\\nunix_socket_directories = '/var/lib/postgres-18/run'\\nlog_statement = 'none'\\nlog_min_error_statement = 'panic'\\n\" >>\"$$tmp/postgresql.conf\"\n  sync\n  rm -rf \"$$data\"\n  mv -T \"$$tmp\" \"$$data\"\nfi\nexec postgres -D \"$$data\" -c listen_addresses=127.0.0.1 -c \"unix_socket_directories=$$sock\" -c log_statement=none -c log_min_error_statement=panic"
+    let setup_run = "set -eu\numask 077\nsock=/var/lib/postgres-18/run\npwdir=/var/lib/postgres-18/passwords\nmkdir -p \"$$pwdir\"\ni=0\nuntil pg_isready -q -h \"$$sock\" -p 5432; do\n  i=$$((i + 1))\n  [ \"$$i\" -lt 120 ] || exit 1\n  sleep 0.5\ndone\n"
+    for db in databases {
+        setup_run.push("pwfile=\"$$pwdir/$db\"\nif [ ! -s \"$$pwfile\" ]; then\n  tmp=\"$$pwdir/.$db.tmp.$$$$\"\n  od -An -tx1 -N24 /dev/urandom | tr -d ' \\n' >\"$$tmp\"\n  chmod 600 \"$$tmp\"\n  sync \"$$tmp\"\n  mv -f \"$$tmp\" \"$$pwfile\"\nfi\npw=$$(cat \"$$pwfile\")\nrole_ok=$$(psql -w -h \"$$sock\" -p 5432 -d postgres -Atc \"SELECT 1 FROM pg_roles WHERE rolname = '$db';\")\nif [ \"$$role_ok\" != \"1\" ]; then\n  psql -w -h \"$$sock\" -p 5432 -d postgres -v ON_ERROR_STOP=1 -q -c 'CREATE ROLE \"$db\" WITH LOGIN;'\nfi\nprintf 'ALTER ROLE \"$db\" WITH LOGIN PASSWORD '\\''%s'\\'';\\n' \"$$pw\" | psql -w -h \"$$sock\" -p 5432 -d postgres -v ON_ERROR_STOP=1 -q\ndb_ok=$$(psql -w -h \"$$sock\" -p 5432 -d postgres -Atc \"SELECT 1 FROM pg_database WHERE datname = '$db';\")\nif [ \"$$db_ok\" != \"1\" ]; then\n  psql -w -h \"$$sock\" -p 5432 -d postgres -v ON_ERROR_STOP=1 -q -c 'CREATE DATABASE \"$db\" OWNER \"$db\";'\nfi\npsql -w -h \"$$sock\" -p 5432 -d postgres -v ON_ERROR_STOP=1 -q -c 'REVOKE ALL ON DATABASE \"$db\" FROM PUBLIC;'\n")
+    }
+    Part {
+        services: [
+            Service {
+                name: "postgres-18"
+                run: pg_run
+                packages: ["postgresql_18"]
+                user: .Agent
+                more: "[Service]\nKillSignal=SIGINT\nKillMode=mixed\nTimeoutStopSec=120\n"
+            },
+            Service {
+                name: "postgres-18-setup"
+                run: setup_run
+                packages: ["postgresql_18"]
+                user: .Agent
+                more: "[Unit]\nAfter=postgres-18.service\nRequires=postgres-18.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\n"
+            },
+        ]
+    }
 }
 
 /// Run Redis as `redis-NAME` with its own port, folder (`/var/lib/redis-NAME`), password file
 /// (`/var/lib/redis-NAME/password`, mode 0600, owned by `agent`), and `appendonly yes`.
 pub fn redis(name: str, port: u64 = 6379) -> Part {
-    Part {}
+    let refused: Vec<str> = []
+    if !is_redis_name(name) {
+        refused.push(DatabaseInvalid.BadRedisName { name: name.clone() }.explain())
+    }
+    if port == 0 || port > 65535 {
+        refused.push(DatabaseInvalid.BadRedisPort { name: name.clone(), port }.explain())
+    }
+    if !refused.is_empty() { return Part { refused } }
+    let run = "set -eu\numask 077\ndir=/var/lib/redis-$name\npwfile=\"$$dir/password\"\nif [ ! -s \"$$pwfile\" ]; then\n  tmp=\"$$dir/.password.tmp.$$$$\"\n  od -An -tx1 -N24 /dev/urandom | tr -d ' \\n' >\"$$tmp\"\n  chmod 600 \"$$tmp\"\n  sync \"$$tmp\"\n  mv -f \"$$tmp\" \"$$pwfile\"\nfi\npw=$$(cat \"$$pwfile\")\nconf=\"$$dir/redis.conf\"\nprintf 'bind 127.0.0.1\\nport $port\\ndir %s\\nappendonly yes\\nrequirepass %s\\n' \"$$dir\" \"$$pw\" >\"$$conf\"\nchmod 600 \"$$conf\"\nexec redis-server \"$$conf\""
+    Part {
+        services: [
+            Service {
+                name: "redis-$name"
+                run
+                packages: ["redis"]
+                user: .Agent
+            },
+        ]
+    }
 }

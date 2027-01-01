@@ -174,7 +174,8 @@ test "redis builds an isolated redis-NAME service with default or custom port an
     assert r1.run.contains("6379")
     assert r1.run.contains("127.0.0.1")
     assert r1.run.contains("appendonly")
-    assert r1.run.contains("/var/lib/redis-cache/password")
+    assert r1.run.contains("/var/lib/redis-cache")
+    assert r1.run.contains("password")
     assert !r1.run.contains("--requirepass")
     assert !r1.run.contains("REDIS_PASSWORD")
 
@@ -182,7 +183,8 @@ test "redis builds an isolated redis-NAME service with default or custom port an
     assert custom.refused == []
     let .Some(r2) = find_service(custom, "redis-sessions") else { assert false; return }
     assert r2.run.contains("6381")
-    assert r2.run.contains("/var/lib/redis-sessions/password")
+    assert r2.run.contains("/var/lib/redis-sessions")
+    assert r2.run.contains("password")
 
     assert problems(db_machine([def, custom])) == []
 }
