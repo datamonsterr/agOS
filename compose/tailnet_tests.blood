@@ -1,0 +1,88 @@
+namespace compose
+
+const WG_TOOLS: str = "/nix/store/00000000000000000000000000000011-wireguard-tools"
+const TS_PKG: str = "/nix/store/00000000000000000000000000000012-tailscale"
+const TN_PEER_A: str = "[Peer]\nPublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAllowedIPs = 198.18.0.2/32\nEndpoint = 192.0.2.2:51820\n"
+const TN_PEER_B: str = "[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nAllowedIPs = 198.18.1.2/32\nEndpoint = 192.0.2.3:51820\n"
+
+priv fn tn_index() -> Index {
+    Index { text: "fd\t$FD\tfd\nripgrep\t$RG\trg\ntailscale\t$TS_PKG\ttailscale\nwireguard-tools\t$WG_TOOLS\twg\n" }
+}
+
+priv fn tn_store() needs { std.sys.Fs } fails { std.sys.IoError } {
+    store()?
+    std.sys.Fs.make_dir_all("$WG_TOOLS/bin")?
+    std.sys.write_text("$WG_TOOLS/bin/wg", "wg")?
+    std.sys.Fs.make_dir_all("$TS_PKG/bin")?
+    std.sys.write_text("$TS_PKG/bin/tailscale", "tailscale")?
+}
+
+test "a machine without wireguard or tailscale has no tailnet units, keys, or forwarding sysctls" {
+    provide { std.sys.MemFs } {
+        tn_store()?
+        let t = tree(BASE, machine([]), tn_index(), [], Map.new())?
+        assert !t.leaves.contains("units/wg-mesh.service")
+        assert !t.leaves.contains("units/wg-mesh-peers.service")
+        assert !t.leaves.contains("units/tailscale.service")
+        assert !t.leaves.contains("agos/keys")
+        assert !t.leaves.contains("files/sysctl.d/90-agos-net.ipv4.ip_forward.conf")
+        assert !t.leaves.contains("agos/live")
+    }
+}
+
+test "wireguard composes two root oneshot units, keys entry, peers file, and keeps wg-mesh identical on peer change" {
+    provide { std.sys.MemFs } {
+        tn_store()?
+        let m1 = machine([])
+        m1.parts = [fleet.wireguard("mesh", "198.18.0.1/24", "wg-key", [TN_PEER_A.clone()])]
+        let t1 = tree(BASE, m1, tn_index(), [], Map.new())?
+
+        assert t1.leaves.contains("units/multi-user.target.wants/wg-mesh.service")
+        assert t1.leaves.contains("units/multi-user.target.wants/wg-mesh-peers.service")
+        assert !t1.leaves.contains("agos/live")
+
+        let link1 = text_of(t1, "units/wg-mesh.service")?
+        let peers1 = text_of(t1, "units/wg-mesh-peers.service")?
+        assert !link1.contains("User=agent") && !link1.contains("DynamicUser=yes")
+        assert !peers1.contains("User=agent") && !peers1.contains("DynamicUser=yes")
+        assert link1.contains("LoadCredential=wg-key:/run/agos/keys/wg-key")
+        assert peers1.contains("LoadCredential=wg-key:/run/agos/keys/wg-key")
+        assert peers1.contains("ConditionPathExists=/run/agos/keys/wg-key")
+        assert peers1.contains("After=wg-mesh.service")
+        assert peers1.contains("wg syncconf mesh /dev/stdin")
+        assert text_of(t1, "agos/keys")?.contains("wg-mesh-peers wg-key\n")
+        assert !t1.leaves.contains("files/systemd/network")
+
+        let m2 = machine([])
+        m2.parts = [fleet.wireguard("mesh", "198.18.0.1/24", "wg-key", [TN_PEER_A.clone(), TN_PEER_B.clone()])]
+        let t2 = tree(BASE, m2, tn_index(), [], Map.new())?
+        assert text_of(t2, "units/wg-mesh.service")? == link1
+        assert text_of(t2, "units/wg-mesh-peers.service")? != peers1
+    }
+}
+
+test "tailscale forwarding flags add both sysctl files and a live sysctl entry" {
+    provide { std.sys.MemFs } {
+        tn_store()?
+        let plain = machine([])
+        plain.services = [fleet.tailscale("ts-auth", "--accept-dns=false")]
+        let tp = tree(BASE, plain, tn_index(), [], Map.new())?
+        assert tp.leaves.contains("units/tailscale.service")
+        assert !tp.leaves.contains("files/sysctl.d/90-agos-net.ipv4.ip_forward.conf")
+        assert !tp.leaves.contains("agos/live")
+
+        let adv = machine([])
+        adv.services = [fleet.tailscale("ts-auth", "--advertise-routes=198.18.42.0/24")]
+        let ta = tree(BASE, adv, tn_index(), [], Map.new())?
+        assert text_of(ta, "files/sysctl.d/90-agos-net.ipv4.ip_forward.conf")? == "net.ipv4.ip_forward = 1\n"
+        assert text_of(ta, "files/sysctl.d/90-agos-net.ipv6.conf.all.forwarding.conf")? == "net.ipv6.conf.all.forwarding = 1\n"
+        assert text_of(ta, "agos/live")?.contains("sysctl ")
+
+        let exit_m = machine([])
+        exit_m.services = [fleet.tailscale("", "--advertise-exit-node")]
+        let te = tree(BASE, exit_m, tn_index(), [], Map.new())?
+        assert text_of(te, "files/sysctl.d/90-agos-net.ipv4.ip_forward.conf")? == "net.ipv4.ip_forward = 1\n"
+        assert text_of(te, "files/sysctl.d/90-agos-net.ipv6.conf.all.forwarding.conf")? == "net.ipv6.conf.all.forwarding = 1\n"
+        assert text_of(te, "agos/live")?.contains("sysctl ")
+    }
+}
