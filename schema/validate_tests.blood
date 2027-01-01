@@ -879,6 +879,8 @@ test "H4 H5 a NUL cannot truncate an alias, script, start line or variable" {
     let found = problems(m)
     assert found.len() == 4
     for problem in found { assert explain(problem).contains("NUL") }
+    m.home.shell = Shell { env: [EnvVar { name: "HI", value: bad.clone() }] }
+    assert problems(m) == [.NulInShell { name: "box", kind: "env" }]
 }
 
 test "H4 H5 H9 secrets in shell config are refused without printing them" {

@@ -64,6 +64,7 @@ pub enum Invalid {
     DuplicateSettingKey { name: str, path: str, key: str }
     BadSettingValue { name: str, path: str, key: str }
     NoShellPackage { name: str, shell: ShellKind }
+    NulInShell { name: str, kind: str }
     NoDirenv { name: str, package: str }
     BadProjectFolder { name: str, folder: str }
     BadAliasName { name: str, alias: str }

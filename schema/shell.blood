@@ -1,0 +1,82 @@
+namespace fleet
+
+priv fn shell_name(text: str) -> bool {
+    !text.is_empty() && !text.starts_with("-") && !text.starts_with(".") && only_has(text, "_.+-")
+}
+
+priv fn shell_folder(path: str) -> bool {
+    (path.starts_with("/") || path.starts_with("~/")) && no_controls(path)
+}
+
+priv fn project(path: str) -> bool {
+    if !shell_folder(path) || path.split("/").contains("..") { return false }
+    let folder = std.path.normalize(path)
+    folder != "/" && folder != "~" && folder != "/home/agent"
+}
+
+priv fn shell_text(mut found: Vec<Invalid>, name: str, kind: str, text: str) {
+    if secret(text) {
+        found.push(.SecretInHome { name: name.clone(), path: "shell.$kind" })
+    } else if text.contains("\u{0}") {
+        found.push(.NulInShell { name: name.clone(), kind: kind.clone() })
+    }
+}
+
+priv fn check_name(mut found: Vec<Invalid>, mut seen: Set<str>, name: str, kind: str, item: str) -> bool {
+    if secret(item) {
+        found.push(.SecretInHome { name: name.clone(), path: "shell.$kind" })
+        return false
+    }
+    if !seen.insert("$kind:$item") {
+        found.push(.DuplicateShellName { name: name.clone(), kind: kind.clone(), item: item.clone() })
+    }
+    true
+}
+
+priv fn check_shell(mut found: Vec<Invalid>, name: str, s: Shell, packages: Vec<str>) {
+    let seen: Set<str> = Set.new()
+    for a in s.aliases {
+        shell_text(mut found, name, "aliases", a.command)
+        if check_name(mut found, mut seen, name, "alias", a.name) && !shell_name(a.name) {
+            found.push(.BadAliasName { name: name.clone(), alias: a.name.clone() })
+        }
+    }
+    for c in s.commands {
+        shell_text(mut found, name, "commands", c.text)
+        if !check_name(mut found, mut seen, name, "command", c.name) { continue }
+        if !shell_name(c.name) {
+            found.push(.BadCommandName { name: name.clone(), command: c.name.clone() })
+        } else if c.name == "agos" || c.name.starts_with("agos-") {
+            found.push(.ReservedCommandName { name: name.clone(), command: c.name.clone() })
+        }
+    }
+    for start in s.start {
+        shell_text(mut found, name, "start", start.text)
+        if start.shell is .Bash { continue }
+        let package = if start.shell is .Zsh { "zsh" } else { "fish" }
+        if !packages.contains(package) && seen.insert(package.clone()) {
+            found.push(.NoShellPackage { name: name.clone(), shell: start.shell })
+        }
+    }
+    for v in s.env {
+        shell_text(mut found, name, "env", v.value)
+        if !check_name(mut found, mut seen, name, "env", v.name) { continue }
+        if v.name.is_empty() || std.text.is_ascii_digit(v.name.byte(0)) || !only_has(v.name, "_") {
+            found.push(.BadEnvName { name: name.clone(), variable: v.name.clone() })
+        } else if v.name == "PATH" || v.name == "BASH_ENV" || v.name == "ENV" || v.name == "LD_PRELOAD" || v.name == "LD_LIBRARY_PATH" {
+            found.push(.ReservedEnvName { name: name.clone(), variable: v.name.clone() })
+        }
+    }
+    for path in s.path {
+        if secret(path) { found.push(.SecretInHome { name: name.clone(), path: "shell.path" }) }
+        else if !shell_folder(path) || path.contains(":") { found.push(.BadShellPath { name: name.clone(), path: path.clone() }) }
+    }
+    if s.projects.is_empty() { return }
+    for pkg in ["direnv", "nix-direnv"] {
+        if !packages.contains(pkg) { found.push(.NoDirenv { name: name.clone(), package: pkg.clone() }) }
+    }
+    for path in s.projects {
+        if secret(path) { found.push(.SecretInHome { name: name.clone(), path: "shell.projects" }) }
+        else if !project(path) { found.push(.BadProjectFolder { name: name.clone(), folder: path.clone() }) }
+    }
+}
