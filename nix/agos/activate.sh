@@ -159,13 +159,31 @@ switch() {
   # says that this one is complete.
   if [[ -n $home_errors ]]; then echo "$new" >>"$live"; else echo "$new" >"$live"; fi
 }
+# Where the default entry of the boot menu starts: in the profile, or in one system. Nothing when we cannot know it.
+next_start() {
+  local file=/boot/grub/grub.cfg name='' word rest found
+  if [[ ! -e $file && -e /boot/loader/loader.conf ]]; then
+    while read -r word rest; do [[ $word != preferred && $word != default || $rest == *\** ]] || name=$rest; done </boot/loader/loader.conf
+    # With a count of its starts, an entry has a longer name.
+    for file in ${name:+/boot/loader/entries/"${name%.conf}"*.conf}; do break; done
+  fi
+  found=$(grep -s -m 1 -o 'init=[^ ]*/init' "$file") || return 0
+  found=${found#init=}
+  echo "${found%/init}"
+}
+# After a power cut in "keep", the profile and the menu can name two systems.
+is_default() {
+  local start
+  start=$(next_start)
+  [[ $(realpath "$profile") == "$1" && ( -z $start || $(realpath "$start") == "$1" ) ]]
+}
 # Makes a system the default. The boot menu names the profile, so it changes only with the base. Then it
 # first gets the new system by its own path: at no moment does it start the kernel of one system with
 # the rest of another.
 keep() { # SYSTEM NIX-ENV-ARGUMENTS...
   local system=$1
   shift
-  if ! same_base "$(realpath "$profile")" "$system" || ! grep -qs "init=$profile/init" /boot/grub/grub.cfg /boot/loader/entries/*.conf; then
+  if ! same_base "$(realpath "$profile")" "$system" || [[ $(next_start) != "$profile" ]]; then
     timeout "$limit" "$system/bin/switch-to-configuration" boot &&
       limited nix-env --profile "$profile" "$@" &&
       timeout "$limit" "$system/bin/switch-to-configuration" boot || return
@@ -181,7 +199,7 @@ if [[ $what == --back ]]; then
   # The number that it has already, so that the next undo goes to the one before it, and never to what locked us out.
   before=$(generations | while read -r n; do [[ $(realpath "$profile-$n-link") != "$new" ]] || echo "$n"; done | tail -n 1)
   failed=0
-  if [[ $new != "$default" ]]; then
+  if ! is_default "$new"; then
     if [[ -n $before ]]; then keep "$new" --switch-generation "$before"; else keep "$new" --set "$new"; fi
   fi || { say "could not make $new the default"; failed=1; }
   switch "$new" back || { say "not every step of going back worked"; failed=1; }
@@ -212,7 +230,7 @@ guard() { # SYSTEM apply|undo
 }
 if [[ $what == --undo ]]; then
   guard "$new" undo || say "nobody looks whether you can still log in after this"
-  if { [[ $new == "$default" ]] || keep "$new" --switch-generation "$before"; } >>"$log" 2>&1 && switch "$new" back >>"$log" 2>&1; then
+  if { is_default "$new" || keep "$new" --switch-generation "${before:-$current}"; } >>"$log" 2>&1 && switch "$new" back >>"$log" 2>&1; then
     report_home
     say "back on $new"
     exit 0
@@ -266,7 +284,7 @@ else
   # The change may have stopped something of the base, such as sshd.
   agos-guard restore >>"$log" 2>&1 || restored=
   [[ -z $home_errors ]] || restored=
-  if [[ $(realpath "$profile") != "$default" ]]; then keep "$default" --set "$default" >>"$log" 2>&1 || restored=; fi
+  if ! is_default "$default"; then keep "$default" --set "$default" >>"$log" 2>&1 || restored=; fi
   cat "$log" 2>/dev/null || true
   if [[ -n $restored ]]; then say "$new failed, so this machine is back on $old"
   else say "$new failed and rollback was incomplete. Check the errors above and run agos apply again"; fi

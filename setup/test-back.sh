@@ -99,6 +99,24 @@ for base in same other; do
     for how in fails hangs; do one "$base" "$how" "$bad" & jobs+=($!); done
   done <"$dir/$base-all"
 done
+# The power went after GRUB got the bad system by its own path, and before the profile had it.
+for loader in grub systemd-boot; do
+  root=$dir/menu-$loader
+  machine "$root" other
+  ln -sfn system-1-link "$root/nix/var/nix/profiles/system"
+  if [[ $loader == grub ]]; then echo "linux /kernel init=$root/bad/init quiet" >"$root/boot/grub/grub.cfg"; else
+    rm "$root/boot/grub/grub.cfg"
+    mkdir -p "$root/boot/loader/entries"
+    printf 'timeout 5\npreferred nixos-abc.conf\ndefault nixos-*\n' >"$root/boot/loader/loader.conf"
+    echo "options init=$root/good/init" >"$root/boot/loader/entries/nixos-aaa.conf"
+    echo "options init=$root/bad/init quiet" >"$root/boot/loader/entries/nixos-abc+2-1.conf"
+  fi
+  back "$root" none works
+  if grep -qx "switch-to-configuration boot" "$root/ran"; then echo "ok: the menu is written again, $loader"; else
+    echo "wrong: the next start is of the bad system, $loader"
+    failed=1
+  fi
+done
 # So that no step is forgotten when somebody gives it another name here.
 for step in "systemctl stop" "systemctl daemon-reload" "systemctl try-restart" agos-load-ports setup-etc "agos-home link" nix-env; do
   grep -qx "$step" "$dir/same-all" || { echo "wrong: this test does not see the step \"$step\""; failed=1; }

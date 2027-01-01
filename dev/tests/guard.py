@@ -61,6 +61,10 @@ class Machine:
         g.LOCKS, g.COPY, g.SEEN, g.FIRST, g.NONCE, g.WAYS = (g.RUN / n for n in ("locks", "trial.json", "seen", "first", "nonce", "ways.json"))
         g.SWITCH_LOCK, g.CURRENT, g.DEFAULT, g.LIVE = f / "switch.lock", f / "current", f / "default", f / "live"
         g.INSTALLER, g.BOOT, g.FAILED_RELEASE, g.RESERVED = f / "confirm", f / "boot", f / "failed-release", 4096
+        g.GRUB, g.LOADER = f / "grub.cfg", f / "loader"
+        g.GRUB.write_text(f"linux /kernel init={g.DEFAULT}/init\nlinux /kernel init={OTHER}/init\n")
+        self.at_look = None
+        os.environ["AGOS_ACTIVATE"] = "/nix/store/tools-agos-activate/bin/agos-activate"
         sys.argv = ["/nix/store/tools-agos-guard/bin/agos-guard"]
         g.uptime, g.run, g.look, g.logged_in = lambda: self.now, self.run, self.look, lambda cursor: (False, "c")
         g.time, g.SYSRQ = self, Sysrq()
@@ -119,6 +123,7 @@ class Machine:
                 self.link(g.CURRENT, command[2])
                 self.link(g.DEFAULT, command[2])
                 g.LIVE.write_text(command[2])
+                g.GRUB.write_text(f"init={g.DEFAULT}/init\n")
         if command[:2] == ("systemctl", "reboot") and not bad:
             raise Restart
         return subprocess.CompletedProcess(command, int(bad), "", "it failed" if bad else "")
@@ -129,11 +134,19 @@ class Machine:
                 "own": level if self.ours else 2, "cards": {"eth0": {"up": True, "carrier": True, "addresses": {"4": "a"}, "logins": {"4": level if self.ours else 2}}}}
 
     def look(self, before=None):
+        now = self.seen_before(before)
         self.sleep(3)
+        if self.at_look:
+            self.at_look()
+            return now
         now = self.ways(self.lets_in())
         if not self.lets_in() and not self.ours:
             now["routers"] = []
         return now
+
+    def seen_before(self, before):
+        """A login that began now, and ends after a switch."""
+        return self.ways(self.lets_in())
 
     def begin(self, new, by="apply"):
         g.begin(new, by)
@@ -174,7 +187,7 @@ class Machine:
         self.now += 30
 
 
-real_write = g.write
+real_write, real_look, real_run = g.write, g.look, g.run
 root = tempfile.mkdtemp(dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
 failed = 0
 
@@ -287,6 +300,158 @@ def good_change_stays():
         check("a good change stays", m.system() == BAD and end == "over" and m.now - start >= 290 and not m.activations, (fault, end, m.system(), m.now - start))
 
 
+def evidence_is_of_this_switch():
+    """A look takes seconds, and somebody can switch meanwhile."""
+    # An undo to a system that does not let in any more. What was seen belongs to the one before.
+    m = Machine(refuses=[GOOD])
+    m.refuses = set()
+    trial_of(m, BAD)
+    m.until = m.now + 1000
+
+    def undo():
+        m.at_look = None
+        m.refuses = {GOOD}
+        m.begin(GOOD, "undo")
+        m.switch(GOOD)
+
+    m.at_look = undo
+    m.watch(25)
+    check("a login into the system before does not end the trial", g.STATE.exists() and not any("trial is over" in s for s in SAID[-4:]), SAID[-4:])
+    # The same with somebody who logs in from outside: the journal still has it after the switch.
+    m = Machine()
+    trial_of(m, BAD)
+    logins = [True]
+    g.logged_in = lambda cursor: (bool(logins and logins.pop()), "c")
+    real_nap = m.nap
+
+    def switched(seconds):
+        """In the time between two looks."""
+        real_nap(seconds)
+        if not logins:
+            m.refuses = {GOOD}
+            m.begin(GOOD, "undo")
+            m.switch(GOOD)
+            logins.append(True)
+            g.nap = real_nap
+
+    g.nap = switched
+    m.watch(25)
+    check("nor does one from outside", g.STATE.exists(), SAID[-4:])
+
+
+def menu_of_the_boot_loader():
+    """The power went after GRUB got the new system by its own path, and before the profile had it."""
+    for refuses in ((), (BAD,)):
+        m = Machine(refuses=refuses)
+        trial_of(m, BAD, default=GOOD)
+        g.GRUB.write_text(f"linux /kernel init={BAD}/init\n")
+        m.start_again()
+        m.link(g.CURRENT, BAD)
+        end = m.watch(1000)
+        check("the menu starts the good system again", g.GRUB.read_text() == f"init={g.DEFAULT}/init\n" and m.system() == GOOD and end == "over", (refuses, g.GRUB.read_text(), end))
+    m = Machine()
+    trial_of(m, GOOD, "undo")
+    g.GRUB.write_text(f"linux /kernel init={BAD}/init\n")
+    check("it is not there when the next start is of another one", not g.arrived(GOOD))
+    g.GRUB.write_text(f"init={GOOD}/init\n")
+    check("by its own path is good too", g.arrived(GOOD))
+    g.GRUB.unlink()
+    (g.LOADER / "entries").mkdir(parents=True)
+    (g.LOADER / "loader.conf").write_text("timeout 5\npreferred nixos-abc.conf\ndefault nixos-*\n")
+    (g.LOADER / "entries/nixos-abc+2-1.conf").write_text(f"options init={BAD}/init quiet\n")
+    check("also with UEFI", not g.arrived(GOOD))
+    (g.LOADER / "entries/nixos-abc+2-1.conf").write_text(f"options init={g.DEFAULT}/init quiet\n")
+    check("and there it can be right", g.arrived(GOOD))
+    # Somebody has a menu of their own.
+    m = Machine()
+    g.GRUB.write_text("init=/other/linux/init\n")
+    trial_of(m, BAD)
+    end = m.watch(1000)
+    check("a menu that never named us does not take back a good change", m.system() == BAD and end == "over", (m.system(), end))
+
+
+def look_has_an_end():
+    """Every command hangs."""
+    m = Machine()
+    g.look, g.run = real_look, real_run
+    start = m.now
+
+    def hangs(command, timeout=None, **more):
+        m.now += timeout
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    real, g.subprocess.run = g.subprocess.run, hangs
+    g.CURRENT.with_name("sshd").touch()
+    try:
+        ways = g.look()
+    finally:
+        g.subprocess.run = real
+    check("the look ends", m.now - start <= 25, m.now - start)
+    check("and nobody could log in", not g.works(ways), ways)
+
+
+def keys_belong_to_a_system():
+    m = Machine()
+    of = {GOOD: ["old"], BAD: ["new"], OTHER: ["new"]}
+    real = m.ways
+    m.ways = lambda can: {**real(can), "keys": of[m.system()]}
+    m.until = m.now + 1000
+    trial_of(m, BAD)
+    first = [True]
+    g.logged_in = lambda cursor: (bool(m.system() == BAD and first and first.pop()), "c") if m.now > 1020 else (False, "c")
+    m.watch(60)
+    check("somebody has the new key", m.system() == BAD and not m.activations, SAID[-3:])
+    m.refuses = {OTHER}
+    m.until = m.now + 1000
+    m.begin(OTHER)
+    m.switch(OTHER)
+    SAID.clear()
+    end = m.watch(1000)
+    check("the old key works in the old system", m.system() == GOOD and end == "over" and not any("Repairing" in s for s in SAID) and not m.restarts, SAID[-5:])
+
+
+def always_with_the_lock():
+    """Nobody can switch while it repairs or restarts. Who never ends the switch gets ended."""
+    seen = []
+    m = Machine(refuses=[BAD], dead=True)
+    m.dead = False
+    trial_of(m, BAD)
+    m.dead = True
+    real, real_restart = g.repair, g.restart
+
+    def held(name, answer):
+        with g.lock(g.SWITCH_LOCK, wait=False) as free:
+            seen.append((name, bool(free)))
+        return answer
+
+    g.repair, g.restart = lambda *a: held("repair", None), lambda *a: held("restart", False)
+    try:
+        m.watch(300)
+    finally:
+        g.repair, g.restart = real, real_restart
+    check("nobody else can have it", {n for n, _ in seen} == {"repair", "restart"} and not any(free for _, free in seen), seen[:6])
+
+
+def no_restart_while_somebody_can_log_in():
+    """The switch was cut off, and who has its lock cannot be ended. That alone is no reason to restart."""
+    m = Machine()
+    trial_of(m, BAD, default=GOOD)
+    real, g.take_switch_lock = g.take_switch_lock, lambda seconds: None
+    try:
+        m.watch(400)
+    finally:
+        g.take_switch_lock = real
+    check("no restart", m.restarts == 0, m.restarts)
+    m = Machine(refuses=[BAD])
+    trial_of(m, BAD, default=GOOD)
+    g.take_switch_lock = lambda seconds: None
+    try:
+        m.watch(400)
+    finally:
+        g.take_switch_lock = real
+    check("but when nobody can, one", m.restarts == 1 and m.system() == GOOD, (m.restarts, m.system()))
+
+
 def cut_off():
     for by, want, default, goal in (("apply", BAD, GOOD, GOOD), ("undo", GOOD, GOOD, GOOD), ("undo", OTHER, OTHER, OTHER)):
         for fault in faults():
@@ -322,11 +487,13 @@ def installer_decides():
     m.lost_at = None
     m.watch(1000)
     check("then the clock starts new", m.system() == GOOD and 20 <= m.back_at - start <= 90, (m.system(), m.back_at))
-    m = Machine()
+    # Somebody repairs the config meanwhile, and the installer can be done in the middle of that.
+    m = Machine(refuses=[BAD])
     g.INSTALLER.write_text("")
-    m.until = m.now + 10
-    m.begin(BAD)
-    check("no trial during an install", not g.STATE.exists())
+    trial_of(m, BAD)
+    g.INSTALLER.unlink()
+    m.watch(1000)
+    check("a change by hand during an install has a trial too", m.system() == GOOD, m.system())
 
 
 def no_change_without_a_watcher():
@@ -375,24 +542,6 @@ def system_outside_the_store():
     check("and the new one is kept", BAD in names and not any(name.startswith("/run") for name in names), names)
 
 
-def repair_has_the_lock():
-    """Another switch must not check the firewall while it is made again."""
-    seen = []
-    m = Machine(refuses=[BAD], dead=True)
-    m.dead = False
-    trial_of(m, BAD)
-    m.dead = True
-    def repair(before, ways):
-        with g.lock(g.SWITCH_LOCK, wait=False) as free:
-            seen.append(bool(free))
-    real, g.repair = g.repair, repair
-    try:
-        m.watch(300)
-    finally:
-        g.repair = real
-    check("nobody else can have it", seen and not any(seen), seen)
-
-
 def changes_go_back_together():
     m = Machine(refuses=[OTHER])
     trial_of(m, BAD)
@@ -433,6 +582,7 @@ def who_can_log_in():
         ("another machine is there and cannot", ways({"a": card(2)}, others={"b": []}), ways({"a": card(2)}, others={"b": (False, [])}), wrong),
         ("another machine is off", ways({"a": card(2)}, others={"b": []}), ways({"a": card(2)}, others={"b": (None, [])}), fine),
         ("one is off, and one cannot", ways({"a": card(2)}, others={"b": [], "c": []}), ways({"a": card(2)}, others={"b": (None, []), "c": (False, [])}), wrong),
+        ("the IPv6 address that worked is gone, and IPv4 never worked", ways({"a": card(0, 2)}), ways({"a": card(0)}), silent),
         ("all keys are new", ways({"a": card(2)}), ways({"a": card(2)}, keys=["new"]), silent),
         ("one key is new", ways({"a": card(2)}, keys=["k", "l"]), ways({"a": card(2)}, keys=["l", "new"]), fine),
     ):
@@ -471,7 +621,8 @@ def firewall():
 
 
 TESTS = (every_decision, old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
-         no_change_without_a_watcher, system_outside_the_store, repair_has_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall)
+         no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, menu_of_the_boot_loader, look_has_an_end,
+         keys_belong_to_a_system, always_with_the_lock, no_restart_while_somebody_can_log_in, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)

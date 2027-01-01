@@ -34,7 +34,8 @@ OURS, NETWORK = 30, 65
 OURS_END, NETWORK_END = 55, 88
 TRIAL = 300
 HANGS = 600  # no switch takes that long
-STEP = 6  # the longest time that one look takes
+STEP = 6  # one command, or the time that a card needs for its connection
+LOOK = 9  # all commands of one look together
 # Not below /var/lib: there, a service can take a folder of any name for itself.
 HOME = Path("/nix/var/agos-guard")
 STATE, REASON, RESERVE, TOOLS = HOME / "trial.json", HOME / "went-back", HOME / "reserve", HOME / "tools"
@@ -45,6 +46,7 @@ RUN = Path("/run/agos-guard")
 LOCKS, COPY, SEEN, FIRST, NONCE, WAYS = RUN / "locks", RUN / "trial.json", RUN / "seen", RUN / "first", RUN / "nonce", RUN / "ways.json"
 SWITCH_LOCK = Path("/run/agos-activate.lock")
 CURRENT, DEFAULT, LIVE = Path("/run/current-system"), Path("/nix/var/nix/profiles/system"), Path("/run/agos-live")
+GRUB, LOADER = Path("/boot/grub/grub.cfg"), Path("/boot/loader")
 # An install over SSH is not confirmed yet, and decides for itself.
 INSTALLER = Path("/.agos-remote/confirm")
 # Addresses for documentation, which no network has.
@@ -56,12 +58,18 @@ DHCP = ("dhcpcd.service", "NetworkManager.service", "systemd-networkd.service")
 RESERVED = 16 * 2**20
 # When everything that runs now must end, see run().
 end_at = None
+# When the look that runs now must end, see look().
+look_end = None
 
 
 def run(*command, seconds=STEP, **more):
     """Never fails and never hangs: what does not answer has the status 124, and what is not there 127."""
     if end_at is not None:
         seconds = min(seconds, max(1, end_at - uptime()))
+    if look_end is not None:
+        seconds = min(seconds, look_end - uptime())
+        if seconds <= 0:
+            return subprocess.CompletedProcess(command, 124, "", "no time left")
     try:
         return subprocess.run(command, stdin=None if "input" in more else subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=seconds, **more)
     except subprocess.TimeoutExpired as late:
@@ -171,10 +179,34 @@ def end():
         path.unlink(missing_ok=True)
 
 
-def arrived(system):
+def next_start():
+    """The system that the boot menu starts. A power cut while somebody writes it can leave another one than the profile.
+    Nothing when we cannot know it."""
+    text = read(GRUB)
+    if not text:
+        named = re.search(r"(?m)^(?:preferred|default) ([^*\s]+)$", read(LOADER / "loader.conf"))
+        # With a count of its starts, an entry has a longer name.
+        text = "\n".join(read(entry) for entry in (LOADER / "entries").glob(f"{named[1].removesuffix('.conf')}*.conf")) if named else ""
+    found = re.search(r"\binit=(\S+)/init\b", text)
+    return os.path.realpath(found[1]) if found else ""
+
+
+def is_default(system, menu=True):
+    """"menu": the boot menu named our system before the change. One that somebody else wrote says nothing."""
+    return os.path.realpath(DEFAULT) == system and (not menu or next_start() in ("", system))
+
+
+def arrived(system, menu=True):
     """It runs, it is the default, and no switch stopped halfway: then /run/agos-live has more names, see activate.sh."""
     live = read(LIVE).split()
-    return os.path.realpath(CURRENT) == system == os.path.realpath(DEFAULT) and (set(live) <= {system} or live[-2:] == [system] * 2)
+    return os.path.realpath(CURRENT) == system and is_default(system, menu) and (set(live) <= {system} or live[-2:] == [system] * 2)
+
+
+def switch_of(trial):
+    """What a look belongs to. When this is another one at its end, somebody has switched, and it says nothing."""
+    with contextlib.suppress(OSError):
+        return trial["since"], os.path.realpath(CURRENT), read(LIVE), LIVE.stat().st_mtime_ns
+    return trial["since"], os.path.realpath(CURRENT), "", 0
 
 
 def was_restarted(trial):
@@ -182,12 +214,13 @@ def was_restarted(trial):
     return trial["restarted"] not in ("", trial["boot"])
 
 
-def decide(trial, wrong, ours, there, free, at, seen, whole, tried, repaired):
+def decide(trial, wrong, ours, there, free, at, seen, whole, tried, repaired, stuck=False):
     """What to do now. Times are seconds since the start of the machine.
     wrong    why nobody can log in, or nothing. "ours": this machine refuses, and it is not only the network
     there    arrived(want). free: nobody switches now
     seen     the last time that a login worked. whole: the last time that it was there, or that somebody switched
-    tried    the last time that we went to "want". repaired: the last time that we repaired"""
+    tried    the last time that we went to "want". repaired: the last time that we repaired
+    stuck    somebody has the lock of the switch, and we could not end them"""
     home = trial["want"] == trial["good"]
     if not wrong:
         if there:
@@ -197,6 +230,8 @@ def decide(trial, wrong, ours, there, free, at, seen, whole, tried, repaired):
         if at - whole < trial["ours"] or tried and at - tried < TRIAL:
             return "wait"
         return "go" if home or trial["by"] == "undo" else "back"
+    if stuck and not was_restarted(trial) and at - seen >= trial["ours"] - STEP:
+        return "restart"
     if not home:
         return "back" if at - seen >= (trial["ours"] if ours else trial["network"]) - STEP else "wait"
     # From here on only the old system. An undo gets its time, unless it was cut off.
@@ -220,11 +255,13 @@ def outside(targets):
     """A network of its own on this machine, and a key that opens only from there, runs only "echo", and is in memory
     until the end of this. A login from there goes through the firewall, as one from another machine does. Each address
     of a card gets its packets through that card, as far as the firewall can tell. One program at a time has it."""
+    global look_end
     with lock(LOCKS / "outside"):
         try:
             open_outside(targets)
             yield
         finally:
+            look_end = None
             close()
 
 
@@ -333,7 +370,16 @@ def together(*jobs):
 
 
 def look(before=None):
-    """Which ways in work now. With "before", only those that worked then."""
+    """Which ways in work now. With "before", only those that worked then. What has no answer at the end does not work."""
+    global look_end
+    look_end = uptime() + LOOK
+    try:
+        return look_now(before)
+    finally:
+        look_end = None
+
+
+def look_now(before):
     now = {"at": uptime(), "boot": read(BOOT), "system": os.path.realpath(CURRENT), "cards": cards(), "others": {}, "routers": [], "keys": keys(),
            # An older release does not know the folder of our key, and can only ask for one.
            "knows": str(RUN) in read("/etc/ssh/sshd_config")}
@@ -386,6 +432,9 @@ def judge(before, now):
                 silent.append(f"{name} has no IPv{family} address")
             elif logins.get(family, 2) < enough(level):
                 wrong.append(f"SSH does not {'let the agent in' if logins[family] else 'answer'} on {name} with IPv{family}")
+        # What nobody could test is no login.
+        if not wrong and not silent and not any(level >= enough(max(had[name]["logins"].values())) for level in logins.values()):
+            silent.append(f"the address of {name} that let somebody in is gone")
     if had and not connected:
         up = [name for name in had if now["cards"].get(name, {}).get("up")]
         (silent if up else wrong).append("the network card has no connection" if up else "no network card is on")
@@ -483,9 +532,8 @@ def restore_firewall(before, jumps=False):
 
 # The steps of a trial.
 def begin(new, by):
-    """The caller has the lock of the switch. When this fails, nothing has changed, and nothing may."""
-    if INSTALLER.exists():
-        return
+    """The caller has the lock of the switch. When this fails, nothing has changed, and nothing may. Also during an install
+    over SSH, which can end before this change does: until then, the watcher only waits."""
     new, current, old = os.path.realpath(new), os.path.realpath(CURRENT), load()
     trial = dict(old) if old else None
     if not trial:
@@ -497,7 +545,7 @@ def begin(new, by):
         if not works(ways):
             say("nobody can log in here now. So nobody can lose that, and this change does not go back by itself")
             return
-        trial = {"good": current, "before": snapshot(), "ways": ways, "changes": []}
+        trial = {"good": current, "before": snapshot(), "ways": ways, "changes": [], "menu": next_start() == current}
     # Only what was made since the last good one.
     changes = [] if new == trial["good"] else [*(c for c in trial["changes"] if c != new), new]
     trial.update(want=new, by=by, since=uptime(), boot=read(BOOT), changes=changes, last=current, restarted="", why="",
@@ -523,7 +571,7 @@ def begin(new, by):
 def pin(good):
     """The tools of the good system, because the new ones can be broken. A release without them gets ours."""
     TOOLS.mkdir(mode=0o700, exist_ok=True)
-    ours = {"agos-guard": sys.argv[0], "agos-activate": os.environ.get("AGOS_ACTIVATE", "")}
+    ours = {"agos-guard": sys.argv[0], "agos-activate": os.environ["AGOS_ACTIVATE"]}
     theirs = {name: f"{good}/sw/bin/{name}" for name in ours}
     for name, path in (theirs if all(os.access(path, os.X_OK) for path in theirs.values()) else ours).items():
         (TOOLS / name).unlink(missing_ok=True)
@@ -596,38 +644,39 @@ def take_switch_lock(seconds):
     return None
 
 
-def go(step, since, why):
-    """To the system that must be live. "back": from now on that is the good one. False: try something else."""
+@contextlib.contextmanager
+def alone(since):
+    """The lock of the switch, or nothing when who has it does not end. And the trial, or nothing when somebody made
+    another change meanwhile: look at that one first."""
     file = take_switch_lock(5)
     try:
-        if not file:
-            return False
         trial = load()
-        # Somebody made another change meanwhile. Look at that one first.
-        if not trial or trial["since"] != since:
-            return True
-        RESERVE.unlink(missing_ok=True)
-        if step == "back":
-            trial.update(want=trial["good"], by="guard", since=uptime(), why=why)
-            save(trial)
-            say(f"going back to {trial['good']}: {why}")
-            try_to(explain, trial)
-        if not arrived(trial["want"]):
-            # The number that agos-activate expects when somebody has the lock for it.
-            os.dup2(file.fileno(), 9)
-            try:
-                done = run(str(TOOLS / "agos-activate"), "--back", trial["want"], seconds=25, env={**os.environ, "AGOS_LOCKED": "1"}, pass_fds=(9,))
-            finally:
-                if file.fileno() != 9:
-                    os.close(9)
-            say((done.stdout + done.stderr).strip())
-        if trial["want"] == trial["good"]:
-            restore(trial["before"])
-        return True
+        yield file, trial if trial and trial["since"] == since else None
     finally:
         if file:
             file.close()
         FIRST.unlink(missing_ok=True)
+
+
+def go(step, trial, file, why):
+    """To the system that must be live. "back": from now on that is the good one."""
+    RESERVE.unlink(missing_ok=True)
+    if step == "back":
+        trial.update(want=trial["good"], by="guard", since=uptime(), why=why)
+        save(trial)
+        say(f"going back to {trial['good']}: {why}")
+        try_to(explain, trial)
+    if not arrived(trial["want"], trial["menu"]):
+        # The number that agos-activate expects when somebody has the lock for it.
+        os.dup2(file.fileno(), 9)
+        try:
+            done = run(str(TOOLS / "agos-activate"), "--back", trial["want"], seconds=25, env={**os.environ, "AGOS_LOCKED": "1"}, pass_fds=(9,))
+        finally:
+            if file.fileno() != 9:
+                os.close(9)
+        say((done.stdout + done.stderr).strip())
+    if trial["want"] == trial["good"]:
+        restore(trial["before"])
 
 
 def explain(trial):
@@ -651,7 +700,7 @@ def repair(before, ways):
 
 def restart(trial):
     """Once, and only when the disk says that it was once. Otherwise the machine could restart for ever."""
-    if os.path.realpath(DEFAULT) != trial["good"]:
+    if not is_default(trial["good"], trial["menu"]):
         say("no restart, because it would start another system than the old one")
         return False
     trial["restarted"] = trial["boot"]
@@ -674,13 +723,15 @@ def nap(seconds):
         time.sleep(0.2)
 
 
-def one_look(trial, cursor):
-    """Everything that the decision needs, at once."""
+def one_look(trial, cursor, same):
+    """Everything that the decision needs, at once. "same": there was no switch since the last look. Else, who came from
+    outside since then may have logged in to the system before."""
     facts = {}
     together(lambda: facts.update(here=logged_in(cursor)), lambda: facts.update(ways=look(trial["ways"])))
     here, cursor = facts.get("here", (False, cursor))
     if "ways" not in facts:
         raise RuntimeError("the look failed")
+    here = here and same
     wrong, ours = (None, False) if here else judge(trial["ways"], facts["ways"])
     return here, cursor, wrong, ours, facts["ways"]["keys"]
 
@@ -703,7 +754,7 @@ def watch():
             try_to(write, COPY, json.dumps(trial))
         ready()
         seen = float(read(SEEN) or uptime())
-        whole, tried, repaired, since = uptime(), 0, 0, None
+        whole, tried, repaired, stuck, since, last = uptime(), 0, 0, False, None, None
         while True:
             at, end_at = uptime(), None
             trial = load()
@@ -716,7 +767,8 @@ def watch():
                         save(trial)
                 nap(10)
                 continue
-            here, cursor, wrong, ours, new_keys = one_look(trial, cursor) if trial else (False, cursor, None, False, [])
+            now = switch_of(trial) if trial else None
+            here, cursor, wrong, ours, new_keys = one_look(trial, cursor, now == last) if trial else (False, cursor, None, False, [])
             with lock(SWITCH_LOCK, wait=False) as free:
                 trial = load()
                 if not trial:
@@ -726,19 +778,23 @@ def watch():
                         return
                     time.sleep(0.2)
                     continue
+                if switch_of(trial) != now:
+                    last = None
+                    continue
+                last = now
                 if not wrong:
                     seen = at
                     try_to(write, SEEN, str(at))
                 if trial["since"] != since:
-                    since, tried, repaired = trial["since"], 0, 0
-                there = arrived(trial["want"])
+                    since, tried, repaired, stuck = trial["since"], 0, 0, False
+                there = arrived(trial["want"], trial["menu"])
                 if there or not free:
                     whole = at
-                # Somebody has the new key.
-                if here and free and trial["ways"]["keys"] != new_keys:
-                    trial["ways"]["keys"] = new_keys
+                # Somebody has the new key. The old one stays: it opens the good system.
+                if here and free and not set(new_keys) <= set(trial["ways"]["keys"]):
+                    trial["ways"]["keys"] = sorted({*trial["ways"]["keys"], *new_keys})
                     save(trial)
-                step = decide(trial, wrong, ours, there, bool(free), at, seen, whole, tried, repaired)
+                step = decide(trial, wrong, ours, there, bool(free), at, seen, whole, tried, repaired, stuck)
                 if step == "end":
                     say("the trial is over: somebody can log in")
                     end()
@@ -753,21 +809,24 @@ def watch():
             end_at = seen + (trial["ours"] + OURS_END - OURS if ours else trial["network"] + NETWORK_END - NETWORK) if wrong else None
             if end_at is not None and end_at < at + 10:
                 end_at = at + 30
-            if step == "repair":
-                # Without the lock too: who has it may never end.
-                with lock(SWITCH_LOCK, wait=False):
+            with alone(trial["since"]) as (file, trial):
+                if not trial:
+                    continue
+                if step == "restart":
+                    if restart(trial):
+                        return
+                    # Nothing is left but to try the other two again.
+                    tried = repaired = 0
+                elif not file:
+                    stuck = True
+                elif step == "repair":
                     repair(trial["before"], trial["ways"])
-                repaired = uptime()
-            elif step == "restart":
-                if restart(trial):
-                    return
-                # Nothing is left but to try the other two again.
-                tried = repaired = 0
+                    repaired = uptime()
+                else:
+                    tried = uptime()
+                    go(step, trial, file, wrong or "the switch to it was cut off")
+            if step == "restart" or stuck:
                 nap(5)
-            else:
-                tried = uptime()
-                if not go(step, trial["since"], wrong or "the switch to it was cut off") and not was_restarted(trial):
-                    restart(trial)
 
 
 def status():
@@ -788,7 +847,7 @@ def main():
     what = sys.argv[1:]
     if what == ["look"]:
         with lock(LOCKS / "look"):
-            if not COPY.exists() and not INSTALLER.exists():
+            if not COPY.exists():
                 write(WAYS, json.dumps(look()))
     elif len(what) == 3 and what[0] == "begin" and what[2] in ("apply", "undo"):
         begin(*what[1:])
@@ -800,7 +859,7 @@ def main():
     elif what == ["accept"]:
         with lock(SWITCH_LOCK):
             trial = load()
-            if trial and not arrived(trial["want"]):
+            if trial and not arrived(trial["want"], trial["menu"]):
                 sys.exit("agos-guard: the last switch is not complete. Run agos apply again")
             end()
     elif what == ["watch"]:
