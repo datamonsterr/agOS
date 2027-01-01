@@ -169,6 +169,12 @@ in
     "/run/current-system/tools"
     "/run/current-system"
   ];
+  # The lock of a switch. It is there from the start, so that nobody who only asks for it makes a new file later.
+  systemd.tmpfiles.settings.agos-lock."/run/agos-activate.lock".f = {
+    mode = "0600";
+    user = "root";
+    group = "root";
+  };
   # The files of an unconfirmed system must not yet delete anything.
   systemd.services.systemd-tmpfiles-clean.serviceConfig.ExecCondition =
     "${lib.getExe' pkgs.util-linux "flock"} --nonblock /run/agos-activate.lock ${lib.getExe' pkgs.coreutils "true"}";
