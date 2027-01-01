@@ -203,6 +203,7 @@ test "plugin-files, access-tokens, and netrc-file are refused without printing s
         "plugin-files = /tmp/evil.so\n",
         "extra-plugin-files = /tmp/evil.so\n",
         "plugin-files=/tmp/evil.so\n",
+        "plugin-files\t= /tmp/evil.so\n",
     ] {
         let found = problems(nix_machine([Part { nix: bad.clone() }]))
         assert found.len() == 1
@@ -252,11 +253,16 @@ test "files at agos.conf or machines and NIX_CONFIG on nix-daemon are refused" {
         assert found.len() == 1
         assert explain(found[0]).contains(path)
     }
-    let daemon_env = problems(nix_machine([
-        Part { services: [Service { name: "nix-daemon", run: "", env: [EnvVar { name: "NIX_CONFIG", value: "sandbox = false" }] }] },
-    ]))
-    assert daemon_env.len() == 1
-    assert explain(daemon_env[0]).contains("NIX_CONFIG")
+    for name in ["NIX_CONFIG", "NIX_CONF_DIR", "NIX_USER_CONF_FILES"] {
+        for service in [
+            Service { name: "nix-daemon", run: "", env: [EnvVar { name: name.clone(), value: "sandbox = false" }] },
+            Service { name: "nix-daemon", run: "", more: "[Service]\nEnvironment=$name=/tmp/other\n" },
+        ] {
+            let found = problems(nix_machine([Part { services: [service.clone()] }]))
+            assert found.len() == 1
+            assert explain(found[0]).contains(name)
+        }
+    }
 }
 
 test "ssh_keys allows only the exact nix-daemon restrict prefix" {
@@ -326,7 +332,7 @@ test "build_on produces one exact builders line and locked ssh_config.d Match bl
     assert !p.nix.contains("PRIVATE KEY")
 
     let ssh_files = p.files.filter { f => f.path.starts_with("/etc/ssh/ssh_config.d/") }
-    assert !ssh_files.is_empty()
+    assert ssh_files.len() == 1 && ssh_files[0].path == "/etc/ssh/ssh_config.d/00-agos-build.conf"
     let ssh_text = std.text.join([f.text.clone() for f in ssh_files], "\n")
     for host in ["b1.example.test", "b2.example.test"] {
         let block = ssh_match_block(ssh_text, host)
@@ -340,8 +346,8 @@ test "build_on produces one exact builders line and locked ssh_config.d Match bl
     assert problems(nix_machine([p])) == []
 }
 
-test "build_on accepts IPv4, plain hostnames, and IPv6 addresses" {
-    for host in ["b1.example.test", "192.0.2.20", "build-1", "2001:db8::1"] {
+test "build_on accepts IPv4 and plain hostnames" {
+    for host in ["b1.example.test", "192.0.2.20", "build-1"] {
         assert problems(nix_machine([build_on([Builder { host: host.clone(), host_key: test_host_key(), jobs: 1 }])])) == []
     }
 }
@@ -378,6 +384,7 @@ test "build_on refuses invalid hosts, host keys, and zero jobs" {
         Builder { host: "-oProxyCommand=x", host_key: test_host_key(), jobs: 1 },
         Builder { host: "b1#x", host_key: test_host_key(), jobs: 1 },
         Builder { host: "b1,b2", host_key: test_host_key(), jobs: 1 },
+        Builder { host: "2001:db8::1", host_key: test_host_key(), jobs: 1 },
         Builder { host: "::1", host_key: test_host_key(), jobs: 1 },
         Builder { host: ".b1", host_key: test_host_key(), jobs: 1 },
         Builder { host: "b1", host_key: "not-a-key", jobs: 1 },

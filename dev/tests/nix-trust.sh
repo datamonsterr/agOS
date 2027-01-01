@@ -156,9 +156,9 @@ disallowed_nix_settings_and_bypasses_refused() {
   refuse_nix "substituters without base" '["hello", "git"]' "Part { nix: \"substituters = http://127.0.0.1:$cache_port\\n\" }" 'substituters' || return
   refuse_nix "experimental-features without base" '["hello", "git"]' 'Part { nix: "experimental-features = nix-command\n" }' 'experimental-features' || return
   refuse_nix "require-sigs false" '["hello", "git"]' 'Part { nix: "require-sigs = false\n" }' 'require-sigs' || return
-  refuse_nix "unknown setting warning" '["hello", "git"]' 'Part { nix: "max-jbos = 9\n" }' 'max-jbos|unknown setting' || return
-  refuse_nix "include directive" '["hello", "git"]' 'Part { nix: "include /etc/nix/nix.conf\n" }' 'include' || return
-  refuse_nix "duplicate setting" '["hello", "git"]' 'Part { nix: "max-jobs = 1\nmax-jobs = 2\n" }' 'max-jobs|twice' || return
+  refuse_nix "unknown setting warning" '["hello", "git"]' 'Part { nix: "max-jbos = 9\n" }' 'max-jbos' || return
+  refuse_nix "include directive" '["hello", "git"]' 'Part { nix: "include /etc/nix/nix.conf\n" }' 'include /etc|include.*not allowed' || return
+  refuse_nix "duplicate setting" '["hello", "git"]' 'Part { nix: "max-jobs = 1\nmax-jobs = 2\n" }' 'max-jobs' || return
 
   refuse_nix "accept-flake-config" '["hello", "git"]' 'Part { nix: "accept-flake-config = true\n" }' 'accept-flake-config' || return
   refuse_nix "post-build-hook" '["hello", "git"]' 'Part { nix: "post-build-hook = /bin/true\n" }' 'post-build-hook' || return
@@ -168,8 +168,8 @@ disallowed_nix_settings_and_bypasses_refused() {
   refuse_nix "sandbox-fallback" '["hello", "git"]' 'Part { nix: "sandbox-fallback = true\n" }' 'sandbox-fallback' || return
   refuse_nix "extra-sandbox-paths" '["hello", "git"]' 'Part { nix: "extra-sandbox-paths = /etc/ssh\n" }' 'sandbox-paths' || return
   refuse_nix "filter-syscalls" '["hello", "git"]' 'Part { nix: "filter-syscalls = false\n" }' 'filter-syscalls' || return
-  refuse_nix "builders @file" '["hello", "git"]' 'Part { nix: "builders = @/home/agent/machines\n" }' 'builders|@' || return
-  refuse_nix "store override" '["hello", "git"]' 'Part { nix: "store = /tmp/other-store\n" }' 'store' || return
+  refuse_nix "builders @file" '["hello", "git"]' 'Part { nix: "builders = @/home/agent/machines\n" }' 'builders' || return
+  refuse_nix "store override" '["hello", "git"]' 'Part { nix: "store = /tmp/other-store\n" }' 'store =|"store"' || return
   refuse_nix "flake-registry override" '["hello", "git"]' 'Part { nix: "flake-registry = /tmp/empty.json\n" }' 'flake-registry' || return
   refuse_nix "substitute false" '["hello", "git"]' 'Part { nix: "substitute = false\n" }' 'substitute' || return
   refuse_nix "ssl-cert-file override" '["hello", "git"]' 'Part { nix: "ssl-cert-file = /etc/ssl/certs/ca-certificates.crt\n" }' 'ssl-cert-file' || return
@@ -238,6 +238,10 @@ if grep -Eq 'strange release name|no base system|another system in it|no config 
   echo "agos-update failed on release metadata instead of signature trust" >&2
   exit 1
 fi
+grep -q 'not signed by any of the keys' /tmp/agos-update.log || {
+  echo "agos-update did not report a rejected signature" >&2
+  exit 1
+}
 if nix-store --check-validity "$fake_base" 2>/dev/null; then
   echo "agos-update accepted fake base signed only by config's added key" >&2
   exit 1
