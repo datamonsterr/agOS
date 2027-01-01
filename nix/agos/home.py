@@ -322,7 +322,8 @@ def stamp(info):
 
 def record(saved, writing):
     import json
-    created = [p for p in parents(settings) if not kind(p)]
+    # Staging a file under .local can already have made a parent of our first list.
+    created = [] if kind(settings) else parents(settings)
     if saved or writing:
         save_list(settings, json.dumps({"agos-settings": saved, "writing": writing}))
     else:
@@ -466,7 +467,7 @@ def publish_settings(changes, saved, writing):
     journal, staged = saved.copy(), writing.copy()
     files, touched, retry = {}, set(), set()
     with ExitStack() as stack:
-        for path, (info, text, entry) in changes.items():
+        for path, (info, text, entry) in changes:
             if entry is not None:
                 journal[path] = [*entry, *saved.get(path, [])[1:]]
             staged[path] = None
@@ -477,7 +478,7 @@ def publish_settings(changes, saved, writing):
                 files[path] = f.fileno()
                 staged[path] = stage_id(os.fstat(f.fileno()))
         record(journal, staged)
-        for path, (info, text, entry) in changes.items():
+        for path, (info, text, entry) in changes:
             if publish(path, info, files.get(path)):
                 if info or text is not None:
                     touched.add(path)
@@ -493,6 +494,7 @@ def merge_settings(path):
     if not os.path.isdir(merge_root) and not kind(settings):
         return
     import subprocess
+    from itertools import batched
     active = {os.path.relpath(os.path.join(folder, name), merge_root)
               for folder, _, names in os.walk(merge_root) for name in names}
     try:
@@ -522,7 +524,10 @@ def merge_settings(path):
                 if interrupted:
                     record(saved, writing)
                 break
-            todo = publish_settings(changes, saved, writing)
+            # Keep one compose process but bound the number of open temporary files.
+            todo = set()
+            for batch in batched(changes.items(), 64):
+                todo.update(publish_settings(batch, saved, writing))
             if not todo:
                 break
         else:

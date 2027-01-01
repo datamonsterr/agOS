@@ -775,9 +775,12 @@ def intervene(op, args):
 
     def test_h7_a_save_during_merge_reuses_the_same_compose(self):
         import json
-        profile = self.merge_system({"one": '{"key":1}', "two": '{"key":2}'})
+        files = {f"file{i}": '{"key":0}' for i in range(100)}
+        profile = self.merge_system({**files, "one": '{"key":1}', "two": '{"key":2}'})
         (self.home / "one").write_text('{"other":0}')
         result = self.link_with_hook(profile, """
+import resource
+resource.setrlimit(resource.RLIMIT_NOFILE, (96, 96))
 changed = False
 def intervene(op, args):
     global changed
@@ -791,10 +794,28 @@ def intervene(op, args):
 """)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), ["started"])
+        self.assertTrue(all((self.home / p).read_text() == text for p, text in files.items()))
         self.assertEqual(json.loads((self.home / "one").read_text()), {"key": 1, "other": 3})
         self.assertEqual(json.loads((self.home / "two").read_text()), {"key": 2})
         self.apply(self.empty)
         self.assertEqual(json.loads((self.home / "one").read_text()), {"other": 3})
+
+    def test_h7_new_parent_of_the_list_is_synced_before_publication(self):
+        profile = self.merge_system({".local/prefs": '{"key":1}'})
+        result = self.link_with_hook(profile, """
+fsync = os.fsync
+def sync(fd):
+    fsync(fd)
+    if os.path.samefile(fd, "."):
+        print("home")
+os.fsync = sync
+def intervene(op, args):
+    if op == "os.rename" and args[1] == ".local/prefs":
+        print("publish")
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        steps = result.stdout.splitlines()
+        self.assertIn("home", steps[:steps.index("publish")])
 
 
 measure = sys.argv[1:2] == ["--time"]
