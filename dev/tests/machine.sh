@@ -76,25 +76,34 @@ bin_bash_works() {
 nix_ld_libs_resolve() {
   in_vm 'set -e
     [[ -x $NIX_LD ]]
+    [[ :$NIX_LD_LIBRARY_PATH: == *:/run/current-system/agos/more-libs:* ]]
+    [[ :$NIX_LD_LIBRARY_PATH: == *:/run/current-system/agos/desktop-libs:* ]]
+    [[ :$NIX_LD_LIBRARY_PATH: == *:/run/current-system/sw/share/nix-ld/lib:* ]]
     [[ :$NIX_LD_LIBRARY_PATH: == *:/run/opengl-driver/lib:* ]]
+    [[ $NIX_LD_LIBRARY_PATH != */nix/store/* ]]
     python3 - <<'\''PY'\''
 import os
-paths = [p for p in os.environ.get("NIX_LD_LIBRARY_PATH", "").split(":") if p]
-required = [
+base_dir = "/run/current-system/sw/share/nix-ld/lib"
+core = [
     "libstdc++.so.6", "libz.so.1", "libssl.so.3", "libexpat.so.1",
     "libsqlite3.so.0", "libxml2.so.16", "libglib-2.0.so.0", "libudev.so.1",
     "libtinfo.so.6", "libncursesw.so.6",
+]
+missing_core = [lib for lib in core if not os.path.exists(os.path.join(base_dir, lib))]
+assert not missing_core, f"missing from {base_dir} alone: {missing_core}"
+paths = [p for p in os.environ.get("NIX_LD_LIBRARY_PATH", "").split(":") if p]
+desktop = [
     "libnss3.so", "libnspr4.so", "libgbm.so.1", "libEGL.so.1",
     "libGL.so.1", "libasound.so.2", "libcups.so.2",
     "libxkbcommon.so.0", "libX11.so.6",
 ]
-missing = [lib for lib in required if not any(os.path.exists(os.path.join(p, lib)) for p in paths)]
-assert not missing, f"missing from NIX_LD_LIBRARY_PATH: {missing}"
+missing_desktop = [lib for lib in desktop if not any(os.path.exists(os.path.join(p, lib)) for p in paths)]
+assert not missing_desktop, f"missing from NIX_LD_LIBRARY_PATH: {missing_desktop}"
 PY'
 }
 foreign_native_libs_load() {
-  # Patch a tiny C binary to use /lib64/ld-linux-x86-64.so.2 (nix-ld) with no rpath
-  # so dlopen resolves libraries solely through NIX_LD_LIBRARY_PATH, like wheels/addons.
+  # Patch a tiny C binary to a foreign ELF binary using /lib64/ld-linux-x86-64.so.2
+  # (nix-ld) so dlopen resolves these wheel/desktop libs through NIX_LD_LIBRARY_PATH.
   in_vm 'set -e; d=$(mktemp -d); trap "rm -rf \"$d\"" EXIT
     cat >"$d/probe.c" <<'\''C'\''
 #include <dlfcn.h>
@@ -135,6 +144,19 @@ open(path, "wb").write(data)
 PY
     LD_LIBRARY_PATH= "$d/probe" | grep -qx native-libs-ok'
 }
+uv_uses_managed_python() {
+  in_vm 'set -e
+    for mode in "" "-lc"; do
+      if [[ -z $mode ]]; then pref=$(printenv UV_PYTHON_PREFERENCE)
+      else pref=$(bash -lc "printenv UV_PYTHON_PREFERENCE")
+      fi
+      [[ $pref == only-managed ]]
+    done
+    # Offline-safe: with only-managed set, uv must not pick nixpkgs python3.
+    if found=$(uv python find --no-python-downloads 2>/dev/null); then
+      [[ $found != /nix/store/* ]]
+    fi'
+}
 playwright_cache_writable() {
   in_vm 'set -e
     for mode in "" "-lc"; do
@@ -162,6 +184,7 @@ tests() {
   expect - "#!/bin/bash scripts execute directly on the host" bin_bash_works
   expect - "NIX_LD_LIBRARY_PATH resolves core, wheel, and desktop libraries" nix_ld_libs_resolve
   expect - "foreign binary loads native libraries via nix-ld" foreign_native_libs_load
+  expect - "uv uses managed standalone Python instead of nixpkgs python3" uv_uses_managed_python
   expect - "PLAYWRIGHT_BROWSERS_PATH points to writable user cache" playwright_cache_writable
   expect S2.6 "the base system takes 1.8 GB or less" base_is_small
   expect - "agos search finds a package by its program" package_is_found

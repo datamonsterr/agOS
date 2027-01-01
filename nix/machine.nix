@@ -104,6 +104,8 @@ in
     ln -s ${pkgs.writeShellScript "agos-setup-etc" setupEtc} $out/agos/setup-etc
     find -L ${config.system.build.modulesClosure}/lib/modules -name '*.ko*' -printf '%f\n' \
       | sed 's/\.ko.*//;s/-/_/g' | sort -u >$out/agos/initrd-modules
+    ln -s ${box.more}/lib $out/agos/more-libs
+    ln -s ${box.desktop}/lib $out/agos/desktop-libs
   '';
   environment.etc."udev/rules.d".enable = false;
   environment.etc."agos-rules" = entries "udev/rules.d";
@@ -345,8 +347,9 @@ in
   '';
 
   # Programs that are not from nixpkgs, such as npm, pip/uv, Playwright, and Android SDK downloads, find a loader
-  # and the libraries they expect. Reuse the box's desktop library links (unsafeDiscardReferences keeps chromium
-  # and mesa out of the base closure) plus core libraries already present in the base closure.
+  # and the libraries they expect in interactive, SSH, and PAM sessions. Reuse the box's desktop library links
+  # via /run/current-system/agos/ (unsafeDiscardReferences keeps chromium and mesa out of the base closure, and
+  # symlinks follow updates/rollbacks for lingering user services) plus core libraries already in the base closure.
   programs.nix-ld = {
     enable = true;
     libraries = with pkgs; [
@@ -359,13 +362,15 @@ in
   environment.sessionVariables = {
     NIX_LD_LIBRARY_PATH = lib.mkForce (
       lib.concatStringsSep ":" [
-        "${box.more}/lib"
-        "${box.desktop}/lib"
+        "/run/current-system/agos/more-libs"
+        "/run/current-system/agos/desktop-libs"
         "/run/current-system/sw/share/nix-ld/lib"
         "/run/opengl-driver/lib"
       ]
     );
     PLAYWRIGHT_BROWSERS_PATH = "$HOME/.cache/ms-playwright";
+    # Keep uv off nixpkgs python3 so standalone Python uses /lib64/ld-linux-x86-64.so.2 (nix-ld).
+    UV_PYTHON_PREFERENCE = "only-managed";
   };
   virtualisation.podman = {
     enable = true;
