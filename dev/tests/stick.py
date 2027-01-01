@@ -169,6 +169,19 @@ class Vm:
     def slow_disk(self, bytes_a_second):
         self.ask("block_set_io_throttle", id="disk0", bps=0, bps_rd=bytes_a_second, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
 
+    def slow_stick_when_linux_starts(self):
+        """Names such as by-label/AGOS-INSTALL then mean the whole stick, before they mean its partition."""
+        before, since = 0, time.monotonic()
+        # The boot loader has read Linux when it is quiet, and Linux comes to the stick 2 s later.
+        while before < 30 << 20 or time.monotonic() - since < 0.5:
+            time.sleep(0.02)
+            now = next(b["stats"]["rd_bytes"] for b in self.ask("query-blockstats") if b.get("device") == "stick")
+            if now != before:
+                before, since = now, time.monotonic()
+        for reads, seconds in ((8, 12), (0, 0)):
+            self.ask("block_set_io_throttle", device="stick", bps=0, bps_rd=0, bps_wr=0, iops=0, iops_rd=reads, iops_wr=0)
+            time.sleep(seconds)
+
     def log(self):
         return self.console.read_text(errors="replace") if self.console.exists() else ""
 
@@ -421,12 +434,13 @@ def first():
         machine.slow_disk(4 << 20)
         machine.wait_until(lambda: "graphical boot menu" in machine.log(), 60)
         machine.picture("menu", "Install agOS", "with safe graphics", "It starts by itself in")
+        machine.slow_stick_when_linux_starts()
         machine.wait_for("screen starting", 180)
         machine.picture("starting", "Looking at this computer", "to see if it is empty")
         assert "screen form" not in machine.log()
         machine.slow_disk(0)
         machine.wait_for("screen form", 60)
-        machine.picture("check", "Is this computer ready?", "Online, 192.0.2.15")
+        machine.picture("check", "Is this computer ready?", "Online, 192.0.2.15", without="The stick cannot keep")
         no_program_that_only_its_maker_gives_away(machine)
         # The page has a text and a way out when nothing answers it, and goes on by itself after that.
         machine.shell("systemctl stop agos-installer")
