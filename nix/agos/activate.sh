@@ -156,11 +156,13 @@ if [[ $what == --undo ]]; then
   exit 1
 fi
 
-# A stopped or failed service may stay that way only if the unit stayed the same.
+# Between automatic restarts a service is activating. After a cut, the link alone does not
+# tell us whether a service was already broken: its unit must match every system that ran.
 known=
+mapfile -t ran <"$live"
 while read -r unit _ state _; do
   if [[ -e $new/units/$unit ]]; then
-    same_unit "$old" "$new" "$unit" || continue
+    for from in "${ran[@]}"; do same_unit "$from" "$new" "$unit" || continue 2; done
   elif [[ $state != failed ]]; then continue
   fi
   known+=$'\n'$unit
@@ -187,6 +189,8 @@ if try >>"$log" 2>&1; then
   [[ $(realpath /run/booted-system/kernel) == $(realpath "$new/kernel") ]] || say "restart needed for the new kernel"
 else
   restored=1
+  # A retry after a cut can already point at the system that just failed its check.
+  if [[ $old == "$new" && -e $default/agos ]]; then old=$default; fi
   switch "$old" back >>"$log" 2>&1 || restored=
   [[ -z $home_errors ]] || restored=
   if [[ $(realpath "$profile") != "$default" ]]; then keep "$default" --set "$default" >>"$log" 2>&1 || restored=; fi

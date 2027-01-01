@@ -102,19 +102,33 @@ file_follows_switch() {
   config "" "${file/100/200}" "" && in_vm 'cat /etc/app/app.conf' | grep -Fx '200% "$HOME"'
 }
 
-# The switch ends after the link to the new system, and before its services start again. The one after it
-# must not think that all is done.
+# End the switch after the new link, before the services start again.
+cut_switch() {
+  tar -C "$try" -c config | in_vm "tar -C agos -xm"
+  in_vm 'before=$(readlink /run/current-system)
+    sudo timeout 20 bash -c "until [[ \$(realpath /run/current-system) != $before ]]; do :; done; pkill -KILL -f [a]gos-activate" &
+    ! agos apply agos/config; wait; cat /run/agos-live; [[ $(wc -l </run/agos-live) == 2 ]]' || { echo "it was not cut off"; return 1; }
+}
 cut_off_switch_is_finished() {
   local before
   config 8090 "$file" "$(page one), $steady" >/dev/null || return
   before=$(in_vm systemctl show -P MainPID web-8081)
   sed -i 's/"one"/"cut"/' "$try/config/mine.blood"
-  tar -C "$try" -c config | in_vm "tar -C agos -xm"
-  in_vm 'before=$(readlink /run/current-system)
-    sudo timeout 20 bash -c "until [[ \$(realpath /run/current-system) != $before ]]; do :; done; pkill -KILL -f [a]gos-activate" &
-    ! agos apply agos/config; wait; cat /run/agos-live; [[ $(wc -l </run/agos-live) == 2 ]]' || { echo "it was not cut off"; return 1; }
+  cut_switch || return
   [[ $(in_vm systemctl show -P MainPID web-8081) == "$before" ]] || { echo "the service was started again before the cut"; return 1; }
   in_vm agos apply agos/config && [[ $(outside 8081) == cut && $(in_vm systemctl show -P MainPID web-8081) != "$before" ]]
+}
+cut_off_switch_checks_new_service() {
+  local before
+  config "" "" "" || return
+  before=$(system)
+  sed -i 's/Vec<Service> { \[\] }/Vec<Service> { [Service { name: "cut-job", run: "exit 3" }] }/' "$try/config/mine.blood"
+  cut_switch || return
+  in_vm 'sudo systemctl daemon-reload && [[ $(systemctl show -P ActiveState cut-job) == inactive ]]' || return
+  ! in_vm agos apply agos/config >"$state/refused" 2>&1 || return
+  cat "$state/refused"
+  grep -q 'cut-job.service does not run' "$state/refused" &&
+    [[ $(in_vm realpath /nix/var/nix/profiles/system) == "$before" && $(system) == "$before" ]]
 }
 own_function_on_two_machines() {
   config "" "" "" >/dev/null
@@ -161,6 +175,7 @@ tests() {
   expect - "a service that does not listen on its port goes back" silent_port_goes_back
   expect - "a time that systemd does not know goes back" bad_time_goes_back
   expect - "a switch that was cut off is finished by the next one (S3.5)" cut_off_switch_is_finished
+  expect - "a new service that fails after a cut is still refused" cut_off_switch_checks_new_service
   expect - "a change of text repairs an old link in /etc" file_follows_switch
   expect - "a failed timer job can be repaired without running it" failed_job_is_repaired
   expect - "a service that keeps restarting does not block a file change" restarting_service_allows_change
