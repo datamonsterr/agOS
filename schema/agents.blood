@@ -75,6 +75,7 @@ pub enum AgentsInvalid {
     AgentSettingsNotTable { name: str, program: str }
     /// `program` is "claude", "codex", or "opencode".
     AgentSettingConflict { name: str, program: str, key: str }
+    BadOpenCodePermissions { name: str }
     DuplicateMcpKey { name: str, server: str, key: str }
     BadMcpEnvName { name: str, server: str, variable: str }
     BadKeyBefore { name: str, server: str, header: str }
@@ -102,6 +103,8 @@ pub fn AgentsInvalid.explain(p: AgentsInvalid) -> str {
             "machine \"$name\": agent $program settings must be a table (JSON object)"
         .AgentSettingConflict { name, program, key } =>
             "machine \"$name\": agent $program setting \"$key\" conflicts with a profile field or a base setting; remove it or use the field of its own"
+        .BadOpenCodePermissions { name } =>
+            "machine \"$name\": use opencode.permissions, a list of tables with action, resource and effect as text"
         .DuplicateMcpKey { name, server, key } =>
             "machine \"$name\": agent mcp \"$server\" defines variable or header \"$key\" twice"
         .BadMcpEnvName { name, server, variable } =>
@@ -242,6 +245,20 @@ priv fn AgentCheck.settings(mut c: AgentCheck, program: str, table: std.json.Val
     }
 }
 
+// OpenCode silently skips malformed permissions. A subagent's own permission field is different.
+priv fn opencode_permissions(settings: std.json.Value) -> bool {
+    if settings.get_view("permission").is_some() { return false }
+    let .Some(value) = settings.get_view("permissions") else { return true }
+    let .List { items } = value else { return false }
+    for i in 0..items.len() {
+        for key in ["action", "resource", "effect"] {
+            let .Some(.Str { value }) = items.get(i).get_view(key) else { return false }
+            if value.trim().is_empty() { return false }
+        }
+    }
+    true
+}
+
 priv fn AgentCheck.prompt(mut c: AgentCheck, kind: str, p: Prompt) {
     if !c.named(kind, p.name) { return }
     let _ = c.sensitive(kind, secret(p.description) || secret(p.text))
@@ -322,5 +339,6 @@ pub fn agents_problems(m: Machine) -> Vec<AgentsInvalid> {
     ])
     c.settings("codex", a.codex, ["developer_instructions", "mcp_servers", "approval_policy", "sandbox_mode"])
     c.settings("opencode", a.opencode, ["instructions", "mcp", "skills", "commands", "agents"])
+    if !opencode_permissions(a.opencode) { c.found.push(.BadOpenCodePermissions { name: m.name.clone() }) }
     c.found
 }
