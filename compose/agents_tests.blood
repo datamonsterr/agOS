@@ -485,6 +485,13 @@ test "a machine file cannot take the temporary or mode path of a profile link" {
             let found = problems(BASE, m, m, index(), Map.new())?
             assert found.len() == 1 && explain(found[0]).contains("home.agents")
         }
+        for suffix in ["uid", "gid"] {
+            m.files = [fleet.File { path: "/etc/claude-code/.claude/rules/profile.md.$suffix", text: "owner" }]
+            let found = problems(BASE, m, m, index(), Map.new())?
+            assert found.len() == 1 && explain(found[0]).contains("home.agents")
+            m.files = [fleet.File { path: "/etc/opencode/AGENTS.md.$suffix", text: "owner" }]
+            assert problems(BASE, m, m, index(), Map.new())? == []
+        }
     }
 }
 
@@ -530,17 +537,31 @@ test "sharing a skill opens only the folders on the way to a machine file" {
         store()?
         std.sys.Fs.make_dir_all("$BASE/home/agents/codex")?
         std.sys.write_text("$BASE/home/agents/codex/config.toml", BASE_CODEX)?
-        std.sys.write_text("$RG/SKILL.md", "---\nname: guide\ndescription: Guide\n---\n")?
+        let guide = "---\nname: guide\ndescription: Guide\n---\n"
+        std.sys.write_text("$RG/SKILL.md", guide)?
         let m = machine([])
-        m.home.agents.skills = [fleet.Skill { name: "guide", from: "guide" }]
+        m.home.agents.instructions = "Read me"
+        m.home.agents.skills = [
+            fleet.Skill { name: "guide", from: "guide" },
+            fleet.Skill { name: "inline", text: "---\nname: inline\ndescription: Inline\n---\n" },
+        ]
         let folders: Map<str, str> = Map.new()
         folders.insert("guide", RG.clone())
         let dir = "codex/skills/guide"
         m.files = [fleet.File { path: "/etc/$dir/bin/mine", text: "mine", mode: "0755" }]
         let t = tree(BASE, m, index(), [], folders)?
         assert !t.leaves.contains("etc/$dir") && !t.leaves.contains("etc/$dir/bin")
-        for name in ["SKILL.md", "bin/rg", "bin/.rg-wrapped", "share"] {
+        for name in ["bin/rg", "bin/.rg-wrapped", "share"] {
             assert leaf_of(t, "etc/$dir/$name")? == .Link { to: "/run/current-system/home/agents/$dir/$name" }
+        }
+        // Claude skips linked rules and Codex skips linked SKILL.md files.
+        for (path, text) in [
+            ("claude-code/.claude/rules/profile.md", "Read me"),
+            ("$dir/SKILL.md", guide.clone()),
+            ("codex/skills/inline/SKILL.md", m.home.agents.skills[1].text.clone()),
+        ] {
+            assert text_of(t, "files/$path")? == text
+            assert text_of(t, "etc/$path.mode")? == "0444"
         }
         assert text_of(t, "files/$dir/bin/mine")? == "mine"
         assert text_of(t, "etc/$dir/bin/mine.mode")? == "0755"
