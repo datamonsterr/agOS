@@ -85,26 +85,34 @@ u17_hosts_undo() {
 }
 
 u21_berlin_tokyo_undo() {
-  local out box_tz
+  local out
   out=$(in_vm 'date +%Z' </dev/null) || return
   [[ $out == UTC ]] || { echo "expected initial timezone UTC, got $out"; return 1; }
 
   config_ew "" "" "Europe/Berlin" || return
   out=$(in_vm 'readlink /etc/localtime' </dev/null) || return
   [[ $out == /etc/zoneinfo/Europe/Berlin ]] || { echo "expected direct link /etc/zoneinfo/Europe/Berlin, got $out"; return 1; }
-  box_tz=$(in_vm 'agos box rm --name tzbox >/dev/null 2>&1 || true; agos box run --name tzbox -- date +%Z </dev/null' </dev/null 2>&1) || { echo "box date failed: $box_tz"; return 1; }
-  [[ $box_tz == CET || $box_tz == CEST ]] || { echo "expected CET/CEST in box, got '$box_tz'"; return 1; }
 
   config_ew "" "" "Asia/Tokyo" || return
   out=$(in_vm 'readlink /etc/localtime; date +%Z' </dev/null) || return
   grep -Fxq /etc/zoneinfo/Asia/Tokyo <<<"$out" || { echo "expected Tokyo link, got $out"; return 1; }
   grep -Fxq JST <<<"$out" || { echo "expected JST, got $out"; return 1; }
-  box_tz=$(in_vm 'agos box rm --name tzbox >/dev/null 2>&1 || true; agos box run --name tzbox -- date +%Z </dev/null' </dev/null 2>&1) || { echo "box date failed: $box_tz"; return 1; }
-  [[ $box_tz == JST ]] || { echo "expected JST in box, got '$box_tz'"; return 1; }
 
   undo_within 1 || return
   out=$(in_vm 'readlink /etc/localtime' </dev/null) || return
   [[ $out == /etc/zoneinfo/Europe/Berlin ]] || { echo "expected undo to restore Berlin, got $out"; return 1; }
+}
+
+u21_zone_in_box() {
+  local box_tz
+  config_ew "" "" "Europe/Berlin" || return
+  box_tz=$(in_vm 'agos box rm --name tzbox >/dev/null 2>&1 || true; agos box run --name tzbox -- date +%Z </dev/null' </dev/null 2>&1) || { echo "box date failed: $box_tz"; return 1; }
+  [[ $box_tz == CET || $box_tz == CEST ]] || { echo "expected CET/CEST in box, got '$box_tz'"; return 1; }
+
+  config_ew "" "" "Asia/Tokyo" || return
+  box_tz=$(in_vm 'agos box rm --name tzbox >/dev/null 2>&1 || true; agos box run --name tzbox -- date +%Z </dev/null' </dev/null 2>&1) || { echo "box date failed: $box_tz"; return 1; }
+  [[ $box_tz == JST ]] || { echo "expected JST in box, got '$box_tz'"; return 1; }
+  ew_rm_box tzbox || return
 }
 
 u21_back_to_utc() {
@@ -178,5 +186,6 @@ tests() {
   expect - "back to UTC" ew_track u21_back_to_utc
   expect - "a bad zone" ew_track u21_bad_zone
   expect - "a date in Vietnamese" ew_track u21_vietnamese_locale
+  expect - "the zone in a box" ew_track u21_zone_in_box
   expect U21 "timezone switches Berlin -> Tokyo -> undo -> UTC, checks box zone, refuses bad zones, and formats dates in Vietnamese" id_ok
 }
