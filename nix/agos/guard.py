@@ -139,6 +139,20 @@ def close():
     run("ip", "netns", "del", SPACE)
 
 
+def through(card):
+    """From here on, the login comes in through this card, as far as the firewall can tell. None: through none."""
+    run("tc", "qdisc", "del", "dev", SPACE, "clsact")
+    return not card or (
+        run("tc", "qdisc", "add", "dev", SPACE, "clsact").returncode == 0
+        and run("tc", "filter", "add", "dev", SPACE, "ingress", "protocol", "ip", "matchall", "action", "mirred", "ingress", "redirect", "dev", card).returncode == 0
+    )
+
+
+def card_login():
+    """The best login through a card that is on. A card without a cable counts: that is not about SSH."""
+    return max([0, *(login() for name, link in links().items() if link["up"] and through(name))])
+
+
 def login():
     """2: it lets us in. 1: it asks for a key. 0: nothing."""
     done = run("ip", "netns", "exec", SPACE, "ssh", "-F", "none", "-i", str(RUN / "key"), "-o", "IdentitiesOnly=yes", *LOGIN, *STRANGER, f"agent@{HERE}", "true")
@@ -234,7 +248,15 @@ def look():
 
     with outside():
         names = read(CURRENT / "agos/others").split()
-        together(lambda: ways.update(login=login()), lambda: ways.update(routers=routers()), *(lambda n=n: other(n) for n in names))
+
+        def own():
+            ways["login"] = card_login()
+            ways["card"] = ways["login"] > 0
+            if not ways["card"]:
+                through(None)
+                ways["login"] = login()
+
+        together(own, lambda: ways.update(routers=routers()), *(lambda n=n: other(n) for n in names))
     ways["links"] = any(l["carrier"] and l["addresses"] for l in links().values())
     ways["keys"] = keys()
     return ways
@@ -254,7 +276,13 @@ def missing(ways):
     """Nothing when somebody can log in. Or what is wrong, and whether it is this machine or only the network."""
     answer, wrong, silent = {}, [], []
     jobs = [lambda n=n, a=a: answer.update({n: ask(n, a)[0]}) for n, a in ways["others"].items()]
-    together(lambda: answer.update({"/login": login()}), lambda: answer.update({"/router": any([answers(r) for r in ways["routers"]])}), *jobs)
+
+    def own():
+        if not ways["card"]:
+            through(None)
+        answer["/login"] = card_login() if ways["card"] else login()
+
+    together(own, lambda: answer.update({"/router": any([answers(r) for r in ways["routers"]])}), *jobs)
     others = {n: a for n, a in answer.items() if n[0] != "/"}
     if any(others.values()):
         return None
@@ -413,10 +441,12 @@ def go_back(why):
         trial["back"] = {"at": uptime(), "why": why}
         save(trial)
     good, bad = trial["systems"][0]["path"], trial["systems"][-1]["path"]
+    before_bad = trial["systems"][-2]["path"] if len(trial["systems"]) > 1 else good
     write(REASON, f"{bad} went back to {good}: {why}\n")
-    # The updater would install this release again in 10 minutes.
+    # The updater would install this release again in 10 minutes. Only when the update was the last change: after another
+    # one, nobody knows which it was. Then the updater tries the release again, and it gets a trial of its own.
     version = read(f"{bad}/etc/agos/version")
-    if version and version != read(f"{good}/etc/agos/version"):
+    if version and version != read(f"{before_bad}/etc/agos/version"):
         write(Path("/var/lib/agos/failed-release"), version + "\n")
     file = take_switch_lock(5)
     # The number that agos-activate expects when somebody has the lock for it.
@@ -499,6 +529,8 @@ def watch_trial(cursor):
             tried = True
             restore(trial["before"])
             restore_firewall(trial["before"])
+        # The old system is live by now, as S5.1 wants. This is one more attempt. When only the network is silent, maybe
+        # it is not about this machine, and a restart ends the work of all agents. So that one comes later.
         elif back and at - last >= trial["ours"] + 25 and (ours or at - back["at"] >= TRIAL):
             return restart()
         elif not back and at - last >= (trial["ours"] if ours else trial["network"]) - STEP:

@@ -37,3 +37,13 @@ If apply reported that the config was already live, skip undo. Otherwise, check 
 Undo restores the previous packages, services, files, ports and home profile. If a file blocks a link, undo leaves that file alone, reports the path and continues with the other links. Move the file aside and apply the config for the generation you want.
 
 Undo leaves the source files alone. Remove your addition before applying the config again.
+
+## When nobody can log in
+
+After apply and undo, the change is on trial for five minutes. The machine looks every ten seconds whether somebody can log in over SSH. It asks the other machines of the config when `agent` can log in between them in both directions. Otherwise it tests itself with a login through its own firewall, its network card and its router. Internet and tailnet do not count.
+
+If a login fails for 30 seconds because of the machine, or for 65 seconds because the network is silent, the machine returns to the last system that passed its trial. It starts the services that ran before and restores the network. If the machine still refuses a login, it restarts. A router that is away for longer can take back a good change: apply it again.
+
+Run `agos guard` to see what is on trial and why a change went back. If the last change was an update, that release is skipped. To try it again, run `sudo rm /var/lib/agos/failed-release`.
+
+The machine undoes its own changes to the network and to the `INPUT` chain. Rules in nftables or other chains only go away with a restart.

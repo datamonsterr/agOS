@@ -52,6 +52,12 @@ as_before() { # SYSTEM
   echo "live $(system), default $(default), before $1"
   [[ $(system) == "$1" && $(default) == "$1" ]]
 }
+router() { in_vm ip -4 route show default | sed -n "1s/.* via \([^ ]*\) .*/\1/p"; }
+stays() { # SYSTEM
+  in_vm 'sudo agos-guard; sudo journalctl -q -b -o cat -t agos-guard | tail -n 20'
+  echo "live $(system), and it was $1"
+  [[ $(system) == "$1" && $(default) == "$1" ]]
+}
 # A machine that lost its network or its SSH server must not stop the tests after it.
 start_again() {
   in_vm true 2>/dev/null && return
@@ -71,7 +77,7 @@ goes_back() { # SECONDS TO WAIT, SERVICES
 card_down() { goes_back 30 "$(root cut "ip link set eth0 down")"; }
 # Its service also ignores that it must end, and something holds the lock of a switch for ever.
 card_down_later() { goes_back "$short" "$(root later "trap : TERM; flock /run/agos-activate.lock sleep 1000 & sleep 12; ip link set eth0 down; while :; do sleep 1; done")"; }
-port_closed() { goes_back "$short" "$(root wall "sleep 5; iptables -I INPUT -p tcp --dport 22 -j DROP")"; }
+port_closed() { goes_back "$short" "$(root wall "sleep 5; iptables -I INPUT -i eth0 -p tcp --dport 22 -j DROP")"; }
 # Undo must not bring back what has locked us out.
 undo_after_going_back() {
   local bad now
@@ -117,7 +123,7 @@ tests() {
   start_again
   expect S5.1 "the SSH server stops" ssh_stopped
   start_again
-  expect S5.1 "a firewall rule closes SSH" port_closed
+  expect S5.1 "a firewall rule closes SSH on the real card only" port_closed
   start_again
   expect S5.1 "the program that switched was killed" killed
   start_again
