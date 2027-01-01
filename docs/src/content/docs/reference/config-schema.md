@@ -41,6 +41,28 @@ pub fn status_page(port: u64) -> Part {
 
 Set `parts: [status_page(8080)]` on a machine. The machine's own settings come first, followed by the parts in order. Each package is kept once. Service names, file paths and port rules must be unique across all parts and the machine, including the files and ports of services. A conflict names both places, such as `machine` and `parts[0]`. Changes to parts go live with `agos apply`.
 
+## Backups
+
+Mount a separate disk at `/mnt/backups` and add this part for a daily encrypted copy.
+
+```blood
+parts: [backup("data", ["/var/lib/app"], "/mnt/backups")]
+```
+
+Give root a [service key](#service-keys) at `/run/agos/keys/backup-data` with one line, `RESTIC_PASSWORD=your password`. Everything after `=` is literal. Keep the password somewhere safe off the machine. Supply it again after boot.
+
+For another machine, set `to` to `sftp:agent@backup.example:/backups`, set `host_key` to its verified `known_hosts` line and put the private SSH key in `/run/agos/keys/backup-data-ssh`. For `s3:`, add `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` lines to the password file. Tests check S3 only as generated text.
+
+Use `at` for the schedule, `before` for a database dump and `on_fail` for a [failure hook](#failures-and-overrides). By default `keep` retains 7 daily, 5 weekly and 12 monthly copies for this host and backup name. To run now and restore one file into a new folder, use
+
+```sh
+sudo systemctl start backup-data.service
+out=$(mktemp -d)
+sudo /etc/backup/data restore latest --include /var/lib/app/notes.txt --target "$out"
+```
+
+The file is at `$out/var/lib/app/notes.txt`. For a shared repository or after an incomplete copy, run `sudo /etc/backup/data snapshots` and replace `latest` with the snapshot ID you want.
+
 ## Ports
 
 Use `open_ports: [8090]` for TCP from everywhere. On a `Part` or `Service`, use `ports` for UDP, ranges or a source restriction. The same firewall rules apply to ports published by Podman. Use the port on the host. Closing it leaves existing connections open.
