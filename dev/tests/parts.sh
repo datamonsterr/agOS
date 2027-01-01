@@ -52,7 +52,7 @@ count_switch_execs() { # PARTS
     awk '\''
       /execve\\(/ && /\"\\/run\\/current-system\\.new\"/ && /\"\\/run\\/current-system\"/ { mv = 1; next }
       mv && /execve\\(/ && /agos-check/ { check = 1; exit }
-      mv && /execve\\(/ { count++; if (/ip6?tables-restore/) ports++ }
+      mv && /execve\\(/ { count++; if (/agos-load-ports|ip6?tables-restore/) ports++ }
       END { if (!mv || !check) exit 2; print count + 0, ports + 0 }
     '\'' \"\$log\"'"
 }
@@ -76,7 +76,7 @@ only_ports_run_firewall() {
   services=$(count_switch_execs "$part") || return
   ports=$(count_switch_execs "${part/8092/8092, 8094}") || return
   echo "--    execve counts (all, firewall): tools=$tools file=$files service=$services port=$ports"
-  [[ $tools == "0 0" && $files == *" 0" && $services == *" 0" && ${ports##* } -ge 2 ]]
+  [[ $tools == "0 0" && $files == *" 0" && $services == *" 0" && ${ports##* } -eq 3 ]]
 }
 
 part_goes_live_and_away_and_undo() {
@@ -158,11 +158,13 @@ survives_restart() {
 
 # Before agos/live, only the port rules themselves told us what was open.
 legacy_ports() {
-  in_vm 'mkdir -p old/agos && cp /run/current-system/agos/ports old/agos/ports' || return
-  { cat nix/agos/live.sh; echo 'live_folders /run/current-system/base old'; } | in_vm sudo bash -se || return
-  closed 8092 || return
-  { cat nix/agos/live.sh; echo 'live_folders old /run/current-system/base'; } | in_vm sudo bash -se || return
-  outside 8092/version
+  in_vm 'set -euo pipefail
+    old=$(mktemp -d)
+    tar -C /run/current-system --exclude=./agos/live -c . | tar -C "$old" -x
+    [[ ! -e $old/agos/live && -f $old/agos/ports ]]
+    legacy=$(sudo nix store add "$old")
+    sudo agos-activate "$legacy"' || return
+  outside 8092/version && config_parts "" && closed 8092 && in_vm agos undo && outside 8092/version
 }
 
 base_key_follows_base_settings() {

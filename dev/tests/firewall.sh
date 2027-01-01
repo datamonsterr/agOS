@@ -51,7 +51,7 @@ check_access() { # Only SSH, or SSH and HTTP on 8090 when the blocked port is 80
 }
 check_access
 
-# Clone the running system links with a separate agos/ports.
+# The broken rules need their own entry in agos/live as well.
 for entry in "$orig"/*; do
   name=${entry##*/}
   [[ $name == agos ]] || ln -s "$entry" "$bad/$name"
@@ -59,9 +59,12 @@ done
 mkdir -p "$bad/agos"
 for entry in "$orig/agos"/*; do
   name=${entry##*/}
-  [[ $name == ports ]] || ln -s "$entry" "$bad/agos/$name"
+  [[ $name == ports || $name == live ]] || ln -s "$entry" "$bad/agos/$name"
 done
-write_ports() { printf '%s\n' '*filter' ':agos-ports - [0:0]' "$@" COMMIT >"$bad/agos/ports"; }
+write_ports() {
+  printf '%s\n' '*filter' ':agos-ports - [0:0]' "$@" COMMIT >"$bad/agos/ports"
+  printf 'ports %s\n' "$(sha256sum <"$bad/agos/ports" | cut -d' ' -f1)" >"$bad/agos/live"
+}
 open='-A agos-ports -p tcp --dport 8090 -j ACCEPT'
 # The first restore succeeds. The second refuses the IPv4 address, so the first must be undone.
 write_ports "$open" '-A agos-ports -s 192.0.2.2 -p tcp --dport 8090 -j ACCEPT'
