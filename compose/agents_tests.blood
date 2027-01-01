@@ -10,15 +10,15 @@ args = ["mcp"]
 default_tools_approval_mode = "approve"
 """
 
-priv fn agent_leaf(leaves: Vec<(str, str, bool)>, path: str) -> Option<str> {
-    for (p, text, _) in leaves {
+priv fn agent_leaf(leaves: Vec<(str, str)>, path: str) -> Option<str> {
+    for (p, text) in leaves {
         if p == path { return .Some(text.clone()) }
     }
     .None
 }
 
-priv fn has_leaf_containing(leaves: Vec<(str, str, bool)>, needle: str) -> bool {
-    for (p, _, _) in leaves {
+priv fn has_leaf_containing(leaves: Vec<(str, str)>, needle: str) -> bool {
+    for (p, _) in leaves {
         if p.contains(needle) { return true }
     }
     false
@@ -135,7 +135,7 @@ priv fn tricky_agent_text() -> str {
     "Say \"hi\" 'there' \\ line1\nline2 café 雪"
 }
 
-priv fn find_plugin_mcp(leaves: Vec<(str, str, bool)>) -> Option<(str, str)> {
+priv fn find_plugin_mcp(leaves: Vec<(str, str)>) -> Option<(str, str)> {
     let .Some(managed) = agent_leaf(leaves, "agents/claude-code/managed-settings.d/profile.json") else {
         return .None
     }
