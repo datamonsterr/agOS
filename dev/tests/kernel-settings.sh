@@ -99,13 +99,16 @@ u8_module_option_block_and_preloaded() {
   in_vm 'test -d /sys/module/dummy && ip link show dummy0 >/dev/null && ip link show dummy1 >/dev/null' || return
   # Changing options while loaded does not fail and says "after a restart".
   out=$(config_files 'module("dummy", "numdummies=3")' 2>&1) || return
+  grep -q 'after a restart' <<<"$out" && in_vm 'ip link show dummy1 && ! ip link show dummy2' || return
+  out=$(config_files 'no_module("dummy")' 2>&1) || return
   grep -q 'after a restart' <<<"$out" && in_vm 'test -d /sys/module/dummy' || return
   config_files "" || return
   in_vm '! test -d /sys/module/dummy' || return
   # A module loaded before us stays loaded after undo.
   in_vm 'sudo modprobe dummy numdummies=1' || return
   config_files 'module("dummy")' || return
-  config_files "" || return
+  out=$(config_files "" 2>&1) || return
+  grep -q 'after a restart' <<<"$out" || return
   in_vm 'test -d /sys/module/dummy && sudo modprobe -r dummy' || return
   config_files 'no_module("dummy")' || return
   in_vm '! sudo modprobe dummy 2>/dev/null && ! test -d /sys/module/dummy' || return

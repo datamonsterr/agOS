@@ -23,6 +23,11 @@ silent_warnings_are_refused() {
   refuse_file 'mode' 'Part { files: [File { path: "/etc/udev/rules.d/90-badmode.rules", text: "SUBSYSTEM==\"net\", MODE=\"rw\"\n" }] }' || return
   refuse_file '/nonexistent/agos-prog' 'Part { files: [File { path: "/etc/udev/rules.d/90-missing-run.rules", text: "SUBSYSTEM==\"net\", RUN+=\"/nonexistent/agos-prog\"\n" }] }' || return
   refuse_file 'agos_no_such_module_xyz' 'no_module("agos_no_such_module_xyz")' || return
+  refuse_file 'unknown option' 'module("dummy", "none_of_these=1")' || return
+  refuse_file 'blocked' 'module("dummy"), no_module("dummy")' || return
+  in_vm 'grep -x nvme /run/current-system/agos/initrd-modules' || return
+  refuse_file 'initrd' 'no_module("nvme")' || return
+  refuse_file 'initrd' 'module("nvme", "io_timeout=40")' || return
   [[ $(system) == "$before" ]]
 }
 
