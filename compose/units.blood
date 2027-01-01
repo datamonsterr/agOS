@@ -125,7 +125,8 @@ priv fn service_path(mut t: Tree, s: fleet.Service, index: Index) -> str needs {
             }
             // A package of one file is the program itself. PATH needs a folder, with the version in its name.
             let folder = "programs/${at["/nix/store/".len()..]}"
-            t.put("$folder/${p.program}", .Link { to: at.clone() })
+            let program = program_file(p)
+            t.put("$folder/$program", .Link { to: at.clone() })
             path.push("/run/current-system/$folder:")
         }
     }

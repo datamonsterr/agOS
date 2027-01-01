@@ -7,6 +7,10 @@ pub struct Index { pub text: str }
 @derive(Eq, Show)
 pub struct Package { pub name: str, pub paths: Vec<str>, pub program: str }
 
+priv fn program_file(p: Package) -> str {
+    if p.name.starts_with("/nix/store/") { p.name[44..].clone() } else { p.program.clone() }
+}
+
 priv fn name_of(line: view str) -> view str from { line } {
     let at = std.bytes.find_byte(line, 0, line.len(), '\t')
     line[0..at]
@@ -14,6 +18,10 @@ priv fn name_of(line: view str) -> view str from { line } {
 
 /// Looks in the middle again and again, because the index of all packages has 77,000 lines.
 pub fn Index.find(index: Index, name: str) -> Option<Package> {
+    if name.starts_with("/") {
+        if !is_output_path(name) { return .None }
+        return .Some(Package { name: name.clone(), paths: [name.clone()], program: "" })
+    }
     let text: [u8] = index.text
     let low: u64 = 0
     let high = text.len()

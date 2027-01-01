@@ -5,6 +5,7 @@ namespace compose
 pub enum Problem {
     NoMachine { name: str, others: Vec<str> }
     UnknownPackage { machine: str, name: str, closest: Vec<str> }
+    BadStorePath { machine: str, path: str }
     UnknownZone { machine: str, zone: str }
     NeedsNewBase { machine: str, setting: str }
     ServiceOfBase { machine: str, name: str }
@@ -22,6 +23,7 @@ pub fn explain(problem: Problem) -> str {
             let like = if closest.len() == 0 { "no name is like it" } else { "did you mean ${std.text.join(closest, ", ")}?" }
             "machine \"$machine\": there is no package \"$name\", $like"
         }
+        .BadStorePath { machine, path } => "machine \"$machine\": \"$path\" must be a whole /nix/store/HASH-NAME output path, without .drv"
         .UnknownZone { machine, zone } => "machine \"$machine\": no such time zone \"$zone\" in /etc/zoneinfo"
         .NeedsNewBase { machine, setting } => "machine \"$machine\": $setting is part of the base system, and \"agos apply\" cannot change it yet"
         .ServiceOfBase { machine, name } => "machine \"$machine\": service \"$name\": the base system has a service with this name, take another one"
@@ -45,7 +47,9 @@ pub fn problems(base: str, machine: fleet.Machine, built_for: fleet.Machine, ind
     let m = fleet.join_parts(machine)
     let found: Vec<Problem> = []
     for name in all_packages(m) {
-        if index.find(name) is .None {
+        if name.starts_with("/") && !is_output_path(name) {
+            found.push(.BadStorePath { machine: m.name.clone(), path: name.clone() })
+        } else if index.find(name) is .None {
             found.push(.UnknownPackage { machine: m.name.clone(), name: name.clone(), closest: closest(index, name) })
         }
     }
@@ -97,10 +101,14 @@ priv fn take_base(mut t: Tree, base: str, folder: str, renames: Vec<(str, str)>)
 }
 
 /// Everything that the store needs before we can look into the packages.
-pub fn package_paths(machine: fleet.Machine, index: Index) -> Vec<str> {
+pub fn package_paths(machine: fleet.Machine, index: Index, prepare: bool = false) -> Vec<str> {
     let m = fleet.join_parts(machine)
     let paths: Vec<str> = []
-    for name in all_packages(m) { if index.find(name) is .Some(p) { paths.append_cloned(p.paths) } }
+    for name in all_packages(m) {
+        let .Some(p) = index.find(name) else { continue }
+        if prepare && name.starts_with("/") { paths.push("store $name") }
+        else { paths.append_cloned(p.paths) }
+    }
     paths
 }
 
@@ -150,7 +158,8 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
         for path in p.paths {
             if !is_dir(path)? {
                 // A package of one file is the program itself.
-                if !p.program.is_empty() { overlay(mut t, "tools/bin/${p.program}", path)? }
+                let program = program_file(p)
+                if !program.is_empty() { overlay(mut t, "tools/bin/$program", path)? }
                 continue
             }
             // A folder for our tools alone. Opening "sw" for them made a new system 0.25 s slower.
