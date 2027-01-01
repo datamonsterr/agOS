@@ -155,6 +155,7 @@ in
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
     ln -s ${config.system.build.agosPorts} $out/agos/ports4
     ln -s ${config.system.build.agosPorts} $out/agos/ports6
+    ln -s ${./agos/nix.py} $out/agos/nix.py
     ln -s ${pkgs.writeShellScript "agos-setup-etc" setupEtc} $out/agos/setup-etc
     find -L ${config.system.build.modulesClosure}/lib/modules -name '*.ko*' -printf '%f\n' \
       | sed 's/\.ko.*//;s/-/_/g' | sort -u >$out/agos/initrd-modules
