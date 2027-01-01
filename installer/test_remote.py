@@ -850,6 +850,49 @@ class Live(unittest.TestCase):
         self.assertEqual(found("disk"), ["home/agent/.local/bin/goat2", "var/lib/goat2/files-1", "var/lib/goat2/log"])
         self.assertEqual([p.name for p in (self.folder / "empty/home/agent").iterdir()], [])
 
+    def downloads(self, *names, fails=()):
+        """What download() asks nix-store for, one list for each process. A name in `fails` breaks that many times."""
+        system, asked, left = self.folder / "system", [], dict(fails)
+        recipe = self.folder / "claude.drv"
+        recipe.write_text("")
+        (system / "agos/downloads").mkdir(parents=True, exist_ok=True)
+        if not (system / "agos/downloads/1-claude").exists():
+            (system / "agos/downloads/1-claude").symlink_to(recipe)
+        # Each side waits for the other one, so this works only when the server does not wait for the packages.
+        both = threading.Barrier(2, timeout=10)
+
+        def run(*command, input=None):
+            if command[0] == "agos-evaluate":
+                return json.dumps(dict(machines=[dict(services=[dict(name="goat2")])]))
+            if command[0].endswith("/agos/compose"):
+                return "\n".join(f"/nix/store/{n}" for n in names)
+            self.assertEqual(command, ("xargs", "nix-store", "--realise"))
+            asked.append([Path(path).name for path in input.split()])
+            if len(asked) == 1:
+                both.wait()
+            for name in asked[-1]:
+                if left.get(name):
+                    left[name] -= 1
+                    raise live.Failed(f"no {name}")
+            return ""
+
+        with mock.patch.multiple(live, run=run, base=lambda: str(system), server_folder=mock.DEFAULT, get_server=lambda *_: both.wait()), \
+                mock.patch.object(live.plan, "wrong_config", return_value=[]):  # fmt: skip
+            try:
+                live.download()
+            except live.Failed as error:
+                asked.append(str(error))
+        return asked
+
+    def test_a_recipe_never_runs_beside_a_copy_from_the_cache(self):
+        """Nix can wait forever when one process does both."""
+        self.assertEqual(self.downloads("1-git", "1-claude", "1-jq"), [["1-git", "1-jq"], ["claude.drv"]])
+        self.assertEqual(self.downloads("1-git"), [["1-git"]])
+        self.assertEqual(self.downloads("1-claude"), [["claude.drv"]])
+        # Each has its own tries, and without the copies there is no recipe.
+        self.assertEqual(self.downloads("1-git", "1-claude", fails={"1-git": 1, "claude.drv": 2}), [["1-git"]] * 2 + [["claude.drv"]] * 3)
+        self.assertEqual(self.downloads("1-git", "1-claude", fails={"1-git": 3}), [["1-git"]] * 3 + ["no 1-git"])
+
     def test_a_server_leaves_only_the_list_of_its_files(self):
         def run(*command, **_):
             folder = Path(next(word for word in command if word.startswith("STATE_DIRECTORY=")).partition("=")[2])

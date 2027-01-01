@@ -331,15 +331,17 @@ def download():
     step(" and ".join(["Get the packages of the config", *servers]))
     system = base()
     paths = run(f"{system}/agos/compose", system, machine["name"], input=config).split()
-    wanted = []
+    copies, recipes = [], []
     for path in paths:
         recipe = f"{system}/agos/downloads/{os.path.basename(path)}"
-        wanted.append(os.path.realpath(recipe) if os.path.exists(recipe) else path)
+        if os.path.exists(recipe):
+            recipes.append(os.path.realpath(recipe))
+        else:
+            copies.append(path)
     # All at once: the machine may be away while they come.
     with concurrent.futures.ThreadPoolExecutor() as pool:
         each = [pool.submit(get_server, system, name, server_folder(name)) for name in servers]
-        if wanted:
-            each.append(pool.submit(again, lambda: run("xargs", "nix-store", "--realise", input="\n".join(wanted))))
+        each.append(pool.submit(get_packages, copies, recipes))
         said = time.monotonic()
         while concurrent.futures.wait(each, timeout=1).not_done:
             if time.monotonic() - said > 20:
@@ -349,6 +351,15 @@ def download():
                         step(f"{name}: {file.read().strip()}")
         for one in each:
             one.result()
+
+
+def get_packages(copies, recipes):
+    """First what the cache has, and then the recipes, such as Claude Code, in a process of their own. Nix runs a recipe in
+    a fork of itself. What another thread has locked at that moment, for example to copy from the cache, stays locked in
+    the fork, and it can wait forever. nix/agos/apply.sh has the same rule."""
+    for paths in (copies, recipes):
+        if paths:
+            again(lambda paths=paths: run("xargs", "nix-store", "--realise", input="\n".join(paths)))
 
 
 def server_folder(name):
