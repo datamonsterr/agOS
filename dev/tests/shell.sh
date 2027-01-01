@@ -411,26 +411,31 @@ pub fn test_home() -> Home { empty_home() }' || return
 empty_profile_shell_speed() {
   apply_shell 'namespace fleet
 pub fn test_home() -> Home { empty_home() }' || return
-  in_vm 'python3 - <<"PY"
-import os, statistics, subprocess, time
+  shell_speed empty
+}
 
-def measure(cmd, n=40):
-    for _ in range(5):
-        subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL)
-    samples = []
-    for _ in range(n):
+# Launch the same executable in both cases. An extra "env -u" only in the baseline hides the cost of BASH_ENV.
+shell_speed() {
+  in_vm "python3 - $1" <<'PYTHON'
+import os, statistics, subprocess, sys, time
+
+active = dict(os.environ)
+plain = dict(active)
+hook = plain.pop("BASH_ENV", None)
+assert bool(hook) == (sys.argv[1] == "projects"), f"unexpected BASH_ENV={hook!r}"
+cwd = os.path.expanduser("~/noenv" if hook else "~")
+samples = [[], []]
+for pair in range(46):
+    for i in (pair % 2, 1 - pair % 2):
         t0 = time.perf_counter_ns()
-        subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL)
-        samples.append((time.perf_counter_ns() - t0) / 1e6)
-    return statistics.median(samples)
-
-bash_env = os.environ.get("BASH_ENV", "<unset>")
-base = measure(["env", "-u", "BASH_ENV", "bash", "-c", ":"])
-with_env = measure(["bash", "-c", ":"])
-delta = with_env - base
-print(f"BASH_ENV={bash_env}; bash -c without: {base:.2f} ms, with: {with_env:.2f} ms (delta {delta:+.2f} ms)")
-assert delta <= 1.0, f"empty profile shell overhead {delta:.2f} ms exceeds 1.0 ms"
-PY' </dev/null
+        subprocess.run(["bash", "-c", ":"], cwd=cwd, env=(plain, active)[i], check=True, stdin=subprocess.DEVNULL)
+        if pair >= 6:
+            samples[i].append((time.perf_counter_ns() - t0) / 1e6)
+base, profile = map(statistics.median, samples)
+delta = profile - base
+print(f"--    bash -c ({sys.argv[1]}, no .envrc): {base:.2f} ms without, {profile:.2f} ms with profile ({delta:+.2f} ms)")
+assert delta <= 1.0, f"shell overhead {delta:.2f} ms exceeds 1.0 ms"
+PYTHON
 }
 
 env_and_path_roundtrip() {
@@ -682,27 +687,7 @@ pub fn test_home() -> Home {
     echo __CLAUDE_DIRENV_OK__
   ' || return
 
-  # Without an .envrc, BASH_ENV costs at most 1 ms for bash -c.
-  in_vm 'python3 - <<"PY"
-import os, statistics, subprocess, time
-
-cwd = os.path.expanduser("~/noenv")
-def measure(cmd, n=40):
-    for _ in range(5):
-        subprocess.run(cmd, cwd=cwd, check=True, stdin=subprocess.DEVNULL)
-    samples = []
-    for _ in range(n):
-        t0 = time.perf_counter_ns()
-        subprocess.run(cmd, cwd=cwd, check=True, stdin=subprocess.DEVNULL)
-        samples.append((time.perf_counter_ns() - t0) / 1e6)
-    return statistics.median(samples)
-
-base = measure(["env", "-u", "BASH_ENV", "bash", "-c", ":"])
-with_env = measure(["bash", "-c", ":"])
-delta = with_env - base
-print(f"bash -c without .envrc: base {base:.2f} ms, BASH_ENV {with_env:.2f} ms (delta {delta:+.2f} ms)")
-assert delta <= 1.0, f"BASH_ENV overhead {delta:.2f} ms exceeds 1.0 ms"
-PY' </dev/null
+  shell_speed projects
 }
 
 direnv_trusted_neighbour_and_leave() {
