@@ -67,10 +67,25 @@ priv fn env_d(s: fleet.Shell) -> str {
 }
 
 /// direnv compares prefixes as text. Its own tilde expansion would strip the last slash.
+priv fn project_prefixes(s: fleet.Shell, home: str) -> Vec<str> {
+    ["${std.path.normalize(expand_home(p, home))}/" for p in s.projects]
+}
+
 priv fn direnv_whitelist(s: fleet.Shell, home: str) -> str {
     if s.projects.is_empty() { return "" }
-    let paths = ["${std.path.normalize(expand_home(p, home))}/" for p in s.projects]
+    let paths = project_prefixes(s, home)
     "[global]\ndisable_stdin = true\n[whitelist]\nprefix = ${std.json.encode(paths)}\n"
+}
+
+// direnv resolves the folder but can still load a link named .envrc. Its __main__ sources
+// direnvrc with the loader and file as arguments, just before it runs that loader.
+priv fn direnv_rc(s: fleet.Shell) -> str {
+    let paths = project_prefixes(s, "/home/agent")
+    let allowed = std.text.join(["${std.os.shell_quote(path)}*" for path in paths], "|")
+    let text = "if [[ -L $$2 ]]; then\n  case $$(/run/current-system/sw/bin/realpath -e -- \"$$2\") in\n"
+    text.push("    $allowed) ;;\n    *) log_status \"Move the target of $$2 into a trusted project to load it\"; exit 0 ;;\n  esac\nfi\n")
+    text.push("source /run/current-system/tools/share/nix-direnv/direnvrc\n")
+    text
 }
 
 priv fn add_shell(mut t: Tree, s: fleet.Shell) {
@@ -99,6 +114,6 @@ priv fn add_shell(mut t: Tree, s: fleet.Shell) {
     t.put_text("home/shell/environment.conf", env_d(s))
     if !s.projects.is_empty() {
         t.put_text("home/shell/direnv/direnv.toml", direnv_whitelist(s, "/home/agent"))
-        t.put_text("home/shell/direnv/direnvrc", "source /run/current-system/tools/share/nix-direnv/direnvrc\n")
+        t.put_text("home/shell/direnv/direnvrc", direnv_rc(s))
     }
 }
