@@ -9,6 +9,10 @@ live_folders() { # NEW OLD...
   local new=$1 from folder hash failed=0
   local -A next=() previous=() changed=()
   shift
+  # Before agos/live an open port left a regular file instead of the link to the empty rules.
+  for from in "$new" "$@"; do
+    [[ -e $from/agos/live || -L $from/agos/ports ]] || changed[ports]=1
+  done
   if [[ -e $new/agos/live ]]; then
     while read -r folder hash; do next[$folder]=$hash; done <"$new/agos/live"
   fi

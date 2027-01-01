@@ -156,6 +156,15 @@ survives_restart() {
   outside 8092/version >/dev/null && closed 8093
 }
 
+# Before agos/live, only the port rules themselves told us what was open.
+legacy_ports() {
+  in_vm 'mkdir -p old/agos && cp /run/current-system/agos/ports old/agos/ports' || return
+  { cat nix/agos/live.sh; echo 'live_folders /run/current-system/base old'; } | in_vm sudo bash -se || return
+  closed 8092 || return
+  { cat nix/agos/live.sh; echo 'live_folders old /run/current-system/base'; } | in_vm sudo bash -se || return
+  outside 8092/version
+}
+
 base_key_follows_base_settings() {
   local key field edit changed
   key=$(base_key <generated/fleet.json) || return
@@ -186,4 +195,5 @@ tests() {
   expect - "a service whose timer did not change is not started while it is idle" idle_timer_service_not_started
   expect - "a changed job starts again while it runs and its timer stays" running_timer_service_restarts
   expect - "the part is still there after a restart" survives_restart
+  expect - "ports from before agos/live close and open again on the way back" legacy_ports
 }
