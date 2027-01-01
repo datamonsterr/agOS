@@ -1,3 +1,9 @@
-if [[ $EUID != 0 && $HOME == /home/agent && -f /run/current-system/home/shell/env ]]; then
-  . /run/current-system/home/shell/env
+if [[ $EUID != 0 && $HOME == /home/agent && -d /run/current-system/home/shell ]]; then
+  if [[ -f /run/current-system/home/shell/env ]]; then
+    . /run/current-system/home/shell/env
+  fi
+  # A profile is already configured. Skip zsh/newuser's menu without creating a personal .zshrc.
+  if [[ -o interactive ]]; then
+    zsh-newuser-install() { unfunction zsh-newuser-install }
+  fi
 fi
