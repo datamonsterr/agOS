@@ -20,11 +20,19 @@ sidebar: { order: 3 }
 | `generated/fleet.json` | Output of `setup/generate.sh` |
 | `core/` | Forked NixOS core, in the layout of nixpkgs. It only shrinks, as areas move to Blood |
 | `nix/machine.nix` | Fleet fields to system settings |
+| `nix/installed.nix` | What a machine from the installer has more than one of the fleet |
+| `nix/installer-hardware.nix` | Drivers of the stick and of the machines that it installs |
+| `nix/firmware.nix` | The firmware for the parts of a PC, for the same two |
+| `nix/server.sh`, `nix/tailscale.sh` | Download, check and run the servers of the installer |
+| `installer/` | The list of tools to choose from, the config that it makes, and the installation on a disk |
 | `nix/agos/` | Activation, checks, command dispatch and updates |
 | `boxes/__main__.py` | Box command parsing and dispatch |
 | `boxes/box.py` | Box lifetime, screenshots and viewer |
 | `boxes/screen.py` | Mouse, keyboard, windows and Chromium |
 | `boxes/mcp.py` | MCP server for box tools |
+| `installer/bundle.json`, `installer/presets.json` | The software that the installer offers, and why, and its start options |
+| `installer/config.py` | Answers of the installer to the Blood config of the new machine |
+| `installer/stick/` | The USB stick: its system, the page, the disk rules and the saved answers. After a change, run `dev/stick test` |
 | `dev/` | VM loop, comparisons, goals and rules. CI runs these scripts, so put checks here |
 | `setup/` | Toolchain, upstream updates and repository setup |
 | `docs/` | Starlight sources and search, `docs/milestones.md` and the targets in `docs/goals/` |

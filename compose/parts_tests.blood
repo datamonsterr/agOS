@@ -81,7 +81,7 @@ test "an empty part changes nothing in the composed system" {
 
 test "each field of Part leaves base settings alone and each base field of Machine changes them" {
     let base = machine([])
-    let base_vals = base_settings(base)
+    let base_vals = base_settings(base, false)
 
     let changed_parts: Vec<fleet.Part> = [
         fleet.Part { packages: ["ripgrep"] },
@@ -92,7 +92,7 @@ test "each field of Part leaves base settings alone and each base field of Machi
     for p in changed_parts {
         let m = base.clone()
         m.parts = [p.clone()]
-        assert base_settings(m) == base_vals
+        assert base_settings(m, false) == base_vals
         provide { std.sys.MemFs } {
             store()?
             for problem in problems(BASE, m, base, index(), Map.new())? {
@@ -114,6 +114,9 @@ test "each field of Part leaves base settings alone and each base field of Machi
     let sv = base.clone()
     sv.state_version = "26.05"
     other_fields.push(("state_version", sv))
+    let tz = base.clone()
+    tz.timezone = "Europe/Paris"
+    other_fields.push(("timezone", tz))
     let sk = base.clone()
     sk.ssh_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOnlyForThisTestOnlyForThisTestOnlyForThisTes test"]
     other_fields.push(("ssh_keys", sk))
@@ -128,7 +131,7 @@ test "each field of Part leaves base settings alone and each base field of Machi
     other_fields.push(("agent_memory_percent", mem))
 
     for (field, m) in other_fields {
-        assert base_settings(m) != base_vals
+        assert base_settings(m, false) != base_vals
         provide { std.sys.MemFs } {
             store()?
             assert problems(BASE, m, base, index(), Map.new())?.contains(.NeedsNewBase { machine: m.name.clone(), setting: field.clone() })

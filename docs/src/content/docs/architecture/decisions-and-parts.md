@@ -21,6 +21,13 @@ Blood reads the config, takes the base system, and makes a new one with your too
 settings. It writes no Nix code, so there is nothing
 to evaluate. Packages are the same store paths as in NixOS, so new nixpkgs versions keep working.
 
+## Why the installer works like this
+
+- **The stick is the configuration.** Without that, another computer, a server or an account would have to exist first. The first install writes the answers on the stick, and you can edit them on any computer.
+- **It never evaluates Nix.** The stick has a finished system, so an install needs a copy and one small config.
+- **Its page is a web page in Chromium.** Chromium also draws without a graphics driver, and an agent can test the page.
+- **The installer over SSH** has [its own reasons](/agOS/start/install-over-ssh/#why-it-works-like-this).
+
 ## Decisions
 
 | Decision | Because |
@@ -36,6 +43,9 @@ to evaluate. Packages are the same store paths as in NixOS, so new nixpkgs versi
 | Keep the Nix store and its daemon | They give undo, cleanup and signed downloads. They are not the slow part |
 | systemd stays | Services, limits, queues and logs that agents already know |
 | The files of a config are in the system that it made | An update applies them to the next base system, and an agent that repairs a machine reads what it should be |
+| One base for UEFI and one for BIOS, without a name | The installer copies it, and the config adds the rest |
+| A release has the firmware of a PC in its own file | 426 MB, and few releases change it |
+| GOAT 2, T3 Code and Orca come from their makers | Their names and licenses belong to others |
 | Each machine downloads Claude Code from its maker | Its license does not let us give it away. Nix on the machine takes only the file that CI has tested |
 | Podman stays stock | We only need our own box. We fork it when we have a patch that it needs |
 | Agents work on the machine, and only try things in a box | GOAT starts them there, in worktrees that must outlive a box |

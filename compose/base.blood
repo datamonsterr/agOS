@@ -1,12 +1,19 @@
 namespace compose
 
 /// The settings that only a new base system can change. Everything else is in what we make here.
-priv fn base_settings(m: fleet.Machine) -> Vec<(str, str)> {
-    [
-        ("name", "${m.name}"), ("role", "${m.role}"), ("boot", "${m.boot}"), ("state_version", "${m.state_version}"),
-        ("ssh_keys", "${m.ssh_keys}"), ("watchdog_secs", "${m.watchdog_secs}"),
-        ("auto_update", "${m.auto_update}"), ("agent_memory_percent", "${m.agent_memory_percent}"),
+priv fn base_settings(m: fleet.Machine, installed: bool) -> Vec<(str, str)> {
+    let boot = if installed && m.boot is .Bios { .. } { "Bios" } else { "${m.boot}" }
+    let settings = [
+        ("role", "${m.role}"), ("boot", boot), ("state_version", "${m.state_version}"),
+        ("watchdog_secs", "${m.watchdog_secs}"), ("agent_memory_percent", "${m.agent_memory_percent}"),
     ]
+    if !installed {
+        settings.push(("name", m.name.clone()))
+        settings.push(("ssh_keys", "${m.ssh_keys}"))
+        settings.push(("timezone", m.timezone.clone()))
+        settings.push(("auto_update", "${m.auto_update}"))
+    }
+    settings
 }
 
 /// What the base has at a path in /etc, or at a folder above it that is one link and cannot be opened.
@@ -36,8 +43,15 @@ priv fn check_base(base: str, m: fleet.Machine, built_for: fleet.Machine, mut fo
     for f in m.all_files() {
         if in_base(base, f.path) is .Some(at) { found.push(.FileOfBase { machine: m.name.clone(), path: f.path.clone(), base: at }) }
     }
-    let now = base_settings(m)
-    let then = base_settings(built_for)
+    let installed = built_for.name.is_empty()
+    if installed {
+        let zone = "$base/etc/zoneinfo/${m.timezone}"
+        if !std.sys.Fs.exists(zone)? || is_dir(zone)? {
+            found.push(.UnknownZone { machine: m.name.clone(), zone: m.timezone.clone() })
+        }
+    }
+    let now = base_settings(m, installed)
+    let then = base_settings(built_for, installed)
     for i in 0..now.len() {
         if now[i].1 != then[i].1 { found.push(.NeedsNewBase { machine: m.name.clone(), setting: now[i].0.clone() }) }
     }

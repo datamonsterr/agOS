@@ -11,16 +11,20 @@ clean() { chmod -R u+w "$dir"; rm -rf "$dir"; }
 trap clean EXIT
 version=$(curl -fsSL --retry 3 --max-time 30 "$releases/latest/download/version.txt")
 mkdir "$dir/release"
-curl -fsSL --retry 3 "$releases/download/v$version/agos.tar.zst" | zstd -dq | tar -C "$dir/release" --no-same-owner -x
-bases=()
+get() { curl -fsSL --retry 3 "$releases/download/v$version/$1" | zstd -dq | tar -C "$dir/release" --no-same-owner -x; }
+get agos.tar.zst
+bases=() large=
 for file in "$dir"/release/*; do
   [[ $file != *.narinfo && $file != */nix-cache-info && -f $file ]] || continue
-  base=$(<"$file")
+  read -r base firmware <"$file"
+  large+=$firmware
   [[ $base =~ ^/nix/store/[0-9a-z]{32}-nixos-system-[0-9a-z-]+-(.*)$ && ${BASH_REMATCH[1]} == "$version" ]] ||
     { echo "Release $version has another system for ${file##*/}: $base"; exit 1; }
   bases+=("$base")
 done
 ((${#bases[@]} > 0)) || { echo "Release $version has no base system"; exit 1; }
+# Machines from the installer have firmware of ours, in a file of its own.
+[[ -z $large ]] || get firmware.tar.zst
 # Nothing may be compiled, so there are no jobs.
 nix build --no-link --max-jobs 0 --store "$dir/store" --option substituters "file://$dir/release https://cache.nixos.org" \
   --option trusted-public-keys "$(<nix/release.pub) cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=" "${bases[@]}"

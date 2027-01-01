@@ -14,7 +14,7 @@ priv fn is_host_name(name: str) -> bool {
 /// "type base64 comment", with a key of at least 68 characters, as the shortest type (ed25519) has.
 priv fn is_ssh_key(key: str) -> bool {
     let known = key.starts_with("ssh-") || key.starts_with("ecdsa-") || key.starts_with("sk-")
-    known && key.contains(" AAAA") && key.len() >= 80
+    known && !key.contains("\n") && !key.contains("\r") && key.contains(" AAAA") && key.len() >= 80
 }
 
 priv fn only_has(text: str, more: str) -> bool {
@@ -50,9 +50,10 @@ priv fn is_etc_path(path: str) -> bool {
 
 /// The system writes these itself while it runs.
 priv fn is_of_system(path: str) -> bool {
+    if path == "/etc/ssh" { return true }
     for own in [
         "passwd", "group", "shadow", "gshadow", "subuid", "subgid", "machine-id", "resolv.conf", "hostname", "static",
-        "adjtime", ".clean", "NIXOS",
+        "adjtime", ".clean", "NIXOS", "localtime", "localtime.mode", "hostname.mode", "ssh/authorized_keys.d",
     ] { if path == "/etc/$own" || path.starts_with("/etc/$own/") { return true } }
     false
 }
@@ -226,7 +227,10 @@ pub fn problems(machine: Machine) -> Vec<Invalid> {
     }
     let found: Vec<Invalid> = []
     if !is_host_name(m.name) { found.push(.BadName { name: m.name.clone() }) }
-    if m.role is .Agent && m.ssh_keys.len() == 0 { found.push(.NoSshKey { name: m.name.clone() }) }
+    if m.timezone == "" || !only_has(m.timezone, "/_+-") || m.timezone.split("/").contains("") {
+        found.push(.BadTimeZone { name: m.name.clone(), zone: m.timezone.clone() })
+    }
+    if m.role is .Agent && m.ssh && m.ssh_keys.len() == 0 { found.push(.NoSshKey { name: m.name.clone() }) }
     for i in 0..m.ssh_keys.len() {
         if !is_ssh_key(m.ssh_keys[i]) { found.push(.BadSshKey { name: m.name.clone(), key: m.ssh_keys[i].clone() }) }
     }
@@ -270,9 +274,10 @@ pub fn explain(problem: Invalid) -> str {
     match problem {
         .BadName { name } => "machine \"$name\": use 1 to 63 of a-z, 0-9 and -, with no - at the start or end"
         .DuplicateName { name } => "machine \"$name\": two machines have this name"
-        .NoSshKey { name } => "machine \"$name\": add a key to ssh_keys, or nobody can log in"
+        .BadTimeZone { name, zone } => "machine \"$name\": use a time zone such as Asia/Ho_Chi_Minh instead of \"$zone\""
+        .NoSshKey { name } => "machine \"$name\": add a key to ssh_keys, or turn ssh off"
         .BadSshKey { name, key } => "machine \"$name\": \"$key\" is not an SSH public key, such as the line in id_ed25519.pub"
-        .BadPort { name, port } => "machine \"$name\": port $port must be 1 to 65535, and not 22, which is always open"
+        .BadPort { name, port } => "machine \"$name\": port $port must be 1 to 65535, except 22, which is set by ssh"
         .DuplicatePort { name, port } => "machine \"$name\": port $port is listed twice"
         .BadServiceName { name, service } => "machine \"$name\": service \"$service\": use 1 to 26 of a-z, 0-9 and -, with no - at the start or end"
         .DuplicateService { name, service } => "machine \"$name\": two services have the name \"$service\""

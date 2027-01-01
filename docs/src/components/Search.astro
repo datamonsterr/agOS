@@ -116,7 +116,7 @@
     notice.textContent = rows.length === 1 ? '1 matching criterion' : rows.length + ' matching criteria';
     for (const c of shown) {
       const item = link('', base + '/project/specification/#' + c.anchor);
-      item.append(element('strong', (c.done ? '✅ ' : '⬜ ') + c.id + ' '), c.text);
+      item.append(element('strong', c.mark + ' ' + c.id + ' '), c.text);
       matches.append(item);
     }
     if (shown.length < rows.length) {

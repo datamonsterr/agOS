@@ -60,6 +60,8 @@ jobs:
         run: |
           mapfile -t names < <(jq -r '.[].name' generated/fleet.json)
           mapfile -t wanted < <(jq -r '.[].name | ".#nixosConfigurations.\(.).config.system.build.toplevel"' generated/fleet.json)
+          # For the machines that the installer made. No list has those.
+          names+=(base-uefi base-bios) wanted+=(.#base-uefi .#base-bios)
           mapfile -t systems < <(nix build --no-link --print-out-paths "${wanted[@]}")
           bases=()
           for i in "${!names[@]}"; do bases+=("${names[i]}=${systems[i]}"); done
@@ -70,9 +72,9 @@ jobs:
           web=$RUNNER_TEMP/web
           mkdir -p "$web/latest/download" "$web/download/$TAG"
           cp version.txt "$web/latest/download/"
-          cp agos.tar.zst "$web/download/$TAG/"
+          cp agos.tar.zst firmware.tar.zst "$web/download/$TAG/"
           AGOS_RELEASES=file://$web setup/test-release.sh
-          gh release upload "$TAG" agos.tar.zst version.txt
+          gh release upload "$TAG" agos.tar.zst firmware.tar.zst version.txt
           gh release edit "$TAG" --draft=false --latest
         env:
           KEY: ${{ secrets.AGOS_RELEASE_KEY }}

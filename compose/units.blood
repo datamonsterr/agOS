@@ -52,11 +52,11 @@ priv fn drop_in(mut t: Tree, s: fleet.Service) {
     t.put_text("units/$name.d/zz-agos.conf", out)
 }
 
-pub fn service_unit(s: fleet.Service, path: str) -> str {
+pub fn service_unit(s: fleet.Service, path: str, scripts: str) -> str {
     let out = "[Unit]\nDescription=${s.name}, from the config\nAfter=network.target\nStartLimitIntervalSec=0\n"
     if s.user is .Agent { out.push("After=agos-home.service\n") }
     if !s.on_fail.is_empty() { out.push("OnFailure=agos-failed@${s.name}.service\n") }
-    out.push(files_mark(s))
+    out.push("${files_mark(s)}$scripts")
     let start = if s.when is .OnConnect { to } && s.run.is_empty() { proxy(to) } else { "/bin/sh -c ${argument(s.run)}" }
     out.push(service_section(s, path, start, true))
     out.push(environment(s))
@@ -112,8 +112,18 @@ priv fn service_path(mut t: Tree, s: fleet.Service, index: Index) -> str needs {
     path
 }
 
+/// A release can change only the script of ours behind a name that stays the same. That is another unit too.
+priv fn scripts_mark(base: str, run: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = ""
+    for word in run.split(" ") {
+        if !word.starts_with("/etc/agos/") || !std.sys.Fs.exists("$base$word")? { continue }
+        out.push("X-Script=${nix_hash(std.sys.Fs.read("$base$word")?)}\n")
+    }
+    out
+}
+
 /// systemd starts the wanted units at boot. agos-check reads the same list and their ports.
-priv fn add_services(mut t: Tree, m: fleet.Machine, index: Index) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn add_services(mut t: Tree, base: str, m: fleet.Machine, index: Index) needs { std.sys.Fs } fails { std.sys.IoError } {
     let list = ""
     for s in m.services {
         if s.is_drop_in() {
@@ -121,7 +131,7 @@ priv fn add_services(mut t: Tree, m: fleet.Machine, index: Index) needs { std.sy
             continue
         }
         let programs = service_path(mut t, s, index)?
-        t.put_text("units/${s.name}.service", service_unit(s, programs))
+        t.put_text("units/${s.name}.service", service_unit(s, programs, scripts_mark(base, s.run)?))
         if !s.on_fail.is_empty() { t.put_text("units/agos-failed@${s.name}.service", failure_unit(s, programs)) }
         let (target, unit) = match s.when {
             .Always => ("multi-user", "${s.name}.service")
@@ -145,5 +155,14 @@ priv fn add_services(mut t: Tree, m: fleet.Machine, index: Index) needs { std.sy
         if s.when is .Always { for port in s.open_ports { list.push(" $port") } }
         list.push("\n")
     }
+    // All installed machines share a base, where this timer is off. Others have it in their own base.
+    if m.auto_update && std.sys.Fs.exists("$base/agos/installed")? {
+        t.put_text("units/agos-update.timer", "[Timer]\nOnBootSec=2min\nOnUnitActiveSec=10min\nRandomizedDelaySec=1min\n")
+        t.put("units/timers.target.wants/agos-update.timer", .Link { to: "../agos-update.timer" })
+        list.push("agos-update.timer\n")
+    }
     if list != "" { t.put_text("agos/services", list) }
+    // The base always has sshd, and this turns it off. A closed port is not enough: Tailscale lets everything of
+    // its network in, before our firewall.
+    if !m.ssh { t.put("units/sshd.service", .Link { to: "/dev/null" }) }
 }

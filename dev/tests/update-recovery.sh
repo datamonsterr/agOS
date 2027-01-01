@@ -49,7 +49,7 @@ SH
 
 tests() {
   # Both tests begin on the new release.
-  { publish "${built[1]}/secret" && update; } >"$state/first" || { cat "$state/first"; echo "FAIL S2.4  the first update"; failed=1; }
+  { publish "${built[1]}/secret" "vm=${built[0]}" && update; } >"$state/first" || { cat "$state/first"; echo "FAIL S2.4  the first update"; failed=1; }
   expect - "a release with a broken service waits for the next release" bad_release_waits
   expect - "a release installs on the next update after a failed download" download_retries
   timed "rollback"

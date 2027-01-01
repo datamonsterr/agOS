@@ -22,6 +22,13 @@ EOF
   sed -i '0,/open_ports: .*/s//open_ports: ports(), files: files(), services: services()/' "$try/config/machines.blood"
   apply "$try"
 }
+# Says nothing, unless it fails. Then also what the services that failed said, because nobody can ask them later.
+quiet_config() {
+  if config "$@" >"$state/applied"; then return; fi
+  cat "$state/applied"
+  in_vm 'systemctl list-units --failed --plain --no-legend | while read -r unit _; do sudo journalctl -b -u "$unit" -n 8 --no-pager </dev/null; done'
+  return 1
+}
 # From another network, because the firewall lets everything from the machine itself in.
 make_outside() {
   in_vm 'sudo sh -c "ip netns add out && ip link add in0 type veth peer name out0 netns out &&

@@ -24,7 +24,7 @@ priv fn index() -> Index { Index { text: "fd\t$FD\tfd\npython3\t$FD $RG\t\nripgr
 
 /// A small base system and two packages, which both have a manual.
 priv fn store() needs { std.sys.Fs } fails { std.sys.IoError } {
-    for dir in ["$BASE/bin", "$BASE/specialisation", "$RG/bin", "$RG/share/man/man1", "$RG/share/zsh", "$FD/bin", "$FD/share/man/man1"] {
+    for dir in ["$BASE/bin", "$BASE/agos", "$BASE/specialisation", "$RG/bin", "$RG/share/man/man1", "$RG/share/zsh", "$FD/bin", "$FD/share/man/man1"] {
         std.sys.Fs.make_dir_all(dir)?
     }
     std.sys.Fs.symlink("/nix/store/k/bzImage", "$BASE/kernel")?
@@ -36,7 +36,7 @@ priv fn store() needs { std.sys.Fs } fails { std.sys.IoError } {
     for (path, text) in [
         ("$ETC/sudoers.mode", "0440"), ("$ETC/systemd/system/sshd.service", ""),
         ("$BASE/activate", "system=$BASE\n"), ("$BASE/prepare-root", "etc=$ETC\n"), ("$BASE/init", "program"), ("$BASE/kernel-params", "quiet"),
-        ("$BASE/bin/switch", "$BASE/bin/x"), ("$RG/bin/rg", "rg"), ("$RG/bin/.rg-wrapped", ""), ("$RG/bin/both", ""),
+        ("$BASE/agos/ports", port_rules([22])), ("$BASE/bin/switch", "$BASE/bin/x"), ("$RG/bin/rg", "rg"), ("$RG/bin/.rg-wrapped", ""), ("$RG/bin/both", ""),
         ("$RG/share/man/man1/rg.1", ""), ("$FD/bin/fd", "fd"), ("$FD/bin/both", ""), ("$FD/share/man/man1/fd.1", ""),
     ] { std.sys.write_text(path, text)? }
 }
@@ -55,7 +55,8 @@ test "a tool in the config is in the new system, and the rest is the base" {
         assert leaf_of(t, "kernel-params")? == .Link { to: "$BASE/kernel-params" }
         assert leaf_of(t, "specialisation")? == .EmptyDir
         // Nix waits for the disk for each file, so a config without services adds none.
-        for path in ["units", "agos/services", "agos/ports", "agos/home"] { assert !t.leaves.contains(path) }
+        for path in ["units", "agos/services", "agos/home"] { assert !t.leaves.contains(path) }
+        assert leaf_of(t, "agos/ports")? == .Link { to: "$BASE/agos/ports" }
     }
 }
 
@@ -161,7 +162,7 @@ test "every setting is either ours or one of the base" {
         }
     }
     let names = std.json.decode<Vec<str>>(settings)?
-    for (name, _) in base_settings(machine([])) { names.push(name.clone()) }
+    for (name, _) in base_settings(machine([]), false) { names.push(name.clone()) }
     let seen: Set<str> = Set.new()
     for name in names {
         assert fields.get_view(name) is .Some(_)
@@ -339,5 +340,97 @@ test "a service or a file that the base has is refused" {
             .FileOfBase { machine: "box", path: "/etc/dbus-1/x.conf", base: "/etc/dbus-1" },
             .FileOfBase { machine: "box", path: "/etc/ssh", base: "/etc/ssh" },
         ]
+    }
+}
+
+test "ssh opens port 22 and runs sshd" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.open_ports = [80]
+        assert text_of(tree(BASE, m, index(), [], Map.new())?, "agos/ports")? == port_rules([22, 80])
+        m.open_ports = []
+        m.ssh = false
+        let off = tree(BASE, m, index(), [], Map.new())?
+        assert text_of(off, "agos/ports")? == port_rules([])
+        assert live_line(off, "ports")? is .Some(_)
+        assert leaf_of(off, "units/sshd.service")? == .Link { to: "/dev/null" }
+        m.parts = [fleet.Part { open_ports: [80] }]
+        assert text_of(tree(BASE, m, index(), [], Map.new())?, "agos/ports")? == port_rules([80])
+        m.parts = []
+        // A generic base has it closed.
+        std.sys.write_text("$BASE/agos/ports", port_rules([]))?
+        let closed = tree(BASE, m, index(), [], Map.new())?
+        assert leaf_of(closed, "agos/ports")? == .Link { to: "$BASE/agos/ports" }
+        assert !closed.leaves.contains("agos/live")
+        m.ssh = true
+        let on = tree(BASE, m, index(), [], Map.new())?
+        assert text_of(on, "agos/ports")? == port_rules([22])
+        assert live_line(on, "ports")? is .Some(_)
+        assert !on.leaves.contains("units/sshd.service")
+    }
+}
+
+test "a new script of the base changes the unit of the service that runs it, and of no other" {
+    provide { std.sys.MemFs } {
+        store()?
+        std.sys.Fs.make_dir_all("$ETC/agos")?
+        let names = ["curl", "jq", "openssl", "gnutar", "gzip", "python3"]
+        let packages = Index { text: std.text.join(["$name\t$RG\t\n" for name in names], "") }
+        let m = machine([])
+        m.services = [fleet.goat2(), fleet.web_page(80, "x")]
+        std.sys.write_text("$ETC/agos/server", "one")?
+        let before = tree(BASE, m, packages, [], Map.new())?
+        std.sys.write_text("$ETC/agos/server", "two")?
+        let after = tree(BASE, m, packages, [], Map.new())?
+        assert text_of(before, "units/goat2.service")? != text_of(after, "units/goat2.service")?
+        assert text_of(before, "units/web-80.service")? == text_of(after, "units/web-80.service")?
+    }
+}
+
+test "an installed machine can turn updates on and off" {
+    provide { std.sys.MemFs } {
+        store()?
+        std.sys.write_text("$BASE/agos/installed", "uefi")?
+        std.sys.Fs.make_dir_all("$ETC/zoneinfo/Etc")?
+        std.sys.write_text("$ETC/zoneinfo/Etc/UTC", "TZif")?
+        let built = machine([])
+        built.name = ""
+        let m = machine([])
+        m.timezone = "Etc/UTC"
+        assert !tree(BASE, m, index(), [], Map.new())?.leaves.contains("units/agos-update.timer")
+        m.auto_update = true
+        assert problems(BASE, m, built, index(), Map.new())? == []
+        let on = tree(BASE, m, index(), [], Map.new())?
+        assert leaf_of(on, "units/timers.target.wants/agos-update.timer")? == .Link { to: "../agos-update.timer" }
+        assert text_of(on, "agos/services")? == "agos-update.timer\n"
+    }
+}
+
+test "an installed system gets its own name, zone and copied SSH keys" {
+    provide { std.sys.MemFs } {
+        store()?
+        std.sys.write_text("$BASE/agos/installed", "uefi")?
+        std.sys.Fs.make_dir_all("$ETC/zoneinfo/Europe")?
+        std.sys.write_text("$ETC/zoneinfo/Europe/Paris", "TZif")?
+        let built = machine([])
+        built.name = ""
+        let m = machine([])
+        m.ssh_keys = ["one", "two"]
+        m.timezone = "Europe/Paris"
+        assert problems(BASE, m, built, index(), Map.new())? == []
+        let t = tree(BASE, m, index(), [], Map.new())?
+        assert text_of(t, "files/hostname")? == "box\n"
+        assert leaf_of(t, "etc/localtime")? == .Link { to: "/etc/zoneinfo/Europe/Paris" }
+        assert text_of(t, "etc/localtime.mode")? == "direct-symlink"
+        let keys = "ssh/authorized_keys.d/agent"
+        assert text_of(t, "files/$keys")? == "one\ntwo\n"
+        assert text_of(t, "etc/$keys.mode")? == "0444"
+        assert text_of(t, "etc/$keys.uid")? == "+0"
+        assert text_of(t, "etc/$keys.gid")? == "+0"
+        m.ssh = false
+        assert text_of(tree(BASE, m, index(), [], Map.new())?, "files/$keys")? == ""
+        m.timezone = "Europe/Nowhere"
+        assert problems(BASE, m, built, index(), Map.new())? == [.UnknownZone { machine: "box", zone: "Europe/Nowhere" }]
     }
 }

@@ -5,6 +5,7 @@ namespace compose
 pub enum Problem {
     NoMachine { name: str, others: Vec<str> }
     UnknownPackage { machine: str, name: str, closest: Vec<str> }
+    UnknownZone { machine: str, zone: str }
     NeedsNewBase { machine: str, setting: str }
     ServiceOfBase { machine: str, name: str }
     NothingToRun { machine: str, name: str }
@@ -19,6 +20,7 @@ pub fn explain(problem: Problem) -> str {
             let like = if closest.len() == 0 { "no name is like it" } else { "did you mean ${std.text.join(closest, ", ")}?" }
             "machine \"$machine\": there is no package \"$name\", $like"
         }
+        .UnknownZone { machine, zone } => "machine \"$machine\": no such time zone \"$zone\" in /etc/zoneinfo"
         .NeedsNewBase { machine, setting } => "machine \"$machine\": $setting is part of the base system, and \"agos apply\" cannot change it yet"
         .ServiceOfBase { machine, name } => "machine \"$machine\": service \"$name\": the base system has a service with this name, take another one"
         .NothingToRun { machine, name } => fleet.explain(.NothingToRun { name: machine.clone(), service: name.clone() })
@@ -100,6 +102,12 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
     let t = Tree.new()
     let own = self_path("agos-${m.name}")
     let files = m.all_files()
+    let installed = std.sys.Fs.exists("$base/agos/installed")?
+    if installed {
+        files.push(fleet.File { path: "/etc/hostname", text: "${m.name}\n" })
+        let keys = if m.ssh { "${std.text.join(m.ssh_keys, "\n")}\n" } else { "" }
+        files.push(fleet.File { path: "/etc/ssh/authorized_keys.d/agent", text: keys })
+    }
     let etc = if files.len() > 0 { std.sys.Fs.read_link("$base/etc")? } else { "" }
     let renames: Vec<(str, str)> = [(base.clone(), own.clone())]
     if etc != "" { renames.push((etc.clone(), "$own/etc")) }
@@ -108,13 +116,22 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
         // The base has one link for all of /etc. We open it, to add our files. NixOS wants links there too.
         let _ = t.leaves.remove("etc")
         copy(mut t, "etc", etc)?
+        if installed {
+            // setup-etc copies the keys as root. sshd refuses a link through a writable directory.
+            let at = "etc/ssh/authorized_keys.d/agent"
+            t.put_text("$at.mode", "0444")
+            t.put_text("$at.uid", "+0")
+            t.put_text("$at.gid", "+0")
+            t.put("etc/localtime", .Link { to: "/etc/zoneinfo/${m.timezone}" })
+            t.put_text("etc/localtime.mode", "direct-symlink")
+        }
         for f in files {
             let at = f.path[5..].clone()
             t.put_text("files/$at", f.text)
             t.put("etc/$at", .Link { to: "$own/files/$at" })
         }
     }
-    add_live(mut t, m)
+    add_live(mut t, base, m)?
     // It also keeps the base in the store.
     t.put("base", .Link { to: base.clone() })
     let programs = ""
@@ -138,7 +155,7 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
     if !folders.is_empty() { t.put_text("agos/folders", std.json.encode(folders)) }
     t.put_text("agos/tools", programs)
     add_shell(mut t, m.home.shell)
-    add_services(mut t, m, index)?
+    add_services(mut t, base, m, index)?
     // The links follow /run/current-system. A change of text alone needs no work in the home folder.
     let links: Vec<str> = []
     for folder in m.home.folders {

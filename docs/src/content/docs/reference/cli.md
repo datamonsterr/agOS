@@ -13,7 +13,7 @@ sidebar: { order: 1 }
 | `setup/generate.sh` | Evaluate the fleet and write `generated/fleet.json` |
 | `setup/index.sh FILE` | Write the package index for the official cache |
 | `setup/update.sh nixpkgs` | Update the pinned nixpkgs and package index. Use `setup/update.sh blood` or `setup/update.sh claude-code` for the others |
-| `setup/pack.sh KEY FILE MACHINE=SYSTEM...` | Pack the finished base systems of machines into the signed file of a release |
+| `setup/pack.sh KEY FILE MACHINE=SYSTEM...` | Pack the finished base systems of machines into the signed file of a release, and their firmware into `firmware.tar.zst` next to it |
 | `setup/github.sh` | Apply repository settings as admin. Add `--check` to inspect only |
 | `setup/blood.sh DIR` | Download and verify the pinned Linux x86-64 toolchain |
 | `setup/test-release.sh` | Install the newest release into an empty store, as a machine does |
@@ -34,6 +34,13 @@ sidebar: { order: 1 }
 | `dev/vm edit` | Time one change to the guest tools in milliseconds |
 | `dev/vm metric [N]` | Report the 95th percentile over N edits (default 20) |
 | `dev/vm test [PART]` | Run all parts in fresh VMs or select one file from `dev/tests/` by basename without the extension |
+| `dev/stick` | Build the image of the USB stick that installs agOS: `.agos/agos-stick.iso` |
+| `dev/stick write DEVICE` | Erase a USB stick and write the image on it. Refuses any other disk |
+| `dev/stick test [PART...]` | Install virtual machines from the image: `first`, `again`, `second`, `data`. Takes 30 minutes, so CI does not run it |
+| `installer/remote USER@HOST` | Look at a machine that runs another Linux and print what an install of agOS would do. Changes nothing |
+| `installer/remote USER@HOST --erase SERIAL` | [Install agOS over SSH](/agOS/start/install-over-ssh/) on that disk. Run it again to go on after a failure. `--config FOLDER` takes your own config |
+| `installer/remote USER@HOST --start-agos` | When the installer has come back and agOS had worked: start that agOS again. `--erase SERIAL --discard-agos` installs again and loses what is new on its disk |
+| `dev/vm test remote` | Do that to virtual machines with a stock Ubuntu. Takes some hours, so CI does not run it. `AGOS_PARTS="bios-install"` selects parts |
 | `dev/compare` | Alternate edits against the baseline prepared with `dev/compare prepare REF`. With `PAIRS="5 10"`, a slower result needs a second one from new VMs |
 | `dev/try [HOST]` | Test the latest commit and take it back unless it passes and improves speed |
 | `dev/goals [M1]` | Compare specification marks with recorded test results. With a milestone, also list what is not built and which branch works on it |
@@ -58,6 +65,9 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 
 | Command | Effect |
 | --- | --- |
+| `agos hello` | Show the machine name, addresses, SSH access, the state of each server and sign-ins to check |
+| `agos-install-system --check CONFIG_FOLDER` | On the installer, say what is wrong with a config. Touches no disk and needs no root |
+| `agos-install-system ROOT CONFIG_FOLDER` | On the installer as root, fill a mounted disk and install its boot loader |
 | `agos-activate SYSTEM` | Test a system store path and make it the boot default on success |
 | `agos apply [FOLDER]` | Evaluate and switch the local machine. Use `--base SYSTEM` before the folder to replace the base. Exit 3 means a package download failed or a home file blocked the switch. Check the reported path and try again |
 | `agos undo` | Restore the previous system generation |

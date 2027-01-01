@@ -39,16 +39,30 @@ same_base() {
   [[ -e $two ]] || two=$2
   [[ $one -ef $two ]]
 }
+# The boot menu names the profile, so only a change of the base writes it again.
+same_menu() { # SYSTEM
+  same_base "$(realpath "$profile")" "$1" && grep -qs "init=$profile/init" /boot/grub/grub.cfg /boot/loader/entries/*.conf
+}
+# After an install over SSH, the menu of now has the way back to the installer, see confirm.sh. Nobody writes a new one
+# before agOS has confirmed itself. 3 is for a cause that can go away: agos-update tries this release again.
+if [[ -e /.agos-remote/confirm ]] && ! same_menu "$new"; then
+  echo "agos-activate: nothing changed. This agOS has not confirmed itself since its install, and a change of the base would" \
+    "delete the way back to the installer. To see why: journalctl -u agos-confirm. When all is well: sudo systemctl restart agos-confirm" >&2 || true
+  exit 3
+fi
 # The system that runs. While a switch works, also the one it goes to: when it fails or is cut off, parts
 # of both can run, and the next switch looks at the differences to both.
 live=/run/agos-live
 [[ -e $live ]] || realpath /run/booted-system >"$live"
 shopt -s nullglob globstar dotglob
-# The links in /etc follow /run/current-system. Only a new or missing name needs setup-etc.
+# Most links in /etc follow /run/current-system. setup-etc copies the keys and links the zone directly.
 same_files() {
-  local file old_files=("$1"/files/**/*) new_files=("$2"/files/**/*)
+  local file keys=files/ssh/authorized_keys.d/agent old_files=("$1"/files/**/*) new_files=("$2"/files/**/*)
   ((${#old_files[@]} == ${#new_files[@]})) || return 1
   for file in "${old_files[@]}"; do [[ -e $2/files/${file#"$1/files/"} ]] || return 1; done
+  if [[ -e $1/agos/installed ]]; then
+    [[ $(<"$1/$keys") == "$(<"$2/$keys")" && $(readlink "$1/etc/localtime") == "$(readlink "$2/etc/localtime")" ]]
+  fi
 }
 same_text() {
   [[ -f $1/$3 && -f $2/$3 && $(<"$1/$3") == "$(<"$2/$3")" ]]
@@ -102,13 +116,21 @@ switch() {
   if [[ -d $new/home/shell/rc && ! -e ~agent/.bashrc && ! -L ~agent/.bashrc ]]; then home=1; fi
   for from in "${systems[@]}"; do
     for path in "$from"/units/{*.service,*.timer,*.socket,*.path,*.mount,*.wants/*}; do
-      [[ -e $new/units/${path#"$from/units/"} ]] || gone[${path##*/}]=1
+      [[ -e $new/units/${path#"$from/units/"} ]] && continue
+      # Removing a mask brings back a service of the base, such as sshd.
+      if [[ $path -ef /dev/null ]]; then restart[${path##*/}]=1
+      else gone[${path##*/}]=1
+      fi
     done
     for path in "$new"/units/*.wants/*; do
       [[ -e $from/units/${path#"$new/units/"} ]] || restart[${path##*/}]=1
     done
     for path in "$new"/units/*.{service,timer,socket,path,mount}; do
       unit=${path##*/}
+      if [[ $path -ef /dev/null ]]; then
+        [[ $from/units/$unit -ef /dev/null ]] || gone[$unit]=1
+        continue
+      fi
       same_text "$from" "$new" "units/$unit" && continue
       units=
       if [[ -n ${wanted[$unit]-} ]]; then restart[$unit]=1
@@ -200,7 +222,7 @@ switch() {
   for unit in "${!dropins[@]}"; do
     # NixOS writes these policies in the unit or in overrides.conf, including for aliases.
     source=$new/etc/systemd/system/$unit
-    [[ -e $source ]] || continue
+    [[ -e $source && ! $new/units/$unit -ef /dev/null ]] || continue
     if grep -qE '^X-(RestartIfChanged=false|ReloadIfChanged=true)$' "$source" "$source.d/"*.conf; then
       deferred+=("$unit")
       continue
@@ -273,13 +295,12 @@ switch() {
   # An undo can succeed with a link in the way. The next switch still has work to do.
   [[ -n $home_errors ]] || echo "$new" >"$live"
 }
-# Makes a system the default. The boot menu names the profile, so it changes only with the base. Then it
-# first gets the new system by its own path: at no moment does it start the kernel of one system with
-# the rest of another.
+# Makes a system the default. A new boot menu first gets the new system by its own path: at no moment does it
+# start the kernel of one system with the rest of another.
 keep() { # SYSTEM NIX-ENV-ARGUMENTS...
   local system=$1
   shift
-  if ! same_base "$(realpath "$profile")" "$system" || ! grep -qs "init=$profile/init" /boot/grub/grub.cfg /boot/loader/entries/*.conf; then
+  if ! same_menu "$system"; then
     timeout 60 "$system/bin/switch-to-configuration" boot &&
       nix-env --profile "$profile" "$@" &&
       timeout 60 "$system/bin/switch-to-configuration" boot || return
@@ -303,6 +324,8 @@ verify=() verifier=
 if [[ $what != --undo ]]; then
   for path in "$new"/units/*.{service,timer,socket,path,mount} "$new"/units/*.d/zz-agos.conf; do
     unit=${path#"$new/units/"}
+    # sshd with "ssh: false". systemd has nothing to read there, also not when it has a drop-in.
+    [[ $new/units/${unit%.d/zz-agos.conf} -ef /dev/null ]] && continue
     for from in "${ran[@]}"; do
       same_text "$from" "$new" "units/$unit" && continue
       verify+=("${unit%.d/zz-agos.conf}")
@@ -326,9 +349,13 @@ fi
 # Between automatic restarts a service is activating. After a cut, the link alone does not
 # tell us whether a service was already broken: its unit must match every system that ran.
 known='' stopped=()
+unchanged() {
+  local from
+  for from in "${ran[@]}"; do same_text "$from" "$new" "units/$1" || return 1; done
+}
 while read -r unit _ state _; do
   if [[ -e $new/units/$unit ]]; then
-    for from in "${ran[@]}"; do same_text "$from" "$new" "units/$unit" || continue 2; done
+    unchanged "$unit" || continue
     [[ $state == activating ]] || stopped+=("$unit")
   elif [[ $state != failed ]]; then continue
   fi
@@ -351,6 +378,12 @@ if ! firewall=$(agos-check --firewall); then
   say "firewall before the switch: $firewall"
   known+=$'\n'$firewall
 fi
+# Between download attempts a server can be active and still report a failure (nix/server.sh).
+for unit in "$new"/units/*.wants/*.service; do
+  unit=${unit##*/}
+  state=/var/lib/${unit%.service}/agos-state
+  if [[ -e $state && $(<"$state") != running ]] && unchanged "$unit"; then known+=$'\n'$unit; fi
+done
 # systemd-analyze also reports warnings with a zero exit code.
 if [[ -n $verifier ]] && { ! wait "$verifier" || [[ -s $log ]]; }; then
   say "cannot load ${verify[*]}"

@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 code() {
-  find . -mindepth 1 \( -path ./.git -o -path ./.agos -o -path ./.agents -o -path ./docs -o -path './[A-Z]*.md' \) -prune -o -type f -print0 |
+  find . -mindepth 1 \( -path ./.git -o -path ./.agos -o -path ./.agents -o -path ./docs -o -name __pycache__ -o -path './[A-Z]*.md' \) -prune -o -type f -print0 |
     LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16
 }
 if [[ ${1:-} == code ]]; then code; exit; fi
@@ -22,7 +22,7 @@ milestone=${1:-}
 # The lines "ok ID name" and "FAIL ID name". Or, for "tests", every ID that a script can report.
 lines() {
   if [[ -n $tests ]]; then
-    grep -rhoE '(start|run|expect|within|echo "(ok|FAIL)) +S[0-9]+\.[0-9]+ ' dev nix/agos .github/workflows | sed -E 's/.*(S[0-9.]+) /ok \1 test/'
+    grep -rhoE '(start|run|expect|within|echo "(ok|FAIL)|proves\(") *S[0-9]+\.[0-9]+ ' dev nix/agos .github/workflows | sed -E 's/.*(S[0-9.]+) /ok \1 test/'
     return
   fi
   local file now
@@ -84,10 +84,15 @@ while IFS='|' read -r _ id text mark _; do
     [[ $now != ok ]] || passed[$m]=$((passed[$m] + 1))
   done
   case $now$mark in
-    ok✅ | FAIL*) ;;
-    ok*) [[ -n $tests ]] || { failed=1; echo "$id passes: mark it ✅ in SPEC.md"; } ;;
+    ok✅ | ok✋ | FAIL*) ;;
+    ok*) [[ -n $tests ]] || { failed=1; echo "$id passes: mark it ✅ in SPEC.md, or ✋ when CI does not run its test"; } ;;
     none✅)
       if [[ -n $tests ]]; then failed=1; echo "none  $id $text"; else unknown+=("$id"); fi
+      ;;
+    none✋)
+      # Its test takes too long for a pull request.
+      if [[ -n $tests ]]; then failed=1; echo "none  $id $text"
+      elif [[ -n $milestone ]]; then failed=1; echo "✋    $id $text [run its test by hand]"; fi
       ;;
     *)
       [[ -n $milestone ]] || continue
