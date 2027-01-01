@@ -81,7 +81,6 @@ rec {
       evaluate
       coreutils
       findutils
-      gnugrep
       nix
       python3
       util-linux

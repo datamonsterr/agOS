@@ -10,7 +10,7 @@ packages() {
   rm -rf "$try"
   mkdir "$try"
   cp -r workspace.blood config schema compose "$try"
-  sed -i "0,/packages: .*/s//packages: $1/" "$try/config/machines.blood"
+  sed -i "0,/packages: .*/s||packages: $1|" "$try/config/machines.blood"
   apply "$try"
 }
 tool_is_live() { packages '["hello", "git"]' && in_vm 'hello && git --version && ! type -P rg'; }
@@ -90,17 +90,22 @@ missing_copy_is_refused() {
 missing_download_is_refused() {
   refused_download '["hello", "git", "own-tool"]' 'could not download .*-own-tool, nothing changed' && in_vm '[[ -s maker/asked ]]'
 }
-# Who asks a cache has a thread for it, and then the fork of the download could hang again.
+# Who asks a cache has a thread for it, and then the fork of the download could hang again. The first process may ask.
 download_asks_no_cache() {
   in_vm 'rm -f maker/asked
     ! sudo NIX_CONFIG="extra-substituters = http://127.0.0.1:8097" agos-apply agos/config && cat maker/asked &&
-    grep "^GET /own-tool" maker/asked && ! grep "^GET .*narinfo" maker/asked'
+    grep "^GET /own-tool" maker/asked &&
+    awk "/^GET/ { cache = /nix-cache-info|narinfo/ } cache && /-own-tool\.drv/ { asks = 1 } END { exit asks }" maker/asked'
 }
 wrong_download_is_refused() {
   in_vm 'echo something else >maker/files/own-tool' && refused_download '["hello", "git", "own-tool"]' 'hash mismatch'
 }
-# "sl" is not on the machine yet, so Nix copies it and what it needs.
+# "sl" is not on the machine yet, so Nix copies it and what it needs. The live config names the program in a comment,
+# and that does not make it live.
 own_process_for_downloads() {
+  local own
+  own=$(in_vm 'awk -F "\t" "\$1 == \"own-tool\" { print \$2 }" maker/packages') &&
+    packages "[\"hello\", \"git\"] // $own" && in_vm "grep -rF $own /run/current-system/agos/config" || return
   in_vm 'cp maker/good maker/files/own-tool && rm -f maker/asked && ! type -P sl' &&
     packages '["hello", "git", "sl", "strace", "own-tool"]' &&
     in_vm 'cat maker/asked && type -P sl && own-tool | grep "from its maker" && grep -- "-own-tool.drv" maker/asked &&

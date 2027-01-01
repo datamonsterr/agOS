@@ -63,10 +63,10 @@ realise() { # NAME OF THE ROOT, PATHS...
     exit 3
   }
 }
-# What the live system names, in a link or in the text of a service, is whole. That a file is there proves nothing: a
-# download with a wrong hash stays in the store too.
+# The live system links to it: in the tools, or in the programs of a service. Only these links count. A config can name
+# it in a comment too. And that a file is there proves nothing: a download with a wrong hash stays in the store.
 is_live() {
-  [[ -n $(find "$now/tools/bin/" "$now/" -lname "$1*" -print -quit 2>/dev/null) ]] || grep -rqsF -- "$1" "$now/"
+  [[ -n $(find "$now/tools/bin/" "$now/programs/" \( -lname "$1" -o -lname "$1/*" \) -print -quit 2>/dev/null) ]]
 }
 # Downloads what the machine does not have yet, and keeps it from a cleanup until the end.
 get_packages() {
