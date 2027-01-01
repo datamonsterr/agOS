@@ -223,7 +223,7 @@ switch() {
     running_base[sshd.service]=1
     unset 'dropins[sshd.service]' # already restarted with the new settings
   fi
-  local policy source recover=() retry=()
+  local policy source recover=() retry=() retry_daemon=
   for unit in "${!dropins[@]}"; do
     # NixOS writes these policies in the unit or in overrides.conf, including for aliases.
     source=$new/etc/systemd/system/$unit
@@ -249,7 +249,7 @@ switch() {
         recover+=("$unit")
         if checked_dropin "$unit"; then
           # Try to repair an old fault, but let the switch or rollback proceed.
-          retry+=("$unit")
+          if [[ $unit == nix-daemon.service ]]; then retry_daemon=1; else retry+=("$unit"); fi
           known+=$'\n'$unit
           continue
         fi
@@ -284,9 +284,21 @@ switch() {
   # socket from starting, so wait for the sockets before starting the rest.
   local sockets=() others=()
   for unit in "${!restart[@]}"; do
-    if [[ $unit == *.socket ]]; then sockets+=("$unit"); else others+=("$unit"); fi
+    case $unit in
+      *.socket) sockets+=("$unit") ;;
+      nix-daemon.service) ;; # shares the restart below with agos.conf
+      *) others+=("$unit") ;;
+    esac
   done
   ((${#sockets[@]} == 0)) || timeout 60 systemctl restart "${sockets[@]}" || failed=1
+  ((failed == 0)) || [[ -n $back ]] || return 1
+  if [[ -n ${restart[nix-daemon.service]-} ]]; then
+    timeout 10 systemctl restart nix-daemon.service || failed=1
+  elif [[ -n $retry_daemon ]]; then
+    timeout 10 systemctl restart nix-daemon.service || true
+  elif [[ -n ${changes[nix]-} ]]; then
+    timeout 10 systemctl try-restart nix-daemon.service || failed=1
+  fi
   ((failed == 0)) || [[ -n $back ]] || return 1
   ((${#others[@]} == 0)) || timeout 60 systemctl restart "${others[@]}" || failed=1
   ((${#retry[@]} == 0)) || timeout 60 systemctl restart "${retry[@]}" || true
