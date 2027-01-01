@@ -171,12 +171,28 @@ playwright_cache_writable() {
     rm -f "$probe"'
 }
 
+# The VM lets the server go on by itself, also when this test ends before.
+stuck_vm_says_why() {
+  local said
+  said=$(stuck)
+  [[ -z $said ]] || { echo "the VM answers, and this says: $said"; return 1; }
+  in_vm 'sudo bash -ec "pid=\$(systemctl show -P MainPID sshd); ((pid > 1))
+    setsid bash -c \"sleep 25; kill -CONT \$pid\" </dev/null >/dev/null 2>&1 &
+    kill -STOP \$pid"' || return
+  said=$(stuck)
+  echo "$said"
+  for _ in {1..60}; do if in_vm true 2>/dev/null; then break; else sleep 0.5; fi; done
+  in_vm true || { echo "the server did not go on"; return 1; }
+  grep -E '^ +\.?sshd[^,]*, state T: do_signal_stop' <<<"$said"
+}
+
 tests() {
   within S1.1 45 "boot and check a new VM"
   in_vm agos-check --all || failed=1
   timed "check"
   base=$(in_vm readlink /run/current-system)
   know "${built[@]}"
+  expect - "a VM that does not answer says what it waits for" stuck_vm_says_why
   expect - "agos-check passes many times in a row" many_checks_in_a_row
   expect S4.2 "agos-check starts every tool of the config" every_tool_is_checked
   expect S4.4 "a login works while a program eats all memory" login_while_memory_is_full

@@ -137,7 +137,8 @@ halt() {
     return 1
   done
   # A dev/vm before 0.3 would believe this number, also when somebody else has it by then.
-  rm -f "$state/pid"
+  # And "stuck" would press a key of this VM, also when an installed disk runs by then.
+  rm -f "$state/pid" "$state"/keys.{in,out}
 }
 halt_other() { local state=$state/other; halt; }
 # The VM of the other version in dev/compare is inside. The folder of a VM that runs must stay, or nobody finds it.
@@ -194,11 +195,14 @@ up() {
     chmod +x "$state/start-vm"
     start=$state/start-vm
   fi
+  # Through these, "stuck" presses a key of the VM.
+  rm -f "$state"/keys.{in,out}
+  mkfifo -m 600 "$state"/keys.{in,out}
   # As root in a container, the file sharing of QEMU wants rights that a container should not have.
   local as=()
   if [[ $EUID == 0 ]]; then
-    # Only the folder. What is in it is ours, and the other version may start its VM there at the same time.
-    chown 1000 "$state"
+    # Not all that is in the folder. It is ours, and the other version may start its VM there at the same time.
+    chown 1000 "$state" "$state"/keys.{in,out}
     as=(setpriv --reuid=1000 --regid="$(stat -c %g /dev/kvm)" --clear-groups env HOME="$state")
   fi
   # The redirects are around all of it: a process that keeps our output open would hang "dev/vm | tee".
@@ -213,7 +217,7 @@ up() {
       ((file < 3 || file == 255)) || eval "exec $file>&-"
     done
     me=$BASHPID && since=$(began "$me") && echo "$me $since $port" >process || exit
-    TMPDIR=$state NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid ${extra_qemu:-}" QEMU_KERNEL_PARAMS="$params agos.vm=$state:" \
+    TMPDIR=$state NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid -monitor pipe:$state/keys ${extra_qemu:-}" QEMU_KERNEL_PARAMS="$params sysrq_always_enabled agos.vm=$state:" \
       QEMU_NET_OPTS="hostfwd=tcp:127.0.0.1:$port-:22" exec setsid "${as[@]}" "$start"
   ) </dev/null >"$state/console.log" 2>&1 &
   if [[ -n ${4:-} ]]; then
@@ -284,11 +288,51 @@ live() {
 # The VM has our store, but its database knows only what it started with.
 know() { nix-store --query --requisites "$@" | xargs nix-store --dump-db | in_vm sudo nix-store --load-db; }
 
+# When nobody can log in any more, what do the programs that a login needs wait for? The kernel says it on the console,
+# when somebody presses a key. So nothing of ours runs in the VM for it, and a test that passes is as it was. Only for a
+# VM that "up" started, and not for an installed disk.
+stuck() {
+  local from size=0 i
+  { running && [[ -p $state/keys.in ]]; } || return 0
+  ! timeout 10 "$0" ssh true </dev/null >/dev/null 2>&1 || return 0
+  from=$(stat -c %s "$state/console.log")
+  # 8: show all messages. t: each program. 4: as before.
+  for i in 8 t 4; do
+    # Opened for both, so that it does not wait for a QEMU that has just ended.
+    echo "sendkey alt-sysrq-$i" 1<>"$state/keys.in"
+    sleep 1
+  done
+  for ((i = 0; i < 20; i++)); do
+    [[ $size != "$(stat -c %s "$state/console.log")" ]] || break
+    size=$(stat -c %s "$state/console.log")
+    sleep 0.5
+  done
+  echo "      The VM does not answer. Its programs wait here:"
+  tail -c "+$((from + 1))" "$state/console.log" | tr -d '\r' | said_by_kernel | head -n 40
+}
+# Names of programs and functions of the kernel, and nothing that could be private. D: it cannot even be killed.
+said_by_kernel() {
+  awk '
+    function tell() { if (name != "") print "      " name ", state " state ":" calls; name = "" }
+    { sub(/^.*\[ *[0-9]+\.[0-9]+\] ?/, "") }
+    /^task:/ {
+      tell()
+      match($0, /state:[A-Za-z]/); state = substr($0, RSTART + 6, 1)
+      name = substr($0, 6, RSTART - 6); sub(/ +$/, "", name); calls = ""; n = 0
+      if (state != "D" && name !~ /^(systemd|dbus-broker|sshd|sudo|agos|nix)/) name = ""
+      next
+    }
+    name != "" && /^ +[A-Za-z_][A-Za-z0-9_.]*\+0x/ {
+      call = $1; sub(/\+.*/, "", call)
+      if (call !~ /^(__)?schedule$/ && ++n <= 5) calls = calls " " call
+    }
+    END { tell() }'
+}
 expect() { # ID NAME COMMAND...
   local name
   name=$(printf '%-5s %s' "$1" "$2")
   shift 2
-  if "$@" >"$state/out" 2>&1; then echo "ok   $name"; grep '^--    ' "$state/out" || true; else echo "FAIL $name"; sed 's/^/      /' "$state/out" | tail -n 30; failed=1; fi
+  if "$@" >"$state/out" 2>&1; then echo "ok   $name"; grep '^--    ' "$state/out" || true; else echo "FAIL $name"; sed 's/^/      /' "$state/out" | tail -n 30; stuck; failed=1; fi
 }
 # "agos undo" in the VM, with a limit for its own time there.
 undo_within() { # SECONDS
@@ -366,7 +410,7 @@ writer=$!
 finish() {
   local r=$?
   # Something broke between two tests. The ones after it did not run, and the ones before it are not enough.
-  ((r == 0 || failed)) || echo "FAIL -     it stopped before the end"
+  ((r == 0 || failed)) || { echo "FAIL -     it stopped before the end"; stuck; }
   exec >&- 2>&-
   wait "$writer"
   # Without this line, dev/goals knows that the test still runs, or that somebody killed it.
