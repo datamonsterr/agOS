@@ -112,6 +112,91 @@ class MountSafety(LiveTest):
         self.assertNotIn("start", str(self.commands.call_args_list))
         self.assertEqual(sentinel.read_text(), "visible")
 
+    def test_virtual_mount_matches_its_own_source(self):
+        self.define(self.live.old[0], "tmpfs")
+        self.define(self.live.new, "tmpfs")
+        self.mounted([(self.target, "", "tmpfs", "tmpfs")])
+        self.live.checking = True
+        self.live.mounts()
+        self.mounted([(self.target, "", "ext4", "/dev/vdb")])
+        with self.assertRaisesRegex(ValueError, str(self.target)):
+            self.live.mounts()
+
+    def test_raid_mount_matches_by_uuid_even_without_udev_symlink(self):
+        first = "12345678:90abcdef:12345678:90abcdef"
+        second = "12345678:90abcdef:12345678:90abcdee"
+        (self.live.new / "agos/mounts").unlink()
+        (self.live.new / "units" / self.unit).unlink()
+        (self.live.old[0] / "agos/mounts").write_text(f"{self.unit}\nraid-data.service\n")
+        (self.live.old[0] / "units" / self.unit).write_text(
+            f"[Mount]\nWhere={self.target}\nWhat=/dev/md/data\nType=ext4\nOptions=nofail\n"
+        )
+        (self.live.old[0] / "units/raid-data.service").write_text(
+            f"[Unit]\nX-Agos-Raid-UUID={first}\n[Service]\nExecStart=/bin/true\n"
+        )
+        blk = SimpleNamespace(st_mode=stat.S_IFBLK | 0o660, st_rdev=os.makedev(8, 1))
+        real_stat = os.stat
+
+        def fake_stat(p, *args, **kwargs):
+            if str(p) == "/dev/md0":
+                return blk
+            if str(p) == "/dev/md/data":
+                raise FileNotFoundError(p)
+            return real_stat(p, *args, **kwargs)
+
+        self.mounted([(self.target, "", "ext4", "/dev/md0")])
+        self.live.checking = False
+        with patch("os.stat", side_effect=fake_stat), \
+             patch.object(self.live, "run", return_value=f"MD_UUID={second}\n"):
+            with self.assertRaisesRegex(ValueError, str(self.target)):
+                self.live.mounts_switch()
+            self.commands.assert_not_called()
+        with patch("os.stat", side_effect=fake_stat), \
+             patch.object(self.live, "run", return_value=f"MD_UUID={first}\n"):
+            self.live.mounts_switch()
+            self.assertIn("stop", str(self.commands.call_args_list))
+
+
+class RaidSafety(LiveTest):
+    def test_live_name_must_belong_to_the_requested_uuid_even_on_undo(self):
+        unit = "raid-data.service"
+        first = "12345678:90abcdef:12345678:90abcdef"
+        second = "12345678:90abcdef:12345678:90abcdee"
+        for system, uuid in ((self.live.new, second), (self.live.old[0], first)):
+            (system / "agos/mounts").write_text(unit + "\n")
+            (system / "units" / unit).write_text(
+                f"[Unit]\nX-Agos-Raid-UUID={uuid}\n[Service]\n"
+                f"ExecStart=/bin/sh -c \"test -e /dev/md/data || mdadm --assemble --run /dev/md/data --uuid={uuid}\"\n"
+            )
+        exists = os.path.exists
+        with patch("os.path.exists", side_effect=lambda p: str(p) == "/dev/md/data" or exists(p)), \
+             patch.object(self.live, "run", return_value=f"MD_UUID={first}\n") as detail:
+            for self.live.back in (False, True):
+                self.live.checking = not self.live.back
+                with self.assertRaisesRegex(ValueError, "/dev/md/data"):
+                    self.live.mounts()
+            self.assertEqual(detail.call_args.args[1:], ("--detail", "--export", "/dev/md/data"))
+            detail.return_value = f"MD_UUID={second.upper()}\n"
+            self.live.mounts()
+
+    def test_running_array_found_via_sys_block_when_symlink_is_gone(self):
+        unit = "raid-data.service"
+        first = "12345678:90abcdef:12345678:90abcdef"
+        second = "12345678:90abcdef:12345678:90abcdee"
+        (self.live.new / "agos/mounts").write_text(unit + "\n")
+        (self.live.new / "units" / unit).write_text(
+            f"[Unit]\nX-Agos-Raid-UUID={second}\n[Service]\nExecStart=/bin/true\n"
+        )
+        exists = os.path.exists
+        sys_block = self.root / "sys-block"
+        (sys_block / "md0").mkdir(parents=True)
+        self.live.SYS_BLOCK = sys_block
+        with patch("os.path.exists", side_effect=lambda p: str(p) == "/dev/md0" or (str(p) != "/dev/md/data" and exists(p))), \
+             patch.object(self.live, "run", return_value=f"MD_DEVNAME=data\nMD_UUID={first}\n"):
+            self.live.checking = True
+            with self.assertRaisesRegex(ValueError, "/dev/md/data"):
+                self.live.mounts()
+
 
 class SwapSafety(LiveTest):
     def setUp(self):

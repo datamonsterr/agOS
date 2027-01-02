@@ -52,8 +52,8 @@ pub fn raid(name: str, uuid: str) -> Part {
             user: .Root
             packages: ["mdadm"]
             when: .OnDemand
-            run: "test -e /dev/md/$name || mdadm --assemble --run /dev/md/$name --uuid=$uuid"
-            more: "[Service]\nType=oneshot\nRemainAfterExit=yes\nStateDirectory=\nWorkingDirectory=/\n"
+            run: "(test -e /dev/md/$name || mdadm --assemble --run /dev/md/$name --uuid=$uuid) && mdadm --detail --export /dev/md/$name | grep -Fxi MD_UUID=$uuid"
+            more: "[Unit]\nX-Agos-Raid-UUID=$uuid\nStopWhenUnneeded=yes\n[Service]\nType=oneshot\nRemainAfterExit=yes\nStateDirectory=\nWorkingDirectory=/\n"
         }]
     }
 }

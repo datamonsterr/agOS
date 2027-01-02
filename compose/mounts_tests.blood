@@ -199,7 +199,7 @@ test "nfs adds vers=4, cifs stays non-bind, and both accept package on machine o
     }
 }
 
-test "raid part and mount include mdadm, oneshot service with Wants and no incremental udev rule (U20)" {
+test "raid mount requires a successful identity check and no incremental udev rule (U20)" {
     provide { std.sys.MemFs } {
         mounts_store()?
         let m = machine([])
@@ -216,8 +216,12 @@ test "raid part and mount include mdadm, oneshot service with Wants and no incre
                 if text.contains(cmd) {
                     raid_unit = path["units/".len()..].clone()
                     assert text.contains("Type=oneshot\n")
+                    assert text.contains("X-Agos-Raid-UUID=12345678:90abcdef:12345678:90abcdef\n")
                     assert text.contains("RemainAfterExit=yes\n")
                     assert text.contains("test -e /dev/md/data ||")
+                    assert text.contains("mdadm --detail --export /dev/md/data")
+                    assert text.contains("MD_UUID=12345678:90abcdef:12345678:90abcdef")
+                    assert text.contains("StopWhenUnneeded=yes\n")
                     assert !text.contains("ExecStop")
                 }
             }
@@ -242,9 +246,8 @@ test "raid part and mount include mdadm, oneshot service with Wants and no incre
         assert !has_incremental
         let mount = text_of(t, "units/srv-raid.mount")?
         assert mount.contains("What=/dev/md/data\n")
-        assert mount.contains("Wants=$raid_unit\n")
+        assert mount.contains("Requires=$raid_unit\n")
         assert mount.contains("After=$raid_unit\n")
-        assert !mount.contains("Requires=$raid_unit")
     }
 }
 

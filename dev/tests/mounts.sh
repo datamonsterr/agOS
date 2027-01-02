@@ -260,6 +260,64 @@ check_degraded
 EOF
 }
 
+raid_name_is_not_identity() {
+  local a b first path before
+  a=$(in_vm "cat $work_dir/raid.uuid") || return
+  path=$(tool_path)
+  first="raid(\"agostest\", \"$a\"), Part { mounts: [Mount { to: \"/srv/raid\", from: \"/dev/md/agostest\", kind: \"ext4\" }] }"
+  # Simulate booting the same units with another array under that name.
+  remote_bash <<EOF || return
+export PATH="$path"
+[[ \$(</srv/raid/token) == raid-42 ]]
+systemctl stop srv-raid.mount raid-agostest.service
+mdadm --detail --export /dev/md/agostest | grep -Fx MD_UUID=$a
+mdadm --stop /dev/md/agostest
+losetup -d "\$(cat "$work_dir/raid1.loop")"
+udevadm settle --timeout=5
+for i in 3 4; do
+  truncate -s 32M "$work_dir/raid\$i.raw"
+  losetup --find --show "$work_dir/raid\$i.raw" >"$work_dir/raid\$i.loop"
+done
+mdadm --create --quiet --metadata=1.2 --level=1 --raid-devices=2 --run --homehost=any --name=agostest /dev/md0 \
+  "\$(cat "$work_dir/raid3.loop")" "\$(cat "$work_dir/raid4.loop")"
+udevadm settle --timeout=5
+mkfs.ext4 -q -F /dev/md0
+mkdir "$work_dir/m"
+mount /dev/md0 "$work_dir/m"
+echo other-42 >"$work_dir/m/token"
+umount "$work_dir/m"
+mdadm --detail --export /dev/md/agostest | sed -n 's/^MD_UUID=//p' >"$work_dir/other.uuid"
+if systemctl start srv-raid.mount || mountpoint -q /srv/raid; then
+  echo "mounted the other array"
+  exit 1
+fi
+systemctl is-failed raid-agostest.service
+EOF
+  b=$(in_vm "cat $work_dir/other.uuid") || return
+  [[ -n $b && $a != "$b" ]] || return 1
+  config_mounts "" || return
+  before=$(in_vm readlink /run/current-system) || return
+  if in_vm 'sudo agos undo' </dev/null >"$state/raid-refused" 2>&1; then echo "undo accepted a different array"; return 1; fi
+  grep -Fq /dev/md/agostest "$state/raid-refused" && [[ $(in_vm readlink /run/current-system) == "$before" ]] || return 1
+  config_mounts "${first/$a/$b}" || return
+  remote_bash <<EOF || return
+$(wait_mount_snippet)
+wait_mount /srv/raid 15
+[[ \$(</srv/raid/token) == other-42 ]]
+EOF
+  before=$(in_vm readlink /run/current-system) || return
+  if config_mounts "$first" >"$state/raid-refused" 2>&1; then echo "accepted a different live UUID"; return 1; fi
+  grep -Fq /dev/md/agostest "$state/raid-refused" && [[ $(in_vm readlink /run/current-system) == "$before" ]] || return 1
+  in_vm 'test "$(cat /srv/raid/token)" = other-42 && sudo agos undo' </dev/null || return
+  remote_bash <<EOF
+export PATH="$path"
+! mountpoint -q /srv/raid || exit 1
+dev=/dev/md/agostest
+[[ -e \$dev ]] || dev=/dev/md0
+mdadm --detail --export "\$dev" | grep -Fx MD_UUID=$b
+EOF
+}
+
 refuses_bad_and_nonempty_mounts() {
   local before
   before=$(in_vm readlink /run/current-system) || return
@@ -534,7 +592,9 @@ export PATH="$path"
 for d in /srv/img /srv/rawimg /srv/bind /srv/lvm /srv/raid /srv/badfs; do
   if mountpoint -q "\$d"; then umount -l "\$d" 2>/dev/null || true; fi
 done
-if [[ -e /dev/md/agostest ]]; then mdadm --stop /dev/md/agostest 2>/dev/null || true; fi
+for dev in /dev/md/* /dev/md[0-9]*; do
+  [[ -e \$dev ]] && mdadm --stop "\$dev" 2>/dev/null || true
+done
 if vgs agostest >/dev/null 2>&1; then vgremove -f -q agostest 2>/dev/null || true; fi
 for f in "$work_dir"/*.loop; do
   [[ -e \$f ]] && losetup -d "\$(cat "\$f")" 2>/dev/null || true
@@ -548,6 +608,7 @@ tests() {
   expect - "image, folder, LVM and RAID 1 mount and RequiresMountsFor service restarts on change" mount_image_folder_lvm_and_raid
   expect - "image file without a pre-attached loop device mounts" mount_image_file_without_loop
   expect - "RAID 1 mounts degraded with one backing file missing" raid_degraded_with_one_file_missing
+  expect - "a second array under the same name is refused on start, apply and undo" raid_name_is_not_identity
   expect - "non-empty folder, /etc, /etc/ssh, x-systemd and RequiresMountsFor on missing mount are refused" refuses_bad_and_nonempty_mounts
   expect - "undo and a manual start leave local files visible and name their folder" undo_leaves_local_files_visible
   expect - "apply, removal and undo leave foreign mounts untouched" foreign_mount_stays

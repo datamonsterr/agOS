@@ -529,19 +529,78 @@ def mountinfo_targets():
     return targets
 
 
-def same_mount(what, entry, mounted):
+SYS_BLOCK = Path("/sys/block")
+
+
+def raid_uuid(system, name):
+    text = unit_text(system, f"raid-{name}.service")
+    if not text:
+        return None
+    match = re.search(r"^X-Agos-Raid-UUID=(\S+)$", text, re.M)
+    return match[1].lower() if match else ""
+
+
+def device_matches_raid(system, device, expected):
+    if not expected:
+        return False
+    try:
+        detail = run(str(system / "tools/bin/mdadm"), "--detail", "--export", device)
+    except (OSError, ValueError):
+        return False
+    return f"md_uuid={expected}" in detail.lower().splitlines()
+
+
+def running_raid(system, name):
+    device = f"/dev/md/{name}"
+    mdadm = str(system / "tools/bin/mdadm")
+    if os.path.exists(device):
+        return device, run(mdadm, "--detail", "--export", device)
+    low = name.lower()
+    if SYS_BLOCK.is_dir():
+        for entry in sorted(SYS_BLOCK.glob("md*")):
+            dev = f"/dev/{entry.name}"
+            if not os.path.exists(dev):
+                continue
+            try:
+                detail = run(mdadm, "--detail", "--export", dev)
+            except (OSError, ValueError):
+                continue
+            if any(line == f"md_devname={low}" or line == f"md_name={low}"
+                   or (line.startswith("md_name=") and line.endswith(f":{low}"))
+                   for line in detail.lower().splitlines()):
+                return dev, detail
+    return None, None
+
+
+def block_matches(path, device):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return stat.S_ISBLK(st.st_mode) and device == f"{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}"
+
+
+def same_mount(system, what, entry, mounted):
     device, root, kind, source = entry
     if kind in ("nfs", "nfs4", "cifs", "smb3"):
         return source == what
-    if not what.startswith("/") or what.startswith("//"):
+    if what.startswith("//"):
         return False
+    if not what.startswith("/"):
+        return root == "/" and source == what
     if what.startswith("/dev/"):
-        try:
-            st = os.stat(what)
-        except FileNotFoundError:
+        if root != "/":
             return False
-        return (stat.S_ISBLK(st.st_mode) and root == "/" and
-                device == f"{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}")
+        if what.startswith("/dev/md/"):
+            expected = raid_uuid(system, what[8:])
+            if expected is not None:
+                if not expected:
+                    return False
+                dev = what if block_matches(what, device) else (
+                    source if source.startswith("/dev/") and block_matches(source, device) else None
+                )
+                return bool(dev) and device_matches_raid(system, dev, expected)
+        return block_matches(what, device)
     # A bind has the device and root of its source. No need to enter either folder.
     path = Path(what)
     for parent in (path, *path.parents):
@@ -559,7 +618,7 @@ def same_mount(what, entry, mounted):
 
 def check_owner(where, sources, mounted):
     entries = mounted.get(where)
-    if entries and (len(entries) != 1 or not any(same_mount(what, entries[0], mounted) for what in sources)):
+    if entries and (len(entries) != 1 or not any(same_mount(system, what, entries[0], mounted) for system, what in sources)):
         raise ValueError(f"mount target {where} is in use by another filesystem")
 
 
@@ -598,11 +657,23 @@ def occupied(where):
 
 
 def mounts():
+    for unit in lines(new / "agos/mounts"):
+        if not unit.startswith("raid-") or not unit.endswith(".service"):
+            continue
+        name = unit[5:-8]
+        device = f"/dev/md/{name}"
+        dev, detail = running_raid(new, name)
+        if dev:
+            expected = raid_uuid(new, name)
+            if not expected:
+                raise ValueError(f"cannot verify the UUID of {device} with this system")
+            if f"md_uuid={expected}" not in detail.lower().splitlines():
+                raise ValueError(f"{device} is already in use by an array with a different UUID")
     new_mounts = mount_units(new)
     previous = {}
     for system in old:
         for where, what in mount_units(system).values():
-            previous.setdefault(where, set()).add(what)
+            previous.setdefault(where, []).append((system, what))
     if not new_mounts and not previous:
         return
     mounted = mountinfo_targets()
@@ -729,7 +800,8 @@ def mounts_switch():
         for unit in stop_mounts:
             where = old_mounts[unit][0]
             if where in mounted:
-                sources = (m[unit][1] for m in histories if unit in m and m[unit][0] == where)
+                sources = [(system, m[unit][1]) for system, m in zip(old, histories)
+                           if unit in m and m[unit][0] == where]
                 check_owner(where, sources, mounted)
                 active_stop.append(unit)
             else:
@@ -781,7 +853,7 @@ def mounts_switch():
         mounted = mountinfo_targets()
         for unit in start_mounts.copy():
             where, what = new_mounts[unit]
-            check_owner(where, [what], mounted)
+            check_owner(where, [(new, what)], mounted)
             if where not in mounted and occupied(where):
                 say(f"leaving local files visible at {where}")
                 start_mounts.remove(unit)

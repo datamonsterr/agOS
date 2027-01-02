@@ -191,6 +191,8 @@ test "raid helper builds a oneshot root assembly service and refuses bad names o
             let test_at = s.run.find("test -e /dev/md/data ||")?
             let cmd_at = s.run.find(cmd)?
             assert test_at < cmd_at
+            assert cmd_at < s.run.find("mdadm --detail --export /dev/md/data")?
+            assert s.run.contains("MD_UUID=12345678:90abcdef:12345678:90abcdef")
             assert s.more.contains("Type=oneshot")
             assert s.more.contains("RemainAfterExit=yes")
             assert !s.more.contains("ExecStop")

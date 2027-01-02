@@ -133,7 +133,7 @@ priv fn add_mounts_and_swap(mut t: Tree, machine: fleet.Machine, m: fleet.Machin
             if what.starts_with("/dev/md/") {
                 let raid_unit = "raid-${what[8..]}.service"
                 if raid_services.contains(raid_unit) {
-                    out.push("Wants=$raid_unit\nAfter=$raid_unit\n")
+                    out.push("Requires=$raid_unit\nAfter=$raid_unit\n")
                 }
             }
             out.push("[Mount]\nWhat=${mount_value(what)}\nWhere=$target\n")
