@@ -135,6 +135,7 @@ for name in sorted(names):
         # Compose reports each missing name together with other problems in the config.
         print(f"agos apply: {name}: {e}", file=sys.stderr)
 
+archive_map = {}
 if archives and not fleet.get("problems"):
     errors = []
     fetched = {}
@@ -156,7 +157,7 @@ if archives and not fleet.get("problems"):
         ):
             continue
         if sri_sha256.match(want_hash):
-            if want_hash in folders:
+            if want_hash in archive_map:
                 continue
             try:
                 expected = store_path_for_hash(want_hash)
@@ -168,7 +169,7 @@ if archives and not fleet.get("problems"):
                 except (OSError, ValueError) as e:
                     errors.append(f"agos apply: {label}: {e}")
                     continue
-                folders[want_hash] = expected
+                archive_map[want_hash] = expected
                 continue
         if url in fetched:
             real_hash, store_path = fetched[url]
@@ -189,10 +190,10 @@ if archives and not fleet.get("problems"):
         except (OSError, ValueError) as e:
             errors.append(f"agos apply: {label}: {e}")
             continue
-        folders[want_hash] = store_path
+        archive_map[want_hash] = store_path
     if errors:
         for err in errors:
             print(err, file=sys.stderr)
         sys.exit(1)
 
-print(json.dumps(folders))
+print(json.dumps({"folders": folders, "archives": archive_map}))

@@ -40,11 +40,11 @@ priv struct LoadedPlugin {
     warnings: Vec<str>
 }
 
-priv fn resolve_from(folders: Map<str, str>, from: str, archive: Option<fleet.Archive>) -> Option<str> {
+priv fn resolve_from(folders: Map<str, str>, archives: Map<str, str>, from: str, archive: Option<fleet.Archive>) -> Option<str> {
     match archive {
         .None => folders.get_cloned(from)
         .Some(a) => {
-            let .Some(root) = folders.get_cloned(a.hash) else { return .None }
+            let .Some(root) = archives.get_cloned(a.hash) else { return .None }
             if from.is_empty() { .Some(root) } else { .Some("$root/$from") }
         }
     }
@@ -625,12 +625,18 @@ priv fn load_plugin(p: fleet.Plugin, root: str) -> (Option<LoadedPlugin>, Vec<st
     }), [])
 }
 
-priv fn load_plugins(m: fleet.Machine, folders: Map<str, str>) -> (Vec<LoadedPlugin>, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn load_plugins(m: fleet.Machine, folders: Map<str, str>, archives: Map<str, str>) -> (Vec<LoadedPlugin>, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if m.home.agents.plugins.is_empty() { return ([], []) }
     let loaded: Vec<LoadedPlugin> = []
     let errs: Vec<str> = []
     for p in m.home.agents.plugins {
-        let .Some(root) = resolve_from(folders, p.from, p.archive) else {
-            errs.push("plugin \"${p.name}\": folder from \"${p.from}\" is missing")
+        if fleet.secret(p.name) || fleet.secret(p.from) { continue }
+        if p.archive is .Some(a) && (fleet.secret(a.url) || fleet.secret(a.hash)) { continue }
+        let .Some(root) = resolve_from(folders, archives, p.from, p.archive) else {
+            let where_msg = if p.archive.is_some() && p.from.is_empty() { "archive" }
+                else if p.archive.is_some() { "archive path \"${p.from}\"" }
+                else { "folder from \"${p.from}\"" }
+            errs.push("plugin \"${p.name}\": $where_msg is missing")
             continue
         }
         let (lp, perrs) = load_plugin(p, root)?

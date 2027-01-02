@@ -257,11 +257,11 @@ test "H16 archive Plugin with from, Folder and Skill resolve through hash key" {
         m.home.agents.skills = [fleet.Skill { name: "archskill", from: "standalone-skills/archskill", archive: .Some(arch.clone()) }]
         m.home.agents.plugins = [fleet.Plugin { name: "alpha", from: "plugins/alpha", archive: .Some(arch.clone()) }]
 
-        let folders: Map<str, str> = Map.new()
-        folders.insert(ARCH_HASH.clone(), ARCH_DIR.clone())
-        assert problems(BASE, m, machine([]), index(), folders)? == []
+        let archives: Map<str, str> = Map.new()
+        archives.insert(ARCH_HASH.clone(), ARCH_DIR.clone())
+        assert problems(BASE, m, machine([]), index(), Map.new(), archives)? == []
 
-        let t = tree(BASE, m, index(), [], folders)?
+        let t = tree(BASE, m, index(), [], Map.new(), archives)?
         assert leaf_of(t, "home/agents/plugins/alpha")? == .Link { to: "$ARCH_DIR/plugins/alpha" }
         assert leaf_of(t, "home/files/.config/theme")? == .Link { to: "$ARCH_DIR/assets" }
         assert leaf_of(t, "home/agents/codex/skills/archskill")? == .Link { to: "$ARCH_DIR/standalone-skills/archskill" }
@@ -273,7 +273,7 @@ test "H16 archive Plugin with from, Folder and Skill resolve through hash key" {
         bad.home.folders = [fleet.Folder { path: ".config/miss", from: "no-dir", archive: .Some(arch.clone()) }]
         bad.home.agents.skills = [fleet.Skill { name: "miss-skill", from: "no-skill", archive: .Some(arch.clone()) }]
         bad.home.agents.plugins = [fleet.Plugin { name: "miss-plug", from: "no-plug", archive: .Some(arch) }]
-        let found = problems(BASE, bad, machine([]), index(), folders)?
+        let found = problems(BASE, bad, machine([]), index(), Map.new(), archives)?
         assert found.len() >= 3
     }
 }
@@ -384,6 +384,50 @@ test "H16 command, subagent, MCP server, box and File conflicts are refused" {
         mf.home.agents.plugins = [fleet.Plugin { name: "one", from: "plugins/one" }]
         let ff = problems(BASE, mf, machine([]), index(), folders)?
         assert ff.any { p => p is .FileOfAgents { .. } }
+    }
+}
+
+test "H16 compose skips plugins with secrets in name or from without printing them" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        let suffix = "1234567890abcdefghijklmnopqrstuvwxyz"
+        let tok_name = "ghp_n$suffix"
+        let tok_from = "ghp_f$suffix"
+        let m = machine([])
+        m.home.agents.plugins = [
+            fleet.Plugin { name: tok_name.clone(), from: "plugins/a" },
+            fleet.Plugin { name: "okname", from: "plugins/$tok_from" },
+        ]
+        let found = problems(BASE, m, machine([]), index(), Map.new())?
+        let msg = std.text.join([explain(p) for p in found], "\n")
+        assert !msg.contains(tok_name) && !msg.contains(tok_from)
+    }
+}
+
+test "H16 missing local folder named like an archive hash is not filled by that archive" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        std.sys.Fs.make_dir_all("$ARCH_DIR/skills/s1")?
+        std.sys.write_text("$ARCH_DIR/skills/s1/SKILL.md", "---\nname: s1\ndescription: S1\n---\nSample\n")?
+        let local_dir = "/nix/store/0000000000000000000000000000000l-folder"
+        std.sys.Fs.make_dir_all("$local_dir")?
+        std.sys.write_text("$local_dir/note.txt", "LOCAL\n")?
+        let arch = fleet.Archive { url: "https://example.com/repo.tar.gz", hash: ARCH_HASH.clone() }
+        let m = machine([])
+        m.home.folders = [fleet.Folder { path: ".config/local", from: ARCH_HASH.clone() }]
+        m.home.agents.plugins = [fleet.Plugin { name: "pinned", archive: .Some(arch) }]
+        let archives: Map<str, str> = Map.new()
+        archives.insert(ARCH_HASH.clone(), ARCH_DIR.clone())
+        // Order 1: missing local folder named like ARCH_HASH is refused even when archive is present.
+        let found = problems(BASE, m, machine([]), index(), Map.new(), archives)?
+        assert found.any { p => p is .BadFolder { .. } }
+        // Order 2: both present with different contents stay completely separate.
+        let folders: Map<str, str> = Map.new()
+        folders.insert(ARCH_HASH.clone(), local_dir.clone())
+        assert problems(BASE, m, machine([]), index(), folders, archives)? == []
+        let t = tree(BASE, m, index(), [], folders, archives)?
+        assert leaf_of(t, "home/files/.config/local")? == .Link { to: local_dir }
+        assert leaf_of(t, "home/agents/plugins/pinned")? == .Link { to: ARCH_DIR }
     }
 }
 

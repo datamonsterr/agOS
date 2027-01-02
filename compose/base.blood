@@ -45,7 +45,7 @@ priv fn is_tzif(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError 
     bytes.len() >= 4 && bytes[0] == 'T' && bytes[1] == 'Z' && bytes[2] == 'i' && bytes[3] == 'f'
 }
 
-priv fn check_base(base: str, m: fleet.Machine, built_for: fleet.Machine, folders: Map<str, str>, plugins: Vec<LoadedPlugin>, mut found: Vec<Problem>) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn check_base(base: str, m: fleet.Machine, built_for: fleet.Machine, folders: Map<str, str>, archives: Map<str, str>, plugins: Vec<LoadedPlugin>, mut found: Vec<Problem>) needs { std.sys.Fs } fails { std.sys.IoError } {
     for s in m.services {
         let exists = std.sys.Fs.exists("$base/etc/systemd/system/${s.name}.service")?
         if s.run.is_empty() && !s.forwards() {
@@ -67,7 +67,7 @@ priv fn check_base(base: str, m: fleet.Machine, built_for: fleet.Machine, folder
     let files = m.all_files()
     let agents: Map<str, str> = Map.new()
     if !files.is_empty() && m.home.agents != fleet.empty_agents() {
-        agent_links(mut agents, m.home.agents, agent_leaves(m.home, "", plugins), folders, plugins)?
+        agent_links(mut agents, m.home.agents, agent_leaves(m.home, "", plugins), folders, archives, plugins)?
     }
     let paths = ["/etc/$at" for at in agents.keys_view()]
     for f in files {

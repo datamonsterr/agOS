@@ -16,6 +16,7 @@ pub fn github(repo: str, rev: str, hash: str) -> Archive {
 @derive(Eq, Show)
 pub enum ArchiveInvalid {
     BadArchiveUrl { name: str, place: str, url: str }
+    ArchiveCredentials { name: str, place: str }
     BadGithubRev { name: str, place: str, rev: str }
     BadArchiveHash { name: str, place: str }
     SecretInArchive { name: str, place: str }
@@ -25,6 +26,8 @@ pub fn ArchiveInvalid.explain(a: ArchiveInvalid) -> str {
     match a {
         .BadArchiveUrl { name, place, url } =>
             "machine \"$name\": $place: archive URL \"$url\" must be an http:// or https:// address without control characters or credentials"
+        .ArchiveCredentials { name, place } =>
+            "machine \"$name\": $place: archive URL must not contain credentials"
         .BadGithubRev { name, place, rev } =>
             "machine \"$name\": $place: archive revision \"$rev\" must be 40 hex digits, never a branch or tag"
         .BadArchiveHash { name, place } =>
@@ -88,8 +91,12 @@ pub fn check_archive(mut found: Vec<Invalid>, name: str, place: str, archive: Ar
     } else {
         ""
     }
+    if authority.contains("@") {
+        found.push(ArchiveInvalid.ArchiveCredentials { name: name.clone(), place: place.clone() }.to_invalid())
+        return
+    }
     let bad_url = !http || authority.is_empty() || !no_controls(archive.url) || archive.url.ends_with("\\") ||
-        authority.contains("@") || archive.url.contains(" ")
+        archive.url.contains(" ")
     if bad_url {
         found.push(ArchiveInvalid.BadArchiveUrl { name: name.clone(), place: place.clone(), url: archive.url.clone() }.to_invalid())
         return
