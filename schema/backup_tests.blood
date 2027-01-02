@@ -47,7 +47,7 @@ test "BackupInvalid reasons explain the backup name and convert with the machine
         (.BadName { backup: "-bad" }, "-bad"),
         (.NoFolders { backup: "db" }, "folder"),
         (.BadFolder { backup: "db", path: "rel/path" }, "rel/path"),
-        (.BadTarget { backup: "db", to: "mnt/backups" }, "mnt/backups"),
+        (.BadTarget { backup: "db", to: "mnt/backups" }, "db"),
         (.MissingHostKey { backup: "db" }, "host_key"),
         (.BadHostKey { backup: "db" }, "host_key"),
         (.BadKeep { backup: "db" }, "keep"),
@@ -55,6 +55,7 @@ test "BackupInvalid reasons explain the backup name and convert with the machine
     for (reason, token) in cases {
         let msg = reason.explain()
         assert !msg.contains("\"box\"") && msg.contains(token)
+        assert !msg.contains("mnt/backups")
         assert reason.to_invalid("box") == .Area { text: "machine \"box\": $msg" }
     }
 }
@@ -144,6 +145,9 @@ test "s3 backup uses only the single environment key" {
     assert s.keys == ["backup-bucket"]
     let f = backup_file(p, "/etc/backup/bucket")?
     assert f.text.contains("s3:https://s3.example/repo")
+    for key in ["RESTIC_PASSWORD", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"] {
+        assert f.text.contains("$key=*") && f.text.contains("missing $key")
+    }
     assert !f.text.contains("backup-bucket-ssh")
 }
 
@@ -191,13 +195,18 @@ test "backup reports every refusal with the name of the machine that uses the pa
 test "backup credentials in the config stay out of both errors and generated files" {
     let value = "leave-this-out"
     for p in [
+        backup("db", ["/srv/db"], "rest:https://agent:$value@backup.example/repo"),
+        backup("db", ["/srv/db"], "https://agent:$value@backup.example/repo"),
         backup("db", ["/srv/db"], "s3:https://agent:$value@backup.example/repo"),
+        backup("db", ["/srv/db"], "s3:https://backup.example/repo?token=$value"),
         backup("db", ["/srv/db"], "sftp://agent:$value@backup.example/repo", "daily", "", "host ssh-ed25519 AAAA"),
+        backup("db", ["/srv/db"], "sftp://agent@backup.example/repo?token=$value", "daily", "", "host ssh-ed25519 AAAA"),
         backup("db", ["/srv/db"], "/mnt/backups", "daily", "RESTIC_PASSWORD=$value"),
         backup("db", ["/srv/db"], "/mnt/backups", "daily", "", "", "--keep-last 2", "echo $value PRIVATE KEY-----"),
     ] {
         let errors = problems(backup_machine([p.clone()]))
         assert errors.len() == 1 && !explain(errors[0]).contains(value)
+        assert errors == [BackupInvalid.Credentials.to_invalid("box")]
         assert p.files.is_empty() && p.services.is_empty()
     }
 }
