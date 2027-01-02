@@ -34,7 +34,7 @@ Give each line 0, 1 or 2, with evidence: a file and line, or a command that **yo
 | **R2 It measures the "Must" of the page** | Further away | As before | Closer to what an agent feels |
 | **R3 It is not easier** | Numbers get better, and the fault does not explain all of it | Better, and the fault explains all of it | The same or harder |
 | **R4 It still sees a loss** | Not tested, or not seen | The author did the control below | You did it yourself |
-| **R5 It is steady** | Old and new differ by more than 15% in turns, and the fault does not explain all of it | 15% or less, or the fault explains all of it | 5% or less |
+| **R5 It is steady** | In turns, old and new differ by more than 15%, and the fault does not explain all of it | 15% or less, or the fault explains all of it | 5% or less |
 | **R6 It cannot be tricked** | You found a way | You did not try three ways | You tried three ways, wrote them down, and none worked |
 | **R7 The history stays true** | An old result was changed or deleted | The author says that all lines are there | You compared `results.jsonl` with `main` yourself |
 | **R8 A looser goal has a reason** | "We cannot reach it", or many failed tries | A budget: the parts that cannot go, measured | Also a source outside, that you opened |
@@ -44,12 +44,19 @@ let one be killed. Memory: a service that holds 20 MiB. Processor: a loop that u
 Do it for every metric that the change touches, and look if its number moves. `dev/eval compare` alone is not enough: it said `FAIL` for a
 20% slower G5 `one` in only 3 of 5 runs.
 
-**R5, the measurement:** `dev/compare prepare origin/main`, then `dev/eval table GOALS` on the reference box. `TURNS` and `METRIC` give each
-metric its samples. Old and new eval take turns on one agOS, so a slow minute of the computer hits both. Two whole runs, one after the other, show
-the computer and not the eval: with the same eval, G5 `one` gave 912 and 2693 ms there on 2027-01-02. What counts is the percent after "change:", up or
-down, for each metric that the change can move. Decide from the diff which ones these are, not from the author's list. Another metric that differs by more
-than 15% is no 0, but write it down. Counts must be equal, for all metrics, unless the fault is a wrong count and explains each difference. When a turn
-fails or gives no number, the table fails: the author finds out why, and lists every table that was started. Nobody repeats it until it looks good.
+**R5, the measurement:** `dev/compare prepare origin/main`, then `TURNS=N dev/eval table G6.worktree` on the reference box, and the same for each other
+key. Old and new eval take turns on one agOS, so a slow minute of the computer hits both. Two whole runs, one after the other, show the computer and
+not the eval: with the same eval, G5 `one` gave 912 and 2693 ms there on 2027-01-02.
+
+- Show how many samples each side got, next to `samples` in `goals.json`. Metrics that come with another one, such as `kills`, count too.
+- `table` changes only the program of `eval/`, and `dev/eval` itself is the new one on both sides. When the change is there, as in the timer of G4, let
+  the two versions take turns in another way, and show how.
+- Two numbers count for each metric that the change can move: the percent after "change:", and the difference of the two values in the brackets, which are the
+  p95, maximum or median of all samples, divided by the smaller one. One slow moment can hit only one side. So when only the values in the brackets
+  are more than 15% apart, measure that key once more with twice the turns. It is a 0 when they are again, in the same direction.
+- You decide from the diff which metrics it can move, not from the author's list. Another one that differs by more than 15% is no 0, but write it down.
+- Counts: compare the two values in the brackets, for all metrics. They must be equal, unless the fault is a wrong count and explains each difference.
+- A turn that fails or gives no number fails the table. The author finds out why, and lists every table that was started.
 
 **R8** is for every change that lets more pass, whatever its name: a higher target, `p95` to `median`, fewer samples, another unit, a later date,
 a smaller load, a step that is no longer counted. When nothing gets looser, write "none".
