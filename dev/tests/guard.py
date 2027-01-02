@@ -2810,10 +2810,86 @@ def quick_second_apply_keeps_unsaved_login():
         g.named_keys = real_named
 
 
+def logins_forward_order_and_newest_cursor():
+    """logins() must return forward order and the newest cursor, so look_now(), guess(), and --after-cursor use the latest login."""
+    Machine()
+    fp_old, fp_new = g.fingerprint(KEYS["old"]), g.fingerprint(KEYS["new"])
+    entries = [
+        (1700000100.0, "c-old", f"1700000100.000000 vm sshd-session[1]: Accepted publickey for agent from 192.0.2.10 port 50001 ssh2: ED25519 {fp_old}"),
+        (1700000200.0, "c-new", f"1700000200.000000 vm sshd-session[2]: Accepted publickey for agent from 198.51.100.20 port 50002 ssh2: ED25519 {fp_new}"),
+    ]
+
+    def fake_journalctl(cmd):
+        rows = list(entries)
+        after = next((a.split("=", 1)[1] for a in cmd if a.startswith("--after-cursor=")), None)
+        if after is not None:
+            idx = next((i for i, (_, cur, _) in enumerate(rows) if cur == after), -1)
+            rows = rows[idx + 1:] if idx >= 0 else rows
+        since = next((a.split("=", 1)[1] for a in cmd if a.startswith("--since=@")), None)
+        if since is not None:
+            rows = [r for r in rows if r[0] >= float(since)]
+        pat = next((a.split("=", 1)[1] for a in cmd if a.startswith("--grep=")), None)
+        if pat is not None:
+            rows = [r for r in rows if g.re.search(pat, r[2].split(": ", 1)[1])]
+        lines_arg = next((a.split("=", 1)[1] for a in cmd if a.startswith("--lines=")), None)
+        reverse = "--reverse" in cmd or "-r" in cmd
+        if lines_arg is not None and lines_arg != "all":
+            if lines_arg.startswith("+"):
+                rows = rows[:int(lines_arg[1:])]
+            else:
+                rows = rows[-int(lines_arg):]
+                # man journalctl: --grep with --lines=N (without '+') implies --reverse.
+                if pat is not None:
+                    reverse = True
+        if reverse:
+            rows = list(reversed(rows))
+        out = [line for _, _, line in rows]
+        if "--show-cursor" in cmd:
+            cur = rows[-1][1] if rows else entries[-1][1]
+            out.append(f"-- cursor: {cur}")
+        return subprocess.CompletedProcess(cmd, 0 if rows else 1, "\n".join(out) + ("\n" if out else ""), "")
+
+    def fake_run(*cmd, **more):
+        if cmd[0] == "journalctl":
+            return fake_journalctl(cmd)
+        if cmd[:3] == ("ip", "-j", "addr"):
+            return subprocess.CompletedProcess(cmd, 0, json.dumps([{"ifname": "eth0", "addr_info": [{"family": "inet", "local": "192.0.2.1", "scope": "global"}]}]), "")
+        if cmd[:3] == ("ip", "-j", "link"):
+            return subprocess.CompletedProcess(cmd, 0, json.dumps([{"ifname": "eth0", "flags": ["UP", "LOWER_UP"], "operstate": "UP"}]), "")
+        if cmd[0] == "ip" and "route" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if cmd[0] == "tc":
+            return subprocess.CompletedProcess(cmd, 0, "192.0.2.1", "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    real_named, real_login_fn = g.named_keys, g.login
+    seen_addrs = []
+    g.logins, g.run = real_logins, fake_run
+    g.login = lambda *_: 2
+    g.named_keys = lambda system="", addr="": (seen_addrs.append(addr), {KEYS["old"]: "old", KEYS["new"]: "new"})[1]
+    try:
+        got, cur = g.logins(None)
+        check("logins() returns newest entry last", len(got) == 2 and got[-1][2] == "198.51.100.20", got)
+        check("logins() returns cursor of newest entry", cur == "c-new", cur)
+        again, cur2 = g.logins(cur)
+        check("follow-up logins(cursor) does not replay newer entry", again == [] and cur2 == "c-new", (again, cur2))
+
+        seen_addrs.clear()
+        ways = g.look_now(None, None)
+        check("look_now() sets ways['client'] to newer address", ways["client"] == "198.51.100.20", ways["client"])
+        check("look_now() passes newer address to named_keys()", seen_addrs == ["198.51.100.20"], seen_addrs)
+
+        seen_addrs.clear()
+        g.guess()
+        check("guess() passes newer address to named_keys()", seen_addrs == ["198.51.100.20"], seen_addrs)
+    finally:
+        g.named_keys, g.login = real_named, real_login_fn
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order, live_sshd_requires_guard_keys_file, silent_peer_uses_works_without_others, agent_unreadable_key_file_does_not_count, timely_key_login_never_rolls_back, confirmed_key_survives_adding_or_removing_other_keys, unproven_keys_require_login_and_sshd_logging_validated, second_apply_reports_remaining_key_time, quick_second_apply_keeps_unsaved_login)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order, live_sshd_requires_guard_keys_file, silent_peer_uses_works_without_others, agent_unreadable_key_file_does_not_count, timely_key_login_never_rolls_back, confirmed_key_survives_adding_or_removing_other_keys, unproven_keys_require_login_and_sshd_logging_validated, second_apply_reports_remaining_key_time, quick_second_apply_keeps_unsaved_login, logins_forward_order_and_newest_cursor)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)

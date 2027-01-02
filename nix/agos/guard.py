@@ -1044,7 +1044,7 @@ def logins(cursor):
     this key works, and at that moment somebody could log in. It says nothing about now, and never makes a test good that fails."""
     done = run("journalctl", "--quiet", "--output=short-unix", "--show-cursor", "--identifier=sshd", "--identifier=sshd-session", "_UID=0",
                r"--grep=^Accepted \S+ for agent from ",
-               *([f"--after-cursor={cursor}"] if cursor else ["--since=-7d", "--lines=20000"]))
+               f"--after-cursor={cursor}" if cursor else "--since=-7d")
     own = {a["local"] for card in ip("addr") for a in card["addr_info"]}
     if not own:
         return [], cursor
