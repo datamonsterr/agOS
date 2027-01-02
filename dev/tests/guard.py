@@ -184,7 +184,9 @@ class Machine:
             now["routers"] = []
         if not before:
             now["others"] = {name: known for name, (_, known) in now["others"].items()}
-            now["keys"] = g.known_to_work(now["keys"], {key for _, key, _ in self.logins_}) or now["keys"]
+            proven = g.known_to_work(now["keys"], {key for _, key, _ in self.logins_})
+            now["proven"] = bool(proven)
+            now["keys"] = proven or now["keys"]
         return now
 
     def logins(self, cursor):
@@ -1817,10 +1819,54 @@ def sticky_repair_and_restart_budget():
     check("ours=False sticky still waits TRIAL before restarting", end == "over" and m.system() == GOOD and m.restarts == 1 and took >= g.TRIAL, (end, m.restarts, took))
 
 
+def first_upgrade_from_older_release():
+    """Level 1 before is not proof by itself; a candidate with agos-guard must reach level 2; normal v0.2.0 upgrade with real logins gets a trial and stays when healthy."""
+    # 1. Upgrade from v0.2.0 (older=True, knows=False, level 1, real login in journal) to a broken candidate (older=False, level 1): must roll back.
+    m = Machine(keys={GOOD: [KEYS["old"]], BAD: [KEYS["old"]]})
+    orig = m.ways
+    m.ways = lambda can: {**orig(can), "older": m.system() == GOOD, "knows": False, "own": 1,
+                          "cards": {"eth0": {"up": True, "carrier": True, "addresses": {"4": "a"}, "logins": {"4": 1}}}}
+    m.enter("old")
+    trial_of(m, BAD)
+    check("v0.2.0 with real login starts a trial", g.STATE.exists())
+    end = m.watch(1000)
+    check("broken candidate scoring level 1 rolls back to v0.2.0", end == "over" and m.system() == GOOD and m.activations >= 1, (end, m.system(), m.activations))
+
+    # 2. Opposite fault: normal first upgrade from v0.2.0 (level 1 + real login) to a healthy release with agos-guard (level 2): gets a trial and stays.
+    m = Machine(keys={GOOD: [KEYS["old"]], BAD: [KEYS["old"]]})
+    orig = m.ways
+    m.ways = lambda can: {**orig(can), "older": m.system() == GOOD, "knows": m.system() != GOOD,
+                          "own": 1 if m.system() == GOOD else 2,
+                          "cards": {"eth0": {"up": True, "carrier": True, "addresses": {"4": "a"}, "logins": {"4": 1 if m.system() == GOOD else 2}}}}
+    m.enter("old")
+    trial_of(m, BAD)
+    check("normal v0.2.0 upgrade starts a trial", g.STATE.exists())
+    end = m.watch(1000)
+    check("healthy upgrade from v0.2.0 stays", end == "over" and m.system() == BAD and not m.activations, (end, m.system(), m.activations))
+
+    # 3. Already broken machine refusing every key (level 1, no real login of a key that is there): no trial, repair replacing keys stays.
+    for older in (True, False):
+        m = Machine(keys={GOOD: [KEYS["old"]], BAD: [KEYS["new"]]})
+        orig = m.ways
+        m.ways = lambda can, orig=orig, m=m, older=older: {**orig(can), "older": older and m.system() == GOOD, "knows": not older,
+                              "own": 1 if m.system() == GOOD else 2,
+                              "cards": {"eth0": {"up": True, "carrier": True, "addresses": {"4": "a"}, "logins": {"4": 1 if m.system() == GOOD else 2}}}}
+        if not older:
+            # Even with an older journal login, a system that already has agos-guard refusing our key (level 1) is broken now.
+            m.enter("old")
+        SAID.clear()
+        m.until = m.now + 1000
+        m.begin(BAD)
+        m.switch(BAD)
+        check(f"level-1 refusal without proof starts no trial ({older=})", not g.STATE.exists() and any("nothing proves" in s for s in SAID), (older, g.STATE.exists(), SAID[-3:]))
+        end = m.watch(200)
+        check(f"repair replacing keys is not rolled back ({older=})", end == "over" and m.system() == BAD and not m.activations, (older, end, m.system(), m.activations))
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)

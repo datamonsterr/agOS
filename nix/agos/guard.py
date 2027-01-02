@@ -685,7 +685,9 @@ def look_now(before, held):
         way = run("ip", "route", "get", address).returncode if address else 2
         now["client"] = address if way == 0 else None if way in (124, 127) else ""
         if not before:
-            now["keys"] = known_to_work(now["keys"], {key for _, key, _ in came}) or now["keys"]
+            proven = known_to_work(now["keys"], {key for _, key, _ in came})
+            now["proven"] = bool(proven)
+            now["keys"] = proven or now["keys"]
 
     close()
     (RUN / "keys").mkdir(mode=0o755, exist_ok=True)
@@ -732,12 +734,13 @@ def yes(level):
 
 def works(ways):
     """Could somebody log in?"""
-    if ways["others"] or any(yes(level) for card in ways["cards"].values() for level in card["logins"].values()):
+    need = 1 if ways.get("older") and not ways.get("knows") and ways.get("proven") else 2
+    if ways["others"] or any(level is not None and level >= need for card in ways["cards"].values() for level in card["logins"].values()):
         return True
     measured = [level for card in ways["cards"].values()
                 if card["up"] and card["carrier"] and card["addresses"]
                 for level in card["logins"].values() if level is not None]
-    return not measured and yes(ways["own"])
+    return not measured and ways["own"] is not None and ways["own"] >= need
 
 
 def ssh_is_off(system):
@@ -757,7 +760,7 @@ def judge(before, now, working=(), entered=False):
     network = []
     # Somebody else has a key, and that is enough.
     key = [f"the SSH key of {name} does not open this machine any more" for name, can in others.items() if can == 1 and not entered]
-    enough = lambda level: min(level, 1 if now.get("older") and not now["knows"] else 2)
+    enough = lambda level: 1 if now.get("older") and not now["knows"] else 2
     had = {name: {f: level for f, level in card["logins"].items() if yes(level)} for name, card in before["cards"].items()}
     had = {name: logins for name, logins in had.items() if logins}
     if before.get("guessed") and any(yes(level) and level >= enough(2) for card in now["cards"].values() for level in card["logins"].values()):
@@ -910,7 +913,10 @@ def begin(new, by):
             say(f"nobody could test whether you can log in here, so this change does not go back by itself: {ways['why']}")
             return
         if not works(ways):
-            say("nobody can log in here now. So nobody can lose that, and this change does not go back by itself")
+            if any(level == 1 for level in (ways["own"], *(l for c in ways["cards"].values() for l in c["logins"].values()))):
+                say("nothing proves that somebody can log in here now (SSH only refused our key). So this change does not go back by itself")
+            else:
+                say("nobody can log in here now. So nobody can lose that, and this change does not go back by itself")
             return
         for name, card in ways["cards"].items():
             if None in card["logins"].values() or (card["up"] and card["carrier"] and set(card["addresses"]) - set(card["logins"])):
