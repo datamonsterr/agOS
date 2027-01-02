@@ -110,7 +110,7 @@ test "a store path in packages is accepted, kept in references, and never looked
         std.sys.write_text("$pkg/bin/cached-tool", "hi")?
         let t = tree(BASE, m, index(), [], Map.new())?
         assert leaf_of(t, "tools/bin/cached-tool")? == .Link { to: "$pkg/bin/cached-tool" }
-        let new = system(BASE, m, index(), [], Map.new())?
+        let new = system(BASE, m, index(), [], Map.new(), [])?
         assert references(new.archive.view_of(), [BASE, pkg.clone(), FD]).contains(pkg)
     }
 }
@@ -127,7 +127,7 @@ test "a store path in service packages is accepted, put in PATH, and kept in ref
         assert package_paths(m, index()).contains(pkg)
         let t = tree(BASE, m, index(), [], Map.new())?
         assert text_of(t, "units/app.service")?.contains("PATH=$pkg/bin:")
-        let new = system(BASE, m, index(), [], Map.new())?
+        let new = system(BASE, m, index(), [], Map.new(), [])?
         assert references(new.archive.view_of(), [BASE, pkg.clone(), FD]).contains(pkg)
     }
 }
