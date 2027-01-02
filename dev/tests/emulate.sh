@@ -82,12 +82,17 @@ build_arm64_drv() { # BUILDER ARG EXPECT_OUT
   local out
   out=$(remote_bash "$1" "$2" "$3" <<'SH'
 builder=$1 arg=$2 expect=$3
-out=$(nix-build --no-out-link --option substitute false -E "derivation {
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
+if ! out=$(nix-build --no-out-link --option substitute false -E "derivation {
   name = \"agos-arm64-drv-$arg\";
   system = \"aarch64-linux\";
   builder = builtins.storePath \"$builder\";
   args = [ \"$arg\" ];
-}" 2>&1)
+}" 2>"$err"); then
+  cat "$err" >&2
+  exit 1
+fi
 got=$(<"$out")
 if [[ $got != "$expect" ]]; then
   echo "expected $expect, got $got" >&2
@@ -414,13 +419,9 @@ unrelated_switch_keeps_service() {
 }
 
 survives_reboot() {
-  local bins=${built[1]} start=$SECONDS out
-  in_vm 'echo b | sudo tee /proc/sysrq-trigger' </dev/null >/dev/null 2>&1 || true
-  sleep 1
-  until ssh_wait=2 in_vm true </dev/null >/dev/null 2>&1; do
-    ((SECONDS - start < 60)) || { echo "VM did not come back after reboot" >&2; return 1; }
-    sleep 0.3
-  done
+  local bins=${built[1]} out
+  halt
+  up "$(<"$state/vm")" || return
   out=$(remote_bash "$bins" <<'SH'
 bins=$1
 unit=$(systemctl list-units --all --plain --no-legend "emulate*.service" | awk '{print $1}' | head -n 1)
@@ -452,13 +453,18 @@ undo_while_running_and_after() {
   out=$(remote_bash "$bins" <<'SH'
 bins=$1
 work=$(mktemp -d /tmp/agos-emu-undo.XXXXXX)
-"$bins/bin/arm64-sleep" "$work/started" "$work/finished" </dev/null >/dev/null 2>&1 &
+"$bins/bin/arm64-sleep" "$work/started" "$work/finished" </dev/null >"$work/out" 2>"$work/err" &
 pid=$!
 echo "$pid $work" > /tmp/agos-emu-undo.state
 for _ in $(seq 50); do
   [[ -s $work/started ]] && break
   sleep 0.05
 done
+if [[ ! -s $work/started ]]; then
+  echo "arm64-sleep did not create $work/started:" >&2
+  cat "$work/err" >&2 || true
+  exit 1
+fi
 grep -Fx started-42 "$work/started"
 echo agos-emulate-sleeping
 SH
