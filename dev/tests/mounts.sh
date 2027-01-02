@@ -462,7 +462,9 @@ EOF
 $(wait_mount_snippet)
 wait_mount /home/agent/agos/firstboot
 systemctl stop home-agent-agos-firstboot.mount
+! mountpoint -q /home/agent/agos/firstboot || exit 1
 echo keep >/home/agent/agos/firstboot/machines.blood
+sync -f /home/agent/agos/firstboot
 EOF
   # Reboot with a real mount (/srv/bind) plus missing disk and missing RAID.
   halt
@@ -475,6 +477,11 @@ if [[ \$got != bind-42 ]]; then echo "/srv/bind after reboot token=\$got want=bi
 if mountpoint -q /srv/missing; then echo "/srv/missing unexpectedly mounted"; exit 1; fi
 if mountpoint -q /srv/missingraid; then echo "/srv/missingraid unexpectedly mounted"; exit 1; fi
 systemctl start home-agent-agos-firstboot.mount
+if mountpoint -q /home/agent/agos/firstboot; then
+  systemctl status home-agent-agos-firstboot.mount
+  echo "the mount covered local config"
+  exit 1
+fi
 [[ \$(</home/agent/agos/firstboot/machines.blood) == keep ]]
 EOF
   in_vm 'sudo agos-check' </dev/null >"$state/check" 2>&1 || { cat "$state/check"; return 1; }
