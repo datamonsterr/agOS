@@ -47,6 +47,7 @@ import http.server, os, ssl
 
 os.chdir("/tmp/ew-tls/www")
 class H(http.server.SimpleHTTPRequestHandler):
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, "": "text/plain"}
     def log_message(self, *_):
         pass
 
