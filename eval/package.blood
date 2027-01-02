@@ -3,5 +3,6 @@ Package {
     name: "eval"
     version: "0.1.0"
     entry: "eval.main"
+    ffi: Ffi {}
     caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]
 }

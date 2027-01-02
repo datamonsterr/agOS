@@ -6,6 +6,7 @@
   blood,
   clang,
   glibc,
+  python3,
   writeShellScript,
 }:
 runCommand "agos-eval"
@@ -25,4 +26,8 @@ runCommand "agos-eval"
     cd src/eval
     mkdir -p $out/bin
     blood build eval.main -o $out/bin/eval
+    cp ${../eval/processes.py} processes.py
+    cp ${../eval/test_processes.py} test_processes.py
+    ${lib.getExe python3} -IS test_processes.py
+    cp processes.py $out/bin/
   ''

@@ -83,7 +83,7 @@ pub fn boot_to_work() -> Vec<Raw> needs { std.sys.Clock, std.sys.Env, std.sys.Pr
     // The rest of this function is work of the eval, and does not count.
     right_size("G8")?
     let _ = timed("agos box rm", app()?)?
-    no_box()?
+    no_box_after_boot()?
     let _ = sh("agos-check", "/")?
     let said = sh("systemctl show -p InitRDTimestampMonotonic -p UserspaceTimestampMonotonic --value", "/")?.split_whitespace()
     if said.len() != 2 { fail Broken { text: "systemd does not say when it started" } }

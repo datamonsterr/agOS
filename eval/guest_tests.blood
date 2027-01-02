@@ -31,6 +31,19 @@ priv fn refusal(goal: str, key: str) -> str needs { std.sys.Clock, std.sys.Env, 
     }
 }
 
+test "a broken snapshot has no count and G8 keeps its old check across the power cut" {
+    provide { std.sys.Clock.Test, FakeVm("processes.py"), std.sys.Env.Test, std.sys.Stdio.Null } {
+        std.sys.Env.Test.set("HOME", "/home/agent")
+        assert refusal("G8", "ready").is_empty()
+        assert refusal("G5", "one").contains("processes.py is broken")
+        let failed = try {
+            let _ = left()?
+            false
+        } catch { Broken { .. } => true }
+        assert failed
+    }
+}
+
 test "a VM that is not healthy, or that still has the last box, gives no number" {
     // What is broken, and a part of what the eval says about it. "kind=things" is the look for a box that is still there.
     let cases: Vec<(str, str, str, str)> = [

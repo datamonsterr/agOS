@@ -1,0 +1,62 @@
+namespace eval
+
+/// lsns -t net -o UID,NS uses the owner of /proc/PID of the lowest member PID.
+/// A namespace without a member has UID 0 in that list and never passes the trace filter.
+@derive(Copy)
+pub struct Network { pid: u64, uid: u32, inode: u64 }
+
+pub fn member(mut found: Vec<Network>, pid: u64, uid: u32, inode: u64) {
+    let row = Network { pid, uid, inode }
+    if found.find_index({ n => n.inode == inode }) is .Some(i) {
+        if pid < found[i].pid { found[i] = row }
+    } else { found.push(row) }
+}
+
+priv fn problem(path: str, code: i32) -> Broken { Broken { text: "networks: $path: errno $code" } }
+
+/// Bind both stats to the same process. Only its disappearance may be ignored.
+priv fn inspect(path: str, pid: u64, mut found: Vec<Network>) needs { std.os.Libc, std.sys.Stdio } fails { std.os.Errno, Broken } {
+    let dir = std.os.DirFd.open_dir(path)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let uid = std.sys.stat_uid(dir.fstatat(".", 0)?)
+    let network = dir.fstatat("ns/net", 0) catch {
+        std.os.Errno { code } => {
+            if code == std.os.ENOENT || code == std.os.ESRCH { return }
+            // proc_ns_get_link also returns EACCES when the task has been reaped.
+            // Looking up stat needs that task, even if the open directory itself still exists.
+            if code == std.os.EACCES {
+                let _ = dir.fstatat("stat", 0) catch {
+                    std.os.Errno { code: other } => {
+                        if other != std.os.ENOENT && other != std.os.ESRCH { fail problem("$path/stat", other) }
+                        std.sys.Stdio.eprintln("networks: $path/ns/net: errno $code, task gone")
+                        return
+                    }
+                }
+            }
+            fail problem("$path/ns/net", code)
+        }
+    }
+    let inode = std.sys.stat_ino(network)
+    member(mut found, pid, uid, inode)
+}
+
+pub fn networks(root: str) -> Vec<Network> needs { std.os.Libc, std.sys.Stdio } fails { Broken } {
+    let dir = std.os.DirFd.open_dir(root) catch { std.os.Errno { code } => fail problem(root, code) }
+    defer std.os.DirFd.close_quiet(move dir)
+    let entries = dir.list_dir() catch { std.os.Errno { code } => fail problem(root, code) }
+    let found: Vec<Network> = []
+    for entry in entries {
+        let pid = std.num.parse_u64(entry.name) catch {
+            std.Malformed { .. } => continue
+            std.Overflow { .. } => fail Broken { text: "networks: invalid PID $root/${entry.name}" }
+        }
+        let path = "$root/${entry.name}"
+        inspect(path, pid, mut found) catch {
+            Broken { text } => fail Broken { text }
+            std.os.Errno { code } => if code != std.os.ENOENT && code != std.os.ESRCH { fail problem(path, code) }
+        }
+    }
+    if found.is_empty() { fail Broken { text: "networks: $root: no members, even this process is missing" } }
+    found.sort_by { a, b => if a.inode < b.inode { .Less } else if a.inode > b.inode { .Greater } else { .Equal } }
+    found
+}

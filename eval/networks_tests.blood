@@ -1,0 +1,12 @@
+namespace eval
+
+test "the lowest member PID owns the network, even when a later member is the only agent" {
+    let found: Vec<Network> = []
+    member(mut found, 51, 1000, 7)
+    member(mut found, 23, 0, 7)
+    member(mut found, 80, 1001, 7)
+    member(mut found, 17, 1002, 8)
+    assert found.len() == 2
+    assert found[0].uid == 0
+    assert found[1].uid == 1002
+}

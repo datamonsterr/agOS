@@ -564,15 +564,20 @@ compare() {
 }
 
 table() {
-  local goal failed=0
+  local goal failed=0 new=$built
   has_base || return
-  folder_old=$code folder_new=$code built_new=$built
+  folder_old=$code folder_new=$code
   program_of "$base" && built_old=$built || return
   used=("$code")
   start_vm "$code" .agos/eval-vm || return 1
   echo "The evals of the base, and then the ones of this code, on the same agOS:"
   # Another number is no failure here, and the review says if it is right. A number that is missing is one.
-  for goal in "$@"; do take_turns "${goal%%.*}" "$(key_of "$goal")" || failed=1; done
+  for goal in "$@"; do
+    # Both evals use this disk. G7 has no boxes and starts directly from systemd.
+    built_new=$new
+    [[ ${goal%%.*} == G7 ]] || built_new="AGOS_EVAL_SIDE=new $new"
+    take_turns "${goal%%.*}" "$(key_of "$goal")" || failed=1
+  done
   return "$failed"
 }
 
