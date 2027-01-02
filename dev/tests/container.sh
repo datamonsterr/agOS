@@ -197,7 +197,7 @@ check_second_image_keeps_unchanged_and_undo() {
     return 1
   }
   ctr_clear_reg_log || return
-  in_vm agos undo </dev/null || return
+  ctr_undo || return
   ctr_assert_reg_empty || return
   ctr_check_info host 127.0.0.1 "$CTR_PORT_OPEN" v1 salt-b seed-from-host quoted-ok-42
 }
@@ -254,7 +254,7 @@ EOF
     return 1
   }
   ctr_clear_reg_log || return
-  in_vm agos undo </dev/null || return
+  ctr_undo || return
   ctr_assert_reg_empty || return
   ctr_check_info host 127.0.0.1 "$CTR_PORT_OPEN" v1 salt-b seed-from-host quoted-ok-42
 }

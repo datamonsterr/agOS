@@ -36,6 +36,10 @@ EOF
 
 apply_ctr_config() { write_ctr_config "$@" && apply "$try"; }
 
+ctr_undo() {
+  in_vm 's=${EPOCHREALTIME/./}; agos undo && echo "--    undo: $(((${EPOCHREALTIME/./} - s) / 1000)) ms"' </dev/null
+}
+
 ctr_part_app() { # DIGEST SALT
   cat <<EOF
 container(
@@ -48,7 +52,7 @@ container(
     EnvVar { name: "APP_NOTE", value: "a b \$\$HOME \\"c\\"" },
     EnvVar { name: "PATH", value: "/nonexistent" },
   ],
-  "serve $CTR_PORT_OPEN /data /cfg /quoted",
+  "serve $CTR_PORT_OPEN /data /cfg /quoted 'a b' \\"\$\$HOME\\" ; * '' 100%",
 )
 EOF
 }
@@ -469,7 +473,6 @@ canary="ctr-secret-$RANDOM-$(date +%s%N)"
 printf '%s' "$canary" >/run/agos/keys/demo.key.new
 chmod 0600 /run/agos/keys/demo.key.new
 mv -fT /run/agos/keys/demo.key.new /run/agos/keys/demo.key
-printf '%s' "$canary" >/run/agos-ctr-canary
 
 # Start local registry and silent registry as transient units.
 systemctl stop agos-ctr-reg agos-ctr-silent 2>/dev/null || true
@@ -606,6 +609,7 @@ if want_seed:
     assert body.get("cfg_seed") == want_seed, f"cfg_seed got {body.get('cfg_seed')!r}, want {want_seed!r}"
 if want_quoted:
     assert body.get("quoted_marker") == want_quoted, f"quoted_marker got {body.get('quoted_marker')!r}, want {want_quoted!r}"
+    assert body["argv"][5:] == ["a b", "\$HOME", ";", "*", "", "100%"], "container command arguments changed"
 print("info-ok")
 PY
 EOF
@@ -763,8 +767,8 @@ ctr_check_secret() { # SERVICE HOST PORT
   local svc=$1 host=$2 port=$3 out
   out=$(remote_bash 2>&1 <<EOF
 $CTR_PY
-canary=\$(</run/agos-ctr-canary)
-[[ -n \$canary ]] || { echo "FAIL: missing /run/agos-ctr-canary"; exit 1; }
+canary=\$(</run/agos/keys/demo.key)
+[[ -n \$canary ]] || { echo "FAIL: missing demo.key"; exit 1; }
 deadline=\$((SECONDS + 10))
 got=
 while true; do
@@ -774,7 +778,7 @@ while true; do
   ((SECONDS < deadline)) || { echo "FAIL: http://$host:$port/secret/demo.key did not answer:"; cat /tmp/ctr-secret.err; exit 1; }
   sleep 0.2
 done
-[[ \$got == "\$canary" ]] || { echo "FAIL: container secret mismatch (got '\$got', want canary)"; exit 1; }
+[[ \$got == "\$canary" ]] || { echo "FAIL: container secret mismatch"; exit 1; }
 uid=\$("\$py" -c "import json, sys, urllib.request; print(json.loads(urllib.request.urlopen(sys.argv[1], timeout=2).read())['uid'])" "http://$host:$port/info")
 [[ \$uid == 999 ]] || { echo "FAIL: secret container uid got '\$uid', want 999"; exit 1; }
 mode=\$(stat -c '%U:%G:%a' "/run/$svc")
@@ -783,12 +787,15 @@ if runuser -u agent -- cat "/run/$svc/demo.key" >/dev/null 2>&1 || runuser -u ag
   echo "FAIL: agent could read secret under /run/$svc"
   exit 1
 fi
-if grep -qF -- "\$canary" "/run/current-system/units/$svc.service"; then
-  echo "FAIL: secret canary leaked into unit file"
+unit=\$(<"/run/current-system/units/$svc.service")
+info=\$(podman --root "$CTR_ROOT_STORE" inspect "$svc" </dev/null)
+log=\$(journalctl -b -u "$svc.service" --no-pager)
+if [[ \$unit == *"\$canary"* || \$info == *"\$canary"* || \$log == *"\$canary"* ]]; then
+  echo "FAIL: key found in the unit, podman inspect or service journal"
   exit 1
 fi
-if podman --root "$CTR_ROOT_STORE" inspect "$svc" </dev/null | grep -qF -- "\$canary"; then
-  echo "FAIL: secret canary leaked into podman inspect"
+if ! jq -e 'any(.[0].Mounts[]; .Destination == "/run/secrets" and .RW == false)' <<<"\$info"; then
+  echo "FAIL: missing read-only /run/secrets mount"
   exit 1
 fi
 echo secret-ok
