@@ -1,0 +1,64 @@
+namespace compose
+
+const QEMU_KVM: str = "/nix/store/0000000000000000000000000000000q-qemu-kvm"
+
+priv fn vm_index() -> Index {
+    Index { text: "fd\t$FD\tfd\npython3\t$FD $RG\t\nqemu_kvm\t$QEMU_KVM\tqemu-kvm\nripgrep\t$RG\trg\n" }
+}
+
+priv fn vm_store() needs { std.sys.Fs } fails { std.sys.IoError } {
+    store()?
+    std.sys.Fs.make_dir_all("$QEMU_KVM/bin")?
+    std.sys.write_text("$QEMU_KVM/bin/qemu-kvm", "")?
+}
+
+test "compose turns vm() into an agent unit without opening firewall ports or adding agos/live" {
+    provide { std.sys.MemFs } {
+        vm_store()?
+        let m = machine([])
+        m.parts = [fleet.vm("box", "/var/lib/vm-box/disk.qcow2", 256, [18121])]
+        let t = tree(BASE, m, vm_index(), [], Map.new())?
+        let unit = text_of(t, "units/vm-box.service")?
+        assert unit.contains("User=agent\n")
+        assert unit.contains("StateDirectory=vm-box\n")
+        assert unit.contains("Slice=agos.slice\n")
+        assert unit.contains("$QEMU_KVM/bin")
+        assert !unit.contains("libvirt") && !unit.contains("swtpm") && !unit.contains("tpm")
+        assert leaf_of(t, "units/multi-user.target.wants/vm-box.service")? == .Link { to: "../vm-box.service" }
+        assert !t.leaves.contains("agos/live")
+        assert !t.leaves.contains("agos/ports4") || !text_of(t, "agos/ports4")?.contains("18121")
+        assert !t.leaves.contains("agos/ports6") || !text_of(t, "agos/ports6")?.contains("18121")
+
+        // An unrelated package change keeps the vm unit identical so the guest is not restarted.
+        let m_other = m.clone()
+        m_other.packages = ["ripgrep"]
+        let t_other = tree(BASE, m_other, vm_index(), [], Map.new())?
+        assert text_of(t_other, "units/vm-box.service")? == unit
+
+        // Changing memory, disk or ports changes the unit text.
+        let m_mem = machine([])
+        m_mem.parts = [fleet.vm("box", "/var/lib/vm-box/disk.qcow2", 512, [18121])]
+        assert text_of(tree(BASE, m_mem, vm_index(), [], Map.new())?, "units/vm-box.service")? != unit
+
+        let m_port = machine([])
+        m_port.parts = [fleet.vm("box", "/var/lib/vm-box/disk.qcow2", 256, [18122])]
+        assert text_of(tree(BASE, m_port, vm_index(), [], Map.new())?, "units/vm-box.service")? != unit
+
+        let m_disk = machine([])
+        m_disk.parts = [fleet.vm("box", "/var/lib/vm-box/other.qcow2", 256, [18121])]
+        assert text_of(tree(BASE, m_disk, vm_index(), [], Map.new())?, "units/vm-box.service")? != unit
+    }
+}
+
+test "compose handles vm() with no forwarded ports" {
+    provide { std.sys.MemFs } {
+        vm_store()?
+        let m = machine([])
+        m.parts = [fleet.vm("idle", "/tmp/idle.qcow2", 128)]
+        let t = tree(BASE, m, vm_index(), [], Map.new())?
+        let unit = text_of(t, "units/vm-idle.service")?
+        assert unit.contains("User=agent\n")
+        assert !unit.contains("hostfwd=")
+        assert !t.leaves.contains("agos/live")
+    }
+}

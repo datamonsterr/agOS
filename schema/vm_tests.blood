@@ -1,0 +1,123 @@
+namespace fleet
+
+priv fn vm_machine(part: Part) -> Machine {
+    let m = sample()
+    m.parts = [part.clone()]
+    m
+}
+
+priv fn vm_with_ctl(prefix: str, b: u8, suffix: str) -> str {
+    let raw: Vec<u8> = std.bytes.of_str(prefix)
+    raw.push(b)
+    for i in 0..suffix.len() { raw.push(suffix.byte(i)) }
+    std.text.from_utf8(raw) ?? ""
+}
+
+test "VmInvalid reasons explain the vm name, disk, memory and port" {
+    let cases: Vec<(VmInvalid, str)> = [
+        (.BadVmName { name: "bad name" }, "bad name"),
+        (.BadVmDisk { name: "box", disk: "rel.qcow2" }, "rel.qcow2"),
+        (.BadVmMemory { name: "box", memory_mb: 0 }, "0"),
+        (.BadVmPort { name: "box", port: 22 }, "22"),
+        (.DuplicateVmPort { name: "box", port: 8080 }, "8080"),
+    ]
+    for (reason, token) in cases {
+        let msg = reason.explain()
+        assert msg.contains(token)
+        assert reason.to_invalid() == .Area { text: msg }
+    }
+}
+
+test "vm returns a Part running qemu-kvm as agent with UEFI, user net, loopback ports and 60 s stop" {
+    let p = vm("box", "/var/lib/vm-box/disk.qcow2", 256, [18121, 18122])
+    assert p.refused == []
+    assert problems(vm_machine(p)) == []
+    assert p.packages.contains("qemu_kvm")
+    assert p.open_ports == []
+    assert p.ports == []
+    assert p.services.len() == 1
+    let s = p.services[0]
+    assert s.name == "vm-box"
+    assert s.user is .Agent
+    assert s.when is .Always
+    assert s.open_ports == []
+    assert s.ports == []
+    let run = s.run
+    assert run.contains("qemu-kvm") || run.contains("qemu-system-x86_64")
+    assert run.contains("/var/lib/vm-box/disk.qcow2")
+    assert run.contains("256")
+    assert run.contains("edk2") || run.contains("OVMF") || run.contains("pflash")
+    assert run.contains("user")
+    assert run.contains("127.0.0.1:18121-:18121")
+    assert run.contains("127.0.0.1:18122-:18122")
+    assert !run.contains("::18121") && !run.contains("0.0.0.0:18121")
+    assert !run.contains("libvirt") && !run.contains("swtpm") && !run.contains("tpm")
+    assert !s.more.contains("libvirt") && !s.more.contains("swtpm") && !s.more.contains("tpm")
+    assert s.more.contains("TimeoutStopSec=60") || s.more.contains("TimeoutStopSec=65") ||
+        s.more.contains("TimeoutStopSec=70") || s.more.contains("TimeoutStopSec=90")
+}
+
+test "vm without ports forwards nothing and accepts name length edges" {
+    for name in ["a", "my-vm-1", "a2345678901234567890123"] {
+        let p = vm(name, "/tmp/guest.qcow2", 128)
+        assert p.refused == []
+        assert problems(vm_machine(p)) == []
+        assert p.services.len() == 1
+        assert p.services[0].name == "vm-$name"
+        assert !p.services[0].run.contains("hostfwd=")
+    }
+}
+
+test "vm refuses invalid names including shell and systemd metacharacters" {
+    let bad: Vec<str> = [
+        "", "-box", "box-", "Box", "a23456789012345678901234",
+        "a;id", "a$$(id)", "a'b", "a\"b", "a b", "a/b", "a%i", "a@b",
+        "a\nb", "a\rb", vm_with_ctl("a", 0, "b"), "a\\",
+    ]
+    for name in bad {
+        let p = vm(name, "/tmp/guest.qcow2", 128)
+        assert !p.refused.is_empty()
+        assert !problems(vm_machine(p)).is_empty()
+    }
+}
+
+test "vm refuses invalid disk paths and safely handles or refuses commas" {
+    let bad: Vec<str> = [
+        "", "guest.qcow2", "var/lib/guest.qcow2",
+        "/tmp/a\nb.qcow2", "/tmp/a\rb.qcow2", vm_with_ctl("/tmp/a", 0, ".qcow2"),
+        "/tmp/guest\\",
+    ]
+    for disk in bad {
+        let p = vm("box", disk, 128)
+        assert !p.refused.is_empty()
+        assert !problems(vm_machine(p)).is_empty()
+    }
+    let comma = vm("box", "/tmp/a,format=raw.qcow2", 128)
+    let refused = !comma.refused.is_empty()
+    let escaped = comma.services.len() == 1 && comma.services[0].run.contains("a,,format=raw.qcow2")
+    assert refused || escaped
+}
+
+test "vm refuses zero memory and invalid or duplicate ports" {
+    let zero_mem = vm("box", "/tmp/guest.qcow2", 0)
+    assert !zero_mem.refused.is_empty()
+    assert !problems(vm_machine(zero_mem)).is_empty()
+
+    let bad_ports: Vec<u64> = [0, 22, 65536]
+    for port in bad_ports {
+        let p = vm("box", "/tmp/guest.qcow2", 128, [port])
+        assert !p.refused.is_empty()
+        assert !problems(vm_machine(p)).is_empty()
+    }
+
+    let dup = vm("box", "/tmp/guest.qcow2", 128, [18121, 18121])
+    assert !dup.refused.is_empty()
+    assert !problems(vm_machine(dup)).is_empty()
+
+    let ok_ports: Vec<u64> = [1, 18121, 65535]
+    for port in ok_ports {
+        let p = vm("box", "/tmp/guest.qcow2", 128, [port])
+        assert p.refused == []
+        assert problems(vm_machine(p)) == []
+    }
+}

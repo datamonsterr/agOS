@@ -87,3 +87,13 @@ pub fn container(
     service.more = more
     Part { services: [service], images: [reference], refused }
 }
+
+/// Run a virtual machine with qemu-kvm, UEFI firmware, writable variables and QEMU user networking.
+/// Ports are published on 127.0.0.1 unless a Port opens them.
+pub fn vm(name: str, disk: str, memory_mb: u64, ports: Vec<u64> = []) -> Part {
+    let _ = name
+    let _ = disk
+    let _ = memory_mb
+    let _ = ports
+    Part {}
+}

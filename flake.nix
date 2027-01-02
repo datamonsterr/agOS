@@ -52,13 +52,15 @@
         config.allowUnfree = true;
         inherit (pkgs) overlays;
       };
-      devVm =
+      devVmConfig =
         extra:
         (ours fleet.vm [
           ./nix/dev-vm.nix
           extra
-        ]).config.system.build;
-      dev = devVm { };
+        ]).config;
+      devVm = extra: (devVmConfig extra).system.build;
+      devConfig = devVmConfig { };
+      dev = devConfig.system.build;
       installed =
         boot: extra:
         (ours
@@ -209,6 +211,12 @@
         # Only the three agent profile tests need OpenCode in their VM.
         dev-opencode = pkgs.opencode;
         dev-emulate-bins = pkgs.callPackage ./nix/dev-emulate-bins.nix { };
+        # Only dev/tests/vm.sh needs QEMU and the tiny UEFI guest image offline.
+        dev-qemu-kvm = pkgs.qemu_kvm;
+        dev-vm-guest = pkgs.callPackage ./nix/dev-vm-guest.nix {
+          kernel = devConfig.boot.kernelPackages.kernel;
+          modulesTree = devConfig.system.modulesTree;
+        };
         # dev/eval runs it in the VM.
         eval = pkgs.callPackage ./nix/eval.nix { };
         # For the tests of agos-activate: a good change, and one that locks you out.
