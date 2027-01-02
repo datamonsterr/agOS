@@ -545,6 +545,27 @@ priv fn find_marketplace_children(root: str) -> Vec<str> needs { std.sys.Fs } fa
     found
 }
 
+priv fn read_prompts_dir(root: str, sub: str, use_fm_name: bool, warn_nested: bool, plugin_name: str, mut warnings: Vec<str>) -> Vec<PlugPrompt> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<PlugPrompt> = []
+    if !is_dir("$root/$sub")? { return out }
+    for e in std.sys.Fs.list("$root/$sub")? {
+        if e.kind is .Dir && !e.name.starts_with(".") {
+            if warn_nested {
+                warnings.push("plugin \"$plugin_name\": nested folder \"$sub/${e.name}\" is not read for Codex or OpenCode")
+            }
+            continue
+        }
+        if !e.name.ends_with(".md") { continue }
+        let raw: Option<str> = try std.sys.Fs.read_text("$root/$sub/${e.name}")
+        let .Some(text) = raw else { continue }
+        let stem = e.name[0..e.name.len() - 3].clone()
+        let (_, fm_name, desc, body) = fleet.parse_frontmatter(replace_root(text, root))
+        let pname = if use_fm_name && !fm_name.is_empty() { fm_name } else { stem.clone() }
+        out.push(PlugPrompt { stem, name: pname, description: desc, text: body })
+    }
+    out
+}
+
 priv fn load_plugin(p: fleet.Plugin, root: str) -> (Option<LoadedPlugin>, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let errs: Vec<str> = []
     let warnings: Vec<str> = []
@@ -621,42 +642,8 @@ priv fn load_plugin(p: fleet.Plugin, root: str) -> (Option<LoadedPlugin>, Vec<st
         }
     }
 
-    let commands: Vec<PlugPrompt> = []
-    if is_dir("$root/commands")? {
-        for e in std.sys.Fs.list("$root/commands")? {
-            if e.kind is .Dir && !e.name.starts_with(".") {
-                if has_codex || has_oc {
-                    warnings.push("plugin \"${p.name}\": nested folder \"commands/${e.name}\" is not read for Codex or OpenCode")
-                }
-                continue
-            }
-            if !e.name.ends_with(".md") { continue }
-            let raw: Option<str> = try std.sys.Fs.read_text("$root/commands/${e.name}")
-            let .Some(text) = raw else { continue }
-            let stem = e.name[0..e.name.len() - 3].clone()
-            let (_, _, desc, body) = fleet.parse_frontmatter(replace_root(text, root))
-            commands.push(PlugPrompt { stem: stem.clone(), name: stem, description: desc, text: body })
-        }
-    }
-
-    let subagents: Vec<PlugPrompt> = []
-    if is_dir("$root/agents")? {
-        for e in std.sys.Fs.list("$root/agents")? {
-            if e.kind is .Dir && !e.name.starts_with(".") {
-                if has_codex || has_oc {
-                    warnings.push("plugin \"${p.name}\": nested folder \"agents/${e.name}\" is not read for Codex or OpenCode")
-                }
-                continue
-            }
-            if !e.name.ends_with(".md") { continue }
-            let raw: Option<str> = try std.sys.Fs.read_text("$root/agents/${e.name}")
-            let .Some(text) = raw else { continue }
-            let stem = e.name[0..e.name.len() - 3].clone()
-            let (_, fm_name, desc, body) = fleet.parse_frontmatter(replace_root(text, root))
-            let aname = if fm_name.is_empty() { stem.clone() } else { fm_name }
-            subagents.push(PlugPrompt { stem, name: aname, description: desc, text: body })
-        }
-    }
+    let commands = read_prompts_dir(root, "commands", false, has_codex || has_oc, p.name, mut warnings)?
+    let subagents = read_prompts_dir(root, "agents", true, has_codex || has_oc, p.name, mut warnings)?
 
     if !errs.is_empty() { return (.None, errs) }
     let has_any = !skills.is_empty() || !commands.is_empty() || !subagents.is_empty() ||
