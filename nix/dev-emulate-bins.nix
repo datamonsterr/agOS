@@ -475,7 +475,7 @@ let
     #include <sys/wait.h>
     #include <unistd.h>
 
-    static const char FOOTER_MAGIC[16] = "AGOSAPPIMAGE0002";
+    static const char FOOTER_MAGIC[] = "AGOSAPPIMAGE0002";
 
     static void rm_dir(const char *dir, const char *file) {
       unlink(file);
