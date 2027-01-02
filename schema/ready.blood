@@ -68,7 +68,7 @@ pub fn container(
         run.push(container_keys(name, keys))
         let _ = targets.insert("/run/secrets")
     }
-    more.push("ExecStop=$podman stop -i -t 10 $name\nExecStopPost=$podman rm -f -i $name\n")
+    more.push("ExecStop=$podman stop -i -t 10 $name\nExecStopPost=$podman rm -f -i -v $name\n")
     run.push("exec $podman run -d --replace --rm --cgroups=split --sdnotify=conmon --pull=never --network=host --log-driver=passthrough --name $name")
     let refused: Vec<str> = []
     for folder in folders {

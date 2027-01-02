@@ -521,6 +521,7 @@ done
 tar -C "$stage" -c bin app data cfg quoted run |
   podman --root "$build_store" --runroot "$build_run" --tmpdir "$build_tmp" import \
     --change "USER 999" \
+    --change "VOLUME /scratch" \
     --change "ENV APP_VERSION=v1-nr" \
     --change "ENTRYPOINT [\"$py\", \"/app/server.py\"]" \
     - "127.0.0.1:5000/test/app:v1-nr" >/dev/null

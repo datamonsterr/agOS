@@ -48,8 +48,16 @@ check_container_memory_in_agos_slice() {
 }
 
 check_sigkill_recovery() {
+  local before after
   ctr_check_sigkill_recovery ctr-app 127.0.0.1 "$CTR_PORT_OPEN" v1 || return
+  before=$(in_vm "sudo podman --root $CTR_ROOT_STORE volume ls -q") || return
   ctr_check_sigkill_recovery ctr-secret 127.0.0.1 "$CTR_PORT_SECRET" v1-nr || return
+  after=$(in_vm "sudo podman --root $CTR_ROOT_STORE volume ls -q") || return
+  # Only ctr-secret declares a VOLUME. Each start should leave just its own.
+  [[ -n $before && -n $after && $after != "$before" && $after != *$'\n'* ]] || {
+    echo "expected one new anonymous volume after recovery, got '$after' (was '$before')"
+    return 1
+  }
   check_container_secret
 }
 

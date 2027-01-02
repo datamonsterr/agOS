@@ -70,7 +70,7 @@ test "container produces one root service on host network with required podman a
     assert has_more_line(s.more, "Delegate=yes")
     assert has_more_line(s.more, "KillMode=mixed")
     assert has_more_line(s.more, "ExecStop=$PODMAN $CTR_STORE_FLAGS stop -i -t 10 webapp")
-    assert has_more_line(s.more, "ExecStopPost=$PODMAN $CTR_STORE_FLAGS rm -f -i webapp")
+    assert has_more_line(s.more, "ExecStopPost=$PODMAN $CTR_STORE_FLAGS rm -f -i -v webapp")
 
     assert problems(ctr_machine([p])) == []
     assert problems(ctr_machine([container("byid", IMG_ID)])) == []

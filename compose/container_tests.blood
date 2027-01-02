@@ -41,7 +41,7 @@ test "root container unit uses host network, detached conmon, full podman path a
         assert last_value(unit, "Delegate=") == .Some("yes")
         assert last_value(unit, "KillMode=") == .Some("mixed")
         assert last_value(unit, "ExecStop=") == .Some("$CTR_PODMAN $CTR_STORE_FLAGS stop -i -t 10 webapp")
-        assert last_value(unit, "ExecStopPost=") == .Some("$CTR_PODMAN $CTR_STORE_FLAGS rm -f -i webapp")
+        assert last_value(unit, "ExecStopPost=") == .Some("$CTR_PODMAN $CTR_STORE_FLAGS rm -f -i -v webapp")
 
         let .Some(exec) = last_value(unit, "ExecStart=") else { assert false; return }
         for token in [

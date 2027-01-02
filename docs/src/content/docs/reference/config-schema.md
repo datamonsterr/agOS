@@ -87,7 +87,9 @@ pub fn databases(mysql: str, mongo: str, influx2: str) -> Vec<Part> {
 }
 ```
 
-Append `:ro` for a read-only mount. The image reads [service keys](#service-keys) under `/run/secrets`. Keep secrets out of `env` and `command`. Quotes group command arguments. The host shell does no expansion.
+Map each image `VOLUME` you want to keep in `folders`. An unmapped volume starts empty on each restart. Append `:ro` for a read-only mount.
+
+The image reads [service keys](#service-keys) under `/run/secrets`. Keep secrets out of `env` and `command`. Quotes group command arguments. The host shell does no expansion.
 
 Podman runs as root on the host network. The image can reach localhost. Two programs cannot share a fixed port. For a non-root program choose a port above 1023. The firewall blocks incoming traffic unless a [port rule](#ports) opens it.
 
