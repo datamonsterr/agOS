@@ -58,12 +58,75 @@ jobs:
           case $PART in
             G2.see|G2.shot|G5.one|G5.ten|G6.rm|G6.ten)
               "$ruler/dev/eval" compare "$PART" ;;
-            controls|loss|G3|worktree|G8)
+            controls|lists|loss|G3|worktree|G8)
               tool=$(nix build --quiet --no-link --print-out-paths "path:$ruler#eval")/bin/eval
               AGOS_START_LIMIT=150 dev/vm >"$RUNNER_TEMP/start" 2>&1 || { echo "boot or initial check failed"; exit 1; }
               dev/vm ssh 'test -s /run/agos-guard/trial.json'
               case $PART in
                 controls) python3 -IS "$ruler/eval/test_left.py" host "$tool" "$RUNNER_TEMP/rejected/eval" ;;
+                lists)
+                  dev/vm ssh "$tool prepare G6"
+                  dev/vm ssh 'cat >eval/old.blood' <eval/box.blood
+                  for file in box.blood test_left.py processes.py; do
+                    dev/vm ssh "cat >eval/$file" <"$ruler/eval/$file"
+                  done
+                  dev/vm ssh 'cd eval/trace && python3 -IS -' <<'PY'
+          import runpy, statistics, subprocess, time
+          test = runpy.run_path("../test_left.py")
+          def command(kind, old):
+              cmd = test["script"](old=old, kind=kind, marks=True)
+              # Same in both shells. Mark the command, excluding consumers of its output.
+              timer = '''timed() {
+                local rc
+                echo "$1 start $EPOCHREALTIME" >&2
+                "$@"; rc=$?
+                echo "$1 end $EPOCHREALTIME" >&2
+                return "$rc"
+              }
+              '''
+              shell = cmd[2].replace('echo "$1 start', '''local label=$1
+                if [[ $1 == ls ]]; then
+                  if [[ $2 == -d ]]; then label=containers; else label=netns; fi
+                fi
+                echo "$label start''').replace('echo "$1 end', 'echo "$label end')
+              shell = shell.replace('look() {', timer + 'look() {')
+              for tool in ["ps -eo", "lsns -nr", "ss -Hlntu"]:
+                  shell = shell.replace(tool, "timed " + tool)
+              cmd[2] = shell
+              return cmd
+          def scan(cmd):
+              assert test["trial"].exists()
+              start = time.time()
+              job = subprocess.run(cmd, check=True, capture_output=True, timeout=15)
+              assert job.stdout
+              stamps = {}
+              for line in job.stderr.decode().splitlines():
+                  parts = line.split()
+                  if len(parts) == 3 and parts[1] in ("start", "end"):
+                      key = parts[0] + "-" + parts[1]
+                      assert key not in stamps
+                      stamps[key] = round(1000 * (float(parts[2]) - start), 3)
+              return stamps
+          for kind in ("all", "things"):
+              keys = ["ps", "cat", "containers", "lsns", "netns", "ss"] + (["find"] if kind == "all" else [])
+              cols = [k + "-" + edge for k in keys for edge in ("start", "end")]
+              commands = [command(kind, old) for old in (True, False)]
+              pairs = []
+              print("columns", kind, *cols, flush=True)
+              for i in range(30):
+                  pair = {side: scan(commands[side]) for side in (i % 2, 1 - i % 2)}
+                  assert all(set(row) == set(cols) for row in pair.values()), pair
+                  pairs.append(pair)
+                  for side in (0, 1):
+                      print("sample", kind, i, ("old", "new")[side], *(pair[side][c] for c in cols), flush=True)
+              print("ms: old median, new median, paired delta median and sorted deltas 10 and 21")
+              for c in cols:
+                  a, b = [[p[side][c] for p in pairs] for side in (0, 1)]
+                  delta = sorted(y - x for x, y in zip(a, b))
+                  print("paired", kind, c, *(round(v, 2) for v in
+                        (statistics.median(a), statistics.median(b), statistics.median(delta), delta[9], delta[20])), flush=True)
+          PY
+                  ;;
                 G3) dev/vm ssh "$tool prepare G3 && $tool round G3 one && $tool round G3 three" ;;
                 worktree) dev/vm ssh "$tool prepare G6 && $tool round G6 worktree" ;;
                 G8)
