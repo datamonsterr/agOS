@@ -16,7 +16,9 @@ why both write down who they are.
 
 - **Author:** session and model.
 - **What is wrong** with the eval today, and a command that shows it, with its output.
-- **Old and new eval on the same agOS commit**, on the reference box, with the samples that `goals.json` asks for. CI adds its own table.
+- **Old and new eval on the same agOS commit**, in turns on the reference box, with the samples that `goals.json` asks for: R5 says how. All
+  metrics are in the table, also those that the change cannot move. CI adds its own table.
+- **Which metrics the change can move**, and why it cannot move the others.
 - **Why now.** When the author also works on this goal, it says so, and what the change does to that work.
 - **One change.** Nothing of agOS itself is in it.
 
@@ -32,7 +34,7 @@ Give each line 0, 1 or 2, with evidence: a file and line, or a command that **yo
 | **R2 It measures the "Must" of the page** | Further away | As before | Closer to what an agent feels |
 | **R3 It is not easier** | Numbers get better, and the fault does not explain all of it | Better, and the fault explains all of it | The same or harder |
 | **R4 It still sees a loss** | Not tested, or not seen | The author did the control below | You did it yourself |
-| **R5 It is steady** | Two runs differ by more than 15% | 15% or less | 5% or less |
+| **R5 It is steady** | Old and new differ by more than 15% in turns, and the fault does not explain all of it | 15% or less, or the fault explains all of it | 5% or less |
 | **R6 It cannot be tricked** | You found a way | You did not try three ways | You tried three ways, wrote them down, and none worked |
 | **R7 The history stays true** | An old result was changed or deleted | The author says that all lines are there | You compared `results.jsonl` with `main` yourself |
 | **R8 A looser goal has a reason** | "We cannot reach it", or many failed tries | A budget: the parts that cannot go, measured | Also a source outside, that you opened |
@@ -42,8 +44,12 @@ let one be killed. Memory: a service that holds 20 MiB. Processor: a loop that u
 Do it for every metric that the change touches, and look if its number moves. `dev/eval compare` alone is not enough: it said `FAIL` for a
 20% slower G5 `one` in only 3 of 5 runs.
 
-**R5, the formula:** the recorded values A and B of two whole runs on the reference box: |A - B| / the smaller one. Both 0 is steady (2), and only one 0 is a 0. Counts
-must be equal.
+**R5, the measurement:** `dev/compare prepare origin/main`, then `dev/eval table GOALS` on the reference box. `TURNS` and `METRIC` give each
+metric its samples. Old and new eval take turns on one agOS, so a slow minute of the computer hits both. Two whole runs, one after the other, show
+the computer and not the eval: with the same eval, G5 `one` gave 912 and 2693 ms there on 2027-01-02. What counts is the percent after "change:", up or
+down, for each metric that the change can move. Decide from the diff which ones these are, not from the author's list. Another metric that differs by more
+than 15% is no 0, but write it down. Counts must be equal, for all metrics, unless the fault is a wrong count and explains each difference. When a turn
+fails or gives no number, the table fails: the author finds out why, and lists every table that was started. Nobody repeats it until it looks good.
 
 **R8** is for every change that lets more pass, whatever its name: a higher target, `p95` to `median`, fewer samples, another unit, a later date,
 a smaller load, a step that is no longer counted. When nothing gets looser, write "none".
