@@ -737,6 +737,54 @@ test "H16 unsupported plugin parts warn and non-UTF-8 manifests are refused alon
     }
 }
 
+test "H16 unsupported MCP defaults name the field without printing the fallback" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(PLUG_DIR)?
+        let path = "$PLUG_DIR/.mcp.json"
+        let expr = "$${TOKEN:-PRIVATE_MARKER}"
+        for (field, spec) in [
+            ("command", "{\"command\":\"$expr\"}"),
+            ("args", "{\"command\":\"mcp\",\"args\":[\"$expr\"]}"),
+            ("env", "{\"command\":\"mcp\",\"env\":{\"KEY\":\"$expr\"}}"),
+            ("url", "{\"url\":\"https://example.com/$expr\"}"),
+            ("headers", "{\"url\":\"https://example.com\",\"headers\":{\"Key\":\"$expr\"}}"),
+        ] {
+            std.sys.write_text(path, "{\"demo\":$spec}")?
+            let read = read_mcp_file(path, "warnp", PLUG_DIR, true, true)
+            assert read.codex.is_empty() && read.opencode.is_empty()
+            let msg = std.text.join(read.warnings, "\n")
+            assert !msg.contains("PRIVATE_MARKER")
+            assert msg.contains("demo") && msg.contains(field) && msg.contains(":-")
+        }
+    }
+}
+
+test "H16 a non-object MCP server is named when skipped" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(PLUG_DIR)?
+        std.sys.write_text("$PLUG_DIR/.mcp.json", "{\"malformed\":false}")?
+        let read = read_mcp_file("$PLUG_DIR/.mcp.json", "mixed", PLUG_DIR, true, true)
+        assert read.warnings.any { w => w.contains("mixed") && w.contains("malformed") && w.contains("object") }
+    }
+}
+
+test "H16 warn for unreadable prompts and skills" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        write_full_plugin(PLUG_DIR, "mixed", "ok", "good", "reader", "demo")?
+        std.sys.Fs.make_dir_all("$PLUG_DIR/skills/broken")?
+        let paths = ["commands/c.md", "agents/a.md", "skills/broken/SKILL.md"]
+        for path in paths { std.sys.Fs.write("$PLUG_DIR/$path", [0xff])? }
+        let (loaded, errs) = load_plugin(fleet.Plugin { name: "mixed", from: "p" }, PLUG_DIR)?
+        assert errs == []
+        let .Some(lp) = loaded else { assert false; return }
+        for path in paths {
+            assert lp.warnings.any { w => w.contains("mixed") && w.contains(path) && w.contains("UTF-8") }
+        }
+        assert lp.skills.len() == 1 && lp.commands.len() == 1 && lp.subagents.len() == 1
+    }
+}
+
 test "H16 unsafe plugin filenames are skipped before prepare and live file checks" {
     provide { std.sys.MemFs } {
         write_plugin_base()?
