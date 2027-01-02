@@ -1,0 +1,830 @@
+namespace compose
+
+priv struct PlugSkill {
+    dir: str
+    name: str
+    path: str
+    text: str
+    has_fm: bool
+}
+
+priv struct PlugPrompt {
+    stem: str
+    name: str
+    description: str
+    text: str
+}
+
+priv struct LoadedPlugin {
+    name: str
+    claude_name: str
+    root: str
+    agents: Vec<fleet.Agent>
+    skills: Vec<PlugSkill>
+    commands: Vec<PlugPrompt>
+    subagents: Vec<PlugPrompt>
+    codex_mcp: Vec<(str, std.json.Value)>
+    opencode_mcp: Vec<(str, std.json.Value)>
+    mcp_vars: Vec<(str, str)>
+    hooks: Vec<(str, std.json.Value)>
+    warnings: Vec<str>
+}
+
+priv fn mcp_key_label(name: str) -> str {
+    name.replace("%", "%25").replace(" ", "%20").replace("\t", "%09").replace("\r", "%0D").replace("\n", "%0A")
+}
+
+priv fn resolve_from(folders: Map<str, str>, archives: Map<str, str>, from: str, archive: Option<fleet.Archive>) -> Option<str> {
+    match archive {
+        .None => folders.get_cloned(from)
+        .Some(a) => {
+            let .Some(root) = archives.get_cloned(a.hash) else { return .None }
+            if from.is_empty() { .Some(root) } else { .Some("$root/$from") }
+        }
+    }
+}
+
+priv fn has_agent(agents: Vec<fleet.Agent>, target: fleet.Agent) -> bool {
+    agents.any { a => a == target }
+}
+
+priv fn replace_root(text: str, root: str) -> str {
+    text.replace("$${CLAUDE_PLUGIN_ROOT}", root)
+}
+
+priv fn is_env_ident(name: str) -> bool {
+    if name.is_empty() || std.text.is_ascii_digit(name.byte(0)) { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' { return false }
+    }
+    true
+}
+
+priv fn codex_mcp_name(name: str) -> bool {
+    let extra = std.bytes.ByteSet.of("_:@/.-")
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && !extra.contains(b) { return false }
+    }
+    !name.is_empty()
+}
+
+priv enum VarPart {
+    Lit { text: str }
+    Var { name: str }
+}
+
+/// Only the plugin text contains references. The selected folder name is literal.
+priv fn parse_var_str(text: str, field: str, root: str, mut vars: Vec<str>) -> Result<Vec<VarPart>, str> {
+    let parts: Vec<VarPart> = []
+    let pos: u64 = 0
+    while pos < text.len() {
+        let at = text.find_from("$${", pos) catch {
+            NotFound => {
+                if pos < text.len() { parts.push(.Lit { text: text[pos..].clone() }) }
+                return .Ok(parts)
+            }
+        }
+        let close = text.find_from("}", at + 2) catch {
+            NotFound => {
+                parts.push(.Lit { text: text[pos..].clone() })
+                return .Ok(parts)
+            }
+        }
+        let inner = text[at + 2..close]
+        if inner.contains(":-") { return .Err("uses unsupported $${VAR:-...} syntax in $field") }
+        if is_env_ident(inner) {
+            if at > pos { parts.push(.Lit { text: text[pos..at].clone() }) }
+            if inner == "CLAUDE_PLUGIN_ROOT" { parts.push(.Lit { text: root.clone() }) }
+            else {
+                if !vars.contains(inner) { vars.push(inner.clone()) }
+                parts.push(.Var { name: inner.clone() })
+            }
+            pos = close + 1
+        } else {
+            parts.push(.Lit { text: text[pos..at + 2].clone() })
+            pos = at + 2
+        }
+    }
+    .Ok(parts)
+}
+
+priv fn has_var(parts: Vec<VarPart>) -> bool {
+    parts.any { p => p is .Var { .. } }
+}
+
+priv fn single_var(parts: Vec<VarPart>) -> Option<str> {
+    if parts.len() == 1 && parts[0] is .Var { name } { .Some(name.clone()) } else { .None }
+}
+
+priv fn join_lits(parts: Vec<VarPart>) -> str {
+    let out = ""
+    for part in parts {
+        if part is .Lit { text } { out.push(text) }
+    }
+    out
+}
+
+priv fn read_optional_text(path: str) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    try { .Ok(.Some(std.sys.Fs.read_text(path)?)) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .Ok(.None)
+        std.sys.IoError { kind, .. } => .Err(kind.message())
+        std.Malformed { .. } => .Err("not valid UTF-8 text")
+    }
+}
+
+priv fn opencode_expand(parts: Vec<VarPart>) -> str {
+    let out = ""
+    for part in parts {
+        match part {
+            .Lit { text } => out.push(text)
+            .Var { name } => out.push("{env:$name}")
+        }
+    }
+    out
+}
+
+priv fn shell_expand(parts: Vec<VarPart>) -> str {
+    if parts.is_empty() { return "''" }
+    let out = ""
+    for part in parts {
+        match part {
+            .Lit { text } => out.push(std.os.shell_quote(text))
+            .Var { name } => out.push("\"$$$name\"")
+        }
+    }
+    out
+}
+
+priv fn build_program_codex(
+    root: str,
+    cmd_parts: Vec<VarPart>,
+    arg_parts: Vec<Vec<VarPart>>,
+    env_entries: Vec<(str, Vec<VarPart>)>,
+    vars: Vec<str>,
+) -> std.json.Value {
+    let spec = std.json.object()
+    let env = std.json.object()
+    env.push("CLAUDE_PLUGIN_ROOT", .Str { value: root.clone() })
+    let exports: Vec<str> = []
+    for (k, parts) in env_entries {
+        if !has_var(parts) {
+            env.push(k, .Str { value: join_lits(parts) })
+        } else if !(single_var(parts) is .Some(vn) && vn == k) {
+            exports.push("$k=${shell_expand(parts)}")
+        }
+    }
+    spec.push("env", std.json.ObjectBuilder.finish(move env))
+    if !vars.is_empty() { spec.push("env_vars", strings(vars)) }
+    if exports.is_empty() && !has_var(cmd_parts) && !arg_parts.any({ a => has_var(a) }) {
+        spec.push("command", .Str { value: join_lits(cmd_parts) })
+        spec.push("args", strings([join_lits(a) for a in arg_parts]))
+    } else {
+        let words: Vec<str> = [shell_expand(cmd_parts)]
+        for a in arg_parts { words.push(shell_expand(a)) }
+        let script = if exports.is_empty() {
+            "exec ${std.text.join(words, " ")}"
+        } else {
+            // Expand argv before exporting, and expand all export values in one builtin call.
+            "set -- ${std.text.join(words, " ")}; export ${std.text.join(exports, " ")}; exec \"$$@\""
+        }
+        spec.push("command", .Str { value: "/bin/sh" })
+        spec.push("args", strings(["-c", script]))
+    }
+    std.json.ObjectBuilder.finish(move spec)
+}
+
+priv fn build_program_oc(
+    root: str,
+    cmd_parts: Vec<VarPart>,
+    arg_parts: Vec<Vec<VarPart>>,
+    env_entries: Vec<(str, Vec<VarPart>)>,
+) -> std.json.Value {
+    let spec = std.json.object()
+    let cmd: Vec<str> = [opencode_expand(cmd_parts)]
+    for a in arg_parts { cmd.push(opencode_expand(a)) }
+    spec.push("type", .Str { value: "local" })
+    spec.push("command", strings(cmd))
+    let env = std.json.object()
+    env.push("CLAUDE_PLUGIN_ROOT", .Str { value: root.clone() })
+    for (k, parts) in env_entries {
+        env.push(k, .Str { value: opencode_expand(parts) })
+    }
+    spec.push("environment", std.json.ObjectBuilder.finish(move env))
+    std.json.ObjectBuilder.finish(move spec)
+}
+
+priv fn build_url_codex(
+    plugin_name: str,
+    sname: str,
+    url_parts: Vec<VarPart>,
+    headers: Vec<(str, Vec<VarPart>)>,
+    mut warnings: Vec<str>,
+) -> Option<std.json.Value> {
+    if has_var(url_parts) {
+        warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" uses a variable in its URL and is skipped for Codex")
+        return .None
+    }
+    let url = join_lits(url_parts)
+    let spec = std.json.object()
+    spec.push("url", .Str { value: url })
+    let plain_headers = std.json.object()
+    let env_headers = std.json.object()
+    for (hk, parts) in headers {
+        if !has_var(parts) {
+            plain_headers.push(hk, .Str { value: join_lits(parts) })
+        } else if std.text.ascii_lower_str(hk) == "authorization" &&
+            parts.len() == 2 && parts[0] is .Lit { text } && text == "Bearer " && parts[1] is .Var { name } {
+            spec.push("bearer_token_env_var", .Str { value: name.clone() })
+        } else if single_var(parts) is .Some(vn) {
+            env_headers.push(hk, .Str { value: vn })
+        } else {
+            warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" header \"$hk\" cannot be expressed for Codex and is skipped")
+            return .None
+        }
+    }
+    let ph = std.json.ObjectBuilder.finish(move plain_headers)
+    if ph.len() > 0 { spec.push("http_headers", ph) }
+    let eh = std.json.ObjectBuilder.finish(move env_headers)
+    if eh.len() > 0 { spec.push("env_http_headers", eh) }
+    .Some(std.json.ObjectBuilder.finish(move spec))
+}
+
+priv fn build_url_oc(url_parts: Vec<VarPart>, headers: Vec<(str, Vec<VarPart>)>) -> std.json.Value {
+    let spec = std.json.object()
+    spec.push("type", .Str { value: "remote" })
+    spec.push("url", .Str { value: opencode_expand(url_parts) })
+    if !headers.is_empty() {
+        let hdrs = std.json.object()
+        for (hk, parts) in headers { hdrs.push(hk, .Str { value: opencode_expand(parts) }) }
+        spec.push("headers", std.json.ObjectBuilder.finish(move hdrs))
+    }
+    std.json.ObjectBuilder.finish(move spec)
+}
+
+priv struct McpRead {
+    raw_count: u64
+    codex: Vec<(str, std.json.Value)>
+    opencode: Vec<(str, std.json.Value)>
+    vars: Vec<(str, str)>
+    warnings: Vec<str>
+    error: Option<str>
+}
+
+priv fn parse_var_list(spec: std.json.Value, field: str, root: str, mut vars: Vec<str>) -> Result<Vec<Vec<VarPart>>, str> {
+    let .Some(val) = spec.get_view(field) else { return .Ok([]) }
+    let .List { items } = val else { return .Err("has non-list $field") }
+    let out: Vec<Vec<VarPart>> = []
+    for i in 0..items.len() {
+        let s = match items.get(i) { .Str { value } => value.clone(), _ => return .Err("has non-string arg") }
+        match parse_var_str(s, field, root, mut vars) {
+            .Ok(p) => out.push(p)
+            .Err(why) => return .Err(why)
+        }
+    }
+    .Ok(out)
+}
+
+priv fn parse_var_map(spec: std.json.Value, field: str, root: str, mut vars: Vec<str>) -> Result<Vec<(str, Vec<VarPart>)>, str> {
+    let .Some(val) = spec.get_view(field) else { return .Ok([]) }
+    let .Object { keys, values } = val else { return .Err("has non-object $field") }
+    let out: Vec<(str, Vec<VarPart>)> = []
+    for i in 0..keys.len() {
+        let k = keys.get(i).clone()
+        let v = match values.get(i) { .Str { value } => value.clone(), _ => return .Err("has non-string $field value for \"$k\"") }
+        match parse_var_str(v, field, root, mut vars) {
+            .Ok(p) => out.push((k, p))
+            .Err(why) => return .Err(why)
+        }
+    }
+    .Ok(out)
+}
+
+priv fn read_mcp_file(path: str, plugin_name: str, root: str, has_codex: bool, has_oc: bool) -> McpRead needs { std.sys.Fs } {
+    let res = McpRead { raw_count: 0, codex: [], opencode: [], vars: [], warnings: [], error: .None }
+    let raw = match read_optional_text(path) {
+        .Ok(.Some(s)) => s
+        .Ok(.None) => return res
+        .Err(why) => { res.error = .Some(".mcp.json could not be read: $why"); return res }
+    }
+    let parsed = std.json.Value.parse(raw) catch {
+        std.json.Bad { .. } => { res.error = .Some(".mcp.json is not valid JSON"); return res }
+    }
+    let table = match parsed.get_view("mcpServers") {
+        .Some(v) => {
+            if !v.is_object() { res.error = .Some(".mcp.json: mcpServers must be a JSON object"); return res }
+            v.to_owned()
+        }
+        .None => {
+            if !parsed.is_object() { res.error = .Some(".mcp.json must be a JSON object"); return res }
+            parsed
+        }
+    }
+    let .Object { keys, values } = table else { return res }
+    for i in 0..keys.len() {
+        let sname = keys.get(i).clone()
+        let spec = values.get(i)
+        if !spec.is_object() {
+            if has_codex || has_oc {
+                res.warnings.push("plugin \"$plugin_name\": MCP server ${quote(sname)} is not an object and is skipped for Codex/OpenCode")
+            }
+            continue
+        }
+        let cmd_raw = match spec.get_view("command") { .Some(.Str { value }) => value.clone(), _ => "" }
+        let url_raw = match spec.get_view("url") { .Some(.Str { value }) => value.clone(), _ => "" }
+        if cmd_raw.is_empty() && url_raw.is_empty() {
+            if has_codex || has_oc {
+                res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" has no command or url and is skipped for Codex/OpenCode")
+            }
+            continue
+        }
+        res.raw_count += 1
+        let cx_ok = has_codex && codex_mcp_name(sname)
+        if has_codex && !cx_ok {
+            res.warnings.push("plugin \"$plugin_name\": MCP server ${quote(sname)} has an unsupported name and is skipped for Codex")
+            if !has_oc { continue }
+        }
+        let vars: Vec<str> = []
+        if !cmd_raw.is_empty() {
+            let cmd_parts = match parse_var_str(cmd_raw, "command", root, mut vars) {
+                .Ok(p) => p
+                .Err(why) => { if has_codex || has_oc { res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" $why and is skipped for Codex/OpenCode") }; continue }
+            }
+            let arg_parts = match parse_var_list(spec, "args", root, mut vars) {
+                .Ok(p) => p
+                .Err(why) => { if has_codex || has_oc { res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" $why and is skipped for Codex/OpenCode") }; continue }
+            }
+            let env_entries = match parse_var_map(spec, "env", root, mut vars) {
+                .Ok(p) => p
+                .Err(why) => { if has_codex || has_oc { res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" $why and is skipped for Codex/OpenCode") }; continue }
+            }
+            if env_entries.any({ entry => entry.0 == "CLAUDE_PLUGIN_ROOT" }) {
+                if has_codex || has_oc {
+                    res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" sets reserved variable \"CLAUDE_PLUGIN_ROOT\" and is skipped for Codex/OpenCode")
+                }
+                continue
+            }
+            for (k, p) in env_entries {
+                if cx_ok && has_var(p) && !is_env_ident(k) {
+                    res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" uses invalid shell variable name ${quote(k)} and is skipped for Codex")
+                    cx_ok = false
+                    break
+                }
+            }
+            if cx_ok || has_oc { for vn in vars { res.vars.push((sname.clone(), vn.clone())) } }
+            if cx_ok { res.codex.push((sname.clone(), build_program_codex(root, cmd_parts, arg_parts, env_entries, vars))) }
+            if has_oc { res.opencode.push((sname, build_program_oc(root, cmd_parts, arg_parts, env_entries))) }
+        } else {
+            let url_parts = match parse_var_str(url_raw, "url", root, mut vars) {
+                .Ok(p) => p
+                .Err(why) => { if has_codex || has_oc { res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" $why and is skipped for Codex/OpenCode") }; continue }
+            }
+            let headers = match parse_var_map(spec, "headers", root, mut vars) {
+                .Ok(p) => p
+                .Err(why) => { if has_codex || has_oc { res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" $why and is skipped for Codex/OpenCode") }; continue }
+            }
+            for vn in vars { res.vars.push((sname.clone(), vn.clone())) }
+            if cx_ok {
+                if build_url_codex(plugin_name, sname, url_parts, headers, mut res.warnings) is .Some(val) {
+                    res.codex.push((sname.clone(), val))
+                }
+            }
+            if has_oc { res.opencode.push((sname, build_url_oc(url_parts, headers))) }
+        }
+    }
+    res
+}
+
+priv fn codex_hook_event(event: str) -> bool {
+    match event {
+        "SessionStart" | "SessionEnd" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "Stop" => true
+        _ => false
+    }
+}
+
+priv fn valid_codex_timeout(v: std.json.Value) -> bool {
+    let .Number { value } = v else { return false }
+    let parsed = std.num.parse_i64(value.text) catch {
+        std.Malformed { .. } | std.Overflow { .. } => return false
+    }
+    parsed >= 0
+}
+
+priv fn extra_json_key(v: std.json.Value, allowed: Vec<str>) -> Option<str> {
+    let .Object { keys, .. } = v else { return .None }
+    for i in 0..keys.len() {
+        let k = keys.get(i)
+        if !allowed.contains(k) { return .Some(k.clone()) }
+    }
+    .None
+}
+
+priv fn hook_text(spec: std.json.Value, field: str) -> bool {
+    spec.get_view(field) is .Some(.Str { value }) && !value.trim().is_empty()
+}
+
+priv fn usable_hook(spec: std.json.Value) -> bool {
+    let .Some(.Str { value }) = spec.get_view("type") else { return false }
+    match value {
+        "command" => hook_text(spec, "command")
+        "http" => hook_text(spec, "url")
+        "agent" | "prompt" => hook_text(spec, "prompt")
+        "mcp_tool" => hook_text(spec, "server") && hook_text(spec, "tool")
+        _ => false
+    }
+}
+
+priv struct HooksRead {
+    raw_count: u64
+    groups: Vec<(str, std.json.Value)>
+    warnings: Vec<str>
+    error: Option<str>
+}
+
+priv fn read_hooks_file(path: str, plugin_name: str, root: str, has_codex: bool, has_oc: bool) -> HooksRead needs { std.sys.Fs } {
+    let res = HooksRead { raw_count: 0, groups: [], warnings: [], error: .None }
+    let raw = match read_optional_text(path) {
+        .Ok(.Some(s)) => s
+        .Ok(.None) => return res
+        .Err(why) => { res.error = .Some("hooks/hooks.json could not be read: $why"); return res }
+    }
+    let parsed = std.json.Value.parse(raw) catch {
+        std.json.Bad { .. } => { res.error = .Some("hooks/hooks.json is not valid JSON"); return res }
+    }
+    let .Some(.Object { keys, values }) = parsed.get_view("hooks") else { return res }
+    let quoted_root = std.os.shell_quote(root)
+    for i in 0..keys.len() {
+        let event = keys.get(i).clone()
+        let .List { items: groups } = values.get(i) else { continue }
+        for g in 0..groups.len() {
+            let grp = groups.get(g)
+            let .Some(.List { items: hooks }) = grp.get_view("hooks") else { continue }
+            if hooks.len() == 0 { continue }
+            // Count Claude handlers even when the group cannot be translated for Codex.
+            for h in 0..hooks.len() {
+                if usable_hook(hooks.get(h)) { res.raw_count += 1 }
+            }
+            if !has_codex { continue }
+            if extra_json_key(grp, ["matcher", "hooks"]) is .Some(bad) {
+                res.warnings.push("plugin \"$plugin_name\": hook group for $event uses unsupported field \"$bad\" and is skipped for Codex")
+                continue
+            }
+            let matcher: Option<str> = match grp.get_view("matcher") {
+                .None => .None
+                .Some(.Str { value }) => .Some(value.clone())
+                _ => {
+                    res.warnings.push("plugin \"$plugin_name\": hook group for $event uses non-string matcher and is skipped for Codex")
+                    continue
+                }
+            }
+            let kept = std.buf.new<std.json.Value>()
+            for h in 0..hooks.len() {
+                let spec = hooks.get(h)
+                let htype = match spec.get_view("type") { .Some(.Str { value }) => value.clone(), _ => "" }
+                if htype != "command" {
+                    res.warnings.push("plugin \"$plugin_name\": hook type \"$htype\" for $event is skipped for Codex")
+                    continue
+                }
+                if !codex_hook_event(event) {
+                    res.warnings.push("plugin \"$plugin_name\": hook event \"$event\" is skipped for Codex")
+                    continue
+                }
+                if extra_json_key(spec, ["type", "command", "timeout"]) is .Some(bad) {
+                    res.warnings.push("plugin \"$plugin_name\": hook for $event uses unsupported field \"$bad\" and is skipped for Codex")
+                    continue
+                }
+                let timeout: Option<std.json.Value> = match spec.get_view("timeout") {
+                    .None => .None
+                    .Some(tv) => {
+                        if !valid_codex_timeout(tv) {
+                            res.warnings.push("plugin \"$plugin_name\": hook for $event uses invalid timeout and is skipped for Codex")
+                            continue
+                        }
+                        .Some(tv.to_owned())
+                    }
+                }
+                if !hook_text(spec, "command") {
+                    res.warnings.push("plugin \"$plugin_name\": missing or blank hook command for $event is skipped for Codex")
+                    continue
+                }
+                let .Some(.Str { value: cmd }) = spec.get_view("command") else { continue }
+                let entry = std.json.object()
+                entry.push("type", .Str { value: "command" })
+                entry.push("command", .Str { value: "export CLAUDE_PLUGIN_ROOT=$quoted_root; $cmd" })
+                if timeout is .Some(tv) { entry.push("timeout", tv) }
+                kept.push(std.json.ObjectBuilder.finish(move entry))
+            }
+            if kept.len() > 0 {
+                let obj = std.json.object()
+                if matcher is .Some(m) { obj.push("matcher", .Str { value: m }) }
+                obj.push("hooks", .List { items: kept })
+                res.groups.push((event.clone(), std.json.ObjectBuilder.finish(move obj)))
+            }
+        }
+    }
+    if res.raw_count > 0 && has_oc {
+        res.warnings.push("plugin \"$plugin_name\": OpenCode does not support plugin hooks")
+    }
+    res
+}
+
+priv fn has_plugin_content(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if read_mcp_file("$dir/.mcp.json", "", dir, false, false).raw_count > 0 { return true }
+    if read_hooks_file("$dir/hooks/hooks.json", "", dir, false, false).raw_count > 0 { return true }
+    if is_dir("$dir/skills")? && !std.sys.Fs.list("$dir/skills")?.is_empty() { return true }
+    if is_dir("$dir/commands")? && !std.sys.Fs.list("$dir/commands")?.is_empty() { return true }
+    if is_dir("$dir/agents")? && !std.sys.Fs.list("$dir/agents")?.is_empty() { return true }
+    false
+}
+
+priv fn find_marketplace_children(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<str> = []
+    if !is_dir(root)? { return found }
+    for entry in std.sys.Fs.list(root)? {
+        if entry.name.starts_with(".") || !(entry.kind is .Dir) { continue }
+        let sub = "$root/${entry.name}"
+        if has_plugin_content(sub)? {
+            found.push(entry.name.clone())
+        } else {
+            for inner in std.sys.Fs.list(sub)? {
+                if inner.name.starts_with(".") || !(inner.kind is .Dir) { continue }
+                if has_plugin_content("$sub/${inner.name}")? {
+                    found.push("${entry.name}/${inner.name}")
+                }
+            }
+        }
+    }
+    found.sort()
+    found
+}
+
+priv fn read_part_text(root: str, path: str, plugin: fleet.Plugin, target: str, mut warnings: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    match read_optional_text("$root/$path") {
+        .Ok(text) => text
+        .Err(why) => {
+            if !target.is_empty() {
+                warnings.push("plugin \"${plugin.name}\": cannot read ${quote(path)} for $target: $why")
+            }
+            .None
+        }
+    }
+}
+
+priv fn read_prompts_dir(root: str, sub: str, use_fm_name: bool, target: str, plugin: fleet.Plugin, mut warnings: Vec<str>) -> Vec<PlugPrompt> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<PlugPrompt> = []
+    if !is_dir("$root/$sub")? { return out }
+    for e in std.sys.Fs.list("$root/$sub")? {
+        if e.kind is .Dir && !e.name.starts_with(".") {
+            if !target.is_empty() {
+                warnings.push("plugin \"${plugin.name}\": nested folder \"$sub/${e.name}\" is not read for $target")
+            }
+            continue
+        }
+        if !e.name.ends_with(".md") { continue }
+        let .Some(text) = read_part_text(root, "$sub/${e.name}", plugin, target, mut warnings) else { continue }
+        let stem = e.name[0..e.name.len() - 3].clone()
+        let (_, fm_name, desc, body) = fleet.parse_frontmatter(replace_root(text, root))
+        let pname = if use_fm_name && !fm_name.is_empty() { fm_name } else { stem.clone() }
+        out.push(PlugPrompt { stem, name: pname, description: desc, text: body })
+    }
+    out
+}
+
+// Copied files have one whitespace-delimited record in agos/etc.
+priv fn part_name(plugin: fleet.Plugin, target: str, kind: str, stem: str, mut warnings: Vec<str>) -> bool {
+    let ok = !stem.is_empty() && stem != "." && stem != ".." && !stem.ends_with("\\")
+    for c in stem.chars() {
+        if std.text.is_whitespace(c) || c < 32 || (c >= 127 && c <= 159) { ok = false; break }
+    }
+    if !ok { warnings.push("plugin \"${plugin.name}\": $kind ${quote(stem)} has an invalid filename and is skipped for $target") }
+    ok
+}
+
+priv fn load_plugin(p: fleet.Plugin, root: str) -> (Option<LoadedPlugin>, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let errs: Vec<str> = []
+    let warnings: Vec<str> = []
+    if !is_dir(root)? {
+        errs.push("plugin \"${p.name}\": folder \"$root\" is missing")
+        return (.None, errs)
+    }
+    let has_codex = has_agent(p.agents, .Codex)
+    let has_oc = has_agent(p.agents, .OpenCode)
+    let target = if has_codex && has_oc { "Codex/OpenCode" } else if has_codex { "Codex" } else if has_oc { "OpenCode" } else { "" }
+    let claude_name = p.name.clone()
+    match read_optional_text("$root/.claude-plugin/plugin.json") {
+        .Err(why) => errs.push("plugin \"${p.name}\": .claude-plugin/plugin.json could not be read: $why")
+        .Ok(.None) => {}
+        .Ok(.Some(raw)) => {
+            let parsed = std.json.Value.parse(raw) catch {
+                std.json.Bad { .. } => {
+                    errs.push("plugin \"${p.name}\": .claude-plugin/plugin.json is not valid JSON")
+                    .Null
+                }
+            }
+            if parsed.is_object() {
+                if parsed.get_view("name") is .Some(.Str { value }) && !value.trim().is_empty() {
+                    claude_name = value.trim()
+                }
+                if has_codex || has_oc {
+                    for key in ["mcpServers", "hooks", "commands", "agents", "skills"] {
+                        if parsed.get_view(key).is_some() {
+                            warnings.push("plugin \"${p.name}\": inline \"$key\" in plugin.json is not read for Codex or OpenCode")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (has_codex || has_oc) && std.sys.Fs.exists("$root/SKILL.md")? {
+        warnings.push("plugin \"${p.name}\": top-level SKILL.md is not read for Codex or OpenCode")
+    }
+    let mcp = read_mcp_file("$root/.mcp.json", p.name, root, has_codex, has_oc)
+    if mcp.error is .Some(e) { errs.push("plugin \"${p.name}\": $e") }
+    warnings.append_cloned(mcp.warnings)
+    let hooks_read = read_hooks_file("$root/hooks/hooks.json", p.name, root, has_codex, has_oc)
+    if hooks_read.error is .Some(e) { errs.push("plugin \"${p.name}\": $e") }
+    warnings.append_cloned(hooks_read.warnings)
+
+    let skills: Vec<PlugSkill> = []
+    if is_dir("$root/skills")? {
+        for e in std.sys.Fs.list("$root/skills")? {
+            if e.name.starts_with(".") { continue }
+            let sdir = "$root/skills/${e.name}"
+            let .Some(raw) = read_part_text(root, "skills/${e.name}/SKILL.md", p, target, mut warnings) else { continue }
+            let text = replace_root(raw, root)
+            let (has_fm, fm_name, fm_desc, _) = fleet.parse_frontmatter(text)
+            let ok_fm = has_fm && !fm_desc.is_empty()
+            if !ok_fm && (has_codex || has_oc) {
+                warnings.push("plugin \"${p.name}\": skill \"${e.name}\" has no frontmatter and is skipped for Codex/OpenCode")
+            }
+            let sname = if ok_fm && !fm_name.is_empty() { fm_name } else { e.name.clone() }
+            skills.push(PlugSkill { dir: e.name.clone(), name: sname, path: sdir, text, has_fm: ok_fm })
+        }
+    }
+
+    let commands = read_prompts_dir(root, "commands", false, target, p, mut warnings)?
+    let subagents = read_prompts_dir(root, "agents", true, target, p, mut warnings)?
+
+    if !errs.is_empty() { return (.None, errs) }
+    let has_any = !skills.is_empty() || !commands.is_empty() || !subagents.is_empty() ||
+        mcp.raw_count > 0 || hooks_read.raw_count > 0
+    if !has_any {
+        let children = find_marketplace_children(root)?
+        let extra = if children.is_empty() { "" } else { " (found: ${std.text.join(children, ", ")})" }
+        errs.push("plugin \"${p.name}\": folder has no skill, command, subagent, hook or MCP server$extra")
+        errs.append_cloned(warnings)
+        return (.None, errs)
+    }
+    if !target.is_empty() {
+        skills.retain { s => part_name(p, target, "skill", s.dir, mut warnings) }
+        commands.retain { c => part_name(p, target, "command", c.stem, mut warnings) }
+        subagents.retain { a => part_name(p, target, "subagent", a.stem, mut warnings) }
+        for s in skills {
+            if s.has_fm && is_dir(s.path)? {
+                let entries = std.sys.Fs.list(s.path)?
+                let names: Set<str> = Set.new()
+                for entry in entries { let _ = names.insert(entry.name.clone()) }
+                for entry in entries {
+                    let bad = entry.name.contains("\n") || names.contains("${entry.name}.mode") ||
+                        names.contains("${entry.name}.uid") || names.contains("${entry.name}.gid") ||
+                        names.contains("${entry.name}.tmp")
+                    if bad {
+                        errs.push("plugin \"${p.name}\": skill \"${s.dir}\" has setup-etc metadata conflict near \"${entry.name}\"; leave Codex and OpenCode out of agents")
+                        break
+                    }
+                }
+            }
+        }
+        if !errs.is_empty() { return (.None, errs) }
+    }
+    (.Some(LoadedPlugin {
+        name: p.name.clone()
+        claude_name
+        root: root.clone()
+        agents: p.agents.clone()
+        skills
+        commands
+        subagents
+        codex_mcp: mcp.codex
+        opencode_mcp: mcp.opencode
+        mcp_vars: mcp.vars
+        hooks: hooks_read.groups
+        warnings
+    }), [])
+}
+
+priv fn check_program_collisions(a: fleet.Agents, loaded: Vec<LoadedPlugin>, target: fleet.Agent, mut errs: Vec<str>) {
+    let program = if target == .Codex { "Codex" } else { "OpenCode" }
+    let sc_names: Set<str> = Set.new()
+    let sc_paths: Set<str> = Set.new()
+    let ag_names: Set<str> = Set.new()
+    let ag_paths: Set<str> = Set.new()
+    let mcp_names: Set<str> = Set.new()
+    if target == .Codex { let _ = mcp_names.insert("box") }
+    for s in a.skills { let _ = sc_names.insert(s.name.clone()); let _ = sc_paths.insert(s.name.clone()) }
+    for c in a.commands { let _ = sc_names.insert(c.name.clone()); let _ = sc_paths.insert(c.name.clone()) }
+    for ag in a.subagents { let _ = ag_names.insert(ag.name.clone()); let _ = ag_paths.insert(ag.name.clone()) }
+    for s in a.mcp { let _ = mcp_names.insert(s.name.clone()) }
+    for lp in loaded {
+        if !has_agent(lp.agents, target) { continue }
+        for s in lp.skills {
+            if !s.has_fm { continue }
+            let ok = sc_names.insert(s.name.clone())
+            if !sc_paths.insert(s.dir.clone()) || !ok {
+                errs.push("plugin \"${lp.name}\": skill \"${s.name}\" conflicts in $program; leave $program out of agents")
+            }
+        }
+        for c in lp.commands {
+            let ok = sc_names.insert(c.name.clone())
+            if !sc_paths.insert(c.stem.clone()) || !ok {
+                errs.push("plugin \"${lp.name}\": command \"${c.name}\" conflicts in $program; leave $program out of agents")
+            }
+        }
+        for ag in lp.subagents {
+            let ok = ag_names.insert(ag.name.clone())
+            if !ag_paths.insert(ag.stem.clone()) || !ok {
+                errs.push("plugin \"${lp.name}\": subagent \"${ag.name}\" conflicts in $program; leave $program out of agents")
+            }
+        }
+        let mcps = if target == .Codex { lp.codex_mcp } else { lp.opencode_mcp }
+        for (sname, _) in mcps {
+            if !mcp_names.insert(sname.clone()) {
+                errs.push("plugin \"${lp.name}\": MCP server \"$sname\" conflicts in $program; leave $program out of agents")
+            }
+        }
+    }
+}
+
+priv fn load_plugins(m: fleet.Machine, folders: Map<str, str>, archives: Map<str, str>) -> (Vec<LoadedPlugin>, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if m.home.agents.plugins.is_empty() { return ([], []) }
+    let loaded: Vec<LoadedPlugin> = []
+    let errs: Vec<str> = []
+    for p in m.home.agents.plugins {
+        if fleet.secret(p.name) || fleet.secret(p.from) { continue }
+        if p.archive is .Some(a) && (fleet.secret(a.url) || fleet.secret(a.hash)) { continue }
+        let .Some(root) = resolve_from(folders, archives, p.from, p.archive) else {
+            let where_msg = if p.archive.is_some() && p.from.is_empty() { "archive" }
+                else if p.archive.is_some() { "archive path \"${p.from}\"" }
+                else { "folder from \"${p.from}\"" }
+            errs.push("plugin \"${p.name}\": $where_msg is missing")
+            continue
+        }
+        let (lp, perrs) = load_plugin(p, root)?
+        errs.append_cloned(perrs)
+        if lp is .Some(val) { loaded.push(val) }
+    }
+    let cl_names: Set<str> = Set.new()
+    for lp in loaded {
+        if !has_agent(lp.agents, .Claude) { continue }
+        if lp.claude_name == "agos" {
+            errs.push("plugin \"${lp.name}\": manifest name \"agos\" is reserved by agOS; leave Claude out of agents")
+        } else if !cl_names.insert(lp.claude_name.clone()) {
+            errs.push("plugin \"${lp.name}\": Claude plugin name \"${lp.claude_name}\" conflicts with another plugin; leave Claude out of agents")
+        }
+    }
+    check_program_collisions(m.home.agents, loaded, .Codex, mut errs)
+    check_program_collisions(m.home.agents, loaded, .OpenCode, mut errs)
+    (loaded, errs)
+}
+
+priv fn merge_codex_hooks(codex_table: std.json.Value, plugins: Vec<LoadedPlugin>) -> std.json.Value {
+    let extra: Map<str, Vec<std.json.Value>> = Map.new()
+    for lp in plugins {
+        if !has_agent(lp.agents, .Codex) { continue }
+        for (ev, grp) in lp.hooks {
+            let list = extra.remove(ev) ?? []
+            list.push(grp.clone())
+            extra.insert(ev.clone(), list)
+        }
+    }
+    if extra.len() == 0 { return codex_table.clone() }
+    let out = std.json.object()
+    let hooks_obj = std.json.object()
+    if codex_table is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let k = keys.get(i)
+            if k != "hooks" { out.push(k, values.get(i)) }
+        }
+    }
+    if codex_table.get_view("hooks") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            let ev = keys.get(i).clone()
+            let merged = std.buf.new<std.json.Value>()
+            if values.get(i) is .List { items } {
+                for j in 0..items.len() { merged.push(items.get(j).clone()) }
+            }
+            if extra.remove(ev) is .Some(add) {
+                for item in add { merged.push(item.clone()) }
+            }
+            hooks_obj.push(ev, .List { items: merged })
+        }
+    }
+    extra.for_each { ev, add =>
+        let items = std.buf.new<std.json.Value>()
+        for item in add { items.push(item.clone()) }
+        hooks_obj.push(ev, .List { items })
+    }
+    out.push("hooks", std.json.ObjectBuilder.finish(move hooks_obj))
+    std.json.ObjectBuilder.finish(move out)
+}

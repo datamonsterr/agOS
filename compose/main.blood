@@ -31,7 +31,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         if config.problems.len() == 0 {
             for problem in invalid { std.sys.Stdio.eprintln(fleet.explain(problem)) }
         }
-        let wrong = problems(base, all[at], built_for, index, config.folders)?
+        let (loaded_plugs, plug_errs) = load_plugins(all[at], config.folders, config.archives)?
+        let wrong = problems(base, all[at], built_for, index, config.folders, config.archives, .Some((loaded_plugs.clone(), plug_errs)))?
         for problem in wrong { std.sys.Stdio.eprintln(explain(problem)) }
         if wrong.len() + config.problems.len() + invalid.len() > 0 { return 1 }
         if args.len() == 2 || prepare {
@@ -41,9 +42,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             }
             for path in package_paths(all[at], index, prepare) { std.sys.Stdio.write_out("$path\n")? }
             for path in config.folders.values_view() { std.sys.Stdio.write_out("$path\n")? }
+            for path in config.archives.values_view() { std.sys.Stdio.write_out("$path\n")? }
             return 0
         }
-        let new = system(base, all[at], index, config.source, config.folders)?
+        for lp in loaded_plugs {
+            for w in lp.warnings { std.sys.Stdio.eprintln("agos apply: warning: $w") }
+        }
+        let new = system(base, all[at], index, config.source, config.folders, config.archives, .Some(loaded_plugs))?
         std.sys.Fs.write(args[2], std.bytes.Bytes.into_vec(move new.archive))?
         std.sys.Stdio.write_out("${new.path}\n")?
         0
@@ -64,6 +69,7 @@ priv struct Config {
     /// What the schema found. We add what only the base system and the package index can tell.
     problems: Vec<str> = []
     folders: Map<str, str> = Map.new()
+    archives: Map<str, str> = Map.new()
 }
 
 priv struct Wrong { text: str }
