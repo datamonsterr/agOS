@@ -82,6 +82,7 @@ class Machine:
         g.time, g.SYSRQ = self, Sysrq()
         g.write, g.nap = self.write, self.nap
         g.strict_uids = lambda: {0, os.geteuid()}
+        g.agent_ids = lambda: (os.geteuid(), {os.getegid()})
         g.end_at = None
         g.network = lambda held: contextlib.nullcontext(f / "proc/123")
         self.link(g.CURRENT, current)
@@ -2436,10 +2437,91 @@ def silent_peer_uses_works_without_others():
     check("own=2 + card=0 + silent peer rolls back", end == "over" and m.system() == GOOD and m.activations == 1, (end, m.system(), m.activations))
 
 
+def agent_unreadable_key_file_does_not_count():
+    """Key files or parent folders that agent cannot read/traverse must not count, regardless of StrictModes."""
+    sshd = shutil.which("sshd") or ("/usr/sbin/sshd" if os.access("/usr/sbin/sshd", os.X_OK) else None)
+    check("sshd binary available", bool(sshd), sshd)
+    if not sshd:
+        return
+    os.chmod(root, 0o755)
+    case_dir = Path(tempfile.mkdtemp(dir=root))
+    os.chmod(case_dir, 0o755)
+    host_key = case_dir / "host_ed25519"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(host_key)], check=True)
+    other_uid, other_gid = os.geteuid() + 1, os.getegid() + 1
+
+    def make_sys(name, strict, dir_mode, file_mode):
+        folder = case_dir / name
+        team = folder / "etc/ssh/team"
+        team.mkdir(parents=True, exist_ok=True)
+        for d in (folder, folder / "etc", folder / "etc/ssh"):
+            os.chmod(d, 0o755)
+        os.chmod(team, dir_mode)
+        (folder / "etc/ssh/sshd_config").write_text(
+            f"HostKey {host_key}\nStrictModes {'yes' if strict else 'no'}\n"
+            f"AuthorizedKeysFile /etc/ssh/team/%u\n"
+        )
+        kf = team / "agent"
+        kf.write_text(f"{KEYS['old']} teamkey\n")
+        os.chmod(kf, file_mode)
+        return str(folder)
+
+    Machine()
+    g.run = real_run
+    # File is owned by current test user (acting as root); agent has a different UID.
+    g.strict_uids = lambda: {0, os.geteuid(), other_uid}
+    g.agent_ids = lambda: (other_uid, {other_gid})
+
+    s_0644 = make_sys("ok-0644", True, 0o755, 0o644)
+    s_0600_strict = make_sys("bad-0600-strict", True, 0o755, 0o600)
+    s_0600_nostrict = make_sys("bad-0600-nostrict", False, 0o755, 0o600)
+    s_0640 = make_sys("grp-0640", True, 0o755, 0o640)
+    s_dir0700 = make_sys("bad-dir-0700", False, 0o700, 0o644)
+    s_dir0711 = make_sys("ok-dir-0711", True, 0o711, 0o644)
+
+    check("0644 root-owned key in 0755 dir counts", KEYS["old"] in g.named_keys(s_0644), g.named_keys(s_0644))
+    check("0600 root-owned key rejected (StrictModes yes)", KEYS["old"] not in g.named_keys(s_0600_strict), g.named_keys(s_0600_strict))
+    check("0600 root-owned key rejected (StrictModes no)", KEYS["old"] not in g.named_keys(s_0600_nostrict), g.named_keys(s_0600_nostrict))
+    check("0640 root-owned key rejected when agent not in file group", KEYS["old"] not in g.named_keys(s_0640), g.named_keys(s_0640))
+    g.agent_ids = lambda: (other_uid, {os.getegid()})
+    check("0640 root-owned key accepted when agent is in file group", KEYS["old"] in g.named_keys(s_0640), g.named_keys(s_0640))
+    g.agent_ids = lambda: (other_uid, {other_gid})
+    check("0644 key inside 0700 root-owned dir rejected (StrictModes no)", KEYS["old"] not in g.named_keys(s_dir0700), g.named_keys(s_dir0700))
+    check("0644 key inside 0711 root-owned dir accepted (+x traversal)", KEYS["old"] in g.named_keys(s_dir0711), g.named_keys(s_dir0711))
+
+    # Non-/etc live path: unreadable intermediate parent dir above it (up to /) must reject it.
+    ext_parent = case_dir / "ext_parent"
+    ext_sub = ext_parent / "sub"
+    ext_sub.mkdir(parents=True)
+    os.chmod(ext_parent, 0o700)
+    os.chmod(ext_sub, 0o755)
+    ext_file = ext_sub / "agent"
+    ext_file.write_text(f"{KEYS['old']} extkey\n")
+    os.chmod(ext_file, 0o644)
+    s_ext = case_dir / "ext-sys"
+    (s_ext / "etc/ssh").mkdir(parents=True)
+    (s_ext / "etc/ssh/sshd_config").write_text(f"HostKey {host_key}\nStrictModes no\nAuthorizedKeysFile {ext_file}\n")
+    check("non-/etc key under 0700 ancestor dir rejected", KEYS["old"] not in g.named_keys(str(s_ext)), g.named_keys(str(s_ext)))
+    os.chmod(ext_parent, 0o755)
+    check("non-/etc key under 0755 ancestor dir accepted", KEYS["old"] in g.named_keys(str(s_ext)), g.named_keys(str(s_ext)))
+
+    # Full model rollback: changing /etc/ssh/team/agent from 0644 to 0600 rolls back.
+    m = Machine(current=s_0644, default=s_0644)
+    m.run = lambda *c, **k: real_run(*c, **k) if c and os.path.basename(c[0]) == "sshd" else Machine.run(m, *c, **k)
+    g.run = m.run
+    g.strict_uids = lambda: {0, os.geteuid(), other_uid}
+    g.agent_ids = lambda: (other_uid, {other_gid})
+    m.keys = {s_0644: sorted(g.named_keys(s_0644)), s_0600_strict: sorted(g.named_keys(s_0600_strict))}
+    m.logins_.append((m.time(), g.fingerprint(KEYS["old"]), "192.0.2.9"))
+    trial_of(m, s_0600_strict)
+    end = m.watch(1000)
+    check("tightening root-owned key file to 0600 rolls back", end == "over" and m.system() == s_0644 and m.activations >= 1, (end, m.system(), m.activations))
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order, live_sshd_requires_guard_keys_file, silent_peer_uses_works_without_others)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order, live_sshd_requires_guard_keys_file, silent_peer_uses_works_without_others, agent_unreadable_key_file_does_not_count)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)

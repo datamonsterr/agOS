@@ -596,6 +596,51 @@ def strict_uids():
     return uids
 
 
+def agent_ids():
+    """(uid, gids) of agent for permission checks, or (None, set()) if agent does not exist."""
+    try:
+        pw = pwd.getpwnam("agent")
+    except KeyError:
+        return None, set()
+    return pw.pw_uid, {pw.pw_gid, *(g.gr_gid for g in grp.getgrall() if "agent" in g.gr_mem)}
+
+
+def agent_can(st, bit, uid, gids):
+    if st.st_uid == uid:
+        return bool(st.st_mode & (bit << 6))
+    if st.st_gid in gids:
+        return bool(st.st_mode & (bit << 3))
+    return bool(st.st_mode & bit)
+
+
+def agent_readable(path, root_dir=None):
+    """Whether agent can traverse every parent folder up to root_dir (or /) and read path."""
+    uid, gids = agent_ids()
+    try:
+        if not agent_can(Path(path).stat(), 4, uid, gids):
+            return False
+    except OSError:
+        return False
+    paths = [Path(path)]
+    if root_dir is None:
+        real = Path(os.path.realpath(path))
+        if real != paths[0]:
+            paths.append(real)
+    stop = Path(root_dir) if root_dir else None
+    for p in paths:
+        cur = p.parent
+        while True:
+            try:
+                if not agent_can(cur.stat(), 1, uid, gids):
+                    return False
+            except OSError:
+                return False
+            if (stop and cur == stop) or cur.parent == cur:
+                break
+            cur = cur.parent
+    return True
+
+
 def strict_ok(path, stop=None, follow=True):
     """Whether OpenSSH StrictModes accepts path and its parent folders up to stop."""
     uids = strict_uids()
@@ -725,16 +770,19 @@ def named_keys(system="", addr=""):
             continue
         else:
             path = orig
-        if strict_modes and path.exists():
-            p_real = Path(os.path.realpath(path))
-            if is_etc:
-                stop = Path(system) / "etc" if system else None
-            elif p_real == home_real or home_real in p_real.parents:
-                stop = home_real
-            else:
-                stop = None
-            if not strict_ok(path, stop, follow=not (is_etc and system)):
+        if path.exists():
+            if not agent_readable(path, Path(system) if is_etc and system else None):
                 continue
+            if strict_modes:
+                p_real = Path(os.path.realpath(path))
+                if is_etc:
+                    stop = Path(system) / "etc" if system else None
+                elif p_real == home_real or home_real in p_real.parents:
+                    stop = home_real
+                else:
+                    stop = None
+                if not strict_ok(path, stop, follow=not (is_etc and system)):
+                    continue
         for line in read(path).splitlines():
             if parsed := parse_key_line(line):
                 ktype = key_type(parsed[0])
