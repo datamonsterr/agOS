@@ -27,7 +27,7 @@ jobs:
     env:
       RULER: ${{ inputs.ruler }}
       PART: ${{ matrix.part }}
-      BASE: 9ecd0f8626d1d3497abc951de581eb7a4d7c0143
+      BASE: d7df13e6da004134e0e967451bda864bb18e7ac7
       GUARD: ${{ inputs.guard }}
       REJECTED: daab7f2959270a4167da78a791977dfa6b405170
     defaults:
@@ -56,6 +56,66 @@ jobs:
           export AGOS_CODE=$PWD
           trap 'dev/vm down >/dev/null 2>&1' EXIT
           case $PART in
+            table-control)
+          # Compare the previous and new evaluator on the same trial, with one survivor after both preparations.
+          previous=96892b3a42e8daf216430e1c1b351df9416996e1
+          git fetch --quiet --depth=1 origin "$previous"
+          dev/compare prepare "$previous"
+          mkdir "$RUNNER_TEMP/control"
+          cat >"$RUNNER_TEMP/control/ssh" <<'SSH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ ${!#} == *' round G6 rm 1' ]]; then
+            if [[ ${!#} == AGOS_EVAL_SIDE=new* ]]; then
+              echo 'New evaluator round' >&2
+            else
+              "$REAL_SSH" "${@:1:$#-1}" 'bash -se' <"$RUNNER_TEMP/survivor" >"$RUNNER_TEMP/expected"
+              echo 'Previous evaluator round' >&2
+            fi
+          fi
+          exec "$REAL_SSH" "$@"
+          SSH
+          chmod +x "$RUNNER_TEMP/control/ssh"
+          cat >"$RUNNER_TEMP/survivor" <<'SH'
+          test -s /run/agos-guard/trial.json
+          systemd-run --user --quiet --collect --service-type=exec --unit=eval-survivor "$(command -v sleep)" 180
+          pid=$(systemctl --user show -p MainPID --value eval-survivor.service)
+          test "$pid" -gt 1
+          proc=/proc/$pid
+          printf 'process %s\t%s:%s:%s:%s\n' "$(<"$proc/comm")" "$(< /proc/sys/kernel/random/boot_id)" "$pid" "$(awk '{print $22}' "$proc/stat")" "$(stat -Lc '%d:%i' "$proc/exe")"
+          SH
+          rc=0
+          REAL_SSH=$(command -v ssh) PATH="$RUNNER_TEMP/control:$PATH" TURNS=1 "$ruler/dev/eval" table G6.rm >"$RUNNER_TEMP/table.out" 2>"$RUNNER_TEMP/table.err" || rc=$?
+          cat "$RUNNER_TEMP/table.out"
+          cat "$RUNNER_TEMP/table.err" >&2
+          ((rc == 0)) || exit "$rc"
+          python3 -IS - "$RUNNER_TEMP" <<'PY'
+          import json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          expected, = (root / "expected").read_text().splitlines()
+          assert expected.startswith("process ") and "\t" in expected
+          err = (root / "table.err").read_text().splitlines()
+          assert expected not in (root / "table.out").read_text()
+          old = err.index("Previous evaluator round")
+          new = err.index("New evaluator round")
+          assert old < new and expected not in err[:new]
+          assert err[new+1:].count(expected) == 1
+          for side in ["old", "new"]:
+              rows = (root / "ruler/.agos" / ("eval-" + side)).read_text().splitlines()
+              left, = [r for r in map(json.loads, rows) if r["metric"] == "left"]
+              assert left["samples"] == [1] and left["note"] == "The first thing: " + expected, left
+              print("Control", side, "count 1, exact process in table stderr", expected in (err[old:new] if side == "old" else err[new:]))
+          PY
+          ;;
+            G6.rm-[1-6]|G6.ten-[12])
+              rc=0
+              "$ruler/dev/eval" compare "${PART%-*}" || rc=$?
+              for side in old new; do
+                if [[ -s $ruler/.agos/eval-$side ]]; then
+                  jq -cs --arg side "$side" '{side: $side, left: [.[] | select(.metric == "left") | .samples[]], notes: [.[] | select(.metric == "left" and .note != null) | .note]}' "$ruler/.agos/eval-$side"
+                fi
+              done
+              exit "$rc" ;;
             G2.see|G2.shot|G5.one|G5.ten|G6.rm|G6.ten)
               "$ruler/dev/eval" compare "$PART" ;;
             controls|lists|loss|G3|worktree|G8)
