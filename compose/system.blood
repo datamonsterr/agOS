@@ -14,8 +14,11 @@ pub enum Problem {
     NothingToRun { machine: str, name: str }
     FileOfBase { machine: str, path: str, base: str }
     FileOfAgents { machine: str, path: str }
+    HostOfBase { machine: str }
+    GeneratedFile { machine: str, path: str }
     BadFolder { machine: str, from: str }
     BadSkill { machine: str, skill: str }
+    BadPlugin { machine: str, text: str }
 }
 
 pub fn explain(problem: Problem) -> str {
@@ -34,8 +37,11 @@ pub fn explain(problem: Problem) -> str {
         .NothingToRun { machine, name } => fleet.explain(.NothingToRun { name: machine.clone(), service: name.clone() })
         .FileOfBase { machine, path, base } => "machine \"$machine\": file \"$path\": $base is part of the base system"
         .FileOfAgents { machine, path } => "machine \"$machine\": file \"$path\" conflicts with home.agents. Choose another path"
+        .HostOfBase { machine } => "machine \"$machine\": a name in hosts already belongs to the base system"
+        .GeneratedFile { machine, path } => "machine \"$machine\": file \"$path\" conflicts with a file made from the config"
         .BadFolder { machine, from } => "machine \"$machine\": folder from \"$from\": choose a readable file or folder under the config. Use only relative links that stay inside it. Fix any errors above and run agos apply again"
         .BadSkill { machine, skill } => "machine \"$machine\": skill \"$skill\": choose a folder under the config with a readable SKILL.md starting with name: $skill and a description in its frontmatter"
+        .BadPlugin { machine, text } => "machine \"$machine\": $text"
     }
 }
 
@@ -71,8 +77,20 @@ priv fn images(m: fleet.Machine) -> Vec<str> {
 }
 
 /// Everything that is wrong, so one run is enough to fix all of it.
-pub fn problems(base: str, machine: fleet.Machine, built_for: fleet.Machine, index: Index, folders: Map<str, str>) -> Vec<Problem> needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn problems(
+    base: str,
+    machine: fleet.Machine,
+    built_for: fleet.Machine,
+    index: Index,
+    folders: Map<str, str>,
+    archives: Map<str, str> = Map.new(),
+    preloaded: Option<(Vec<LoadedPlugin>, Vec<str>)> = .None,
+) -> Vec<Problem> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let m = fleet.join_parts(machine)
+    let (plugins, plug_errs) = match preloaded {
+        .Some(pair) => pair.clone()
+        .None => load_plugins(m, folders, archives)?
+    }
     let found: Vec<Problem> = []
     for name in all_packages(m) {
         if name.starts_with("/") && !is_output_path(name) {
@@ -87,21 +105,31 @@ pub fn problems(base: str, machine: fleet.Machine, built_for: fleet.Machine, ind
             found.push(.NoNixInclude { machine: m.name.clone() })
         }
     }
-    check_base(base, m, built_for, folders, mut found)?
+    check_hosts(base, machine, mut found)?
+    let generated: Vec<str> = [FONT_DIRS]
+    generated.append_cloned(CA_POLICIES)
+    if machine.parts.any({ p => !p.certificates.is_empty() }) { generated.append_cloned(CA_FILES) }
+    if machine.parts.any({ p => !p.hosts.is_empty() }) { generated.push("/etc/hosts") }
+    check_base(base, m, built_for, folders, archives, plugins, generated, mut found)?
     for f in m.home.folders {
         // The schema already reported a pasted secret without printing it.
-        if !folders.contains(f.from) && !fleet.secret(f.from) {
-            found.push(.BadFolder { machine: m.name.clone(), from: f.from.clone() })
+        if fleet.secret(f.path) || fleet.secret(f.from) || (f.archive is .Some(a) && (fleet.secret(a.url) || fleet.secret(a.hash))) { continue }
+        let ok = if resolve_from(folders, archives, f.from, f.archive) is .Some(path) { std.sys.Fs.exists(path)? } else { false }
+        if !ok {
+            let label = if f.archive.is_some() && f.from.is_empty() { "${f.path} (archive)" } else { f.from.clone() }
+            found.push(.BadFolder { machine: m.name.clone(), from: label })
         }
     }
     for skill in m.home.agents.skills {
-        if skill.from.is_empty() || fleet.secret(skill.name) { continue }
-        if folders.get_view(skill.from) is .Some(path) {
+        if (skill.from.is_empty() && skill.archive.is_none()) || fleet.secret(skill.name) || fleet.secret(skill.from) { continue }
+        if skill.archive is .Some(a) && (fleet.secret(a.url) || fleet.secret(a.hash)) { continue }
+        if resolve_from(folders, archives, skill.from, skill.archive) is .Some(path) {
             let file: Option<str> = try std.sys.Fs.read_text("$path/SKILL.md")
             if file is .Some(text) && skill.matches(text) { continue }
         }
         found.push(.BadSkill { machine: m.name.clone(), skill: skill.name.clone() })
     }
+    for e in plug_errs { found.push(.BadPlugin { machine: m.name.clone(), text: e.clone() }) }
     found
 }
 
@@ -151,12 +179,26 @@ pub fn package_paths(machine: fleet.Machine, index: Index, prepare: bool = false
 pub struct Source { pub path: str, pub text: str }
 
 /// The heart: the new system from the base system, one machine of the config and the package index.
-pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>, folders: Map<str, str>) -> Tree needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+pub fn tree(
+    base: str,
+    machine: fleet.Machine,
+    index: Index,
+    source: Vec<Source>,
+    folders: Map<str, str>,
+    archives: Map<str, str> = Map.new(),
+    preloaded: Option<Vec<LoadedPlugin>> = .None,
+) -> Tree needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let m = fleet.join_parts(machine)
+    let plugins = match preloaded {
+        .Some(list) => list.clone()
+        .None => load_plugins(m, folders, archives)?.0
+    }
     let t = Tree.new()
     let own = self_path("agos-${m.name}")
     let files = m.all_files()
+    add_hosts(base, machine.parts, mut files)?
     let shell = effective_shell(m.home.shell, index)
+    add_certificates(base, machine.parts, mut files, mut shell)?
     if !shell.env.is_empty() {
         files.push(fleet.File { path: "/etc/systemd/system.conf.d/50-agos-env.conf", text: system_env_conf(shell.env) })
         files.push(fleet.File { path: "/etc/sudoers.d/50-agos-env", text: sudoers_env(shell.env) })
@@ -170,13 +212,13 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
         // setup-etc copies the keys as root. sshd refuses a link through a writable directory.
         files.push(fleet.File { path: "/etc/ssh/authorized_keys.d/agent", text: keys, mode: "0444" })
     }
-    let rules = package_rules(m, index)?
+    let rules = package_rules(m, index, mut files)?
     for f in files { let _ = rules.remove(f.path[5..].clone()) }
     let agents = if m.home.agents == fleet.empty_agents() { [] } else {
-        agent_leaves(m.home, std.sys.Fs.read_text("$base/home/agents/codex/config.toml")?)
+        agent_leaves(m.home, std.sys.Fs.read_text("$base/home/agents/codex/config.toml")?, plugins)
     }
-    agent_links(mut rules, m.home.agents, agents, folders)?
-    copy_agents(mut files, mut rules, m.home.agents, agents, folders)?
+    agent_links(mut rules, m.home.agents, agents, folders, archives, plugins)?
+    copy_agents(mut files, mut rules, m.home.agents, agents, folders, archives)?
     // setup-etc links the zone directly, so a new one needs a step, as the rules do.
     let set_zone = installed || m.timezone != "UTC"
     if set_zone { rules.insert("localtime", "/etc/zoneinfo/${m.timezone}") }
@@ -213,11 +255,12 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
     // An update applies it to the next base system.
     for file in source { t.put_text("agos/config/${file.path}", file.text) }
     if !folders.is_empty() { t.put_text("agos/folders", std.json.encode(folders)) }
+    if !archives.is_empty() { t.put_text("agos/archives", std.json.encode(archives)) }
     t.put_text("agos/tools", programs)
     let user_unset = user_unset_env(shell.env)
     if !user_unset.is_empty() { t.put_text("units/user@.service.d/50-agos-env.conf", user_unset) }
     add_shell(mut t, shell)
-    add_agents(mut t, m.home.agents, agents, folders)
+    add_agents(mut t, m.home.agents, agents, folders, archives, plugins)?
     add_services(mut t, base, m, m.services, index, false)?
     add_services(mut t, base, m, m.home.services, index, true)?
     add_ports(mut t, base, m, machine.parts)?
@@ -227,7 +270,7 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
     // The links follow /run/current-system. A change of text alone needs no work in the home folder.
     let links: Vec<str> = []
     for folder in m.home.folders {
-        let .Some(path) = folders.get_cloned(folder.from) else { continue }
+        let .Some(path) = resolve_from(folders, archives, folder.from, folder.archive) else { continue }
         t.put("home/files/${folder.path}", .Link { to: path })
         links.push(folder.path.clone())
     }
@@ -244,11 +287,21 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
 }
 
 /// The same, ready for the store. `others` are the machines that agos-guard asks whether they can log in here.
-pub fn system(base: str, m: fleet.Machine, index: Index, source: Vec<Source>, folders: Map<str, str>, others: Vec<str>) -> Ready needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+pub fn system(
+    base: str,
+    m: fleet.Machine,
+    index: Index,
+    source: Vec<Source>,
+    folders: Map<str, str>,
+    others: Vec<str> = [],
+    archives: Map<str, str> = Map.new(),
+    preloaded: Option<Vec<LoadedPlugin>> = .None,
+) -> Ready needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let known = package_paths(m, index)
     known.push(base.clone())
     known.append_cloned(folders.values())
-    let t = tree(base, m, index, source, folders)?
+    known.append_cloned(archives.values())
+    let t = tree(base, m, index, source, folders, archives, preloaded)?
     if !others.is_empty() { t.put_text("agos/others", "${std.text.join(others, "\n")}\n") }
     ready(t, "agos-${m.name}", known)
 }

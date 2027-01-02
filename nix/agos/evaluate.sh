@@ -60,7 +60,9 @@ if [[ $machines != "{"* ]]; then problems=$answer machines=; fi
 output() {
   exec jq --raw-output --arg problems "$problems" --arg with_source "$with_source" "$@" '
     def expand:
-      .homes as $homes | .machines |
+      .homes as $homes | $ENV.AGOS_APPLY_MACHINE as $target | .machines |
+      # Keep every name for the unknown-machine error and all problems for the fleet.
+      if $with_source != "" and $target and any(.[]; .name == $target) then map(select(.name == $target)) else . end |
       map(.home as $i | (del(.home) | tojson | rtrimstr("}")) + ",\"home\":" + $homes[$i] + "}") |
       "[" + join(",") + "]";
     expand as $machines |

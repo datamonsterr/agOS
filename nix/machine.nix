@@ -133,6 +133,7 @@ let
     inherit target;
     source = "${config.environment.etc.${target}.source}/*";
   };
+  fonts = config.environment.etc.fonts.source;
   setupEtcScript = ../core/nixos/modules/system/etc/setup-etc.pl;
   # NixOS deletes a link to a folder before it makes the new one. Here systemd reads its units at the same time.
   # Without /etc/systemd/system it loses D-Bus, and nobody can log in. Rename replaces such a link in one step.
@@ -156,6 +157,9 @@ in
     ln -s ${recipes} $out/agos/downloads
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
+    ln -s ${lib.getExe pkgs.openssl} $out/agos/openssl
+    # Archive download recipes in nix/downloads.nix point SSL_CERT_FILE at plain pkgs.cacert.
+    ln -s ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt $out/agos/ca-bundle.crt
     ln -s ${config.system.build.agosPorts} $out/agos/ports4
     ln -s ${config.system.build.agosPorts} $out/agos/ports6
     ln -s ${./agos/nix.py} $out/agos/nix.py
@@ -170,6 +174,20 @@ in
   environment.etc."agos-rules" = entries "udev/rules.d";
   environment.etc."dbus-1".enable = false;
   environment.etc."agos-bus" = entries "dbus-1";
+  fonts.packages = [
+    pkgs.dejavu_fonts
+    pkgs.noto-fonts-color-emoji
+  ];
+  # The NixOS aliases bind more strongly than a <prefer> in the machine's conf.d.
+  fonts.fontconfig.defaultFonts = {
+    sansSerif = [ ];
+    serif = [ ];
+    monospace = [ ];
+  };
+  environment.etc.fonts.enable = false;
+  environment.etc."fonts/fonts.conf".source = "${fonts}/fonts.conf";
+  environment.etc."fonts/2.11".source = "${fonts}/2.11";
+  environment.etc."fonts/conf.d".source = "${fonts}/conf.d/*";
   services.dbus.packages = [
     "/run/current-system/tools"
     "/run/current-system"

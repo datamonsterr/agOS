@@ -174,8 +174,7 @@ def stop(box, folder, path):
         write(folder, do="shot", before=keep(folder, take()))
     # A process of its own: it gives its memory back, and can be nice to the other agents.
     done = subprocess.run(["@coreutils@/nice", sys.executable, "-ESs", f"{os.path.dirname(__file__)}/video.py", folder],
-                          env={**os.environ, "FONTCONFIG_FILE": "@fonts@"}, stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True, errors="replace")
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
     try:
         if done.returncode != 0:
             raise OSError("\n".join(done.stderr.strip().splitlines()[-5:]))

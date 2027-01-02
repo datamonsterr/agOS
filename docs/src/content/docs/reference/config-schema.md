@@ -29,7 +29,7 @@ sidebar: { order: 2 }
 
 ## Parts
 
-Use a `Part` to share a group of settings across machines. Its `packages`, `services`, `files` and `open_ports` follow the same rules as the machine's lists. It also has [`ports`](#ports). Each defaults to `[]`.
+Use a `Part` to share a group of settings across machines. Its `packages`, `services`, `files` and `open_ports` follow the same rules as the machine's lists. It also has [`ports`](#ports), [`certificates` and `hosts`](#certificates-host-names-and-fonts). Each defaults to `[]`.
 
 ```blood
 namespace fleet
@@ -54,6 +54,27 @@ h.shell.env = [EnvVar { name: "LANG", value: "vi_VN.UTF-8" }]
 `timezone` defaults to `UTC`. Any other zone links `/etc/localtime` directly to `/etc/zoneinfo/ZONE`. Changing `timezone` updates `/etc/localtime` immediately, while running programs that cache the zone keep the old one until restarted. An explicit `TZ` variable overrides `/etc/localtime`.
 
 The base includes `en_US.UTF-8`, `C`, `C.UTF-8` and `POSIX`. When `LANG`, `LC_ALL`, or a standard `LC_*` locale category names another locale, `agos apply` adds `glibcLocales` and sets `LOCALE_ARCHIVE` unless you set `LOCALE_ARCHIVE` yourself. A box receives only the variable; without the locale archive inside the box, programs fall back to `C`.
+
+## Certificates, host names and fonts
+
+A new box reads the machine's certificates, Chromium policies, host names, fonts, time zone and shell variables when it starts. The machine's files are read-only in the box. After `agos apply` or `agos undo`, running boxes keep their old settings.
+
+Give `certificates` one public PEM `CERTIFICATE` block per string. Keep private keys out of the config. With `certificates: [company_pem]`, agOS adds the certificate to the system bundle and to the trusted authorities of Chromium, Chrome and the Chrome that Playwright downloads. It points `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` at the bundle unless you set them in `home.shell.env`. Java and Firefox have their own trust stores. Playwright's `chrome-headless-shell` reads no policy. Use `channel: "chromium"` there, or `ignoreHTTPSErrors`.
+
+Each `hosts` line adds an IPv4 or IPv6 address and one or more names to `/etc/hosts`. Leave `localhost`, the machine's name and other names of the base alone.
+
+Add font packages like other packages. For a default family, use a file number from 50 to 52 and a font of the same kind. This part chooses Liberation Sans for sans-serif text.
+
+```blood
+Part {
+    hosts: ["203.0.113.15 shop.test"]
+    packages: ["liberation_ttf"]
+    files: [File {
+        path: "/etc/fonts/conf.d/50-agos-sans.conf"
+        text: "<fontconfig><alias><family>sans-serif</family><prefer><family>Liberation Sans</family></prefer></alias></fontconfig>\n"
+    }]
+}
+```
 
 ## Backups
 
@@ -383,6 +404,20 @@ Each `Mcp { name, kind, keys }` in `mcp` takes `.Program { command, args }` or `
 With any profile MCP server, Claude Code replaces `CLAUDE_CODE_PLUGIN_DIRS`, so add your own plugins with `--plugin-dir`. In `args` and `env`, Claude Code expands `${HOME}`, OpenCode expands `{env:HOME}` and `{file:...}`, and Codex keeps the text literal.
 
 For secrets use `Key { name: "Authorization", from: "MY_TOKEN", before: "Bearer " }`. The agent reads `MY_TOKEN` at startup. Use exactly `"Bearer "` for Authorization and no prefix for other HTTP headers. Program variables can have any prefix. Keep secrets out of the public config, including `shell.env`. `agos check` warns about variables missing from the agent's login shell. When keys change, run `opencode service stop` before starting OpenCode again. A reload keeps the old environment.
+
+#### Plugins and archives
+
+`Plugin { name, from, archive, agents }` installs a plugin from a folder under the config or from a public `Archive { url, hash }` (or `github("owner/repo", REV, HASH)` with a 40-hex commit SHA). `Folder` and `Skill` accept `archive` too; when set, `from` is a subfolder inside the archive.
+
+```blood
+let repo = github("owner/plug", "0123456789abcdef0123456789abcdef01234567", "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=")
+h.agents.plugins = [Plugin { name: "demo", from: "plugins/demo", archive: .Some(repo), agents: [.Claude, .Codex, .OpenCode] }]
+h.agents.skills = [Skill { name: "arch-skill", from: "skills/s", archive: .Some(repo) }]
+```
+
+Only public archives are supported: there are no keys for private repositories. `hash` is the Nix SRI hash (`sha256-...=`) of the unpacked files; an empty or wrong hash fails before any change and prints the right one. Once unpacked into the store, re-applying or undoing needs no network. Fresh installs do not fetch archives or bundle local plugins; add them with `agos apply` after installing.
+
+**Hooks and MCP servers of a plugin run as `agent`.** On agOS, `agent` has passwordless `sudo` and is Nix-trusted, so pinning a plugin authorizes automatic code execution whenever a client starts, with access to inherited credentials; the hash identifies the files, not safety. Pass secrets to MCP servers through environment variables or headers rather than CLI arguments, which appear in process lists. Claude Code loads the plugin folder directly through `CLAUDE_CODE_PLUGIN_DIRS` (if it has a `.claude-plugin/plugin.json`, Claude Code uses the name from there rather than `Plugin.name`, and a managed plugin shadows a hand-installed plugin of the same name until removed). For Codex and OpenCode, agOS unpacks its skills, commands, subagents, MCP servers and (for Codex) supported `command` hooks, and prints what a program cannot load. Leave a program out of `agents` to avoid name conflicts; `agos` is reserved.
 
 ## Service
 

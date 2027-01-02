@@ -1,0 +1,162 @@
+namespace fleet
+
+const VALID_REV: str = "0123456789abcdef0123456789abcdef01234567"
+const VALID_HASH: str = "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
+
+priv fn archive_machine() -> Machine {
+    Machine {
+        name: "box"
+        role: .Agent
+        boot: .Uefi
+        state_version: "26.11"
+        ssh_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOnlyForThisTestOnlyForThisTestOnlyForThisTes test"]
+        open_ports: []
+        packages: []
+        watchdog_secs: 30
+        auto_update: true
+        agent_memory_percent: 80
+    }
+}
+
+test "github builds a fixed-commit archive URL and keeps its hash" {
+    let a = github("owner/repo", VALID_REV, VALID_HASH)
+    assert a.url == "https://github.com/owner/repo/archive/$VALID_REV.tar.gz"
+    assert a.hash == VALID_HASH
+
+    let upper_rev = "0123456789ABCDEF0123456789ABCDEF01234567"
+    let b = github("owner/repo", upper_rev, "")
+    assert b.url == "https://github.com/owner/repo/archive/$upper_rev.tar.gz"
+    assert b.hash == ""
+}
+
+test "valid http, https and github archives pass schema checks including empty hash" {
+    let m = archive_machine()
+    m.home.agents.plugins = [
+        Plugin { name: "gh", archive: .Some(github("owner/repo", VALID_REV, VALID_HASH)) },
+        Plugin { name: "local", archive: .Some(Archive { url: "http://127.0.0.1:8080/p.tar.gz", hash: "" }) },
+        Plugin { name: "https", archive: .Some(Archive { url: "https://example.com/a/b.tar.xz", hash: VALID_HASH }) },
+    ]
+    assert problems(m) == []
+}
+
+test "github rejects branches, tags and non-40-hex revisions" {
+    for bad in ["main", "master", "v1.0.0", "0123456789abcdef0123456789abcdef0123456", "0123456789abcdef0123456789abcdef012345678", "0123456789abcdef0123456789abcdef0123456g", ""] {
+        let m = archive_machine()
+        m.home.agents.plugins = [Plugin { name: "p", archive: .Some(github("owner/repo", bad, VALID_HASH)) }]
+        let found = problems(m)
+        assert !found.is_empty()
+        let msg = explain(found[0])
+        assert msg.contains("box") && msg.contains("40")
+        if !bad.is_empty() { assert msg.contains(bad) }
+    }
+}
+
+test "direct GitHub archive URL with branch or tag is refused" {
+    for url in [
+        "https://github.com/owner/repo/archive/main.tar.gz",
+        "https://github.com/owner/repo/archive/refs/heads/main.tar.gz",
+        "https://github.com/owner/repo/archive/refs/tags/v1.0.0.zip",
+    ] {
+        let m = archive_machine()
+        m.home.agents.plugins = [Plugin { name: "p", archive: .Some(Archive { url: url.clone(), hash: VALID_HASH }) }]
+        let found = problems(m)
+        assert !found.is_empty()
+        let msg = explain(found[0])
+        assert msg.contains("box") && (msg.contains("40") || msg.contains("hex"))
+    }
+}
+
+test "bad archive URLs and malformed repo names are refused" {
+    for url in [
+        "",
+        "ftp://example.com/p.tar.gz",
+        "file:///tmp/p.tar.gz",
+        "https://user:pass@example.com/p.tar.gz",
+        "https://example.com/p.tar.gz\nnext",
+        "https://example.com/p.tar.gz\\",
+    ] {
+        let m = archive_machine()
+        m.home.agents.plugins = [Plugin { name: "p", archive: .Some(Archive { url: url.clone(), hash: VALID_HASH }) }]
+        let found = problems(m)
+        assert !found.is_empty()
+        assert explain(found[0]).contains("box")
+        if !url.is_empty() { assert !explain(found[0]).contains(url) }
+    }
+
+    for repo in ["", "onlyname", "a/b/c", "/repo", "owner/", "bad repo/name"] {
+        let m = archive_machine()
+        m.home.agents.plugins = [Plugin { name: "p", archive: .Some(github(repo, VALID_REV, VALID_HASH)) }]
+        let found = problems(m)
+        assert !found.is_empty()
+        assert explain(found[0]).contains("box")
+    }
+}
+
+test "archive hash with control characters or trailing backslash is refused" {
+    for bad in ["sha256-abc\ndef", "sha256-abc\u{0}def", "sha256-abc\\"] {
+        let m = archive_machine()
+        m.home.agents.plugins = [Plugin { name: "p", archive: .Some(Archive { url: "https://example.com/p.tar.gz", hash: bad.clone() }) }]
+        let found = problems(m)
+        assert !found.is_empty()
+        assert explain(found[0]).contains("hash")
+    }
+}
+
+test "archive URL credentials are refused without printing them" {
+    for scheme in ["https", "HtTpS", "ftp"] {
+        let m = archive_machine()
+        let url = "$scheme://alice:CREDMARK_7711@example.com/p.tar.gz"
+        m.home.agents.plugins = [Plugin { name: "p", archive: .Some(Archive { url, hash: VALID_HASH }) }]
+        let found = problems(m)
+        assert !found.is_empty()
+        let msg = std.text.join([explain(f) for f in found], "\n")
+        assert msg.contains("box") && msg.contains("agents.plugins.p")
+        assert !msg.contains("CREDMARK_7711") && !msg.contains("alice")
+    }
+}
+
+test "secret in archive URL or hash is refused without printing it" {
+    let suffix = "1234567890abcdefghijklmnopqrstuvwxyz"
+    let tok = "ghp_$suffix"
+    let m1 = archive_machine()
+    m1.home.agents.plugins = [Plugin { name: "p", archive: .Some(Archive { url: "https://example.com/$tok.tar.gz", hash: "" }) }]
+    let f1 = problems(m1)
+    assert !f1.is_empty()
+    assert !explain(f1[0]).contains(tok)
+
+    let m2 = archive_machine()
+    m2.home.agents.plugins = [Plugin { name: "p", archive: .Some(Archive { url: "https://example.com/p.tar.gz", hash: tok.clone() }) }]
+    let f2 = problems(m2)
+    assert !f2.is_empty()
+    assert !explain(f2[0]).contains(tok)
+}
+
+test "ArchiveInvalid explain includes machine, place and detail" {
+    let u = ArchiveInvalid.BadArchiveUrl { name: "m1", place: "agents.plugins[0]" }.explain()
+    assert u.contains("m1") && u.contains("agents.plugins[0]") && u.contains("archive URL") && u.contains("https://")
+
+    let cr = ArchiveInvalid.ArchiveCredentials { name: "m1", place: "agents.plugins[0]" }.explain()
+    assert cr.contains("m1") && cr.contains("agents.plugins[0]") && cr.contains("credentials")
+
+    let r = ArchiveInvalid.BadGithubRev { name: "m1", place: "agents.plugins[0]", rev: "main" }.explain()
+    assert r.contains("m1") && r.contains("main") && r.contains("40")
+
+    let h = ArchiveInvalid.BadArchiveHash { name: "m1", place: "agents.plugins[0]" }.explain()
+    assert h.contains("m1") && h.contains("hash")
+
+    let s = ArchiveInvalid.SecretInArchive { name: "m1", place: "agents.plugins[0]" }.explain()
+    assert s.contains("m1") && s.contains("private key or token")
+}
+
+test "Archive, Folder and Skill keep JSON compatibility without archive field" {
+    let f = std.json.decode<Folder>("{\"path\":\".theme\",\"from\":\"theme\"}") catch { _ => { assert false; return } }
+    assert f.archive.is_none()
+
+    let s = std.json.decode<Skill>("{\"name\":\"s\",\"from\":\"skills/s\"}") catch { _ => { assert false; return } }
+    assert s.archive.is_none()
+
+    let a = Archive { url: "https://example.com/a.tar.gz", hash: VALID_HASH }
+    let encoded = std.json.encode(a)
+    let back = std.json.decode<Archive>(encoded) catch { _ => { assert false; return } }
+    assert back == a
+}

@@ -17,7 +17,7 @@ u4_udev_hand_rule_and_refusals() {
     [[ \$(ls -1 /etc/udev/rules.d | grep -vx '80-agos-hand.rules' | wc -l) == $base_count ]]" || return
   in_vm 'sudo rm -f /etc/udev/rules.d/80-agos-hand.rules' || return
   before=$(system) || return
-  for path in /etc/sudoers.d/99-agos /etc/pam.d/agos /etc/systemd/system/agos.service /etc/systemd/user/agos.service /etc/ssh/authorized_keys.d/agent /etc/agos/x /etc/udev/hwdb.d/99-agos.hwdb /etc/fonts/conf.d/99-agos.conf; do
+  for path in /etc/sudoers.d/99-agos /etc/pam.d/agos /etc/systemd/system/agos.service /etc/systemd/user/agos.service /etc/ssh/authorized_keys.d/agent /etc/agos/x /etc/udev/hwdb.d/99-agos.hwdb /etc/fonts/2.11/99-agos.conf /etc/fonts/conf.d/00-agos-fonts.conf; do
     ! config_files "Part { files: [File { path: \"$path\", text: \"x\\n\" }] }" >/dev/null 2>&1 || return
   done
   marker="PRIVATE ""KEY-----"

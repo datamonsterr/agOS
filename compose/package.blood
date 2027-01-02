@@ -3,6 +3,6 @@ Package {
     name: "compose"
     version: "0.1.0"
     entry: "compose.main"
-    caps: [.Env, .Fs, .Stdio]
+    caps: [.Env, .Fs, .Process, .Stdio]
     deps: [Dep { name: "schema", source: .Path { path: "../schema" }, caps: [] }]
 }

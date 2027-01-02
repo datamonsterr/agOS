@@ -22,17 +22,20 @@ else
     [[ -x $tool ]] || tool=agos-guard
     "${sudo[@]}" "$tool" look </dev/null >/dev/null 2>&1 &
   fi
-  fleet=$(agos-evaluate --with-source "${1:-.}")
-  # Folders and folder skills have a nonempty "from". folders.py ignores MCP keys.
-  if [[ $fleet =~ \"from\":\"[^\"] ]]; then
+  fleet=$(AGOS_APPLY_MACHINE=$(</proc/sys/kernel/hostname) agos-evaluate --with-source "${1:-.}")
+  # Folders, folder skills, plugins and archives need folders.py as the caller.
+  if [[ $fleet =~ \"from\":\"[^\"] || $fleet =~ \"archive\":\{ ]]; then
     # An update has only the saved Blood sources and the paths this system keeps in the store.
-    if [[ ${1:-.} -ef /run/current-system/agos/config && -f /run/current-system/agos/folders ]]; then
-      folders=$(</run/current-system/agos/folders)
+    if [[ ${1:-.} -ef /run/current-system/agos/config && ( -f /run/current-system/agos/folders || -f /run/current-system/agos/archives ) ]]; then
+      folders='{}'
+      [[ ! -f /run/current-system/agos/folders ]] || folders=$(</run/current-system/agos/folders)
+      archives='{}'
+      [[ ! -f /run/current-system/agos/archives ]] || archives=$(</run/current-system/agos/archives)
+      fleet="${fleet%\}},\"folders\":$folders,\"archives\":$archives}"
     else
-      folders=$(python3 -IS "$HOME_FOLDERS" "${1:-.}" "$(</proc/sys/kernel/hostname)" <<<"$fleet")
+      extra=$(python3 -IS "$HOME_FOLDERS" "${1:-.}" "$(</proc/sys/kernel/hostname)" <<<"$fleet") || exit $?
+      fleet="${fleet%\}},${extra#\{}"
     fi
-    # Keep the original number tokens in settings.
-    fleet="${fleet%\}},\"folders\":$folders}"
   fi
 fi
 # Not earlier. The caller evaluates, because "blood check" has compiled most of it already, in their cache.
