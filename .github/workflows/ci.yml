@@ -93,27 +93,39 @@ jobs:
               shell = shell.replace('look() {', timer + 'look() {')
               for tool in ["ps -eo", "lsns -nr", "ss -Hlntu"]:
                   shell = shell.replace(tool, "timed " + tool)
-              if version not in ("old", "pipes"):
+              if version not in ("old", "pipe", "plain"):
                   # Move the final filters after the scans, keeping the same grep and sort.
                   shell = shell.replace("sudo bash -c", "{ output=$(sudo bash -c", 1)
                   a, b = shell.rsplit(' | grep -vE ', 1)
                   shell = a + r') || exit 1; printf "%s\n" "$output" | grep -vE ' + b + "; }"
-              if version in ("awk", "split", "stream", "raw"):
+              if version != "old":
                   shell = shell.replace('some agos-box | cut -d" " -f1-3 | sed "s/^/mount /"',
                                         r'awk "/agos-box/ {print \"mount\", \$1, \$2, \$3}"')
                   shell = shell.replace('some netns- | sed "s/^/network /"', r'awk "/netns-/ {print \"network\", \$0}"')
-              if version in ("split", "stream", "raw"):
+              if version != "old":
                   shell = shell.replace('    timed lsns -nr', '  }\n  networks() {\n    timed lsns -nr')
                   shell = shell.replace('{ list </dev/null; cat; }', '{ list </dev/null; cat; } | { networks </dev/null; cat; }')
-              if version in ("stream", "raw"):
-                  a = shell.index("    {\n      rows=$(timed ps")
+              if version not in ("old", "split"):
+                  # Start the same root ps before setting up the walks.
+                  ps = "timed ps -eo pid=,ppid=,uid=,comm="
+                  shell = shell.replace(timer, "").replace("  for tool in ps", timer + "  " + ps + " | {\n  for tool in ps")
+                  a = shell.index("      rows=$(timed ps")
                   b = shell.index("    } | {\n      mounts", a)
-                  head = '    timed ps -eo pid=,ppid=,uid=,comm= | {\n'
-                  if version == "stream":
-                      head += '      mapfile -t rows || exit 1\n      printf "%s\\n" "$' + '{rows[@]}" | python3 -IS "$4" "$2"\n'
-                  else:
-                      head += '      python3 -IS "$4" "$2"\n'
-                  shell = shell[:a] + head + shell[b:]
+                  read = '      mapfile -t rows || exit 1\n      printf "%s\\n" "$' + '{rows[@]}" | python3 -IS "$4" "$2"\n'
+                  if version in ("raw", "plain"):
+                      read = '      python3 -IS "$4" "$2"\n'
+                  shell = shell[:a] + read + shell[b:]
+                  shell = shell.replace('  files "$1"\n', '  files "$1"\n  }\n')
+                  if version in ("outer", "double"):
+                      shell = shell.replace(timer + "  " + ps + " | {\n", "  {\n")
+                      shell = shell.replace("sudo bash -c", timer + " timed " + ("sudo " if version == "double" else "") +
+                                            "ps -eo pid=,ppid=,uid=,comm= | sudo bash -c", 1)
+                      shell = shell.replace('  {\n  for tool in ps', timer + '  {\n  for tool in ps')
+                      shell = shell.replace('echo "$1 start', 'echo "ps start', 1).replace('echo "$1 end', 'echo "ps end', 1)
+                  if version in ("early", "cheap"):
+                      shell = shell.replace("sudo bash -c", "sudo -n bash -c")
+                  if version == "cheap":
+                      shell = shell.replace('look cat /proc/[0-9]*/mounts | awk', 'look cat /proc/[0-9]*/mounts | LC_ALL=C awk')
               cmd[2] = shell
               return cmd
           def scan(cmd):
@@ -136,11 +148,11 @@ jobs:
               keys = ["ps", "cat", "containers", "lsns", "netns", "ss"] + (["find"] if kind == "all" else [])
               cols = [k + "-" + edge for k in keys for edge in ("start", "end")]
               cols.append("total")
-              versions = ["old", "pipes", "defer", "awk", "split", "stream", "raw"]
+              versions = ["old", "split", "pipe", "plain", "early", "cheap", "raw", "outer", "double"]
               commands = {name: command(kind, name) for name in versions}
               pairs = []
               print("columns", kind, *cols, flush=True)
-              for i in range(28):
+              for i in range(27):
                   offset = i % len(versions)
                   order = versions[offset:] + versions[:offset]
                   pair = {name: scan(commands[name]) for name in (order if i % 2 else order[::-1])}
