@@ -733,6 +733,8 @@ wait_new_main_pid() {
   done
   return 1
 }
+# The wait before a restart grows with each failure, to more than wait_http allows. Start at the first one.
+systemctl reset-failed "$svc.service"
 # 1. SIGKILL conmon (systemd MainPID with --sdnotify=conmon).
 conmon1=\$(systemctl show -P MainPID "$svc.service")
 [[ \$conmon1 =~ ^[0-9]+$ && \$conmon1 -gt 0 ]] || { echo "FAIL: $svc.service MainPID='\$conmon1'"; exit 1; }
