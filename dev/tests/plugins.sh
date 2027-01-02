@@ -516,7 +516,15 @@ pub fn test_home() -> Home { empty_home() }' || return
       if [[ -e $gone || -L $gone ]]; then echo "expected $gone to be removed"; exit 1; fi
     done
     grep -q MANUAL_OK ~/.claude/skills/manual-keep/SKILL.md || { echo "manual skill lost"; exit 1; }
-    ! codex mcp list --json </dev/null | jq -e 'any(.[]; .name == "plugmcp")' >/dev/null || { echo "plugmcp still listed in codex"; exit 1; }
+    server_removed() {
+      local list
+      list=$("$@" </dev/null) || return 1
+      jq -se 'length == 1 and (.[0] | type == "array" and all(.[]; .name != "plugmcp"))' <<<"$list" >/dev/null
+    }
+    if server_removed false; then echo "failed client accepted as removal"; exit 1; fi
+    if server_removed echo 'bad json' 2>/dev/null; then echo "bad JSON accepted as removal"; exit 1; fi
+    if server_removed echo '[{"name":"plugmcp"}]'; then echo "retained server accepted as removal"; exit 1; fi
+    server_removed codex mcp list --json || { echo "could not verify removal of plugmcp in Codex"; exit 1; }
 SH
   start_t=$SECONDS
   apply_agents 'namespace fleet
