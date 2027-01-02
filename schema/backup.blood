@@ -124,6 +124,7 @@ priv fn backup_run(name: str, folders: Vec<str>, to: str, before: str, keep: str
     if [ "$$previous" != "$$target" ]; then
       marker=$$(mktemp "$$made.XXXXXX")
       printf '%s\\n' "$$target" >"$$marker"
+      sync "$$marker"
       mv -T "$$marker" "$$made"
     fi
 
