@@ -158,6 +158,8 @@ in
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
     ln -s ${lib.getExe pkgs.openssl} $out/agos/openssl
+    # Archive download recipes in nix/downloads.nix point SSL_CERT_FILE at plain pkgs.cacert.
+    ln -s ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt $out/agos/ca-bundle.crt
     ln -s ${config.system.build.agosPorts} $out/agos/ports4
     ln -s ${config.system.build.agosPorts} $out/agos/ports6
     ln -s ${./agos/nix.py} $out/agos/nix.py
