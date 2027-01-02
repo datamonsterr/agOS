@@ -33,6 +33,14 @@ priv fn check_name(mut found: Vec<Invalid>, mut seen: Set<str>, name: str, kind:
     true
 }
 
+priv fn reserved_env(name: str) -> bool {
+    match name {
+        "PATH" | "HOME" | "USER" | "LOGNAME" | "SHELL" | "BASH_ENV" | "ENV" | "IFS"
+        | "NIX_CONFIG" | "NIX_CONF_DIR" | "NIX_USER_CONF_FILES" => true
+        _ => name.starts_with("LD_") || name.starts_with("__")
+    }
+}
+
 priv fn check_shell(mut found: Vec<Invalid>, name: str, s: Shell, packages: Vec<str>) {
     let seen: Set<str> = Set.new()
     for a in s.aliases {
@@ -63,7 +71,7 @@ priv fn check_shell(mut found: Vec<Invalid>, name: str, s: Shell, packages: Vec<
         if !check_name(mut found, mut seen, name, "env", v.name) { continue }
         if v.name.is_empty() || std.text.is_ascii_digit(v.name.byte(0)) || !only_has(v.name, "_") {
             found.push(.BadEnvName { name: name.clone(), variable: v.name.clone() })
-        } else if v.name == "PATH" || v.name == "BASH_ENV" || v.name == "ENV" || v.name == "LD_PRELOAD" || v.name == "LD_LIBRARY_PATH" {
+        } else if reserved_env(v.name) {
             found.push(.ReservedEnvName { name: name.clone(), variable: v.name.clone() })
         }
     }
