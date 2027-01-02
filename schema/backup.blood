@@ -52,7 +52,11 @@ priv fn backup_wrapper(name: str, to: str) -> str {
     if to.starts_with("/") {
         text.push("""
             root=$$(stat -c %d /)
-            if ! disk=$$(stat -Lc %d "$$RESTIC_REPOSITORY") || [ "$$disk" = "$$root" ]; then
+            if ! disk=$$(stat -Lc %d "$$RESTIC_REPOSITORY"); then
+              echo "$$RESTIC_REPOSITORY does not exist" >&2
+              exit 1
+            fi
+            if [ "$$disk" = "$$root" ]; then
               echo "$$RESTIC_REPOSITORY is not mounted on another disk" >&2
               exit 1
             fi
@@ -72,7 +76,7 @@ priv fn backup_wrapper(name: str, to: str) -> str {
     text
 }
 
-priv fn backup_run(name: str, folders: Vec<str>, before: str, keep: str) -> str {
+priv fn backup_run(name: str, folders: Vec<str>, to: str, before: str, keep: str) -> str {
     let paths = std.text.join([std.os.shell_quote(folder) for folder in folders], " ")
     let prepare = if before.trim().is_empty() { "" } else { "(\n$before\n)\n" }
     let run = """
@@ -80,19 +84,31 @@ priv fn backup_run(name: str, folders: Vec<str>, before: str, keep: str) -> str 
     PATH=$$PATH:/run/current-system/tools/bin
     ${prepare}repo=/etc/backup/$name
     made=/var/lib/backup-$name/made
+    target=${std.os.shell_quote(to)}
+    previous=
+    if [ -e "$$made" ] || [ -L "$$made" ]; then
+      if [ -L "$$made" ] || [ ! -f "$$made" ] || ! IFS= read -r previous <"$$made"; then
+        echo "cannot read backup target from $$made" >&2
+        exit 1
+      fi
+    fi
     status=0
     "$$repo" unlock || status=$$?
     case $$status in
       0) ;;
       10)
-        if [ -e "$$made" ] || [ -L "$$made" ]; then
+        if [ "$$previous" = "$$target" ]; then
           echo 'the repository is gone' >&2
           exit 10
         fi
         "$$repo" init ;;
       *) exit "$$status" ;;
     esac
-    if [ ! -e "$$made" ]; then (set -C; : >"$$made"); fi
+    if [ "$$previous" != "$$target" ]; then
+      marker=$$(mktemp "$$made.XXXXXX")
+      printf '%s\\n' "$$target" >"$$marker"
+      mv -T "$$marker" "$$made"
+    fi
 
     host=$$(cat /proc/sys/kernel/hostname)
     # Keep incomplete copies in their own retention group, even after a power cut.
@@ -175,7 +191,7 @@ pub fn backup(
             user: .Root
             packages: ["jq"]
             when: .At { calendar: at.clone() }
-            run: backup_run(name, folders, before, keep)
+            run: backup_run(name, folders, to, before, keep)
             on_fail: on_fail.clone()
             keys
         }]
