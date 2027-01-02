@@ -2410,10 +2410,36 @@ def live_sshd_requires_guard_keys_file():
           no_owner.returncode != 0 and "/etc/ssh/authorized_keys.d/%u" in no_owner.stderr, (no_owner.returncode, no_owner.stderr))
 
 
+def silent_peer_uses_works_without_others():
+    """With own=2 and all measured cards 0, a silent sole peer must be a network fault (same rule as works() without peers)."""
+    m = Machine(refuses=[BAD])
+    original = m.ways
+
+    def peer_with_own_only(can):
+        w = original(can)
+        w["own"] = 2
+        w["cards"]["eth0"]["logins"]["4"] = 0
+        w["others"] = {"b": (2 if can else None, [])}
+        return w
+
+    why, fault = g.judge(peer_with_own_only(True), peer_with_own_only(False))
+    check("own=2 + card=0 + silent peer is network fault", fault == "network" and bool(why), (fault, why))
+    # Opposite: local card worked before and still works -> silent peer stays fine.
+    local_before = {**original(True), "others": {"b": (2, [])}}
+    local_now = {**original(True), "others": {"b": (None, [])}}
+    check("working local card ignores silent peer", g.judge(local_before, local_now) == (None, ""), g.judge(local_before, local_now))
+    # Full model reproducer from fourth review finding 1.
+    m.ways = peer_with_own_only
+    m.enter()
+    trial_of(m, BAD)
+    end = m.watch(500)
+    check("own=2 + card=0 + silent peer rolls back", end == "over" and m.system() == GOOD and m.activations == 1, (end, m.system(), m.activations))
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order, live_sshd_requires_guard_keys_file)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order, live_sshd_requires_guard_keys_file, silent_peer_uses_works_without_others)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
