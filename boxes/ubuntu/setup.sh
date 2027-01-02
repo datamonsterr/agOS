@@ -52,8 +52,8 @@ mapfile -t pkgs < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' /tmp/agos-
 
 # Update from local repo, upgrade base packages to the snapshot, and install requested packages.
 apt-get -o Acquire::Languages=none update
-apt-get -y --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
-apt-get -y --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install "${pkgs[@]}"
+apt-get -y --no-install-recommends -o Dpkg::Options::=--force-unsafe-io -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y --no-install-recommends -o Dpkg::Options::=--force-unsafe-io -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install "${pkgs[@]}"
 
 # Restore Ubuntu's normal archive and security servers (never the snapshot).
 rm -f /etc/apt/sources.list.d/local-build.list

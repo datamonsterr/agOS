@@ -42,6 +42,8 @@ if [[ -z $(docker ps -q --filter name='^agos-dev$') ]]; then
   # "docker exec" cannot follow the links that the image has there.
   until docker exec -u 0:0 agos-dev test -e /tmp/ready 2>/dev/null; do sleep 0.2; done
 fi
+# Let Nix build users (nixbld*) open the container's own /dev/kvm node; host mode is unchanged.
+docker exec -u 0:0 agos-dev /root/.nix-profile/bin/chmod 666 /dev/kvm
 # shellcheck disable=SC2016
 docker exec -i -u 0:0 -w "/agos/$copy" -e USER=root -e HOME=/root agos-dev /root/.nix-profile/bin/bash -c '
   set -e

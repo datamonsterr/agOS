@@ -4,23 +4,73 @@ builds=(ubuntu-image)
 
 # Reusable check: fails if a rootfs tree holds keys, logins, machine identity, or password hashes.
 check_no_keys_or_logins() { # ROOT_DIR
-  local root=$1 bad=0 found
+  local root=$1 bad=0 found f
 
-  # Private key headers anywhere outside /usr/share and package test data.
-  # Split the literals so dev/rules does not flag this test itself.
-  local key_pat="-----""BEGIN [A-Z ]*PRIVATE KEY|AGE-""SECRET-KEY-1"
-  found=$(find "$root" -xdev -type f \
-    ! -path "$root/usr/share/*" \
-    ! -path '*/tests/*' \
-    ! -path '*/test/*' \
-    ! -path '*/testdata/*' \
-    ! -path '*/test-data/*' \
-    -exec grep -lIE -e "$key_pat" -- {} + 2>/dev/null || true)
+  # Split literals so dev/rules does not flag this test script itself.
+  local pem_hdr="-----""BEGIN [A-Z ]*PRIVATE KEY"
+  local age_hdr="AGE-""SECRET-KEY-1"
+  local key_pat="${pem_hdr}|${age_hdr}"
+
+  # Exact upstream files known to hold a doc/magic string mentioning a private key header
+  # (never their parent folders). Each is still inspected for a real key body below.
+  local allowed_key_docs=(
+    "etc/ImageMagick-7/mime.xml"
+    "usr/local/lib/node_modules/npm/docs/content/using-npm/config.md"
+    "usr/local/lib/node_modules/npm/docs/output/using-npm/config.html"
+    "usr/local/lib/node_modules/npm/man/man7/config.7"
+    "usr/local/lib/node_modules/npm/node_modules/@npmcli/config/lib/definitions/definitions.js"
+  )
+
+  # Private key headers anywhere outside /usr/share, package test data, and the 5 exact doc files.
+  local find_args=("$root" -xdev -type f
+    ! -path "$root/usr/share/*"
+    ! -path '*/tests/*'
+    ! -path '*/test/*'
+    ! -path '*/testdata/*'
+    ! -path '*/test-data/*')
+  for f in "${allowed_key_docs[@]}"; do
+    find_args+=(! -path "$root/$f")
+  done
+  found=$(find "${find_args[@]}" -exec grep -lIE -e "$key_pat" -- {} + 2>/dev/null || true)
   if [[ -n $found ]]; then
     echo "Private key header found in:"
     printf '%s\n' "$found"
     bad=1
   fi
+
+  # Verify the 5 allowlisted doc/config files hold no real private key (header + base64 body) or age key.
+  for f in "${allowed_key_docs[@]}"; do
+    [[ -f $root/$f ]] || continue
+    if ! python3 - "$root/$f" "$pem_hdr" "$age_hdr" <<'PY'
+import re, sys
+
+path, pem_hdr, age_hdr = sys.argv[1:]
+text = open(path, encoding="utf-8", errors="replace").read()
+if re.search(age_hdr, text):
+    print(f"Real age secret key found in {path}")
+    raise SystemExit(1)
+
+pem_re = re.compile(pem_hdr + r"-*")
+for m in pem_re.finditer(text):
+    # Inspect up to 2048 bytes after the header for a real base64 body (multi-line or \n-escaped).
+    tail = text[m.end():m.end() + 2048]
+    # Split on real newlines or literal \n sequences (as in docs/JS strings).
+    chunks = re.split(r'(?:\\+n|\r?\n)', tail)
+    for chunk in chunks[1:]:
+        s = chunk.strip()
+        if not s:
+            continue
+        if s.startswith("-----" + "END "):
+            break
+        # Reject placeholder runs like "XXXX"; require a substantial base64-like body chunk.
+        if re.fullmatch(r'[A-Za-z0-9+/=]{24,}', s) and not re.fullmatch(r'[Xx]+', s):
+            print(f"Real private key body found in {path}")
+            raise SystemExit(1)
+PY
+    then
+      bad=1
+    fi
+  done
 
   # SSH host keys and *_key files outside /usr/share and package test data.
   found=$(find "$root" -xdev -name 'ssh_host_*' 2>/dev/null || true)
@@ -42,15 +92,25 @@ check_no_keys_or_logins() { # ROOT_DIR
   fi
 
   # Credential and login files anywhere in the image.
-  found=$(find "$root" -xdev \( -name '.netrc' -o -name '.npmrc' -o -name '.docker' -o -path '*/gh/hosts.yml' -o -name '.git-credentials' -o -name '.pypirc' \) 2>/dev/null || true)
+  # npm ships an empty /usr/local/lib/node_modules/npm/.npmrc; allow it only when 0 bytes.
+  local npm_rc=$root/usr/local/lib/node_modules/npm/.npmrc
+  if [[ -e $npm_rc && ( ! -f $npm_rc || -s $npm_rc ) ]]; then
+    echo "Non-empty or non-regular npm .npmrc: $npm_rc"
+    bad=1
+  fi
+  found=$(find "$root" -xdev \
+    \( -name '.netrc' -o \( -name '.npmrc' ! -path "$npm_rc" \) -o -name '.docker' -o -path '*/gh/hosts.yml' -o -name '.git-credentials' -o -name '.pypirc' \) \
+    2>/dev/null || true)
   if [[ -n $found ]]; then
     echo "Login/credential files found:"
     printf '%s\n' "$found"
     bad=1
   fi
 
-  # Everything under /root and /home/box that looks like a login or unexpected file.
-  found=$(find "$root/root" -mindepth 1 2>/dev/null || true)
+  # /root may hold only Ubuntu's default .bashrc and .profile skeletons (still scanned for keys above).
+  found=$(find "$root/root" -mindepth 1 \
+    ! -path "$root/root/.bashrc" \
+    ! -path "$root/root/.profile" 2>/dev/null || true)
   if [[ -n $found ]]; then
     echo "Unexpected entries under /root:"
     printf '%s\n' "$found"
@@ -85,10 +145,49 @@ check_no_keys_or_logins() { # ROOT_DIR
   return "$bad"
 }
 
+# Reusable check: fails if snapd, Chrome, or Claude are installed — or if dpkg cannot be queried.
+check_no_unwanted_packages() { # ROOT_DIR
+  local root=$1 installed bad=0 prog
+  local chroot_env=(/usr/bin/env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin)
+
+  installed=$(chroot "$root" "${chroot_env[@]}" /usr/bin/dpkg-query -W -f='${Package}\t${Status}\n') || {
+    echo "dpkg-query failed inside $root"
+    return 1
+  }
+  if (($(wc -l <<<"$installed") < 50)); then
+    echo "dpkg-query returned unexpectedly few packages ($(wc -l <<<"$installed"))"
+    return 1
+  fi
+  if printf '%s\n' "$installed" | grep -E '^(snapd|google-chrome[^[:space:]]*)[[:space:]].*install ok installed$'; then
+    echo "Unwanted package is installed"
+    bad=1
+  fi
+
+  # Confirm chroot shell execution works before testing absence of binaries.
+  chroot "$root" "${chroot_env[@]}" /bin/bash -c 'command -v bash' >/dev/null || {
+    echo "Unable to execute bash inside $root"
+    return 1
+  }
+  for prog in snap google-chrome google-chrome-stable claude; do
+    if chroot "$root" "${chroot_env[@]}" /bin/bash -c 'command -v "$1"' _ "$prog" >/dev/null 2>&1; then
+      echo "Unwanted program found in PATH: $prog"
+      bad=1
+    fi
+  done
+
+  if ! grep -q 'Pin-Priority: -10' "$root/etc/apt/preferences.d/no-snapd"; then
+    echo "Missing no-snapd apt pin"
+    bad=1
+  fi
+  return "$bad"
+}
+
 tests() {
   local img_dir=${built[0]} img=${built[0]}/ubuntu.erofs mnt=/tmp/agos-ubuntu-test
-  local keys_fn
+  local keys_fn unwanted_fn
   keys_fn=$(declare -f check_no_keys_or_logins)
+  unwanted_fn=$(declare -f check_no_unwanted_packages)
+  local chroot_cmd="/usr/bin/env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
   know "$img_dir" || return
 
@@ -116,13 +215,13 @@ tests() {
   expect - "important programs, node, fd symlink, locale, empty dirs, and apt config are present" in_vm "
     set -euo pipefail
     for prog in node npm npx python3 python pip3 pipx git gh git-lfs curl wget jq rg fd gcc g++ make cmake ninja pkg-config sqlite3 ffmpeg tmux htop strace rsync ssh sudo nano less tree bc file unzip zip xz zstd time xauth Xvfb hyperfine gpg dig ping ip; do
-      sudo chroot '$mnt' env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin which \"\$prog\" >/dev/null
+      sudo chroot '$mnt' $chroot_cmd /bin/bash -c 'command -v \"\$1\"' _ \"\$prog\" >/dev/null
     done
     test \"\$(readlink '$mnt/usr/local/bin/fd')\" = /usr/bin/fdfind
     ! compgen -G '$mnt/usr/lib/python3*/EXTERNALLY-MANAGED' >/dev/null
     test -d '$mnt/nix/store' && test -z \"\$(ls -A '$mnt/nix/store')\"
     test -d '$mnt/run/box' && test -z \"\$(ls -A '$mnt/run/box')\"
-    sudo chroot '$mnt' /usr/bin/locale -a | grep -qiE '^c\\.utf-?8\$'
+    sudo chroot '$mnt' $chroot_cmd /usr/bin/locale -a | grep -qiE '^c\\.utf-?8\$'
     grep -q 'archive.ubuntu.com' '$mnt/etc/apt/sources.list.d/ubuntu.sources'
     grep -q 'security.ubuntu.com' '$mnt/etc/apt/sources.list.d/ubuntu.sources'
     ! grep -rq 'snapshot.ubuntu.com' '$mnt/etc/apt/'
@@ -136,7 +235,9 @@ tests() {
 
   expect - "sudo is setuid root" in_vm "
     set -euo pipefail
-    [[ \$(stat -c '%u:%g %a' '$mnt/usr/bin/sudo') == '0:0 4755' ]]
+    sudo_real=\$(sudo chroot '$mnt' $chroot_cmd /usr/bin/readlink -f /usr/bin/sudo)
+    [[ -n \$sudo_real ]]
+    [[ \$(sudo chroot '$mnt' $chroot_cmd /usr/bin/stat -c '%u:%g %a %F' \"\$sudo_real\") == '0:0 4755 regular file' ]]
   "
 
   expect - "agent user, home layout, and sudoers are configured without ubuntu user" in_vm "
@@ -149,15 +250,13 @@ tests() {
     done
     [[ \$(stat -c '%u:%g %a' '$mnt/etc/sudoers.d/agent') == '0:0 440' ]]
     [[ \$(sudo cat '$mnt/etc/sudoers.d/agent') == 'agent ALL=(ALL) NOPASSWD:ALL' ]]
-    sudo chroot '$mnt' /usr/sbin/visudo -cf /etc/sudoers.d/agent
+    sudo chroot '$mnt' $chroot_cmd /usr/sbin/visudo -cf /etc/sudoers.d/agent
   "
 
   expect - "no snapd, chrome, or claude are installed" in_vm "
     set -euo pipefail
-    ! sudo chroot '$mnt' dpkg-query -W -f='\${Package} \${Status}\n' snapd 2>/dev/null | grep -q 'install ok installed'
-    ! sudo chroot '$mnt' dpkg-query -W -f='\${Package} \${Status}\n' 'google-chrome*' 2>/dev/null | grep -q 'install ok installed'
-    ! sudo chroot '$mnt' env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin which snap google-chrome google-chrome-stable claude >/dev/null 2>&1
-    grep -q 'Pin-Priority: -10' '$mnt/etc/apt/preferences.d/no-snapd'
+    $unwanted_fn
+    sudo bash -c \"\$(declare -f check_no_unwanted_packages); check_no_unwanted_packages '$mnt'\"
   "
 
   expect - "no keys, logins, machine-id, or password hashes are in the image" in_vm "
@@ -176,12 +275,13 @@ tests() {
     ((size > 0 && size <= 600 * 1000 * 1000))
   "
 
-  expect - "Python .pyc headers match their .py source mtimes" in_vm "
+  expect - "Python .pyc headers match their .py sources" in_vm "
     set -euo pipefail
-    sudo chroot '$mnt' python3 - <<'PY'
+    sudo chroot '$mnt' $chroot_cmd /usr/bin/python3 - <<'PY'
 import glob, importlib.util, os, struct
 
-checked = 0
+checked_ts = 0
+checked_hash = 0
 mismatched = []
 for root in glob.glob('/usr/lib/python3*'):
     if not os.path.isdir(root):
@@ -206,23 +306,29 @@ for root in glob.glob('/usr/lib/python3*'):
                 continue
             flags = struct.unpack('<I', header[4:8])[0]
             if flags & 1:
-                continue
-            pyc_mtime = struct.unpack('<I', header[8:12])[0]
-            py_mtime = int(os.stat(py).st_mtime) & 0xFFFFFFFF
-            checked += 1
-            if pyc_mtime != py_mtime:
-                mismatched.append((py, py_mtime, pyc_mtime))
-            if checked >= 50 and not mismatched:
+                expected = importlib.util.source_hash(open(py, 'rb').read())
+                actual = header[8:16]
+                checked_hash += 1
+                if actual != expected:
+                    mismatched.append(('hash', py, expected.hex(), actual.hex()))
+            else:
+                pyc_mtime = struct.unpack('<I', header[8:12])[0]
+                py_mtime = int(os.stat(py).st_mtime) & 0xFFFFFFFF
+                checked_ts += 1
+                if pyc_mtime != py_mtime:
+                    mismatched.append(('mtime', py, py_mtime, pyc_mtime))
+            if (checked_ts + checked_hash) >= 100 and not mismatched:
                 break
-        if checked >= 50 and not mismatched:
+        if (checked_ts + checked_hash) >= 100 and not mismatched:
             break
 
-if checked == 0:
-    raise SystemExit('no timestamp-based .pyc files found to verify')
+total = checked_ts + checked_hash
+if total == 0:
+    raise SystemExit('no .pyc files found to verify')
 if mismatched:
     sample = mismatched[:5]
-    raise SystemExit(f'.pyc mtime mismatch (e.g. {sample})')
-print(f'--    verified {checked} .pyc file(s)')
+    raise SystemExit(f'.pyc mismatch (e.g. {sample})')
+print(f'--    verified {total} .pyc file(s) ({checked_hash} hash-based, {checked_ts} timestamp-based)')
 PY
   "
 }
