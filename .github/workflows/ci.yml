@@ -42,7 +42,6 @@ jobs:
           echo "evals=$evals" | tee -a "$GITHUB_OUTPUT"
       - run: dev/rules
         env:
-          BASE: origin/main
           # Names of real machines, one on each line. Empty for a pull request from a stranger.
           PRIVATE_WORDS: ${{ secrets.PRIVATE_WORDS }}
       # The title becomes a line of the changelog. Read now, so that a new title and a re-run is enough.

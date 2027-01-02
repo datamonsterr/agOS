@@ -30,7 +30,7 @@ api() { gh api "repos/{owner}/{repo}/$1" --jq "$2" 2>/dev/null; }
 # May this branch change what it changes?
 allowed() {
   local print
-  BASE=origin/main dev/rules protected "$branch" || return
+  BASE=$main dev/rules protected "$branch" || return
   [[ $branch == fix-eval/* ]] || return 0
   { print=$(fingerprint HEAD) && gh pr view "$branch" --json comments | reviewed "$print"; } ||
     { echo "This changes the evals, and nobody has passed it. Use the skill eval-review. It ends with a comment, and its first line is: eval-review: pass $print commit=$(git rev-parse --short HEAD)"; return 1; }
@@ -45,7 +45,9 @@ gh pr view "$branch" --json number >/dev/null 2>&1 || { echo "Open a draft pull 
 
 for _ in 1 2 3; do
   git fetch --quiet origin main
-  git merge-base --is-ancestor origin/main HEAD || git rebase --quiet origin/main || {
+  # Not the name alone: Git would also take a tag.
+  main=$(git show-ref --verify --hash refs/remotes/origin/main 2>/dev/null) || { echo "There is no origin/main: git fetch origin main"; exit 1; }
+  git merge-base --is-ancestor "$main" HEAD || git rebase --quiet "$main" || {
     echo "Another change is in the way, in: $(git diff --name-only --diff-filter=U | paste -sd' ')"
     echo "Fix the marks, and in SPEC.md keep each ✅ of both sides. Then: git add FILES, git rebase --continue, dev/merge"
     exit 1

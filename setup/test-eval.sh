@@ -6,10 +6,15 @@ cd "$(dirname "$0")/.."
 repo=$PWD dir=$(mktemp -d) failed=0
 trap 'rm -rf "$dir"' EXIT
 want() { # yes|no NAME COMMAND...
-  local wanted=$1 name=$2 got=no
+  # Not in the line of the command: a program has another number there than we do.
+  local wanted=$1 name=$2 got=no out=$dir/out$BASHPID
   shift 2
-  if "$@" >"$dir/out$BASHPID" 2>&1; then got=yes; fi
-  if [[ $got == "$wanted" ]]; then echo "ok: $name"; else echo "wrong: $name"; cat "$dir/out$BASHPID"; failed=1; fi
+  if "$@" >"$out" 2>&1; then got=yes; fi
+  if [[ $got == "$wanted" ]]; then echo "ok: $name"; else echo "wrong: $name"; cat "$out"; failed=1; fi
+}
+says() { # TEXT COMMAND...
+  local said
+  ! said=$("${@:2}" 2>&1) && echo "$said" && grep -qF -- "$1" <<<"$said"
 }
 # Most of the time here is waiting. So what waits runs at the same time, each in a folder of its own.
 waiting=()
@@ -43,13 +48,6 @@ want no "a fix-eval branch changes agOS too" changes fix-eval/G5 eval/box.blood 
 want no "a goal branch changes an eval with a name that Git quotes" changes goal/G5-lock eval/é.blood
 want no "a goal branch replaces the folder of the evals" changes goal/G5-lock eval
 want no "a fix-eval branch changes dev/evaluate" changes fix-eval/G5 dev/evaluate
-
-# Results stay for ever.
-printf '%s\n' one two >"$dir/new"
-want yes "a result is added" dev/rules results "$dir/new" <<<one
-want yes "two branches added results, and Git changed their order" dev/rules results "$dir/new" <<<$'two\none'
-want no "a result is changed" dev/rules results "$dir/new" <<<$'one\n2'
-want no "one of two equal results is gone" dev/rules results "$dir/new" <<<$'one\none'
 
 # The verdict of the review, as "gh pr view --json comments" gives it. In a repository of its own, because the
 # commit must be there. A GitHub that knows nothing else answers.
@@ -159,11 +157,93 @@ want yes "the rule alone says the same" dev/rules protected goal/plain
 branch goal/quoted eval/é.blood
 want no "Git quotes the name of an eval" dev/rules protected goal/quoted
 want no "dev/merge looks for itself" merge
+# Git takes a tag with this name before the real main. Here it hides the change, and then it brings a commit along.
+git tag origin/main
+want no "dev/merge, and a tag has the name origin/main" merge
+git switch -q --detach main && git commit -q --allow-empty -m "only in a tag" && git tag -f origin/main >/dev/null
+git switch -q goal/plain
+want yes "a tag has the name origin/main, and the branch is fine" merge
+want no "the commit of the tag came along" git merge-base --is-ancestor refs/tags/origin/main HEAD
+git tag -d origin/main >/dev/null
+# Without the real one, Git also takes a tag with the whole name.
+git config --rename-section remote.origin remote.away && git config remote.origin.url "$dir/review-origin"
+git update-ref -d refs/remotes/origin/main && git tag refs/remotes/origin/main main
+no_main() { ! merge && says "There is no origin/main" env PATH="$dir/bin:$PATH" dev/merge; }
+want yes "dev/merge, and there is no main" no_main
+git tag -d refs/remotes/origin/main >/dev/null
+git config --remove-section remote.origin && git config --rename-section remote.away remote.origin && git fetch -q origin
 branch goal/line $'eval/a\nb'
 want no "a name with two lines" dev/rules protected goal/line
 branch fix-eval/both $'docs/goals/x\ny' && echo >>é.py && git add -A && git commit -q -m more
 want no "a fix-eval branch changes a file with a quoted name" dev/rules protected fix-eval/both
 want no "there is nothing to compare with" env BASE=origin/none dev/rules protected goal/plain
+
+# Results come into main while a branch is open, and the branch does not have them yet.
+results=docs/goals/results.jsonl
+git switch -q main
+seq 9 >$results && git add -A && git commit -q -m "nine results"
+for name in quiet adds removes changes; do git branch "old/$name"; done
+echo 10 >>$results && git commit -q -a -m "one more" && git push -q origin main
+git switch -q old/quiet && git commit -q --allow-empty -m quiet
+want yes "an old branch does not touch the results" dev/rules kept
+git switch -q old/adds && sed -i '1i 0' $results && git commit -q -a -m adds
+want yes "an old branch adds a result" dev/rules kept
+git switch -q old/changes && sed -i 's/^2$/20/' $results && git commit -q -a -m changes
+want yes "an old branch changes a result" says "gone or changed: 2" dev/rules kept
+git switch -q old/removes && sed -i 1d $results && git commit -q -a -m removes
+want yes "an old branch removes a result" says "gone or changed: 1" dev/rules kept
+# GitHub tests such a merge. A re-run tests the same one, and main has more by then.
+git switch -q --detach main && git merge -q --no-edit old/removes
+want yes "the merge of it" says "gone or changed: 1" dev/rules kept
+git switch -q --detach main && git merge -q --no-edit old/quiet && git branch merged-before
+git switch -q main && echo 11 >>$results && git commit -q -a -m "and one more" && git push -q origin main
+git switch -q merged-before
+want yes "a re-run after main has more results" dev/rules kept
+git switch -q old/removes && git rebase -q origin/main
+want yes "after the rebase of dev/merge" says "gone or changed: 1" dev/rules kept
+git push -q origin old/quiet
+git clone -q --depth 1 --no-single-branch -b old/quiet "file://$dir/review-origin" "$dir/shallow"
+want yes "a clone without the history cannot say it" says "git fetch --unshallow" "$dir/shallow/dev/rules" kept
+want yes "main is not there" says "There is no origin/none" env BASE=origin/none dev/rules kept
+
+# Results stay for ever. Each case is a commit after this one.
+git switch -q --detach main && printf '%s\n' one two two >$results && git commit -q -a -m "start of the cases" && git tag cases
+then_kept() { BASE=cases dev/rules kept; }
+after() { # COMMAND, for one commit
+  git switch -q --detach cases && bash -euc "$1" x "$results" && git add -A && git commit -q --allow-empty -m "$1" || echo "wrong: $1"
+}
+after 'printf "%s\n" two three one two >"$1"'
+want yes "a result is added, and Git changed the order" then_kept
+after 'printf "%s\n" one two 2 >"$1"'
+want yes "a result is changed" says "gone or changed: two" then_kept
+after 'printf "%s\n" one two >"$1"'
+want yes "one of two equal results is gone" says "gone or changed: two" then_kept
+after 'rm "$1"'
+want yes "the file is gone" says "HEAD has no docs/goals/results.jsonl" then_kept
+after 'mv "$1" " " && ln -s "../../ " "$1"'
+want yes "the file is a link" says "HEAD has no docs/goals/results.jsonl" then_kept
+rm $results && git show "cases:$results" >$results && git add -A && git commit -q -m "a file again"
+want yes "the file was a link" says "$(git rev-parse HEAD^) has no docs/goals/results.jsonl" env BASE=HEAD^ dev/rules kept
+after 'printf "one\0\ntwo\ntwo\n" >"$1"'
+want yes "a line got a NUL" says "gone or changed: one" then_kept
+after 'echo one >"$1"'
+git show "cases:$results" >$results
+want yes "the lost lines are only in the folder" says "gone or changed: two" then_kept
+git checkout -q $results
+git switch -q --detach cases
+for tool in sort comm; do
+  mkdir "$dir/no-$tool" && printf '#!/bin/sh\nexit 1\n' >"$dir/no-$tool/$tool" && chmod +x "$dir/no-$tool/$tool"
+  want no "$tool fails" env PATH="$dir/no-$tool:$PATH" BASE=cases dev/rules kept
+done
+# Both sides merged the other one, so there are two starts. One result of each is there, and HEAD has only one.
+after 'echo left >>"$1"' && git tag left
+after 'echo right >>"$1"' && git tag right
+git merge -q -s ours -m "main" left && printf '%s\n' left right | cat <(git show "cases:$results") - >$results && git commit -q -a -m both && git tag both
+for lost in left right; do
+  git switch -q --detach left && git merge -q -s ours -m "$lost is lost" right
+  git show "both:$results" | grep -vx "$lost" >$results && git commit -q -a --allow-empty -m "$lost is lost"
+  want yes "two starts, and $lost is lost" says "gone or changed: $lost" env BASE=both dev/rules kept
+done
 cd "$repo"
 
 # What looks worse is measured again. Each file is what one look says.
@@ -668,13 +748,27 @@ meanwhile yes "the login worker knows whose it is" owner
 
 # dev/remote takes no Git along. There, the rules say what they cannot see, and dev/remote asks it before.
 mkdir "$dir/copy"
-tar -C "$repo" -c --exclude=./.git --exclude=./.agos --exclude=./docs/node_modules --exclude=./docs/dist . | tar -C "$dir/copy" -x
+tar -C "$repo" -c --exclude=./.git --exclude=./.agos --exclude=./docs/node_modules --exclude=./docs/dist . | tar -C "$dir/copy" -x --no-same-owner
 rules() { (cd "$dir/copy" && env -u GITHUB_ACTIONS "$@" GIT_CEILING_DIRECTORIES="$dir" dev/rules); }
 want yes "the rules without any Git" rules env
 want yes "and they say what was not checked" grep -q "^--   not checked here, because there is no Git" <(rules env)
 want no "no Git in CI" rules env GITHUB_ACTIONS=true
 git init -q "$dir/copy"
 want no "Git without origin/main" rules env
+# All rules together, as CI starts them: not only the one for the results alone.
+in_copy() { git -C "$dir/copy" -c user.email="$GIT_AUTHOR_EMAIL" "$@"; }
+in_copy add -A && in_copy commit -q -m start && in_copy branch old
+echo one >>"$dir/copy/$results" && in_copy commit -q -a -m "main has one more"
+in_copy update-ref refs/remotes/origin/main HEAD
+in_copy switch -q old && in_copy commit -q --allow-empty -m "nothing of the results"
+want yes "all rules, and an old branch is fine" rules env
+sed -i 1d "$dir/copy/$results" && in_copy commit -q -a -m "one result less"
+want yes "all rules, and it deletes a result" says "results.jsonl only grows" rules env
+in_copy tag origin/main
+want yes "all rules, and a tag has the name origin/main" says "results.jsonl only grows" rules env
+in_copy update-ref -d refs/remotes/origin/main && in_copy tag refs/remotes/origin/main
+want yes "all rules, there is no main, and a tag has its whole name" says "There is no origin/main" rules env
+want no "CI names another version" grep -q 'BASE:' "$repo/.github/workflows/ci.yml"
 rm -rf "$dir/copy/.git"
 echo "gitdir: $dir/gone" >"$dir/copy/.git"
 want no "a Git that is broken" rules env
