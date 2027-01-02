@@ -2566,10 +2566,64 @@ def timely_key_login_never_rolls_back():
           end == "over" and m.system() == OTHER and m.activations == 0, (end, m.system(), m.activations, SAID[-4:]))
 
 
+def confirmed_key_survives_adding_or_removing_other_keys():
+    """A confirmed key that stays in the new system stays confirmed when other keys come or go, and suppresses the false warning."""
+    sys_b, sys_b2, sys_bc, sys_c = (f"/nix/store/{n}-agos-vm" for n in ("b", "b2", "bc", "c"))
+    key_c = "ssh-ed25519 " + base64.b64encode(b"third").decode()
+    # 1. Rotate A -> B, confirm B, then add C (B -> B+C): B stays confirmed, no false warning, both stay.
+    m = Machine(keys={GOOD: [KEYS["old"]], sys_b: [KEYS["new"]], sys_b2: [KEYS["new"]], sys_bc: [KEYS["new"], key_c], sys_c: [key_c]})
+    real_named = g.named_keys
+    g.named_keys = lambda system="", *_: dict.fromkeys(m.keys[system or m.system()], "owner")
+    try:
+        m.enter()
+        trial_of(m, sys_b)
+        m.events.append((m.now + 10, lambda: m.enter("new")))
+        m.watch(35)
+        check("B confirmed on sys_b", g.fingerprint(KEYS["new"]) in (g.load().get("confirmed") or {}), g.load().get("confirmed"))
+        # 1a. Unchanged keys (B -> B2): must not print false warning.
+        SAID.clear()
+        m.until = m.now + 1000
+        m.begin(sys_b2)
+        check("unchanged confirmed key prints no warning", not any("none was used here in 7 days" in s for s in SAID), SAID)
+        m.switch(sys_b2)
+        # 1b. Add key C (B2 -> B+C): B stays confirmed, no warning, and B+C stays.
+        SAID.clear()
+        m.begin(sys_bc)
+        check("B stays confirmed when C is added", g.fingerprint(KEYS["new"]) in (g.load().get("confirmed") or {}), g.load().get("confirmed"))
+        check("adding C beside confirmed B prints no warning", not any("none was used here in 7 days" in s for s in SAID), SAID)
+        m.switch(sys_bc)
+        # 1c. Remove key C (B+C -> B): B still stays confirmed, no warning, and stays.
+        SAID.clear()
+        m.begin(sys_b)
+        check("B stays confirmed when C is removed", g.fingerprint(KEYS["new"]) in (g.load().get("confirmed") or {}), g.load().get("confirmed"))
+        check("removing C while confirmed B stays prints no warning", not any("none was used here in 7 days" in s for s in SAID), SAID)
+        m.switch(sys_b)
+        end = m.watch(500)
+        check("confirmed B keeps changes across add/remove of C", end == "over" and m.system() == sys_b and m.activations == 0, (end, m.system(), m.activations))
+
+        # 2. Opposite: removing confirmed B (B -> C) drops confirmation, warns, and rolls back without a login with C.
+        m2 = Machine(keys={GOOD: [KEYS["old"]], sys_b: [KEYS["new"]], sys_c: [key_c]})
+        g.named_keys = lambda system="", *_: dict.fromkeys(m2.keys[system or m2.system()], "owner")
+        m2.enter()
+        trial_of(m2, sys_b)
+        m2.events.append((m2.now + 10, lambda: m2.enter("new")))
+        m2.watch(35)
+        SAID.clear()
+        m2.until = m2.now + 1000
+        m2.begin(sys_c)
+        check("removing confirmed B drops confirmation", not (g.load().get("confirmed") or {}), g.load().get("confirmed"))
+        check("removing confirmed B prints warning", any("none was used here in 7 days" in s for s in SAID), SAID)
+        m2.switch(sys_c)
+        end2 = m2.watch(500)
+        check("removing confirmed B without C login rolls back", end2 == "over" and m2.system() == GOOD and m2.activations >= 1, (end2, m2.system(), m2.activations))
+    finally:
+        g.named_keys = real_named
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order, live_sshd_requires_guard_keys_file, silent_peer_uses_works_without_others, agent_unreadable_key_file_does_not_count, timely_key_login_never_rolls_back)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order, live_sshd_requires_guard_keys_file, silent_peer_uses_works_without_others, agent_unreadable_key_file_does_not_count, timely_key_login_never_rolls_back, confirmed_key_survives_adding_or_removing_other_keys)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)

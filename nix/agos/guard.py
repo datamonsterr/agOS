@@ -1176,7 +1176,9 @@ def begin(new, by):
     seen = float(read(SEEN) or 0) if old else 0
     key_since = old["key_since"] if old and old.get("key_since") and seen <= old["key_since"] else now
     same_keys = bool(old) and set(had) == set(stay)
-    confirmed = {fp: {**info, "system": new} for fp, info in (old.get("confirmed") or {}).items() if info.get("system") == current} if same_keys else {}
+    kept_fps = {fingerprint(k) for k in set(had) & set(stay)}
+    confirmed = {fp: {**info, "system": new} for fp, info in ((old or {}).get("confirmed") or {}).items()
+                 if info.get("system") == current and fp in kept_fps}
     trial.update(want=new, attempts=0, keyed=(old.get("keyed") or CURRENT.lstat().st_mtime) if same_keys else 0, confirmed=confirmed, by=by, since=now, key_since=key_since, boot=read(BOOT), changes=changes, last=current, restarted="", why="", waits=installing(),
                  holder=owner("/proc/self/fd/9"), ours=int(wait or OURS), network=int(wait or NETWORK), key=int(wait or KEY))
     try:
@@ -1203,7 +1205,7 @@ def begin(new, by):
     soon = f" within {max(0, trial['key'] - STEP)} seconds after this change, or it goes back"
     if not trial["ways"]["keys"]:
         say("no SSH key here can be judged. When a change replaces the SSH keys, it does not go back by itself")
-    if trial["ways"]["keys"] and not set(trial["ways"]["keys"]) & set(stay):
+    if trial["ways"]["keys"] and not (set(trial["ways"]["keys"]) & set(stay) or any(fingerprint(k) in confirmed for k in stay)):
         names = ", ".join(name or fingerprint(key) for key, name in stay.items())
         say((f"of the SSH keys that stay, none was used here in 7 days: {names}. Log in with one of them" if stay else "no SSH key stays. Log in") + soon)
     elif trial["ways"]["others"] and set(had) - set(stay):
