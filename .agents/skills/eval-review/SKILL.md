@@ -55,8 +55,8 @@ that a slow minute hits only one eval. Two whole runs, one after the other, show
 - A key with `starts` in the plan, today G5 `ten`, is slow in the first rounds after a start. `table` gives both versions one start together. So here each
   version gets that many starts of its own, alternately, with TIMES / `starts` rounds after each, and all its samples are scored together.
 - **One normal run too:** `dev/eval`, all goals, with the new eval. Every metric must have a result, and no goal may fail. `table` cannot show this: both versions
-  share one preparation there, and measure one round at a time. The numbers of this run are shown, and alone they are no 0.
-- `table` takes only the program of `eval/` in two versions. `dev/eval`, the plan, `goals.json`, the preparation and the scoring are shared. When the change is
+  prepare the same VM there, the old one first, and measure one round at a time. The numbers of this run are shown, and alone they are no 0.
+- `table` takes only the program of `eval/` in two versions. `dev/eval`, the plan, `goals.json`, the prepared VM and the scoring are shared. When the change is
   in one of these, measure or score each version with its own, in turns too, and show how.
 - For times, memory and processor, two numbers count for each metric that the change can move: the percent after "change:", and the difference between the p95, maximum or median of
   all samples, not rounded, from `.agos/eval-old` and `.agos/eval-new`, divided by the smaller one. One slow moment can hit only one side. So when only the second
