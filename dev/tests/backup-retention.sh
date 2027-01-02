@@ -116,10 +116,30 @@ exit_three_counts_as_failed_and_keeps_copy() {
   drop_ext4_mount /mnt/agos-bkp-e3 /run/agos-bkp-e3.img || return
 }
 
+unfinished_as_name() {
+  local part
+  make_ext4_mount /mnt/named 32 /run/named.img || return
+  part=$(backup_part unfinished '["/etc/hostname"]' /mnt/named daily "" "" "--keep-last 1")
+  config_backup "$part" || return
+  put_key backup-unfinished "RESTIC_PASSWORD=$bkp_pass"$'\n' || return
+  run_backup_unit unfinished || { unit_journal unfinished; return 1; }
+  in_vm 'sudo bash -se' <<'SH' | grep -Fx isolated
+set -euo pipefail
+repo=/etc/backup/unfinished
+"$repo" backup --quiet --tag other --tag unfinished /etc/hostname
+"$repo" backup --quiet --tag other --tag unfinished /etc/hostname
+systemctl start backup-unfinished.service
+"$repo" snapshots --json | jq -e 'map(.tags) | if length == 3 and all(.[]; index("unfinished"))
+  and (map(select(index("other"))) | length == 2) then true else error(tostring) end'
+echo isolated
+SH
+}
+
 tests() {
   know "${built[@]}" || return
   expect - "a password with special characters and a folder with space and quote work" special_chars_in_password_and_folder
   expect - "when before fails nothing is copied" before_failure_copies_nothing
   expect - "snapshots of another host or tag stay untouched on forget --keep-last 1" two_hosts_and_tags_keep_copies
   expect - "exit 3 counts as failed and keeps the copy" exit_three_counts_as_failed_and_keeps_copy
+  expect - "a backup named unfinished keeps its tag and leaves other partial copies alone" unfinished_as_name
 }
