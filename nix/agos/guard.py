@@ -1039,12 +1039,12 @@ def judge(before, now, working=(), entered=False):
     return "; ".join(machine + network + key) or None, "machine" if machine else "network" if network else "key" if key else ""
 
 
-def logins(cursor):
+def logins(cursor, since=None):
     """Who logged in as the agent from outside since the last time: when, with which key, from where. That proves two things:
     this key works, and at that moment somebody could log in. It says nothing about now, and never makes a test good that fails."""
     done = run("journalctl", "--quiet", "--output=short-unix", "--show-cursor", "--identifier=sshd", "--identifier=sshd-session", "_UID=0",
                r"--grep=^Accepted \S+ for agent from ",
-               f"--after-cursor={cursor}" if cursor else "--since=-7d")
+               f"--after-cursor={cursor}" if cursor else f"--since=@{int(since)}" if since is not None else "--since=-7d")
     own = {a["local"] for card in ip("addr") for a in card["addr_info"]}
     if not own:
         return [], cursor
@@ -1186,7 +1186,7 @@ def begin(new, by):
     if old and kept_fps - confirmed.keys():
         since_key = old.get("keyed") or CURRENT.lstat().st_mtime
         with within(1):
-            recent = logins(None)[0]
+            recent = logins(None, since=since_key)[0]
         for when, fp, _ in recent:
             if when > since_key and fp in kept_fps and when > confirmed.get(fp, {}).get("at", 0):
                 confirmed[fp] = {"at": when, "system": new}

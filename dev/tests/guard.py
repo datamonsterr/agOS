@@ -191,9 +191,12 @@ class Machine:
             now["proven"] = g.known_to_work(now["keys"], {key for _, key, _ in self.logins_})
         return now
 
-    def logins(self, cursor):
+    def logins(self, cursor, since=None):
         """Each login is in the journal once."""
-        return self.logins_[cursor or 0:], len(self.logins_)
+        rows = self.logins_[cursor or 0:]
+        if cursor is None and since is not None:
+            rows = [row for row in rows if row[0] >= int(since)]
+        return rows, len(self.logins_)
 
     def enter(self, key="old"):
         self.logins_.append((self.time(), g.fingerprint(KEYS[key]), "192.0.2.9"))
@@ -2825,7 +2828,7 @@ def logins_forward_order_and_newest_cursor():
         if after is not None:
             idx = next((i for i, (_, cur, _) in enumerate(rows) if cur == after), -1)
             rows = rows[idx + 1:] if idx >= 0 else rows
-        since = next((a.split("=", 1)[1] for a in cmd if a.startswith("--since=@")), None)
+        since = next((a.split("=@", 1)[1] for a in cmd if a.startswith("--since=@")), None)
         if since is not None:
             rows = [r for r in rows if r[0] >= float(since)]
         pat = next((a.split("=", 1)[1] for a in cmd if a.startswith("--grep=")), None)
@@ -2886,10 +2889,53 @@ def logins_forward_order_and_newest_cursor():
         g.named_keys, g.login = real_named, real_login_fn
 
 
+def begin_reads_logins_only_since_keyed():
+    """On a second apply/undo during a trial, begin() must bound journalctl with --since=@SECONDS (rounded down) and within(1)."""
+    sys_b, sys_bc = (f"/nix/store/{n}-agos-vm" for n in ("sb", "sbc"))
+    key_c = "ssh-ed25519 " + base64.b64encode(b"third").decode()
+    m = Machine(keys={GOOD: [KEYS["old"]], sys_b: [KEYS["new"]], sys_bc: [KEYS["new"], key_c]})
+    real_named = g.named_keys
+    g.named_keys = lambda system="", *_: dict.fromkeys(m.keys[system or m.system()], "owner")
+    try:
+        m.enter("old")
+        trial_of(m, sys_b)
+        since_key = int(m.time()) + 0.7
+        os.utime(g.CURRENT, (since_key, since_key), follow_symlinks=False)
+        fp_new = g.fingerprint(KEYS["new"])
+        login_at = since_key + 0.2
+        jline = f"{login_at:.6f} vm sshd-session[3]: Accepted publickey for agent from 198.51.100.20 port 50003 ssh2: ED25519 {fp_new}\n-- cursor: c3\n"
+        jcmds, jbounds = [], []
+
+        def fake_run(*cmd, **more):
+            if cmd[0] == "journalctl":
+                jcmds.append(cmd)
+                jbounds.append(g.allowed(6))
+                since = next((a.split("=@", 1)[1] for a in cmd if a.startswith("--since=@")), None)
+                out = jline if since is None or login_at >= float(since) else "-- cursor: c3\n"
+                return subprocess.CompletedProcess(cmd, 0, out, "")
+            if cmd[:3] == ("ip", "-j", "addr"):
+                return subprocess.CompletedProcess(cmd, 0, json.dumps([{"ifname": "eth0", "addr_info": [{"local": "192.0.2.1"}]}]), "")
+            return Machine.run(m, *cmd, **more)
+
+        g.logins, g.run = real_logins, fake_run
+        m.until = m.now + 500
+        m.begin(sys_bc)
+        check("begin() called journalctl once", len(jcmds) == 1, jcmds)
+        if jcmds:
+            want_since = f"--since=@{int(since_key)}"
+            check("begin() passes --since=@SECONDS rounded down instead of --since=-7d",
+                  want_since in jcmds[0] and "--since=-7d" not in jcmds[0], jcmds[0])
+            check("begin() keeps within(1) bound on journalctl", jbounds[0] <= 1.0, jbounds[0])
+        check("login in the same integer second after since_key still confirms key",
+              fp_new in (g.load().get("confirmed") or {}), g.load().get("confirmed"))
+    finally:
+        g.named_keys = real_named
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order, live_sshd_requires_guard_keys_file, silent_peer_uses_works_without_others, agent_unreadable_key_file_does_not_count, timely_key_login_never_rolls_back, confirmed_key_survives_adding_or_removing_other_keys, unproven_keys_require_login_and_sshd_logging_validated, second_apply_reports_remaining_key_time, quick_second_apply_keeps_unsaved_login, logins_forward_order_and_newest_cursor)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order, live_sshd_requires_guard_keys_file, silent_peer_uses_works_without_others, agent_unreadable_key_file_does_not_count, timely_key_login_never_rolls_back, confirmed_key_survives_adding_or_removing_other_keys, unproven_keys_require_login_and_sshd_logging_validated, second_apply_reports_remaining_key_time, quick_second_apply_keeps_unsaved_login, logins_forward_order_and_newest_cursor, begin_reads_logins_only_since_keyed)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
