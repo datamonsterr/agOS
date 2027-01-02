@@ -25,7 +25,7 @@ tree = {2: sshd, 3: monitor, 4: worker, 5: command, 6: command._replace(parent=5
 
 class Processes(unittest.TestCase):
     def test_parallel_lists(self):
-        # Use the real trace shell. Hold Python at startup until BOTH walks have begun.
+        # Hold ps or Python until BOTH walks have begun. Neither may gate a walk.
         source = Path(__file__).with_name("box.blood").read_text()
         trace = source.split('const TRACE: str = r#"', 1)[1].split('"#', 1)[0]
         script = r"""
@@ -34,7 +34,12 @@ kind=all scanner=probe.py others="{}"
 observer=$PPID
 export observer
 sudo() { "$@"; }
-ps() { echo "$observer 1 1000 eval"; echo "9000000 1 1001 vanished"; [[ $broken != ps ]]; }
+ps() {
+    if [[ $broken == slow-ps ]]; then read -r -t 2 -N 2 -u "$READ" walks || return 1; fi
+    echo "$observer 1 1000 eval"
+    echo "9000000 1 1001 vanished"
+    [[ $broken != ps ]]
+}
 cat() {
     if (($# == 0)); then command cat; return; fi
     printf m >&9
@@ -51,20 +56,22 @@ export -f ps cat find lsns ss ls
             probe = Path(folder) / "probe.py"
             probe.write_text("""import os, select, runpy
 fd = int(os.environ["READ"])
-for _ in range(2):
-    assert select.select([fd], [], [], 2)[0], "a walk waited for Python"
-    os.read(fd, 1)
+if os.environ["broken"] != "slow-ps":
+    for _ in range(2):
+        assert select.select([fd], [], [], 2)[0], "a walk waited for Python"
+        os.read(fd, 1)
 runpy.run_path(os.environ["SCANNER"], run_name="__main__")
 """)
-            for broken in ("", "ps", "cat", "find", "lsns", "ss", "ls"):
+            for broken in ("", "slow-ps", "ps", "cat", "find", "lsns", "ss", "ls"):
                 read, write = os.pipe()
                 with os.fdopen(read, "rb"), os.fdopen(write, "wb"):
                     env = dict(os.environ, PATH=str(Path(sys.executable).parent) + ":" + os.environ["PATH"],
                                SCANNER=str(Path(__file__).with_name("processes.py").resolve()), READ=str(read), broken=broken)
                     done = subprocess.run(["bash", "-c", f"exec 9>&{write}\n" + script + trace], env=env,
                                           pass_fds=(read, write), cwd=folder, capture_output=True, timeout=8)
-                if broken:
+                if broken not in ("", "slow-ps"):
                     self.assertNotEqual(done.returncode, 0, broken)
+                    self.assertIn(b"trace failed", done.stderr, broken)
                 else:
                     self.assertEqual(done.returncode, 0, done.stderr)
                     self.assertIn(b"file /tmp/remnant\n", done.stdout)
