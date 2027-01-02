@@ -285,7 +285,7 @@ test "H16 flat .mcp.json, url server and env variable forms work for Codex and O
         std.sys.write_text("$PLUG_DIR/skills/s1/SKILL.md", "---\nname: s1\ndescription: S1\n---\nBody\n")?
         std.sys.write_text(
             "$PLUG_DIR/.mcp.json",
-            "{\"my mcp\":{\"command\":\"/bin/mcp\",\"args\":[\"--root\",\"$${CLAUDE_PLUGIN_ROOT}\",\"--tok=$${PLUG_TOKEN}\"],\"env\":{\"PLUG_TOKEN\":\"$${PLUG_TOKEN}\",\"API_KEY\":\"$${PLUG_TOKEN}\",\"PRE_VAL\":\"pre-$${PLUG_TOKEN}\",\"PLAIN\":\"ok\"}},\"web\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:9999/mcp\",\"headers\":{\"Authorization\":\"Bearer $${PLUG_TOKEN}\",\"X-Key\":\"$${PLUG_TOKEN}\"}}}",
+            "{\"my.mcp\":{\"command\":\"/bin/mcp\",\"args\":[\"--root\",\"$${CLAUDE_PLUGIN_ROOT}\",\"--tok=$${PLUG_TOKEN}\"],\"env\":{\"PLUG_TOKEN\":\"$${PLUG_TOKEN}\",\"API_KEY\":\"$${PLUG_TOKEN}\",\"PRE_VAL\":\"pre-$${PLUG_TOKEN}\",\"PLAIN\":\"ok\"}},\"web\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:9999/mcp\",\"headers\":{\"Authorization\":\"Bearer $${PLUG_TOKEN}\",\"X-Key\":\"$${PLUG_TOKEN}\"}}}",
         )?
         let m = machine([])
         m.home.agents.plugins = [fleet.Plugin { name: "flat", from: "plugins/flat" }]
@@ -295,7 +295,7 @@ test "H16 flat .mcp.json, url server and env variable forms work for Codex and O
 
         let t = tree(BASE, m, index(), [], folders)?
         let codex_cfg = text_of(t, "home/agents/codex/config.toml")?
-        assert codex_cfg.contains("[mcp_servers.\"my mcp\"]")
+        assert codex_cfg.contains("[mcp_servers.\"my.mcp\"]")
         assert codex_cfg.contains("command = \"/bin/sh\"")
         assert codex_cfg.contains("API_KEY=")
         assert codex_cfg.contains("PRE_VAL=")
@@ -306,7 +306,7 @@ test "H16 flat .mcp.json, url server and env variable forms work for Codex and O
         assert codex_cfg.contains("X-Key = \"PLUG_TOKEN\"")
 
         let oc_cfg = text_of(t, "home/agents/opencode/opencode.json")?
-        assert oc_cfg.contains("\"my mcp\"")
+        assert oc_cfg.contains("\"my.mcp\"")
         assert oc_cfg.contains("\"--tok={env:PLUG_TOKEN}\"")
         assert oc_cfg.contains("\"API_KEY\":\"{env:PLUG_TOKEN}\"")
         assert oc_cfg.contains("\"PRE_VAL\":\"pre-{env:PLUG_TOKEN}\"")
