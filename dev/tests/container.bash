@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034,SC2154
-# Helpers for dev/tests/container.sh (U11).
+# Shared fixtures for the container and image checks (U11).
 try=$state/try
 CTR_REG=127.0.0.1:5000
 CTR_SILENT=127.0.0.1:5001
@@ -842,4 +842,22 @@ ctr_read_file() { # v1|v2|nonroot|local
   else
     in_vm "sudo cat /run/agos-ctr-$1.digest"
   fi
+}
+
+prepare_containers() {
+  if ! setup_ctr_env; then
+    echo "FAIL -     setup container test registry and images"
+    failed=1
+    return 1
+  fi
+  DIGEST_V1=$(ctr_read_file v1) || true
+  DIGEST_V2=$(ctr_read_file v2) || true
+  DIGEST_NONROOT=$(ctr_read_file nonroot) || true
+  LOCAL_ID=$(ctr_read_file local) || true
+  if [[ -z $DIGEST_V1 || -z $DIGEST_V2 || -z $DIGEST_NONROOT || -z $LOCAL_ID ]]; then
+    echo "FAIL -     missing built image digests or local ID (v1='$DIGEST_V1' v2='$DIGEST_V2' nr='$DIGEST_NONROOT' id='$LOCAL_ID')"
+    failed=1
+    return 1
+  fi
+  echo "--    built images: v1=$DIGEST_V1 v2=$DIGEST_V2 nonroot=$DIGEST_NONROOT local=$LOCAL_ID"
 }
