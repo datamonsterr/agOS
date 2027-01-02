@@ -27,7 +27,7 @@ jobs:
     env:
       RULER: ${{ inputs.ruler }}
       PART: ${{ matrix.part }}
-      BASE: d7df13e6da004134e0e967451bda864bb18e7ac7
+      BASE: 2358f2316e1132a367256d763e506813eb3c8abb
       GUARD: ${{ inputs.guard }}
       REJECTED: daab7f2959270a4167da78a791977dfa6b405170
     defaults:
