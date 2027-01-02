@@ -71,7 +71,7 @@ Add `container(name, image, ports, folders, env, command, keys)` to `parts`. Onl
 
 After installation, run `agos apply` to fetch the images. Each apply downloads missing images before the switch, even when the config is unchanged. `agos undo` uses the previous image offline.
 
-Use `docker.io/library/mysql:8.4`, `docker.io/library/mongo:8` and `docker.io/library/influxdb:2` to get the digests, then pass the pinned images to `databases`. Create the host folders first. An undo keeps their data, including any database upgrades.
+Use `docker.io/library/mysql:8.4`, `docker.io/library/mongo:8` and `docker.io/library/influxdb:2` to get the digests, then pass the pinned images to `databases`. Create the host folders with write access for the user in each image. An undo keeps their data, including any database upgrades.
 
 ```blood
 namespace fleet
@@ -90,6 +90,8 @@ pub fn databases(mysql: str, mongo: str, influx2: str) -> Vec<Part> {
 Append `:ro` for a read-only mount. The image reads [service keys](#service-keys) under `/run/secrets`. Keep secrets out of `env` and `command`. Quotes group command arguments. The host shell does no expansion.
 
 Podman runs as root on the host network. The image can reach localhost. Two programs cannot share a fixed port. For a non-root program choose a port above 1023. The firewall blocks incoming traffic unless a [port rule](#ports) opens it.
+
+If a database takes more than 10 seconds to start, apply with `ports` empty first, then open the port once the database is listening.
 
 Use `sudo podman --root /var/lib/agos/containers ps` to see these services. `docker ps` shows the agent's containers.
 
