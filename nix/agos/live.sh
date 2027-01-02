@@ -69,7 +69,7 @@ live_folders() { # check|apply|back NEW OLD...
   shift 2
   for folder in "${!changes[@]}"; do
     case $folder in
-      ports | session | etc | modules | sysctl | tmpfiles | udev | dbus | sshd | nix | env) ;;
+      ports | session | etc | modules | sysctl | tmpfiles | udev | dbus | sshd | nix | env | mounts | swap) ;;
       *) echo "unknown live step $folder" >&2; return 1 ;;
     esac
   done
@@ -82,10 +82,19 @@ live_folders() { # check|apply|back NEW OLD...
       break
     done
   fi
+  if [[ $mode == check && ( -n ${changes[mounts]-} || -s $new/agos/mounts ) ]]; then steps+=(mounts); fi
+  if [[ -n ${changes[swap]-} ]]; then steps+=(swap); fi
   for folder in modules sysctl tmpfiles udev dbus sshd; do
     [[ -z ${changes[$folder]-} ]] || steps+=("$folder")
   done
   ((${#steps[@]} == 0)) || python3 -IS "$LIVE_FILES" "$mode" "${steps[*]}" "$new" "$@"
+}
+
+switch_mounts() { # apply|back NEW OLD...
+  local mode=$1 new=$2
+  shift 2
+  [[ -n ${changes[mounts]-} ]] || return 0
+  python3 -IS "$LIVE_FILES" "$mode" mounts_switch "$new" "$@" || true
 }
 
 # Commands in this manager need the agent's bus and runtime directory.

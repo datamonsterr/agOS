@@ -250,6 +250,12 @@ in
   documentation.info.enable = false;
   # The tools of the config. After what a user installed, and before the base system.
   environment.profiles = lib.mkOrder 1400 [ "/run/current-system/tools" ];
+  # libmount searches sw/bin (not tools/bin) for mount/umount filesystem helpers.
+  environment.extraSetup = ''
+    for helper in mount.nfs mount.nfs4 umount.nfs umount.nfs4 mount.cifs mount.smb3; do
+      ln -sfn "/run/current-system/tools/bin/$helper" "$out/bin/$helper"
+    done
+  '';
 
   system.nixos.label = lib.trim (builtins.readFile ../version.txt);
   environment.etc."agos/version".text = config.system.nixos.label;
@@ -595,6 +601,67 @@ in
   boot.tmp.useTmpfs = false;
   boot.tmp.cleanOnBoot = true;
   zramSwap.enable = true;
+  systemd.services.agos-swap-clean = {
+    description = "Remove unused agOS swap files and prepare a configured swap file";
+    wantedBy = [ "swap.target" ];
+    before = [ "swap.target" ];
+    after = [ "systemd-remount-fs.service" ];
+    unitConfig = {
+      DefaultDependencies = false;
+      ConditionPathExists = "|/run/current-system/agos/swap";
+      ConditionPathExistsGlob = "|/var/lib/agos/swap-*";
+    };
+    path = [
+      pkgs.coreutils
+      pkgs.util-linux
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = pkgs.writeShellScript "agos-swap-clean" ''
+        set -euo pipefail
+        keep=""
+        keep_gb=""
+        if [[ -f /run/current-system/agos/swap ]]; then
+          while read -r kind a b _; do
+            if [[ $kind == file ]]; then
+              keep=$a
+              keep_gb=$b
+            fi
+          done </run/current-system/agos/swap
+        fi
+        active_swap() {
+          local dev _
+          while read -r dev _; do
+            [[ $dev == "$1" ]] && return 0
+          done </proc/swaps
+          return 1
+        }
+        shopt -s nullglob
+        for f in /var/lib/agos/swap-*; do
+          [[ $f != "$keep" ]] || continue
+          active_swap "$f" && continue
+          rm -f "$f"
+        done
+        if [[ -n $keep && ! -e $keep ]]; then
+          read -r size avail < <(df -B1 --output=size,avail / | tail -n 1)
+          need=$((keep_gb * 1024 * 1024 * 1024))
+          if ((avail > need && (avail - need) * 4 >= size)); then
+            install -d -m 0755 /var/lib/agos
+            tmp="$keep.new"
+            rm -f "$tmp"
+            trap 'rm -f "$tmp"' EXIT
+            fallocate -l "$need" "$tmp"
+            chmod 0600 "$tmp"
+            mkswap -q "$tmp" >/dev/null
+            sync "$tmp"
+            mv -fT "$tmp" "$keep"
+            sync /var/lib/agos
+            trap - EXIT
+          fi
+        fi
+      '';
+    };
+  };
   # A runaway program dies, and SSH lives on. What agents start runs in one of three places: their own
   # programs, containers of root, and Nix builds, where one dead build must not stop the others.
   systemd.slices.user.sliceConfig = memory;

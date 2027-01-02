@@ -100,7 +100,7 @@ unit_diff() { # DIR NEW OLD...
   shift 2
   for path in "$new"/"$dir"/*.wants/*; do wanted[${path##*/}]=1; done
   for from in "$@"; do
-    for path in "$from"/"$dir"/{*.service,*.timer,*.socket,*.path,*.mount,*.wants/*}; do
+    for path in "$from"/"$dir"/{*.service,*.timer,*.socket,*.path,*.mount,*.swap,*.wants/*}; do
       [[ -e $new/$dir/${path#"$from/$dir/"} ]] && continue
       # Removing a mask brings back a service of the base, such as sshd.
       if [[ $path -ef /dev/null ]]; then restart[${path##*/}]=1
@@ -110,7 +110,7 @@ unit_diff() { # DIR NEW OLD...
     for path in "$new"/"$dir"/*.wants/*; do
       [[ -e $from/$dir/${path#"$new/$dir/"} ]] || restart[${path##*/}]=1
     done
-    for path in "$new"/"$dir"/*.{service,timer,socket,path,mount}; do
+    for path in "$new"/"$dir"/*.{service,timer,socket,path,mount,swap}; do
       unit=${path##*/}
       if [[ $path -ef /dev/null ]]; then
         [[ $from/$dir/$unit -ef /dev/null ]] || gone[$unit]=1
@@ -132,7 +132,25 @@ unit_diff() { # DIR NEW OLD...
   done
   ((${#gone[@]} + ${#restart[@]} == 0)) || units=
 }
-# Compare with Bash alone. A change of the tools comes here too, and 45 processes made it 10% slower.
+report_missing_mounts() { # NEW UNITS...
+  local new=$1 unit req where mount_unit state k v
+  shift
+  for unit in "$@"; do
+    while read -r req; do
+      [[ -n $req ]] || continue
+      mount_unit=$(systemd-escape --path --suffix=mount "$req")
+      [[ -f $new/units/$mount_unit ]] || continue
+      state=$(systemctl show -P ActiveState "$mount_unit" 2>/dev/null || true)
+      if [[ $state != active ]]; then
+        where=
+        while IFS='=' read -r k v; do
+          [[ $k == Where ]] && { where=${v//%%/%}; break; }
+        done <"$new/units/$mount_unit"
+        say "$unit requires mount $mount_unit (${where:-$req}), which is ${state:-not active}"
+      fi
+    done < <(systemctl show -P RequiresMountsFor "$unit" 2>/dev/null | tr ' ' '\n')
+  done
+}
 switch() {
   local new=$1 back=${2:-} from path unit systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0
   local -A gone=() wanted=() restart=() changed=() dropins=()
@@ -153,6 +171,17 @@ switch() {
     fi
   done
   unit_diff units "$new" "${systems[@]}"
+  # Mounts, swap and RAID assembly units have their own steps and never stop or swapoff here.
+  local -A mount_managed=()
+  for from in "$new" "${systems[@]}"; do
+    [[ -f $from/agos/mounts ]] || continue
+    while IFS= read -r unit; do [[ -z $unit ]] || mount_managed[$unit]=1; done <"$from/agos/mounts"
+  done
+  for unit in "${!gone[@]}" "${!restart[@]}" "${!changed[@]}" "${!wanted[@]}"; do
+    if [[ $unit == *.mount || $unit == *.swap || -n ${mount_managed[$unit]-} ]]; then
+      unset 'gone[$unit]' 'restart[$unit]' 'changed[$unit]' 'wanted[$unit]'
+    fi
+  done
   # A cut during agos-check leaves just the candidate in agos-live. Its drop-ins
   # still need a restart and a check against the last system that passed.
   for from in "${systems[@]}" "$default"; do
@@ -163,6 +192,12 @@ switch() {
       units=
       # Reload applies slice limits in place. Stopping a user slice would end its sessions.
       [[ $unit != *.service.d ]] || dropins[${unit%.d}]=1
+    done
+    for path in "$from"/units/*.d/zz-agos-swap.conf "$new"/units/*.d/zz-agos-swap.conf; do
+      unit=${path%/zz-agos-swap.conf}
+      unit=${unit##*/}
+      same_text "$from" "$new" "units/$unit/zz-agos-swap.conf" && continue
+      units=
     done
   done
   # daemon-reload can apply RuntimeMaxSec to a running service immediately.
@@ -303,7 +338,12 @@ switch() {
     timeout 10 systemctl "${daemon_args[@]}" try-restart nix-daemon.service || failed=1
   fi
   ((failed == 0)) || [[ -n $back ]] || return 1
-  ((${#others[@]} == 0)) || timeout 60 systemctl restart "${others[@]}" || failed=1
+  if ((${#others[@]})); then
+    if ! timeout 60 systemctl restart "${others[@]}"; then
+      failed=1
+      [[ ! -s $new/agos/mounts ]] || report_missing_mounts "$new" "${others[@]}"
+    fi
+  fi
   ((${#retry[@]} == 0)) || timeout 60 systemctl restart "${retry[@]}" || true
   # Someone stopped an unchanged service. Try it again, but its failure is not new.
   local start=()
@@ -311,6 +351,10 @@ switch() {
     [[ -z ${wanted[$unit]-} || -n ${restart[$unit]-} ]] || start+=("$unit")
   done
   ((${#start[@]} == 0)) || timeout 60 systemctl start "${start[@]}" || true
+  # Mounts run after services, with a 2 s total stop limit and --no-block starts; they never fail a switch.
+  if ((failed == 0)) || [[ -n $back ]]; then
+    switch_mounts "${back:-apply}" "$new" "${systems[@]}" "$default"
+  fi
   # Advisory check after all restarts finish; runs alongside the user manager update and never fails a switch or undo.
   [[ -z ${changes[env]-} ]] || env_check_start "${back:-apply}" "$new" "${systems[@]}" "$default"
   # Restore the system first. The user manager may itself be what broke.
@@ -397,13 +441,15 @@ validate_ssh_config() {
 verify=() verifier=
 if [[ $what != --undo ]]; then
   validate_ssh_config "$new/home/ssh/config" || exit 1
-  for path in "$new"/units/*.{service,timer,socket,path,mount} "$new"/units/*.d/zz-agos.conf; do
+  for path in "$new"/units/*.{service,timer,socket,path,mount,swap} "$new"/units/*.d/zz-agos.conf "$new"/units/*.d/zz-agos-swap.conf; do
     unit=${path#"$new/units/"}
+    base_unit=${unit%.d/zz-agos.conf}
+    base_unit=${base_unit%.d/zz-agos-swap.conf}
     # sshd with "ssh: false". systemd has nothing to read there, also not when it has a drop-in.
-    [[ $new/units/${unit%.d/zz-agos.conf} -ef /dev/null ]] && continue
+    [[ $new/units/$base_unit -ef /dev/null ]] && continue
     for from in "${ran[@]}"; do
       same_text "$from" "$new" "units/$unit" && continue
-      verify+=("${unit%.d/zz-agos.conf}")
+      verify+=("$base_unit")
       break
     done
   done
@@ -430,6 +476,7 @@ unchanged() {
 }
 while read -r unit _ state _; do
   [[ $unit != sshd.service || -z ${changes[sshd]-} ]] || continue
+  [[ $unit != *.mount && $unit != *.swap ]] || continue
   if [[ -e $new/units/$unit ]]; then
     unchanged "$unit" || continue
     [[ $state == activating ]] || stopped+=("$unit")

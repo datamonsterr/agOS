@@ -119,8 +119,12 @@ firewall_ports() {
 }
 no_failed_service() {
   # agos-activate names the services that failed before it: they say nothing about the new system.
-  local failed
-  failed=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1 | grep -vxF "${AGOS_KNOWN_FAILED:-none}" || true)
+  # Mounts, RAID assembly units and swap disks in agos/mounts are reported separately and never count as failed.
+  local failed ignore=${AGOS_KNOWN_FAILED:-none}
+  if [[ -f /run/current-system/agos/mounts ]]; then
+    ignore+=$'\n'$(</run/current-system/agos/mounts)
+  fi
+  failed=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1 | grep -vxF "$ignore" || true)
   echo "$failed"
   [[ -z $failed ]]
 }
@@ -305,6 +309,21 @@ for result in "$out"/*.result; do
   fi
 done
 ((started == 0)) || { echo "FAIL -     some checks gave no result"; failed=1; }
+if [[ -s /run/current-system/agos/mounts ]]; then
+  mapfile -t mount_units </run/current-system/agos/mounts
+  m_unit=
+  while IFS='=' read -r k v; do
+    case $k in
+      Id) m_unit=$v ;;
+      ActiveState)
+        if [[ -n $m_unit && $v != active ]]; then
+          echo "      mount not active: $m_unit ($v)"
+        fi
+        m_unit=
+        ;;
+    esac
+  done < <(systemctl show -p Id,ActiveState "${mount_units[@]}")
+fi
 if [[ ! -v AGOS_KNOWN_FAILED && -f /run/current-system/home/steps ]]; then
   runuser -u agent -- timeout -k 1 10 /run/current-system/agos/run-steps ~agent/.local/state/agos/steps --check ||
     echo "Could not read the results of the home steps"
