@@ -558,7 +558,7 @@ parts: [
 swap: [.File { gb: 2 }, .Disk { from: "UUID=1111-2222", gb: 4 }, .Memory { gb: 1 }]
 ```
 
-- `from` accepts a device path, `UUID=...`, `LABEL=...`, an image file (with a real `kind`, such as `"ext4"`), a folder path (with `kind: "auto"`, mounted with `bind`), or a network share.
+- `from` accepts a device path, `UUID=...`, `LABEL=...`, an image file (with a real `kind`, such as `"ext4"`), a folder path (with `kind: "auto"`, mounted with `bind`), or a network share. `UUID=` and `LABEL=` (and `/dev/disk/by-uuid/` or `/dev/disk/by-label/`) accept letters, digits and `._-+:@`, with no spaces or backslashes.
 - System folders, `/home/agent`, paths under `/nix`, `/etc`, `/run`, `/proc`, `/sys`, `/dev`, `/boot` and `/usr`, duplicate targets, mounts below a network mount, `x-systemd.*` options, and new targets that already contain files are refused. agOS never formats a disk.
 - Use a real folder without wildcards, backslashes or trailing spaces. At boot and on undo, agOS leaves local files visible. `agos check` names the folder.
 - If another filesystem already uses the target, remove it yourself before applying. agOS checks the source again before stopping a mount and refuses stacked mounts.

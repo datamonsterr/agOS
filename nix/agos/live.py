@@ -951,6 +951,8 @@ def parse_swap(system):
             disk_entry = (parts[1], parts[2])
         elif parts[0] == "memory" and len(parts) == 2:
             mem_gb = int(parts[1])
+        else:
+            raise ValueError(f"invalid swap entry: {line}")
     return file_entry, disk_entry, mem_gb
 
 

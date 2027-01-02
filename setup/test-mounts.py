@@ -501,6 +501,32 @@ class SwapSafety(LiveTest):
         self.live.swap_boot()
         self.assertEqual(self.target.read_text(), "keep")
 
+    def test_malformed_swap_record_is_refused_and_valid_disk_activates_and_removes(self):
+        self.config.write_text("disk /dev/disk/by-label/my swap dev-disk-by\\x2dlabel-my\\x20swap.swap\n")
+        self.live.checking = True
+        with self.assertRaisesRegex(ValueError, "swap"):
+            self.live.swap()
+
+        dev = "/dev/disk/by-label/swap_1"
+        unit = "dev-disk-by\\x2dlabel-swap_1.swap"
+        self.config.write_text(f"disk {dev} {unit}\n")
+        self.live.checking = False
+        exists = os.path.exists
+        with patch("os.path.exists", side_effect=lambda p: str(p) == dev or exists(p)), \
+             patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
+            self.live.swap()
+            self.assertEqual(run.call_args.args[0][-2:], ["start", unit])
+
+        self.live.old = [self.live.new]
+        self.live.new = self.root / "empty"
+        (self.live.new / "agos").mkdir(parents=True)
+        (self.live.new / "units").mkdir()
+        self.live.active_swaps = lambda: {dev}
+        with patch("os.path.exists", side_effect=lambda p: str(p) == dev or exists(p)), \
+             patch.object(self.live, "say") as say:
+            self.live.swap()
+        self.assertIn(dev, str(say.call_args_list))
+
 
 if __name__ == "__main__":
     unittest.main()

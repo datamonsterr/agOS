@@ -183,7 +183,11 @@ test "SMB logins stay out of errors and the evaluated config, even with malforme
 }
 
 test "control chars, trailing backslashes and empty values are refused in mount fields (U20)" {
-    let bad_sources: Vec<str> = ["", "/dev/vdb1\n", mount_ctrl(0), "/dev/vdb1\\"]
+    let bad_sources: Vec<str> = [
+        "", "/dev/vdb1\n", mount_ctrl(0), "/dev/vdb1\\",
+        "LABEL=my swap", "LABEL=a\\b", "/dev/disk/by-label/my swap", "/dev/disk/by-label/a\\b",
+        "UUID=1111 2222", "UUID=1111\\2222",
+    ]
     for from in bad_sources {
         let m = mount_sample()
         m.parts = [Part { mounts: [Mount { to: "/srv/data", from: from.clone() }] }]
@@ -276,7 +280,11 @@ test "swap disk requires a UUID or label and clean text (U28)" {
         assert problems(m) == []
     }
 
-    let refused: Vec<str> = ["", "/dev/vdb1", "UUID=", "LABEL=", "UUID=1111\n", "UUID=1111\\", mount_ctrl(0)]
+    let refused: Vec<str> = [
+        "", "/dev/vdb1", "UUID=", "LABEL=", "UUID=1111\n", "UUID=1111\\", mount_ctrl(0),
+        "LABEL=my swap", "LABEL=a\\b", "/dev/disk/by-label/my swap", "/dev/disk/by-label/a\\b",
+        "UUID=1111 2222", "UUID=1111\\2222",
+    ]
     for from in refused {
         let m = mount_sample()
         m.swap = [.Disk { from: from.clone(), gb: 2 }]

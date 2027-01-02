@@ -85,7 +85,7 @@ pub fn MountInvalid.explain(p: MountInvalid) -> str {
         .MountUnderNetwork { name, path, parent } =>
             "machine \"$name\": mount \"$path\" cannot sit below network mount \"$parent\""
         .BadMountSource { name, path, .. } =>
-            "machine \"$name\": mount \"$path\": source must be non-empty with no control character or trailing \"\\\""
+            "machine \"$name\": mount \"$path\": source must be non-empty with no control character or trailing \"\\\", and UUID/LABEL names may use only letters, digits and ._-+:@"
         .BadMountKind { name, path, kind } =>
             "machine \"$name\": mount \"$path\": filesystem kind \"$kind\" must be non-empty with no control character or trailing \"\\\""
         .BadMountOptions { name, path, .. } =>
@@ -97,7 +97,7 @@ pub fn MountInvalid.explain(p: MountInvalid) -> str {
         .BadSwapSize { name, kind, gb } =>
             "machine \"$name\": swap kind $kind size $gb GB must be at least 1"
         .BadSwapDisk { name, from } =>
-            "machine \"$name\": swap disk \"$from\" must name an existing swap partition by UUID or label with no control character or trailing \"\\\""
+            "machine \"$name\": swap disk \"$from\" must name a swap partition by UUID or label using only letters, digits and ._-+:@ (no spaces or backslashes)"
     }
 }
 
@@ -133,12 +133,12 @@ priv fn is_system_mount_path(path: str) -> bool {
 }
 
 priv fn clean_id_suffix(s: str) -> bool {
-    !s.is_empty() && !s.contains("/") && s != "." && s != ".."
+    !s.is_empty() && s != "." && s != ".." && only_has(s, "._-+:@")
 }
 
 priv fn is_mount_source(from: str) -> bool {
     if from.is_empty() || !no_controls(from) || from.ends_with("\\") { return false }
-    for prefix in ["UUID=", "LABEL="] {
+    for prefix in ["UUID=", "LABEL=", "/dev/disk/by-uuid/", "/dev/disk/by-label/"] {
         if from.starts_with(prefix) { return clean_id_suffix(from[prefix.len()..].clone()) }
     }
     true
