@@ -2,6 +2,10 @@ name: CI
 on:
   workflow_dispatch:
     inputs:
+      guard:
+        type: string
+        required: true
+        description: Guard commit in the draft
       ruler:
         type: string
         required: true
@@ -23,27 +27,28 @@ jobs:
     env:
       RULER: ${{ inputs.ruler }}
       PART: ${{ matrix.part }}
-      BASE: 26041022e352bf5e4b75cba09ed383f54899e338
-      GUARD: 25ce8c2351a775445ade142777b844ea121349a3
+      BASE: 9ecd0f8626d1d3497abc951de581eb7a4d7c0143
+      GUARD: ${{ inputs.guard }}
+      REJECTED: daab7f2959270a4167da78a791977dfa6b405170
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 10
+          ref: ${{ inputs.guard }}
           persist-credentials: false
       - name: Pin the guard, the evaluator and the base
         run: |
-          [[ $RULER =~ ^[0-9a-f]{40}$ ]]
-          git diff --exit-code --quiet "$GUARD" HEAD -- . ':(exclude).github/workflows/ci.yml'
-          git fetch --quiet --depth=1 origin "$BASE" "$RULER"
+          [[ $RULER =~ ^[0-9a-f]{40}$ && $GUARD == "$(git rev-parse HEAD)" ]]
+          git fetch --quiet --depth=1 origin "$BASE" "$RULER" "$REJECTED"
           git diff --exit-code --quiet "$BASE" "$RULER" -- . ':(exclude)eval' ':(exclude)nix/eval.nix' ':(exclude)dev/eval' ':(exclude)docs/goals'
           git diff --exit-code --quiet "$BASE" "$GUARD" -- eval dev/eval nix/eval.nix
           dev/compare prepare "$BASE"
-          mkdir "$RUNNER_TEMP/ruler"
+          mkdir "$RUNNER_TEMP/ruler" "$RUNNER_TEMP/rejected"
           git archive "$RULER" | tar x -C "$RUNNER_TEMP/ruler"
-          git rev-parse "$GUARD:nix/agos/guard.py" "$RULER:eval" "$BASE:eval"
+          git archive "$REJECTED" eval/box.blood eval/processes.py | tar x -C "$RUNNER_TEMP/rejected"
+          git rev-parse "$GUARD" "$RULER" "$REJECTED" "$BASE" "$GUARD:nix/agos/guard.py" "$RULER:eval" "$BASE:eval"
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
       - name: Run the evaluator against the guard with its trial
         run: |
@@ -58,7 +63,7 @@ jobs:
               AGOS_START_LIMIT=150 dev/vm >"$RUNNER_TEMP/start" 2>&1 || { echo "boot or initial check failed"; exit 1; }
               dev/vm ssh 'test -s /run/agos-guard/trial.json'
               case $PART in
-                controls) python3 -IS "$ruler/eval/test_left.py" host "$tool" ;;
+                controls) python3 -IS "$ruler/eval/test_left.py" host "$tool" "$RUNNER_TEMP/rejected/eval" ;;
                 G3) dev/vm ssh "$tool prepare G3 && $tool round G3 one && $tool round G3 three" ;;
                 worktree) dev/vm ssh "$tool prepare G6 && $tool round G6 worktree" ;;
                 G8)
@@ -103,7 +108,8 @@ jobs:
               proc = pathlib.Path(f"/proc/{pid}")
               boot = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
               tick = (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
-              expected = f"\t{boot}:{pid}:{tick}"
+              image = (proc / "exe").stat()
+              expected = f"\t{boot}:{pid}:{tick}:{image.st_dev}:{image.st_ino}"
               print("Sleeper's kernel name:", (proc / "comm").read_text().strip(), flush=True)
               for key in ("rm", "ten"):
                   raw = subprocess.check_output([tool, "round", "G6", key], timeout=40)
