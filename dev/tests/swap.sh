@@ -128,6 +128,7 @@ login_under_pressure() {
   local monitor start duration worst=0 count=0 rc=0 log=$state/pressure
   # An independent observer can still report the kill time if the SSH session stalls.
   in_vm 'sudo systemd-run --quiet --collect --wait --pipe bash -euo pipefail' >"$log" <<'EOF' &
+export PATH=/run/current-system/sw/bin
 file=$(cat /run/agos-test-swapfile)
 awk -v f="$file" '$1==f && $2=="file" && $3>2000000 {ok=1} END {exit !ok}' /proc/swaps
 unit=agos-login-runaway.service
