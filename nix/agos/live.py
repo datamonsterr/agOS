@@ -10,6 +10,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import time
 
 
 mode, steps, target, *systems = sys.argv[1:]
@@ -784,12 +785,41 @@ def mount_holders(target):
 
 
 mounts_busy = False
+MOUNT_STOP_BUDGET = 2.0
+
+
+def bounded_ctl(deadline, *args):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return None
+    return subprocess.run(
+        ["timeout", "--kill-after=1", f"{left:.2f}", "systemctl", *args],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, errors="replace",
+    )
+
+
+def unit_states(deadline, units):
+    res = bounded_ctl(deadline, "show", "-p", "Id", "-p", "ActiveState", *units)
+    if res is None or res.returncode:
+        return None
+    states = {}
+    cur_id = ""
+    for line in [*(res.stdout or "").splitlines(), ""]:
+        if not line:
+            cur_id = ""
+        elif line.startswith("Id="):
+            cur_id = line[3:]
+        elif line.startswith("ActiveState=") and cur_id:
+            states[cur_id] = line[12:]
+    return states
 
 
 def mounts_switch():
     global mounts_busy
     if checking:
         return
+    deadline = time.monotonic() + MOUNT_STOP_BUDGET
     new_mounts = mount_units(new)
     histories = [mount_units(system) for system in old]
     old_mounts = {unit: mount for history in histories for unit, mount in history.items()}
@@ -830,29 +860,24 @@ def mounts_switch():
     changed_mounts = [unit for unit in stop_mounts if unit in new_mounts]
     restart_deps = []
     if changed_mounts:
-        out = run_advisory("systemctl", "show", "-P", "RequiredBy", "-P", "BoundBy", "-P", "ConsistsOf", *changed_mounts)
+        res = bounded_ctl(deadline, "show", "-P", "RequiredBy", "-P", "BoundBy", "-P", "ConsistsOf", *changed_mounts)
         deps = []
-        if out:
-            for line in out.splitlines():
+        if res is not None and not res.returncode and res.stdout:
+            for line in res.stdout.splitlines():
                 for dep in line.split():
                     if dep.endswith(".service") and dep not in deps and dep not in new_tracked:
                         if (new / "units" / dep).exists() or (new / "etc/systemd/system" / dep).exists():
                             deps.append(dep)
         if deps:
-            states = run_advisory("systemctl", "show", "-p", "Id", "-p", "ActiveState", *deps)
+            states = unit_states(deadline, deps)
             if states:
-                cur_id = ""
-                for line in [*states.splitlines(), ""]:
-                    if not line:
-                        cur_id = ""
-                    elif line.startswith("Id="):
-                        cur_id = line[3:]
-                    elif line == "ActiveState=active" and cur_id:
-                        restart_deps.append(cur_id)
+                restart_deps = [dep for dep in deps if states.get(dep) == "active"]
 
+    to_reset = []
     if stop_mounts:
         mounted = mountinfo_targets()
         active_stop = []
+        unmounted_stop = []
         for unit in stop_mounts:
             where = old_mounts[unit][0]
             if where in mounted:
@@ -861,14 +886,19 @@ def mounts_switch():
                 check_owner(where, sources, mounted)
                 active_stop.append(unit)
             else:
-                st = run_advisory("systemctl", "show", "-P", "ActiveState", unit)
-                if st and st.strip() in ("active", "activating", "reloading", "deactivating"):
-                    active_stop.append(unit)
+                unmounted_stop.append(unit)
+        if unmounted_stop:
+            states = unit_states(deadline, unmounted_stop)
+            if states is None:
+                mounts_busy = True
+            else:
+                for unit in unmounted_stop:
+                    if states.get(unit) in ("active", "activating", "reloading", "deactivating"):
+                        active_stop.append(unit)
         if active_stop:
-            subprocess.run(
-                ["timeout", "--kill-after=1", "2", "systemctl", "stop", *active_stop],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
+            res = bounded_ctl(deadline, "stop", *active_stop)
+            if res is None or res.returncode == 124:
+                mounts_busy = True
         after_mounted = mountinfo_targets()
         for unit in stop_mounts:
             where = old_mounts[unit][0]
@@ -880,34 +910,23 @@ def mounts_switch():
                 if unit in start_mounts:
                     start_mounts.remove(unit)
             elif unit not in new_mounts:
-                subprocess.run(
-                    ["timeout", "--kill-after=1", "2", "systemctl", "reset-failed", unit],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                )
+                to_reset.append(unit)
 
     if stop_raid:
-        res = subprocess.run(
-            ["timeout", "--kill-after=1", "2", "systemctl", "stop", *stop_raid],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, errors="replace",
-        )
-        if res.returncode not in (0, 5):
+        res = bounded_ctl(deadline, "stop", *stop_raid)
+        if res is None:
+            mounts_busy = True
+            say(f"timed out stopping {' '.join(stop_raid)}")
+        elif res.returncode not in (0, 5):
             mounts_busy = True
             reason = (res.stdout or "").strip() or f"exit {res.returncode}"
             say(f"could not stop {' '.join(stop_raid)}: {reason}")
-        gone_raid = [unit for unit in stop_raid if unit not in new_raid]
-        if gone_raid:
-            subprocess.run(
-                ["timeout", "--kill-after=1", "2", "systemctl", "reset-failed", *gone_raid],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
+        to_reset.extend(unit for unit in stop_raid if unit not in new_raid)
 
-    gone_swap_disks = [u for u in old_tracked if u.endswith(".swap") and u not in new_tracked]
-    if gone_swap_disks:
-        subprocess.run(
-            ["timeout", "--kill-after=1", "2", "systemctl", "reset-failed", *gone_swap_disks],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+    to_reset.extend(u for u in old_tracked if u.endswith(".swap") and u not in new_tracked)
+    if to_reset:
+        if bounded_ctl(deadline, "reset-failed", *dict.fromkeys(to_reset)) is None:
+            mounts_busy = True
 
     # A stop may expose local data, including when going back to a unit without guards.
     if start_mounts:

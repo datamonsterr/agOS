@@ -326,6 +326,54 @@ class MountSafety(LiveTest):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("STOPPED=\n", res.stdout)
 
+    def test_mounts_switch_batches_queries_and_resets_under_one_deadline(self):
+        (self.live.new / "agos/mounts").unlink()
+        (self.live.new / "units" / self.unit).unlink()
+        old = self.live.old[0]
+        units = ["srv-a.mount", "srv-b.mount", "srv-c.mount", "raid-x.service", "dev-swap.swap"]
+        (old / "agos/mounts").write_text("\n".join(units) + "\n")
+        for idx, name in enumerate(("a", "b", "c")):
+            d = self.root / f"m{idx}"
+            d.mkdir()
+            (old / "units" / f"srv-{name}.mount").write_text(
+                f"[Mount]\nWhere={d}\nWhat={self.source}\nOptions=bind,nofail\n"
+            )
+        (old / "units/raid-x.service").write_text("[Unit]\nX-Agos-Raid-UUID=12345678:90abcdef:12345678:90abcdef\n")
+        self.mounted([(self.root, "", "ext4", "/dev/vdb"),
+                      (self.root / "m2", "source", "ext4", "/dev/vdb")])
+
+        calls = []
+        clock = [0.0]
+
+        def fake_run(cmd, **kwargs):
+            calls.append(list(cmd))
+            clock[0] += 0.4
+            if "show" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, "Id=srv-a.mount\nActiveState=inactive\n\nId=srv-b.mount\nActiveState=inactive\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        self.live.checking = False
+        self.live.back = False
+        self.live.mounts_busy = False
+        with patch("subprocess.run", side_effect=fake_run), \
+             patch("time.monotonic", side_effect=lambda: clock[0]), \
+             patch.object(self.live, "say"):
+            self.live.mounts_switch()
+
+        show_calls = [c for c in calls if "show" in c]
+        reset_calls = [c for c in calls if "reset-failed" in c]
+        self.assertEqual(len(show_calls), 1, f"expected 1 batched show call, got {show_calls}")
+        self.assertIn("srv-a.mount", show_calls[0])
+        self.assertIn("srv-b.mount", show_calls[0])
+        self.assertEqual(len(reset_calls), 1, f"expected 1 batched reset-failed call, got {reset_calls}")
+        for u in ("srv-a.mount", "srv-b.mount", "raid-x.service", "dev-swap.swap"):
+            self.assertIn(u, reset_calls[0])
+        self.assertTrue(self.live.mounts_busy)
+        # Every timeout after the first call must shrink as the shared deadline advances.
+        timeouts = [float(c[2]) for c in calls if c[:2] == ["timeout", "--kill-after=1"]]
+        self.assertTrue(timeouts and all(t <= 2.0 for t in timeouts), timeouts)
+        self.assertLess(timeouts[-1], timeouts[0], timeouts)
+
 
 class RaidSafety(LiveTest):
     def test_live_name_must_belong_to_the_requested_uuid_even_on_undo(self):
