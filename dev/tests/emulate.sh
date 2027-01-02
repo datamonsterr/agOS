@@ -124,15 +124,24 @@ if nix config show extra-platforms | grep -qw aarch64-linux; then
   echo "nix extra-platforms already contains aarch64-linux before emulate()" >&2
   exit 1
 fi
+err=$(mktemp)
 if nix-build --no-out-link --option substitute false -E "derivation {
   name = \"agos-arm64-before\";
   system = \"aarch64-linux\";
   builder = builtins.storePath \"$bins/bin/arm64-builder\";
   args = [ \"before\" ];
-}" >/dev/null 2>&1; then
+}" >/dev/null 2>"$err"; then
+  rm -f "$err"
   echo "aarch64-linux derivation built before emulate()" >&2
   exit 1
 fi
+if ! grep -q "a 'aarch64-linux' with features" "$err"; then
+  echo "unexpected nix-build error before emulate():" >&2
+  cat "$err" >&2
+  rm -f "$err"
+  exit 1
+fi
+rm -f "$err"
 
 rootfs_root=$(mktemp -d /var/tmp/agos-emu-r0.XXXXXX)
 rootfs_agent=$(mktemp -d /tmp/agos-emu-a0.XXXXXX)
@@ -498,15 +507,24 @@ if nix config show extra-platforms | grep -qw aarch64-linux; then
   echo "extra-platforms still contains aarch64-linux after undo" >&2
   exit 1
 fi
+err=$(mktemp)
 if nix-build --no-out-link --option substitute false -E "derivation {
   name = \"agos-arm64-after-undo\";
   system = \"aarch64-linux\";
   builder = builtins.storePath \"$bins/bin/arm64-builder\";
   args = [ \"48\" ];
-}" >/dev/null 2>&1; then
+}" >/dev/null 2>"$err"; then
+  rm -f "$err"
   echo "aarch64-linux derivation still built after undo" >&2
   exit 1
 fi
+if ! grep -q "a 'aarch64-linux' with features" "$err"; then
+  echo "unexpected nix-build error after undo:" >&2
+  cat "$err" >&2
+  rm -f "$err"
+  exit 1
+fi
+rm -f "$err"
 
 rootfs_root=$(mktemp -d /var/tmp/agos-emu-ru.XXXXXX)
 rootfs_agent=$(mktemp -d /tmp/agos-emu-au.XXXXXX)
@@ -583,6 +601,7 @@ SH
 
 tests() {
   make_project || return
+  know "${built[1]}" || return
   expect - "before emulate: arm64, containers, box and nix build fail" before_emulate
   expect - "emulate refuses empty, host, unknown, duplicate and bad systems" refusals_before_switch
   expect - "foreign binfmt_misc line with same name is protected" foreign_binfmt_protected
