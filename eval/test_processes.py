@@ -1,7 +1,5 @@
 """Run with python3 -IS eval/test_processes.py. No VM or root needed."""
 from collections import Counter
-import contextlib
-import io
 import os
 from pathlib import Path
 import random
@@ -12,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
 
 
 code = runpy.run_path(str(Path(__file__).with_name("processes.py")))
@@ -26,40 +23,52 @@ tree = {2: sshd, 3: monitor, 4: worker, 5: command, 6: command._replace(parent=5
 
 
 class Processes(unittest.TestCase):
-    def test_no_login_work_in_front_of_the_other_lists(self):
-        trace = code["trace"]
-        me = 50
-        # The eval's SSH worker is not a candidate. Another login needs both readings.
-        login = {**tree, me: command}
-        for other in (False, True):
-            ps = {**login, 7: worker} if other else login
-            order = []
-            def capture(pids):
-                order.append("processes")
-                return ps
-
-            def record(name, result):
-                def call(*args):
-                    order.append(name)
-                    return result
-                return call
-
-            system = Mock(wraps=os)
-            system.path.isdir.return_value = True
-            system.posix_spawnp.side_effect = record("start lists", 88)
-            system.waitpid.side_effect = record("end lists", (88, 0))
-            with patch.dict(trace.__globals__, os=system, snapshot=capture, sessions=record("logind", {3}),
-                            guard=record("judge", set())), patch.object(sys, "stdin", io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
-                trace(me, "all", "list() { :; }")
-            expected = ["processes", "start lists"]
-            if other:
-                expected.extend(["logind", "processes"])
-            self.assertEqual(order, expected + ["end lists", "judge"])
-
-    def test_broken_list(self):
-        with self.assertRaises(SystemExit) as failed:
-            code["trace"](os.getpid(), "all", "list() { return 17; }")
-        self.assertEqual(failed.exception.code, 17)
+    def test_parallel_lists(self):
+        # Use the real trace shell. Hold Python at startup until BOTH walks have begun.
+        source = Path(__file__).with_name("box.blood").read_text()
+        trace = source.split('const TRACE: str = r#"', 1)[1].split('"#', 1)[0]
+        script = r"""
+set -o pipefail
+kind=all scanner=probe.py others="{}"
+observer=$PPID
+export observer
+sudo() { "$@"; }
+ps() { echo "$observer 1 1000 eval"; echo "9000000 1 1001 vanished"; [[ $broken != ps ]]; }
+cat() {
+    if (($# == 0)); then command cat; return; fi
+    printf m >&9
+    echo "agos-box-test /mnt tmpfs"
+    [[ $broken != cat ]]
+}
+find() { printf f >&9; echo /tmp/remnant; [[ $broken != find ]]; }
+lsns() { [[ $broken != lsns ]]; }
+ss() { [[ $broken != ss ]]; }
+ls() { [[ $broken != ls ]]; }
+export -f ps cat find lsns ss ls
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            probe = Path(folder) / "probe.py"
+            probe.write_text("""import os, select, runpy
+fd = int(os.environ["READ"])
+for _ in range(2):
+    assert select.select([fd], [], [], 2)[0], "a walk waited for Python"
+    os.read(fd, 1)
+runpy.run_path(os.environ["SCANNER"], run_name="__main__")
+""")
+            for broken in ("", "ps", "cat", "find", "lsns", "ss", "ls"):
+                read, write = os.pipe()
+                with os.fdopen(read, "rb"), os.fdopen(write, "wb"):
+                    env = dict(os.environ, PATH=str(Path(sys.executable).parent) + ":" + os.environ["PATH"],
+                               SCANNER=str(Path(__file__).with_name("processes.py").resolve()), READ=str(read), broken=broken)
+                    done = subprocess.run(["bash", "-c", f"exec 9>&{write}\n" + script + trace], env=env,
+                                          pass_fds=(read, write), cwd=folder, capture_output=True, timeout=8)
+                if broken:
+                    self.assertNotEqual(done.returncode, 0, broken)
+                else:
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertIn(b"file /tmp/remnant\n", done.stdout)
+                    self.assertIn(b"mount agos-box-test /mnt tmpfs\n", done.stdout)
+                    self.assertIn(b"process vanished\t", done.stdout)
 
     def test_guard(self):
         with tempfile.TemporaryDirectory() as folder:

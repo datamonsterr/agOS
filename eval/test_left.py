@@ -1,5 +1,5 @@
 """On a fresh dev/vm with a trial, from the agOS tree:
-python3 -IS path/to/eval/test_left.py host /nix/store/.../bin/eval
+python3 -IS path/to/eval/test_left.py host /nix/store/.../bin/eval path/to/daab7f29/eval
 The VM and eval/box.blood here are the system and old ruler. The new ruler is beside this file.
 """
 from collections import Counter
@@ -15,6 +15,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 
@@ -27,10 +28,12 @@ def run(*args, **kw):
     return subprocess.run(args, capture_output=True, check=True, timeout=60, **kw).stdout
 
 
-def host(tool):
+def host(tool, rejected):
     ssh = ["dev/vm", "ssh"]
     run(*ssh, tool + " prepare G6")
+    run(*ssh, "mkdir eval/rejected")
     for name, path in [("old.blood", Path("eval/box.blood")), ("box.blood", here / "box.blood"),
+                       ("rejected/box.blood", rejected / "box.blood"), ("rejected/processes.py", rejected / "processes.py"),
                        ("test_left.py", Path(__file__)), ("processes.py", Path(tool).with_name("processes.py"))]:
         run(*ssh, "cat >eval/" + name, input=path.read_bytes())
     run(*ssh, "cd eval && mkdir controls && cp trace/before controls/ && touch controls/proof")
@@ -56,8 +59,9 @@ def literal(source, name):
     return source.split('const ' + name + ': str = r#"', 1)[1].split('"#', 1)[0]
 
 
-def script(old=False, observe=False, kind="all", marks=False):
-    source = (here / ("old.blood" if old else "box.blood")).read_text()
+def script(old=False, observe=False, kind="all", marks=False, rejected=False):
+    folder = here / "rejected" if rejected else here
+    source = (folder / ("old.blood" if old else "box.blood")).read_text()
     parts = ["set -o pipefail", "kind=" + kind]
     if not old:
         parts.append(literal(source, "SNAPSHOT"))
@@ -70,7 +74,7 @@ def script(old=False, observe=False, kind="all", marks=False):
         trace = trace.replace('look() {', 'look() {\n    echo "$1 start $EPOCHREALTIME" >&2')
         trace = trace.replace('} 3>&1', '} 3>&1\n    echo "$1 end $EPOCHREALTIME" >&2')
     parts.append(trace)
-    return ["bash", "-c", "; ".join(parts), "bash", "../eval"]
+    return ["bash", "-c", "; ".join(parts), "bash", str(folder / "eval")]
 
 
 def observed():
@@ -117,7 +121,7 @@ def left(rows):
 
 
 def has(rows, pid):
-    return any(r.startswith("process ") and ":" + str(pid) + ":" in r for r in rows)
+    return any(r.startswith("process ") and r.partition("\t")[2].split(":")[1] == str(pid) for r in rows)
 
 
 def removed(name, pid):
@@ -288,34 +292,95 @@ def report(label, values):
           (statistics.median(values), sorted(values)[math.ceil(.95 * len(values)) - 1], max(values))), flush=True)
 
 
+def measured(command, lifetime=None):
+    # Start the clock at the same point for every list, including the rejected version.
+    deleted = []
+    def remove():
+        deleted.append(1000 * (clock() - began))
+        path.unlink()
+        deleted.append(1000 * (clock() - began))
+
+    if lifetime is not None:
+        path = Path("/tmp") / ("agos-box-window-" + str(os.getpid()))
+        path.touch(exist_ok=False)
+        timer = threading.Timer(lifetime / 1000, remove)
+    began, wall = clock(), time.time()
+    if lifetime is not None:
+        timer.start()
+    try:
+        done = subprocess.run(command, capture_output=True, check=True, timeout=30)
+        elapsed = 1000 * (clock() - began)
+    finally:
+        if lifetime is not None:
+            timer.join()
+    assert done.stdout
+    marks = {"total": elapsed}
+    for line in done.stderr.decode().splitlines():
+        if line.startswith(("cat ", "find ")):
+            what, when = line.rsplit(" ", 1)
+            marks[what] = 1000 * (float(when) - wall)
+    assert 0 < marks["cat start"] < marks["cat end"] < elapsed
+    if lifetime is not None:
+        assert len(deleted) == 2
+        marks["deleted"] = deleted
+        marks["seen"] = "file " + str(path) in done.stdout.decode().splitlines()
+    return marks
+
+
+def window(commands, samples):
+    # All twelve sets use the same deadline, halfway between the two measured medians.
+    end = statistics.median(samples["old"]["find end"])
+    start = statistics.median(samples["rejected"]["find start"])
+    assert end < start, (end, start)
+    lifetime = (end + start) / 2
+    print("file lifetime ms", round(lifetime, 2), flush=True)
+    hits = Counter()
+    between = 0
+    for turn in range(12):
+        assert trial.exists()
+        rows = {side: measured(commands[side], lifetime) for side in order(turn)}
+        for side, row in rows.items():
+            hits[side] += row["seen"]
+        # Bracket unlink itself. A timer that ran late cannot prove the regression.
+        old, bad, new = (rows[k] for k in ("old", "rejected", "new"))
+        if all(old["find end"] < r["deleted"][0] <= r["deleted"][1] < bad["find start"] for r in rows.values()):
+            between += 1
+            assert old["seen"] and not bad["seen"] and new["seen"]
+        print("window", turn, *(f'{k} {r["find start"]:.2f}-{r["find end"]:.2f} deleted {r["deleted"][1]:.2f} seen {r["seen"]}'
+                                for k, r in rows.items()), flush=True)
+    print("window all 12 sets", dict(hits), "strictly between", between, flush=True)
+    assert between
+    check("file in the missed interval", hits["rejected"] == 12, hits["new"] == 12)
+
+
+def order(turn):
+    sides = ["old", "rejected", "new"]
+    n = turn % 3
+    sides = sides[n:] + sides[:n]
+    return sides if turn % 2 else sides[::-1]
+
+
 def times():
     # Balanced order, all samples, with the trial running freely.
     for kind in ("all", "things"):
-        commands = [script(old=old, kind=kind, marks=True) for old in (True, False)]
-        samples = [{"total": [], "cat start": [], "cat end": []} for _ in commands]
+        commands = {s: script(old=s == "old", rejected=s == "rejected", kind=kind, marks=True) for s in order(0)}
+        steps = ["total", "cat start", "cat end"]
         if kind == "all":
-            for times in samples:
-                times.update({"find start": [], "find end": []})
+            steps += ["find start", "find end"]
+        samples = {s: {step: [] for step in steps} for s in commands}
         for turn in range(30):
-            for side in (turn % 2, 1 - turn % 2):
+            for side in order(turn):
                 assert trial.exists()
-                began, wall = clock(), time.time()
-                done = subprocess.run(commands[side], capture_output=True, check=True, timeout=30)
-                elapsed = 1000 * (clock() - began)
-                assert done.stdout
-                marks = {"total": elapsed}
-                for line in done.stderr.decode().splitlines():
-                    if line.startswith(("cat ", "find ")):
-                        what, when = line.rsplit(" ", 1)
-                        marks[what] = 1000 * (float(when) - wall)
-                assert 0 < marks["cat start"] < marks["cat end"] < elapsed
+                marks = measured(commands[side])
                 if kind == "all":
-                    assert marks["cat end"] < marks["find start"] < marks["find end"] < elapsed
-                for step in samples[side]:
+                    assert 0 < marks["find start"] < marks["find end"] < marks["total"]
+                for step in steps:
                     samples[side][step].append(marks[step])
-        for name, times in zip(("old", "new"), samples):
+        for name, times in samples.items():
             for step, values in times.items():
                 report(kind + " " + name + " " + step, values)
+        if kind == "all":
+            window(commands, samples)
 
 
 if __name__ == "__main__":
@@ -323,7 +388,7 @@ if __name__ == "__main__":
     if mode.isdecimal():
         observed()
     elif mode == "host":
-        host(sys.argv[2])
+        host(sys.argv[2], Path(sys.argv[3]))
     elif mode in ("watch", "run"):
         removed(mode, int(sys.argv[2]))
     else:
