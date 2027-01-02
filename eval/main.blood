@@ -21,7 +21,7 @@ const USAGE: str = """
                                    not. "table": whatever the numbers are
     """
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     try { act(std.os.args())? } catch {
         Broken { text } => say(text)
         Wrong { text } => say(text)
@@ -37,7 +37,7 @@ priv fn say(text: str) -> u8 needs { std.sys.Stdio } {
 }
 
 priv fn act(a: Vec<str>) -> u8
-    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { Broken, Wrong, std.Malformed, std.Overflow, std.sys.IoError }
 {
     if a.len() > 7 && a[0] == "compare" {
@@ -57,7 +57,8 @@ priv fn act(a: Vec<str>) -> u8
         "prepare 1" => prepare(a[1])?
         "round 2" => rounds(a[1], a[2], 1)?
         "round 3" => rounds(a[1], a[2], std.num.parse_u64(a[3])?)?
-        // These three are for the eval itself.
+        // These are for the eval itself.
+        "networks 1" => for n in networks(a[1])? { print("${n.uid} ${n.inode}")? }
         "agent 2" => agent(a[1], number_of(a[2])?)?
         "hand 1" => for r in by_hand(number_of(a[1])?)? { print(std.json.encode(r))? }
         "serve 1" => { let _ = serve(a[1])? }

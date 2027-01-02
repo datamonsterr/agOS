@@ -4,6 +4,7 @@ The VM and eval/box.blood here are the system and old ruler. The new ruler is be
 """
 from collections import Counter
 import contextlib
+import errno
 import json
 import math
 import os
@@ -28,10 +29,28 @@ def run(*args, **kw):
     return subprocess.run(args, capture_output=True, check=True, timeout=60, **kw).stdout
 
 
+def network_errors(tool):
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        net = root / "12/ns/net"
+        net.parent.mkdir(parents=True)
+        net.touch()
+        # A second PID disappears. Then it has a real error after the first good row.
+        (root / "13").mkdir()
+        assert run(tool, "networks", root) == f"{os.getuid()} {net.stat().st_ino}\n".encode()
+        (root / "13/ns").symlink_to("ns")
+        for path, entry, code in [(root, "13/ns/net", errno.ELOOP), (root / "missing", "missing", errno.ENOENT)]:
+            job = subprocess.run([tool, "networks", path], capture_output=True, timeout=5)
+            assert job.returncode == 1 and not job.stdout
+            assert f"networks: {root / entry}: errno {code}".encode() in job.stderr
+        print("PASS vanished PID, link loop and missing proc", flush=True)
+
+
 def host(tool, rejected):
+    network_errors(tool)
     ssh = ["dev/vm", "ssh"]
     run(*ssh, tool + " prepare G6")
-    run(*ssh, "mkdir eval/rejected")
+    run(*ssh, "mkdir eval/rejected && ln -s " + tool + " eval/eval")
     for name, path in [("old.blood", Path("eval/box.blood")), ("box.blood", here / "box.blood"),
                        ("rejected/box.blood", rejected / "box.blood"), ("rejected/processes.py", rejected / "processes.py"),
                        ("test_left.py", Path(__file__)), ("processes.py", Path(tool).with_name("processes.py"))]:

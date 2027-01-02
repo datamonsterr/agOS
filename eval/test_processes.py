@@ -30,7 +30,7 @@ class Processes(unittest.TestCase):
         trace = source.split('const TRACE: str = r#"', 1)[1].split('"#', 1)[0]
         script = r"""
 set -o pipefail
-kind=all scanner=probe.py others="{}"
+kind=all scanner=probe.py reader=networks others="{}"
 observer=$PPID
 export observer
 sudo() { "$@"; }
@@ -47,11 +47,12 @@ cat() {
     [[ $broken != cat ]]
 }
 find() { printf f >&9; echo /tmp/remnant; [[ $broken != find ]]; }
-lsns() {
+networks() {
+    [[ $* == "networks /proc" ]] || return 3
     echo scan >>calls
     echo "1000 123"
     case $broken in
-        lsns) return 1 ;;
+        networks) return 1 ;;
         noisy) echo "I/O error" >&2; return 1 ;;
         once) [[ $(<calls) != scan ]] ;;
     esac
@@ -63,7 +64,7 @@ ls() {
     if [[ $1 != -d ]]; then echo netns-kept; fi
 }
 grep() { if [[ $broken == grep && $1 == -qvE ]]; then return 2; fi; command grep "$@"; }
-export -f ps cat find lsns ss ls grep
+export -f ps cat find networks ss ls grep
 """
         with tempfile.TemporaryDirectory() as folder:
             probe = Path(folder) / "probe.py"
@@ -75,7 +76,7 @@ if not os.environ["broken"]:
         os.read(fd, 1)
 runpy.run_path(os.environ["SCANNER"], run_name="__main__")
 """)
-            for broken in ("", "slow-ps", "ps", "cat", "find", "lsns", "ss", "ls", "once", "noisy", "grep"):
+            for broken in ("", "slow-ps", "ps", "cat", "find", "networks", "ss", "ls", "once", "noisy", "grep"):
                 calls = Path(folder) / "calls"
                 calls.write_text("")
                 read, write = os.pipe()
@@ -89,8 +90,8 @@ runpy.run_path(os.environ["SCANNER"], run_name="__main__")
                         self.assertNotEqual(done.returncode, 0, broken)
                         self.assertIn(b"trace failed", done.stderr)
                         self.assertEqual(done.stdout, b"")
-                        tool = "lsns" if broken in ("once", "noisy") else broken
-                        if tool == "lsns":
+                        tool = "networks" if broken in ("once", "noisy") else broken
+                        if tool == "networks":
                             # ps can still be waiting when the only owner of a namespace exits.
                             self.assertEqual(calls.read_text(), "scan\n")
                         self.assertIn(f"{tool} ended with {2 if tool == 'grep' else 1}".encode(), done.stderr)

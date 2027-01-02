@@ -102,7 +102,7 @@ failed() {
   exit 1
 }
 ps -eo pid=,ppid=,uid=,comm= | {
-  for tool in ps lsns ss find awk; do command -v $tool >/dev/null || failed "$tool"; done
+  for tool in ps ss find awk; do command -v $tool >/dev/null || failed "$tool"; done
   look() {
     local said status=0 gone="No such file or directory|No such process"
     [[ $1 != cat ]] || gone+="|Invalid argument"
@@ -118,8 +118,7 @@ ps -eo pid=,ppid=,uid=,comm= | {
   list() {
     look cat /proc/[0-9]*/mounts | LC_ALL=C awk "/agos-box/ {print \"mount\", \$1, \$2, \$3}" || failed cat awk
     look ls -d /home/*/.local/share/agos-box/storage/overlay-containers/*/ | sed "s/^/container /" || failed ls sed
-    # lsns 2.42.4 can silently exit 1 on -ESRCH. A second scan could lose a short-lived namespace.
-    lsns -nr -t net -o UID,NS | awk "\$1 >= 1000 {print \"network\", \$2}" || failed lsns awk
+    "$2" networks /proc | awk "\$1 >= 1000 {print \"network\", \$2}" || failed networks awk
     {
       look ls /run/user/1000/netns /run/user/1000/agos-box/podman/netns | awk "/netns-/ {print \"network\", \$0}" || failed ls awk
       ss -Hlntu | awk "{print \"port\", \$1, \$5}" || failed ss awk
@@ -134,13 +133,13 @@ ps -eo pid=,ppid=,uid=,comm= | {
     {
       mapfile -t rows || failed mapfile
       printf "%s\n" "${rows[@]}" | python3 -IS "$4" "$2" || failed printf python3
-    } | { list "$1" </dev/null && { cat || failed cat; }; }
+    } | { list "$1" "$5" </dev/null && { cat || failed cat; }; }
   else
     awk -v me="$2" "$3" || failed awk
-    list "$1"
+    list "$1" "$5"
   fi
 } || failed ps lists
-' bash "$kind" "$PPID" "$others" "${scanner:-}") || { echo "trace failed (sudo bash): $?" >&2; exit 1; }
+' bash "$kind" "$PPID" "$others" "${scanner:-}" "${reader-lsns}") || { echo "trace failed (sudo bash): $?" >&2; exit 1; }
 [[ -n $output ]] && printf "%s\n" "$output" | grep -vE '^file (/run/sudo|/var/\.updated|(/var)?/tmp/(systemd-private-|\.[A-Z0-9a-z]+-unix$))' | sort ||
   { echo "trace failed (printf grep sort): ${PIPESTATUS[*]}" >&2; exit 1; }
 }"#
@@ -151,7 +150,8 @@ priv fn trace_folder() -> str needs { std.sys.Env } fails { Broken } {
     if side == "new" { "${home()?}/eval/trace-new" } else { "${home()?}/eval/trace" }
 }
 
-const SNAPSHOT: str = r#"scanner=${1%/*}/processes.py; shift"#
+/// Both paths pass the evaluator itself. The standalone shell test supplies its lsns double on PATH.
+const SNAPSHOT: str = r#"reader=$1; scanner=${1%/*}/processes.py; shift"#
 
 /// Of the lines PID PARENT USER NAME, the processes of users that are not ours. Ours are this eval, all that it
 /// started and still waits for, and the login that it runs in. Who only has the name of one of them is left of a box.
@@ -225,8 +225,8 @@ pub fn no_box_after_boot() needs { std.sys.Clock, std.sys.Env, std.sys.Process }
 
 priv fn gone_except(shared: str, reboot: bool) needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { Broken } {
     let before = if reboot { "names" } else { "before" }
-    let how = if reboot { "scanner=" } else { SNAPSHOT }
-    let args: Vec<str> = if reboot { [shared.clone()] } else { [me()?, shared.clone()] }
+    let how = if reboot { "reader=$1; shift; scanner=" } else { SNAPSHOT }
+    let args: Vec<str> = [me()?, shared.clone()]
     let start = std.perf.now_ns()
     loop {
         let things = sh_with("set -o pipefail; kind=things; $how; $OTHERS; $TRACE >now && [[ -s now ]] && comm -13 $before now | $UNKNOWN", args, trace_folder()?)?
