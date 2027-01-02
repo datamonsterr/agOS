@@ -449,9 +449,9 @@ pub fn test_home() -> Home {
         commands: []
         start: []
         env: [
-            EnvVar { name: "AGOS_TRICKY", value: tricky() },
-            EnvVar { name: "AGOS_TILDE", value: "~/sub/dir with space" },
-            EnvVar { name: "AGOS_BARE_TILDE", value: "~" },
+            EnvVar { name: "TEST_TRICKY", value: tricky() },
+            EnvVar { name: "TEST_TILDE", value: "~/sub/dir with space" },
+            EnvVar { name: "TEST_BARE_TILDE", value: "~" },
         ]
         path: ["~/agos-p1", "/opt/agos-p2/bin"]
         projects: []
@@ -478,7 +478,7 @@ def check_values(label, got_tricky, got_tilde, got_bare, got_path):
     assert parts[:2] == [want_p1, want_p2], f"{label} path order wrong: {parts[:4]!r}"
     assert parts.count(want_p1) == parts.count(want_p2) == 1, f"{label} repeated prefix: {parts!r}"
 
-probe_py = "import json, os; print(json.dumps([os.environ[\"AGOS_TRICKY\"], os.environ[\"AGOS_TILDE\"], os.environ[\"AGOS_BARE_TILDE\"], os.environ[\"PATH\"]]))"
+probe_py = "import json, os; print(json.dumps([os.environ[\"TEST_TRICKY\"], os.environ[\"TEST_TILDE\"], os.environ[\"TEST_BARE_TILDE\"], os.environ[\"PATH\"]]))"
 for sh in ("bash", "zsh", "fish"):
     for flags in ("-lc", "-c"):
         r = subprocess.run([sh, flags, f"python3 -c '\''{probe_py}'\''"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -492,7 +492,7 @@ for sh in ("bash", "zsh", "fish"):
         os.execvp(sh, [sh, "-i"])
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 120, 0, 0))
     time.sleep(0.4)
-    cmd = f"python3 -c \"import json,os; print('\''__ENV__'\''+json.dumps([os.environ['\''AGOS_TRICKY'\''],os.environ['\''AGOS_TILDE'\''],os.environ['\''AGOS_BARE_TILDE'\''],os.environ['\''PATH'\'']]))\"; exit\n"
+    cmd = f"python3 -c \"import json,os; print('\''__ENV__'\''+json.dumps([os.environ['\''TEST_TRICKY'\''],os.environ['\''TEST_TILDE'\''],os.environ['\''TEST_BARE_TILDE'\''],os.environ['\''PATH'\'']]))\"; exit\n"
     os.write(fd, cmd.encode("utf-8"))
     raw = b""
     deadline = time.time() + 5
@@ -519,7 +519,7 @@ for sh in ("bash", "zsh", "fish"):
     check_values(f"{sh} -i", t, tl, b, p)
 
 # 3. Direct SSH process environment
-check_values("ssh", os.environ["AGOS_TRICKY"], os.environ["AGOS_TILDE"], os.environ["AGOS_BARE_TILDE"], os.environ["PATH"])
+check_values("ssh", os.environ["TEST_TRICKY"], os.environ["TEST_TILDE"], os.environ["TEST_BARE_TILDE"], os.environ["PATH"])
 
 # 4. Systemd user service sees the exact same values
 svc_out = subprocess.check_output(
@@ -545,8 +545,8 @@ PY' </dev/null || return
   # User's own ~/.bashrc override still wins in interactive Bash.
   check_vm __USER_ENV_OK__ '
     set -eu
-    printf "%s\n" "export AGOS_TILDE=from-bashrc" >~/.bashrc
-    got=$(bash -ic "printf %s \"\$AGOS_TILDE\"" </dev/null 2>/dev/null)
+    printf "%s\n" "export TEST_TILDE=from-bashrc" >~/.bashrc
+    got=$(bash -ic "printf %s \"\$TEST_TILDE\"" </dev/null 2>/dev/null)
     rm -f ~/.bashrc
     [[ $got == "from-bashrc" ]] || { echo "expected from-bashrc, got: $got"; exit 1; }
     echo __USER_ENV_OK__
@@ -562,7 +562,7 @@ pub fn test_home() -> Home {
         aliases: []
         commands: []
         start: []
-        env: [EnvVar { name: "AGOS_GEN", value: "v1" }]
+        env: [EnvVar { name: "TEST_GEN", value: "v1" }]
         path: ["~/bin-v1"]
         projects: []
     }
@@ -574,7 +574,7 @@ pub fn test_home() -> Home {
     set -eu
     agos box --name shell-env-test rm >/dev/null 2>&1 || true
     agos box --name shell-env-test run --detach -- sleep 300 </dev/null
-    got=$(agos box --name shell-env-test run -- printenv AGOS_GEN </dev/null || echo UNSET)
+    got=$(agos box --name shell-env-test run -- printenv TEST_GEN </dev/null || echo UNSET)
     [[ $got == v1 ]] || { echo "running box expected v1, got: $got"; exit 1; }
     echo __BOX_V1_OK__
   ' || return
@@ -587,7 +587,7 @@ pub fn test_home() -> Home {
         aliases: []
         commands: []
         start: []
-        env: [EnvVar { name: "AGOS_GEN", value: "v2" }]
+        env: [EnvVar { name: "TEST_GEN", value: "v2" }]
         path: ["~/bin-v2"]
         projects: []
     }
@@ -597,14 +597,14 @@ pub fn test_home() -> Home {
   # Running box keeps v1; restarted user service sees v2; new box sees v2.
   check_vm __RELOAD_OK__ '
     set -eu
-    got_old=$(agos box --name shell-env-test run -- printenv AGOS_GEN </dev/null || echo UNSET)
+    got_old=$(agos box --name shell-env-test run -- printenv TEST_GEN </dev/null || echo UNSET)
     [[ $got_old == v1 ]] || { echo "running box should keep v1, got: $got_old"; exit 1; }
-    got_svc=$(systemd-run --user --quiet --wait --collect --pipe printenv AGOS_GEN </dev/null || echo UNSET)
+    got_svc=$(systemd-run --user --quiet --wait --collect --pipe printenv TEST_GEN </dev/null || echo UNSET)
     [[ $got_svc == v2 ]] || { echo "user service expected v2, got: $got_svc"; exit 1; }
     got_path=$(systemd-run --user --quiet --wait --collect --pipe printenv PATH </dev/null || echo UNSET)
     [[ $got_path == "$HOME/bin-v2:"* ]] || { echo "user service PATH expected ~/bin-v2 prefix, got: $got_path"; exit 1; }
     agos box --name shell-env-test rm >/dev/null
-    got_new=$(agos box --name shell-env-test run -- printenv AGOS_GEN </dev/null || echo UNSET)
+    got_new=$(agos box --name shell-env-test run -- printenv TEST_GEN </dev/null || echo UNSET)
     [[ $got_new == v2 ]] || { echo "new box expected v2, got: $got_new"; exit 1; }
     agos box --name shell-env-test rm >/dev/null
     echo __RELOAD_OK__
@@ -614,16 +614,16 @@ pub fn test_home() -> Home {
   undo_within 1 || return
   check_vm __UNDO_OK__ '
     set -eu
-    got_sh=$(printenv AGOS_GEN || echo UNSET)
+    got_sh=$(printenv TEST_GEN || echo UNSET)
     [[ $got_sh == v1 ]] || { echo "shell after undo expected v1, got: $got_sh"; exit 1; }
-    got_svc=$(systemd-run --user --quiet --wait --collect --pipe printenv AGOS_GEN </dev/null || echo UNSET)
+    got_svc=$(systemd-run --user --quiet --wait --collect --pipe printenv TEST_GEN </dev/null || echo UNSET)
     [[ $got_svc == v1 ]] || { echo "user service after undo expected v1, got: $got_svc"; exit 1; }
     got_path=$(systemd-run --user --quiet --wait --collect --pipe printenv PATH </dev/null)
     [[ $got_path == "$HOME/bin-v1:"* && $got_path != *bin-v2* ]] || { echo "wrong user PATH after undo: $got_path"; exit 1; }
     mkdir -p ~/.config/environment.d
-    printf "AGOS_GEN=user\nPATH=/opt/mine:\$PATH\n" >~/.config/environment.d/90-local.conf
+    printf "TEST_GEN=user\nPATH=/opt/mine:\$PATH\n" >~/.config/environment.d/90-local.conf
     systemctl --user daemon-reload
-    got=$(systemd-run --user --quiet --wait --collect --pipe printenv AGOS_GEN PATH </dev/null)
+    got=$(systemd-run --user --quiet --wait --collect --pipe printenv TEST_GEN PATH </dev/null)
     rm ~/.config/environment.d/90-local.conf
     [[ $got == "user"$'\''\n'\''"/opt/mine:$HOME/bin-v1:"* ]] || { echo "lost user overrides: $got"; exit 1; }
     echo __UNDO_OK__
@@ -633,8 +633,8 @@ pub fn test_home() -> Home {
 pub fn test_home() -> Home { empty_home() }' || return
   check_vm __EMPTY_OK__ '
     set -eu
-    [[ ! -v AGOS_GEN && $PATH != *bin-v1* ]]
-    systemd-run --user --quiet --wait --collect --pipe bash -c '\''[[ ! -v AGOS_GEN && $PATH != *bin-v1* ]]'\''
+    [[ ! -v TEST_GEN && $PATH != *bin-v1* ]]
+    systemd-run --user --quiet --wait --collect --pipe bash -c '\''[[ ! -v TEST_GEN && $PATH != *bin-v1* ]]'\''
     echo __EMPTY_OK__
   '
 }
