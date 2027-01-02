@@ -73,7 +73,7 @@ let
       "efivarfs"
     ];
     kernel = modulesTree;
-    firmware = [ ];
+    firmware = pkgs.runCommand "agos-no-firmware" { } "mkdir -p $out/lib/firmware";
     allowMissing = true;
   };
 
