@@ -173,7 +173,7 @@ image_digest() {
   "${lookup[@]}" manifest inspect localhost/lookup </dev/null | jq -er '.manifests[0].digest'
 }
 get_images() (
-  local image digest name status old tmp='' limit synced=''
+  local image digest name status old tmp='' limit unsynced='' live=''
   local store=/var/lib/agos/containers pulls=/var/lib/agos/image-pulls
   local podman=("$from/sw/bin/podman" --root "$store" --runroot /run/agos-containers --tmpdir /run/agos-containers/libpod)
   # A killed apply can leave a partial layer. Its lock in /run goes away on exit or reboot.
@@ -181,6 +181,7 @@ get_images() (
     [[ -d $old ]] || continue
     if [[ ! -d /run/${old##*/} ]] || flock -n 8 8<"/run/${old##*/}"; then rm -rf "$old"; fi
   done
+  [[ ! -f $now/agos/images ]] || live=$'\n'$(<"$now/agos/images")$'\n'
   for image in "$@"; do
     if [[ $image != *@sha256:* && ! $image =~ ^(sha256:)?[0-9a-f]{64}$ ]]; then
       if digest=$(image_digest "$image") && [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
@@ -192,7 +193,11 @@ get_images() (
       echo "agos apply: cannot look up $image. Use NAME@sha256:... or a local image ID" >&2
       exit 3
     fi
-    if "${podman[@]}" image exists "$image" </dev/null; then continue; else status=$?; fi
+    if "${podman[@]}" image exists "$image" </dev/null; then
+      # A sync waits for everything that agents write, so a live image does not ask for it again.
+      [[ $live == *$'\n'"$image"$'\n'* ]] || unsynced=1
+      continue
+    else status=$?; fi
     ((status == 1)) || exit 1
     if [[ $image != *@* ]]; then
       echo "agos apply: container image $image is not in $store" >&2
@@ -214,10 +219,10 @@ get_images() (
       exit 3
     }
     sync -f "$store"
-    synced=$image
+    unsynced=''
   done
   # Another apply may have finished a pull just before it was killed. Sync local imports too.
-  [[ $synced == "$image" ]] || sync -f "$store"
+  [[ -z $unsynced ]] || sync -f "$store"
 )
 # Downloads what the machine does not have yet, and keeps it from a cleanup until the end.
 get_packages() {
