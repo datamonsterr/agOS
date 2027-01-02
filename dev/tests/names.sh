@@ -64,7 +64,7 @@ u21_bad_zone() {
 }
 
 u21_vietnamese_locale() {
-  local out
+  local out date_part
   know "${built[@]}" || return
   out=$(in_vm 'LANG=vi_VN.UTF-8 date -d 2026-01-01 +%A' </dev/null) || return
   if grep -qi 'Thứ' <<<"$out"; then
@@ -72,10 +72,24 @@ u21_vietnamese_locale() {
     return 1
   fi
 
-  config_ew "" "" "UTC" 'EnvVar { name: "LANG", value: "vi_VN.UTF-8" }' || return
+  date_part='Part { services: [Service { name: "ew-date", when: .OnDemand, run: "date -d 2026-01-01 +%A >/var/lib/ew-date/out" }] }'
+  config_ew "$date_part" "" "UTC" 'EnvVar { name: "LANG", value: "vi_VN.UTF-8" }' || return
+
   out=$(in_vm 'sudo runuser -l agent -c "date -d 2026-01-01 +%A"' </dev/null) || return
   if ! grep -qi 'Thứ' <<<"$out"; then
-    echo "expected Vietnamese weekday (Thứ ...), got: $out"
+    echo "expected Vietnamese weekday in login shell (Thứ ...), got: $out"
+    return 1
+  fi
+
+  out=$(in_vm 'sudo date -d 2026-01-01 +%A' </dev/null) || return
+  if ! grep -qi 'Thứ' <<<"$out"; then
+    echo "expected Vietnamese weekday in sudo (Thứ ...), got: $out"
+    return 1
+  fi
+
+  out=$(in_vm 'sudo rm -f /var/lib/ew-date/out && sudo systemctl start ew-date.service && for _ in $(seq 1 50); do [[ -s /var/lib/ew-date/out ]] && break; sleep 0.1; done && sudo cat /var/lib/ew-date/out' </dev/null) || return
+  if ! grep -qi 'Thứ' <<<"$out"; then
+    echo "expected Vietnamese weekday in fresh config service (Thứ ...), got: $out"
     return 1
   fi
 }

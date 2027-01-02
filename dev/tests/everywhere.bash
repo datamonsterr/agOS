@@ -1,8 +1,8 @@
 # shellcheck shell=bash disable=SC2154
 try=$state/try
 
-write_ew_config() { # PARTS [PACKAGES] [TIMEZONE] [ENV_BLOOD] [PATH_BLOOD]
-  local parts=$1 pkgs=${2:-} tz=${3:-} env_blood=${4:-} path_blood=${5:-}
+write_ew_config() { # PARTS [PACKAGES] [TIMEZONE] [ENV_BLOOD] [PATH_BLOOD] [HOME_SVCS_BLOOD]
+  local parts=$1 pkgs=${2:-} tz=${3:-} env_blood=${4:-} path_blood=${5:-} home_svcs=${6:-}
   local extras=""
   rm -rf "$try"
   mkdir "$try"
@@ -12,7 +12,7 @@ namespace fleet
 pub fn my_parts() -> Vec<Part> { [$parts] }
 EOF
   extras=", parts: my_parts()"
-  if [[ -n $env_blood || -n $path_blood ]]; then
+  if [[ -n $env_blood || -n $path_blood || -n $home_svcs ]]; then
     cat >"$try/config/ew_home.blood" <<EOF
 namespace fleet
 pub fn ew_home() -> Home {
@@ -25,6 +25,7 @@ pub fn ew_home() -> Home {
         path: [$path_blood]
         projects: []
     }
+    h.services = [$home_svcs]
     h
 }
 EOF
