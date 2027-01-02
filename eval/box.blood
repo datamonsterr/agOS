@@ -93,41 +93,56 @@ pub fn ten_boxes() -> Vec<Raw> needs { std.sys.Clock, std.sys.Env, std.sys.Proce
 /// Linux has no mounts of a process that has just ended ("Invalid argument", and only "cat" may say that).
 const TRACE: str = r#"{ output=$(sudo bash -c '
 set -o pipefail
+failed() {
+  local status=("${PIPESTATUS[@]}") i=0 tool
+  for tool; do
+    ((status[i] == 0)) || echo "$tool ended with ${status[i]}" >&2
+    ((i+=1))
+  done
+  exit 1
+}
 ps -eo pid=,ppid=,uid=,comm= | {
-  for tool in ps lsns ss find awk; do command -v $tool >/dev/null || { echo "no $tool" >&2; exit 1; }; done
+  for tool in ps lsns ss find awk; do command -v $tool >/dev/null || failed "$tool"; done
   look() {
     local said status=0 gone="No such file or directory|No such process"
     [[ $1 != cat ]] || gone+="|Invalid argument"
     { said=$(LC_ALL=C "$@" 2>&1 >&3 3>&-) || status=$?; } 3>&1
-    ((status == 0)) || { ((status <= 2)) && [[ -n $said ]] && ! grep -qvE ": ($gone)$" <<<"$said"; } ||
-      { echo "$1 ended with $status: $said" >&2; return 1; }
+    ((status == 0)) && return 0
+    if ((status <= 2)) && [[ -n $said ]]; then
+      grep -qvE ": ($gone)$" <<<"$said"
+      case $? in 1) return 0 ;; 0) ;; *) failed grep ;; esac
+    fi
+    [[ -z $said ]] || echo "$said" >&2
+    return "$status"
   }
   list() {
-    look cat /proc/[0-9]*/mounts | LC_ALL=C awk "/agos-box/ {print \"mount\", \$1, \$2, \$3}" || exit 1
-    look ls -d /home/*/.local/share/agos-box/storage/overlay-containers/*/ | sed "s/^/container /" || exit 1
-    lsns -nr -t net -o UID,NS | awk "\$1 >= 1000 {print \"network\", \$2}" || exit 1
+    look cat /proc/[0-9]*/mounts | LC_ALL=C awk "/agos-box/ {print \"mount\", \$1, \$2, \$3}" || failed cat awk
+    look ls -d /home/*/.local/share/agos-box/storage/overlay-containers/*/ | sed "s/^/container /" || failed ls sed
+    # lsns 2.42.4 can silently exit 1 on -ESRCH. A second scan could lose a short-lived namespace.
+    lsns -nr -t net -o UID,NS | awk "\$1 >= 1000 {print \"network\", \$2}" || failed lsns awk
     {
-      look ls /run/user/1000/netns /run/user/1000/agos-box/podman/netns | awk "/netns-/ {print \"network\", \$0}" || exit 1
-      ss -Hlntu | awk "{print \"port\", \$1, \$5}" || exit 1
+      look ls /run/user/1000/netns /run/user/1000/agos-box/podman/netns | awk "/netns-/ {print \"network\", \$0}" || failed ls awk
+      ss -Hlntu | awk "{print \"port\", \$1, \$5}" || failed ss awk
     } | {
-      [[ $1 == things ]] || look find / /run /run/user/1000 /tmp -xdev \( -path /nix -o -path /home/agent/eval -o -path /var/log -o -path /run/log -o -path /run/systemd -o -path /run/user/1000/systemd -o -path /run/udev -o -path /var/lib/systemd -o -path "/var/lib/logrotate.status*" -o -path /proc \) -prune -o -print | sed "s/^/file /" || exit 1
+      [[ $1 == things ]] || look find / /run /run/user/1000 /tmp -xdev \( -path /nix -o -path /home/agent/eval -o -path /var/log -o -path /run/log -o -path /run/systemd -o -path /run/user/1000/systemd -o -path /run/udev -o -path /var/lib/systemd -o -path "/var/lib/logrotate.status*" -o -path /proc \) -prune -o -print | sed "s/^/file /" || failed find sed
       # The mount test replaces cat to simulate a process that vanished.
-      sed ""
+      sed "" || failed sed
     }
   }
   if [[ -n $4 ]]; then
     # Drain ps while the walks run, then append its lines intact.
     {
-      mapfile -t rows || exit 1
-      printf "%s\n" "${rows[@]}" | python3 -IS "$4" "$2"
-    } | { list "$1" </dev/null && cat; }
+      mapfile -t rows || failed mapfile
+      printf "%s\n" "${rows[@]}" | python3 -IS "$4" "$2" || failed printf python3
+    } | { list "$1" </dev/null && { cat || failed cat; }; }
   else
-    awk -v me="$2" "$3" && list "$1"
+    awk -v me="$2" "$3" || failed awk
+    list "$1"
   fi
-}
-' bash "$kind" "$PPID" "$others" "${scanner:-}") || { echo "trace failed" >&2; exit 1; }
+} || failed ps lists
+' bash "$kind" "$PPID" "$others" "${scanner:-}") || { echo "trace failed (sudo bash): $?" >&2; exit 1; }
 [[ -n $output ]] && printf "%s\n" "$output" | grep -vE '^file (/run/sudo|/var/\.updated|(/var)?/tmp/(systemd-private-|\.[A-Z0-9a-z]+-unix$))' | sort ||
-  { echo "trace failed (filter, sort): ${PIPESTATUS[*]}" >&2; exit 1; }
+  { echo "trace failed (printf grep sort): ${PIPESTATUS[*]}" >&2; exit 1; }
 }"#
 
 /// In a table the other eval uses the same disk and may even have a different format for its list.

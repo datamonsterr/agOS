@@ -47,10 +47,23 @@ cat() {
     [[ $broken != cat ]]
 }
 find() { printf f >&9; echo /tmp/remnant; [[ $broken != find ]]; }
-lsns() { [[ $broken != lsns ]]; }
+lsns() {
+    echo scan >>calls
+    echo "1000 123"
+    case $broken in
+        lsns) return 1 ;;
+        noisy) echo "I/O error" >&2; return 1 ;;
+        once) [[ $(<calls) != scan ]] ;;
+    esac
+}
 ss() { [[ $broken != ss ]]; }
-ls() { [[ $broken != ls ]]; }
-export -f ps cat find lsns ss ls
+ls() {
+    if [[ $broken == grep ]]; then echo "ls: gone: No such file or directory" >&2; return 2; fi
+    [[ $broken != ls ]] || return 1
+    if [[ $1 != -d ]]; then echo netns-kept; fi
+}
+grep() { if [[ $broken == grep && $1 == -qvE ]]; then return 2; fi; command grep "$@"; }
+export -f ps cat find lsns ss ls grep
 """
         with tempfile.TemporaryDirectory() as folder:
             probe = Path(folder) / "probe.py"
@@ -62,21 +75,32 @@ if not os.environ["broken"]:
         os.read(fd, 1)
 runpy.run_path(os.environ["SCANNER"], run_name="__main__")
 """)
-            for broken in ("", "slow-ps", "ps", "cat", "find", "lsns", "ss", "ls"):
+            for broken in ("", "slow-ps", "ps", "cat", "find", "lsns", "ss", "ls", "once", "noisy", "grep"):
+                calls = Path(folder) / "calls"
+                calls.write_text("")
                 read, write = os.pipe()
                 with os.fdopen(read, "rb"), os.fdopen(write, "wb"):
                     env = dict(os.environ, PATH=str(Path(sys.executable).parent) + ":" + os.environ["PATH"],
                                SCANNER=str(Path(__file__).with_name("processes.py").resolve()), READ=str(read), broken=broken)
                     done = subprocess.run(["bash", "-c", f"exec 9>&{write}\n" + script + trace], env=env,
                                           pass_fds=(read, write), cwd=folder, capture_output=True, timeout=8)
-                if broken not in ("", "slow-ps"):
-                    self.assertNotEqual(done.returncode, 0, broken)
-                    self.assertIn(b"trace failed", done.stderr, broken)
-                else:
-                    self.assertEqual(done.returncode, 0, done.stderr)
-                    self.assertIn(b"file /tmp/remnant\n", done.stdout)
-                    self.assertIn(b"mount agos-box-test /mnt tmpfs\n", done.stdout)
-                    self.assertIn(b"process vanished\t", done.stdout)
+                with self.subTest(broken=broken):
+                    if broken not in ("", "slow-ps"):
+                        self.assertNotEqual(done.returncode, 0, broken)
+                        self.assertIn(b"trace failed", done.stderr)
+                        self.assertEqual(done.stdout, b"")
+                        tool = "lsns" if broken in ("once", "noisy") else broken
+                        if tool == "lsns":
+                            # ps can still be waiting when the only owner of a namespace exits.
+                            self.assertEqual(calls.read_text(), "scan\n")
+                        self.assertIn(f"{tool} ended with {2 if tool == 'grep' else 1}".encode(), done.stderr)
+                    else:
+                        self.assertEqual(done.returncode, 0, done.stderr)
+                        self.assertIn(b"file /tmp/remnant\n", done.stdout)
+                        self.assertIn(b"mount agos-box-test /mnt tmpfs\n", done.stdout)
+                        self.assertIn(b"process vanished\t", done.stdout)
+                        self.assertIn(b"network 123\n", done.stdout)
+                        self.assertIn(b"network netns-kept\n", done.stdout)
 
     def test_guard(self):
         with tempfile.TemporaryDirectory() as folder:
