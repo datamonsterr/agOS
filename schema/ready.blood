@@ -39,6 +39,43 @@ pub fn orca() -> Service { server("orca") }
 
 /// Emulate foreign Linux processors through binfmt_misc (flags F and C) and add them to Nix extra-platforms.
 pub fn emulate(systems: Vec<str>) -> Part {
-    let _ = systems
-    Part {}
+    let refused: Vec<str> = []
+    if systems.is_empty() {
+        return Part { refused: [EmulateInvalid.EmptySystems.explain()] }
+    }
+    let seen: Set<str> = Set.new()
+    let valid: Vec<str> = []
+    for sys in systems {
+        if sys.ends_with("\\") || !no_controls(sys) {
+            refused.push(EmulateInvalid.BadSystem { system: sys.clone() }.explain())
+        } else if sys == "x86_64-linux" {
+            refused.push(EmulateInvalid.HostSystem { system: sys.clone() }.explain())
+        } else if sys != "aarch64-linux" {
+            refused.push(EmulateInvalid.UnknownSystem { system: sys.clone() }.explain())
+        } else if !seen.insert(sys.clone()) {
+            refused.push(EmulateInvalid.DuplicateSystem { system: sys.clone() }.explain())
+        } else {
+            valid.push(sys.clone())
+        }
+    }
+    if !refused.is_empty() { return Part { refused } }
+    let services: Vec<Service> = []
+    let nix = "extra-platforms = ${std.text.join(valid, " ")}\n"
+    for sys in valid {
+        let interp = "/run/current-system/agos/qemu-aarch64"
+        let magic = "\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\xb7\\x00"
+        let mask = "\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xfe\\xff\\xff\\xff"
+        let entry = "/proc/sys/fs/binfmt_misc/$sys"
+        let reg = "/proc/sys/fs/binfmt_misc/register"
+        let run = "export PATH=/run/current-system/sw/bin; mountpoint -q /proc/sys/fs/binfmt_misc || mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc; if [ -e $entry ]; then cur=$(sed -n 's/^interpreter //p' $entry); flags=$(sed -n 's/^flags: //p' $entry); if [ \"$$cur\" != \"$interp\" ]; then echo \"emulate $sys: already registered by $$cur\" >&2; exit 1; fi; case \"$$flags\" in *F*C*|*C*F*) exit 0 ;; esac; echo -1 >$entry; fi; printf ':%s:M::%s:%s:%s:FC\\n' '$sys' '$magic' '$mask' '$interp' >$reg"
+        let stop = "if [ -e $entry ] && /run/current-system/sw/bin/grep -Fxq \"interpreter $interp\" $entry; then echo -1 >$entry; fi"
+        services.push(Service {
+            name: "emulate-$sys"
+            user: .Root
+            when: .Always
+            run
+            more: "[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\nExecStop=/bin/sh -c '$stop'\n"
+        })
+    }
+    Part { services, nix }
 }

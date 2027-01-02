@@ -166,6 +166,7 @@ in
       | sed 's/\.ko.*//;s/-/_/g' | sort -u >$out/agos/initrd-modules
     ln -s ${box.more}/lib $out/agos/more-libs
     ln -s ${box.desktop}/lib $out/agos/desktop-libs
+    ln -s ${qemuAarch64}/bin/qemu-aarch64 $out/agos/qemu-aarch64
   '';
   environment.etc."udev/rules.d".enable = false;
   environment.etc."agos-rules" = entries "udev/rules.d";
@@ -430,13 +431,6 @@ in
       ExecStart = lib.mkForce "${usbmuxd}/bin/usbmuxd --user usbmux --systemd";
     };
   };
-  # Static ARM64 binfmt handler with fixBinary so containers and builds run aarch64-linux natively.
-  boot.binfmt.registrations.aarch64-linux = utils.binfmtMagics.aarch64-linux // {
-    interpreter = "${qemuAarch64}/bin/qemu-aarch64";
-    preserveArgvZero = true;
-    fixBinary = true;
-    wrapInterpreterInShell = false;
-  };
   security.sudo.wheelNeedsPassword = false;
   # A test machine may have no key and no password.
   users.allowNoPasswordLogin = machine.role == "Test";
@@ -502,6 +496,7 @@ in
       ]
     );
     PLAYWRIGHT_BROWSERS_PATH = "$HOME/.cache/ms-playwright";
+    APPIMAGE_EXTRACT_AND_RUN = "1";
     # Keep uv off nixpkgs python3 so standalone Python uses /lib64/ld-linux-x86-64.so.2 (nix-ld).
     UV_PYTHON_PREFERENCE = "only-managed";
   };
