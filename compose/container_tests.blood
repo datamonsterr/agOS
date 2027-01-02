@@ -140,3 +140,14 @@ test "machine without containers writes no agos/images" {
         assert !t.leaves.contains("agos/images")
     }
 }
+
+test "two services using the same image need only one download and one entry for undo" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        let image = "localhost/app@$CTR_DIGEST_A"
+        m.parts = [fleet.container("first", image), fleet.container("second", image)]
+        let t = tree(BASE, m, index(), [], Map.new())?
+        assert text_of(t, "agos/images")? == "$image\n"
+    }
+}

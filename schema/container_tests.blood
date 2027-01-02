@@ -130,6 +130,43 @@ test "tag-only image passes schema so agos apply can refuse it with the current 
     }
 }
 
+test "an image cannot supply options or extra lines, even in a hand-written Part" {
+    for image in ["--help", "repo/app\nother", "user:pass@host/app", "sha256:abc", "repo/app@@$DIGEST_A"] {
+        assert problems(ctr_machine([container("app", image)])).len() == 1
+        assert problems(ctr_machine([Part { images: [image.clone()] }])).len() == 1
+    }
+}
+
+test "a digest wins over a tag without losing the registry port" {
+    let p = container("api", "127.0.0.1:5000/ns/app:v1@$DIGEST_A")
+    assert p.images == ["127.0.0.1:5000/ns/app@$DIGEST_A"]
+    assert p.services[0].run.contains(p.images[0])
+    assert container("local", "sha256:$IMG_ID").images == [IMG_ID]
+}
+
+test "container command arguments keep quotes and cannot run shell code on the host" {
+    let command = "serve 'a b' \"$$HOME\" ; * ''"
+    let p = container("app", IMG_ID, [], [], [], command)
+    assert p.services.len() == 1
+    assert p.services[0].run.ends_with(" serve 'a b' '$$HOME' ';' '*' ''")
+    for bad in ["echo 'open", "echo \\", "echo\nother"] {
+        assert problems(ctr_machine([container("app", IMG_ID, [], [], [], bad)])).len() == 1
+    }
+}
+
+test "a container does not publish a pasted token or let another mount replace its keys" {
+    let token = "sk-1234567890abcdefghij"
+    for part in [
+        container("app", IMG_ID, [], [], [EnvVar { name: "API", value: token.clone() }]),
+        container("app", "bad $token"),
+        container("app", IMG_ID, [], ["/data:/run/secrets"], [], "", ["demo.key"]),
+    ] {
+        let found = problems(ctr_machine([part.clone()]))
+        assert found.len() == 1
+        assert !explain(found[0]).contains(token)
+    }
+}
+
 test "malformed container images are recorded in Part.refused and refused by problems" {
     let bad: Vec<str> = [
         "",
