@@ -16,7 +16,7 @@ check_container_example() {
   write_ctr_config "" || return
   sed -n '/^## Containers$/,/^```$/p' docs/src/content/docs/reference/config-schema.md |
     sed '1,/^```blood$/d; $d' >"$try/config/example.blood" || return
-  sed -i "s|parts: my_parts()|parts: databases(\"mysql@$DIGEST_V1\", \"mongo@$DIGEST_V2\", \"influxdb@$DIGEST_NONROOT\")|" "$try/config/machines.blood" || return
+  sed -i "s|parts: my_parts()|parts: databases(\"docker.io/library/mysql@$DIGEST_V1\", \"docker.io/library/mongo@$DIGEST_V2\", \"docker.io/library/influxdb@$DIGEST_NONROOT\")|" "$try/config/machines.blood" || return
   tar -C "$try" -c config | in_vm 'mkdir agos-example && tar -C agos-example -xm && agos evaluate agos-example/config' |
     jq -e '.[0].parts | [.[].services[].name] == ["mysql", "mongo", "influx"] and .[0].services[0].keys == ["mysql-root"]'
 }

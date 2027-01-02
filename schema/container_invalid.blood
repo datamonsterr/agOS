@@ -4,6 +4,7 @@ namespace fleet
 @derive(Eq, Show)
 pub enum ContainerInvalid {
     BadImage { image: str }
+    NoRegistry { full: str }
     BadFolder { folder: str }
     DuplicateFolder { target: str }
     BadCommand
@@ -14,6 +15,7 @@ pub fn ContainerInvalid.explain(c: ContainerInvalid) -> str {
     match c {
         .BadImage { image } =>
             "container image ${std.json.encode(image)} must be NAME@sha256:... or a full image ID"
+        .NoRegistry { full } => "container image needs a registry. Write $full"
         .BadFolder { folder } =>
             "container folder ${std.json.encode(folder)} must be \"/here:/there\" or \"/here:/there:ro\" with no \"..\", control characters or trailing \"\\\""
         .DuplicateFolder { target } =>

@@ -55,7 +55,7 @@ pub fn container(
     if service_secret(service) || folders.any({ f => secret(f) }) {
         return Part { refused: [ContainerInvalid.Secret.explain()] }
     }
-    let .Some(reference) = container_image(image) else { return Part { refused: [image_problem(image).explain()] } }
+    let reference = container_image(image) catch { problem => return Part { refused: [problem.explain()] } }
     let .Some(args) = container_command(command) else { return Part { refused: [ContainerInvalid.BadCommand.explain()] } }
     let podman = "/run/current-system/sw/bin/podman --root /var/lib/agos/containers --runroot /run/agos-containers --tmpdir /run/agos-containers/libpod"
     let run = ""

@@ -121,12 +121,33 @@ test "container forwards ports to Service.ports, folders, env, command and keys 
 }
 
 test "tag-only image passes schema so agos apply can refuse it with the current digest" {
-    for img in ["localhost/app:v1", "docker.io/library/nginx:1.27", "busybox"] {
+    for img in ["localhost/app:v1", "docker.io/library/nginx:1.27", "registry:5000/app", "docker.io/library/busybox"] {
         let p = container("tagged", img)
         assert p.refused == []
         assert p.images == [img.clone()]
         assert p.services.len() == 1
         assert problems(ctr_machine([p])) == []
+    }
+}
+
+test "a short image tag is refused with a fully qualified name" {
+    for image in ["mysql:8.4", "busybox"] {
+        let p = container("app", image)
+        assert p.refused.len() == 1
+        assert p.refused[0].contains("docker.io/library/$image")
+    }
+}
+
+test "a digest still needs a registry, even in a hand-written Part" {
+    for (image, full) in [
+        ("mysql@$DIGEST_A", "docker.io/library/mysql@$DIGEST_A"),
+        ("team/app@$DIGEST_A", "docker.io/team/app@$DIGEST_A"),
+    ] {
+        for part in [container("app", image), Part { images: [image.clone()] }] {
+            let found = problems(ctr_machine([part.clone()]))
+            assert found.len() == 1
+            assert explain(found[0]).contains(full)
+        }
     }
 }
 

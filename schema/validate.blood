@@ -241,8 +241,8 @@ pub fn problems(machine: Machine) -> Vec<Invalid> {
     for part in machine.parts {
         for text in part.refused { found.push(.Area { text: "machine \"${m.name}\": $text" }) }
         for image in part.images {
-            if container_image(image) is .None {
-                found.push(.Area { text: "machine \"${m.name}\": ${image_problem(image).explain()}" })
+            if (try container_image(image)) is .Err(problem) {
+                found.push(.Area { text: "machine \"${m.name}\": ${problem.explain()}" })
             }
         }
     }

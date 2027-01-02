@@ -1,26 +1,28 @@
 namespace fleet
 
-priv fn image_problem(image: str) -> ContainerInvalid {
-    if secret(image) || (image.contains("@") && image.split("@")[1].contains("/")) { return .Secret }
-    .BadImage { image: image.clone() }
-}
-
-// Podman takes a name with a digest or a tag. Drop a tag only after the last slash, never a registry port.
-priv fn container_image(image: str) -> Option<str> {
-    if image.is_empty() || secret(image) || !only_has(image, "/._-:@[]") || image.contains("//") ||
-        (!std.text.is_ascii_alnum(image.byte(0)) && !image.starts_with("[")) { return .None }
+// Drop a tag only after the last slash, never a registry port.
+priv fn container_image(image: str) -> str fails { ContainerInvalid } {
     let parts = image.split("@")
-    if parts.len() == 1 && !image.starts_with("sha256:") { return .Some(image.clone()) }
-    if parts.len() > 2 { return .None }
-    let digest = parts[parts.len() - 1]
-    let id = std.text.strip_prefix(digest, "sha256:") catch { NotFound => return .None }
-    if id.len() != 64 || !std.enc.is_lower_hex(id) { return .None }
-    if parts.len() == 1 { return .Some(id) }
+    if secret(image) || (parts.len() > 1 && parts[1].contains("/")) { fail .Secret }
+    if image.is_empty() || !only_has(image, "/._-:@[]") || image.contains("//") || parts.len() > 2 ||
+        (!std.text.is_ascii_alnum(image.byte(0)) && !image.starts_with("[")) { fail .BadImage { image: image.clone() } }
+    if parts.len() == 1 && image.len() == 64 && std.enc.is_lower_hex(image) { return image.clone() }
+    if parts.len() == 2 || image.starts_with("sha256:") {
+        let digest = parts[parts.len() - 1]
+        let id = std.text.strip_prefix(digest, "sha256:") ?? ""
+        if id.len() != 64 || !std.enc.is_lower_hex(id) { fail .BadImage { image: image.clone() } }
+        if parts.len() == 1 { return id }
+    }
     let name = parts[0].clone()
+    let registry = std.text.split_once(name, "/") catch { NotFound => fail .NoRegistry { full: "docker.io/library/$image" } }
+    if registry.before != "localhost" && !registry.before.contains(".") && !registry.before.contains(":") {
+        fail .NoRegistry { full: "docker.io/$image" }
+    }
     let tag: Option<std.text.Pair> = try std.text.rsplit_once(name, ":")
     if tag is .Some(pair) && !pair.after.contains("/") { name = pair.before.clone() }
-    if name.ends_with("/") || name.is_empty() { return .None }
-    .Some("$name@$digest")
+    if name.ends_with("/") { fail .BadImage { image: image.clone() } }
+    if parts.len() == 1 { return image.clone() }
+    "$name@${parts[1]}"
 }
 
 priv fn container_folder(folder: str, mut targets: Set<str>) -> Option<ContainerInvalid> {
