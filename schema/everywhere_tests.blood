@@ -75,6 +75,7 @@ test "U9 home.shell.env refuses additional reserved names including LD_*, __*, A
 test "U16 certificates require exactly one CERTIFICATE PEM block and no private key" {
     assert problems(ew_machine([Part { certificates: [ew_cert()] }])) == []
     assert problems(ew_machine([Part { certificates: [ew_cert(), ew_cert()] }])) == []
+    assert problems(ew_machine([Part { certificates: [ew_cert().trim().replace("\n", "\r\n")] }])) == []
 
     let two_certs = "${ew_cert()}${ew_cert()}"
     for bad in [
@@ -83,6 +84,12 @@ test "U16 certificates require exactly one CERTIFICATE PEM block and no private 
         two_certs,
         "-----BEGIN CERTIFICATE-----\nMISSINGEND\n",
         ew_pem("CERTIFICATE REQUEST", "MIIBFAKECSR=="),
+        ew_pem("CERTIFICATE", ""),
+        ew_pem("CERTIFICATE", "ABC\rDEF"),
+        ew_pem("CERTIFICATE", "ABC=DEF"),
+        ew_pem("CERTIFICATE", "NOT_VALID_BASE64!!!"),
+        "text\n${ew_cert()}",
+        "${ew_cert()}text",
     ] {
         let found = problems(ew_machine([Part { certificates: [bad.clone()] }]))
         assert found.len() == 1

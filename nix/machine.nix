@@ -157,6 +157,7 @@ in
     ln -s ${recipes} $out/agos/downloads
     ln -s ${builtins.toFile "machine.json" (builtins.toJSON machine)} $out/agos/machine.json
     ln -s ${lib.getExe (pkgs.callPackage ./compose.nix { })} $out/agos/compose
+    ln -s ${lib.getExe pkgs.openssl} $out/agos/openssl
     ln -s ${config.system.build.agosPorts} $out/agos/ports4
     ln -s ${config.system.build.agosPorts} $out/agos/ports6
     ln -s ${./agos/nix.py} $out/agos/nix.py

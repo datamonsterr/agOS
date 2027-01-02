@@ -1,5 +1,70 @@
 namespace compose
 
+const CA_FILES: Vec<str> = ["/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/certs/ca-bundle.crt", "/etc/pki/tls/certs/ca-bundle.crt"]
+const CA_POLICY: str = "/etc/chromium/policies/managed/agos-certificates.json"
+
+priv fn certificates(parts: Vec<fleet.Part>) -> Vec<str> {
+    let bodies: Set<str> = Set.new()
+    for part in parts {
+        for pem in part.certificates { let _ = bodies.insert(fleet.certificate_body(pem)) }
+    }
+    bodies.items()
+}
+
+priv fn ca_bundle(base: str, bodies: Vec<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("$base${CA_FILES[0]}")?
+    if !text.ends_with("\n") { text.push("\n") }
+    for body in bodies {
+        text.push("-----BEGIN CERTIFICATE-----\n")
+        let at: u64 = 0
+        while at < body.len() {
+            let end = std.num.min(at + 64, body.len())
+            text.push("${body[at..end]}\n")
+            at = end
+        }
+        text.push("-----END CERTIFICATE-----\n")
+    }
+    text
+}
+
+priv fn ca_policy(bodies: Vec<str>) -> str {
+    "{\"CACertificates\":${std.json.encode(bodies)}}\n"
+}
+
+priv fn add_certificates(base: str, parts: Vec<fleet.Part>, mut files: Vec<fleet.File>, mut shell: fleet.Shell) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let bodies = certificates(parts)
+    if bodies.is_empty() { return }
+    let text = ca_bundle(base, bodies)?
+    for path in CA_FILES { files.push(fleet.File { path: path.clone(), text: text.clone() }) }
+    files.push(fleet.File { path: CA_POLICY, text: ca_policy(bodies) })
+    for name in ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"] {
+        if !shell.env.any({ v => v.name == name }) { shell.env.push(fleet.EnvVar { name: name.clone(), value: CA_FILES[0].clone() }) }
+    }
+}
+
+/// Both installers and apply ask for packages before they change anything.
+priv fn check_certificates(base: str, parts: Vec<fleet.Part>) -> bool needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let bodies = certificates(parts)
+    if bodies.is_empty() { return true }
+    // The reserved policy records the entire list that passed on this base.
+    let now = std.sys.Fs.read_link("/run/current-system") ?? ""
+    if is_output_path(now) && (std.sys.Fs.read_link("$now/base") ?? "") == base &&
+        (std.sys.Fs.read_text("$now$CA_POLICY") ?? "") == ca_policy(bodies) { return true }
+    let text = ca_bundle(base, bodies)?
+    let cmd = std.sys.command("$base/agos/openssl")
+    cmd.env = .Some([])
+    cmd.args = ["crl2pkcs7", "-nocrl", "-certfile", "/dev/stdin", "-out", "/dev/null"]
+    let child = std.sys.spawn_stdin(cmd)?
+    child.write_all(text) catch {
+        std.sys.IoError { .. } => {
+            std.sys.PipeChild.abort(move child)
+            return false
+        }
+    }
+    let out = std.sys.PipeChild.close(move child)?
+    out.status == .Code { code: 0 } && out.stderr.is_empty()
+}
+
 priv fn check_hosts(base: str, machine: fleet.Machine, mut found: Vec<Problem>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     if !machine.parts.any({ p => !p.hosts.is_empty() }) { return }
     let names: Set<str> = Set.new()

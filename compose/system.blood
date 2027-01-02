@@ -106,7 +106,8 @@ pub fn problems(
         }
     }
     check_hosts(base, machine, mut found)?
-    let generated: Vec<str> = [FONT_DIRS]
+    let generated: Vec<str> = [FONT_DIRS, CA_POLICY]
+    if machine.parts.any({ p => !p.certificates.is_empty() }) { generated.append_cloned(CA_FILES) }
     if machine.parts.any({ p => !p.hosts.is_empty() }) { generated.push("/etc/hosts") }
     check_base(base, m, built_for, folders, archives, plugins, generated, mut found)?
     for f in m.home.folders {
@@ -196,6 +197,7 @@ pub fn tree(
     let files = m.all_files()
     add_hosts(base, machine.parts, mut files)?
     let shell = effective_shell(m.home.shell, index)
+    add_certificates(base, machine.parts, mut files, mut shell)?
     if !shell.env.is_empty() {
         files.push(fleet.File { path: "/etc/systemd/system.conf.d/50-agos-env.conf", text: system_env_conf(shell.env) })
         files.push(fleet.File { path: "/etc/sudoers.d/50-agos-env", text: sudoers_env(shell.env) })

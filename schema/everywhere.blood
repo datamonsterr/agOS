@@ -13,7 +13,7 @@ pub fn EverywhereInvalid.explain(p: EverywhereInvalid) -> str {
         .BadCertificate { name, reason } =>
             "machine \"$name\": certificate refused: $reason"
         .SecretInCertificate { name } =>
-            "machine \"$name\": remove the private key from certificates. Everybody on the machine can read the store"
+            "machine \"$name\": remove the private key or token from certificates. Everybody on the machine can read the store"
         .BadHostEntry { name, reason } =>
             "machine \"$name\": hosts entry refused: $reason"
     }
@@ -21,6 +21,18 @@ pub fn EverywhereInvalid.explain(p: EverywhereInvalid) -> str {
 
 pub fn EverywhereInvalid.to_invalid(p: EverywhereInvalid) -> Invalid {
     .Area { text: p.explain() }
+}
+
+/// One PEM block, without its framing or line breaks. OpenSSL checks the certificate itself.
+pub fn certificate_body(pem: str) -> str {
+    let text = pem.replace("\r\n", "\n")
+    let rest = std.text.strip_prefix(text, "-----BEGIN CERTIFICATE-----\n") catch { NotFound => return "" }
+    let block = std.text.strip_suffix(rest, "\n") ?? rest.clone()
+    let lines = std.text.strip_suffix(block, "\n-----END CERTIFICATE-----") catch { NotFound => return "" }
+    let body = lines.replace("\n", "")
+    let data = std.text.strip_suffix(body, "==") ?? (std.text.strip_suffix(body, "=") ?? body.clone())
+    if data.is_empty() || !only_has(data, "+/") { return "" }
+    body
 }
 
 pub fn host_key(name: str) -> str {
@@ -44,6 +56,13 @@ priv fn host_problem(machine: str, line: str) -> str {
 }
 
 priv fn check_everywhere(name: str, part: Part, mut found: Vec<Invalid>) {
+    for pem in part.certificates {
+        if secret(pem) {
+            found.push(EverywhereInvalid.SecretInCertificate { name: name.clone() }.to_invalid())
+        } else if certificate_body(pem).is_empty() {
+            found.push(EverywhereInvalid.BadCertificate { name: name.clone(), reason: "give one PEM block from BEGIN CERTIFICATE to END CERTIFICATE" }.to_invalid())
+        }
+    }
     for line in part.hosts {
         let reason = host_problem(name, line)
         if reason != "" { found.push(EverywhereInvalid.BadHostEntry { name: name.clone(), reason }.to_invalid()) }

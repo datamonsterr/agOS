@@ -10,7 +10,6 @@
   appimageTools,
   bash,
   bashInteractive,
-  cacert,
   cairo,
   coreutils,
   ffmpeg,
@@ -180,18 +179,19 @@ let
   '';
   # The files that a program expects outside of the Nix store.
   skeleton = runCommand "agos-box-skeleton" { } ''
-    mkdir -p $out/{bin,usr/bin,lib64,etc/ssl/certs,home/box/{.cache,.config,.local/{bin,share,state}},nix/store,root,run,proc,sys,dev,tmp,var/tmp}
+    mkdir -p $out/{bin,usr/bin,lib64,etc/{chromium,pki/tls/certs,ssl/certs},home/box/{.cache,.config,.local/{bin,share,state}},nix/store,root,run,proc,sys,dev,tmp,var/tmp}
     chmod 1777 $out/tmp $out/var/tmp
     ln -s ${lib.getExe bashInteractive} $out/bin/sh
     ln -s ${lib.getExe bashInteractive} $out/bin/bash
     ln -s ${coreutils}/bin/env $out/usr/bin/env
     ln -s ${nix-ld}/libexec/nix-ld $out/lib64/ld-linux-x86-64.so.2
-    ln -s ${cacert}/etc/ssl/certs/ca-bundle.crt $out/etc/ssl/certs/ca-certificates.crt
+    ln -s /run/current-system/etc/ssl/certs/{ca-bundle.crt,ca-certificates.crt} $out/etc/ssl/certs/
+    ln -s /run/current-system/etc/pki/tls/certs/ca-bundle.crt $out/etc/pki/tls/certs/
+    ln -s /run/current-system/etc/chromium/policies $out/etc/chromium/
     # "agos box add mesa" makes this a real one, for apps that draw with OpenGL.
     ln -s ${later "${mesa}"} $out/run/opengl-driver
     ln -s /run $out/var/run
-    ln -s /run/current-system/etc/nix $out/etc/nix
-    ln -s /run/current-system/etc/{fonts,localtime,zoneinfo} $out/etc/
+    ln -s /run/current-system/etc/{fonts,localtime,nix,zoneinfo} $out/etc/
     printf 'root:x:0:0::/root:/bin/sh\nagent:x:1000:100::/home/box:/bin/sh\n' >$out/etc/passwd
     printf 'root:x:0:\nusers:x:100:\n' >$out/etc/group
     touch $out/etc/{hostname,hosts,resolv.conf}

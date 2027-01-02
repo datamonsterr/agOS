@@ -201,7 +201,9 @@ test "U16 certificates writes one deduplicated bundle at three paths, env in sys
         let head = "-----BEGIN CERTIFICATE-----"
         let foot = "-----END CERTIFICATE-----"
         let extra = "$head\nMIIBFAKEEXTRACERT==\n$foot\n"
-        let t = tree(EW_BASE, ew_machine_with([fleet.Part { certificates: [extra.clone(), extra.clone()] }]), ew_index(), [], Map.new())?
+        let same = "$head\r\nMIIBFAKE\r\nEXTRACERT==\r\n$foot"
+        let m = ew_machine_with([fleet.Part { certificates: [extra.clone(), extra.clone()] }, fleet.Part { certificates: [same] }])
+        let t = tree(EW_BASE, m, ew_index(), [], Map.new())?
         let b1 = text_of(t, "files/ssl/certs/ca-certificates.crt")?
         let b2 = text_of(t, "files/ssl/certs/ca-bundle.crt")?
         let b3 = text_of(t, "files/pki/tls/certs/ca-bundle.crt")?
@@ -217,6 +219,15 @@ test "U16 certificates writes one deduplicated bundle at three paths, env in sys
         assert sudoers.contains("NODE_EXTRA_CA_CERTS") && sudoers.contains("SSL_CERT_FILE") && sudoers.contains("REQUESTS_CA_BUNDLE")
         let policy = text_of(t, "files/chromium/policies/managed/agos-certificates.json")?
         assert policy.contains("CACertificates") && policy.contains("MIIBFAKEEXTRACERT==")
+        assert policy.trim() == "{\"CACertificates\":[\"MIIBFAKEEXTRACERT==\"]}"
+        let box_env = text_of(t, "home/shell/box.json")?
+        assert box_env.contains("NODE_EXTRA_CA_CERTS") && box_env.contains("/etc/ssl/certs/ca-certificates.crt")
+        for path in ["/etc/chromium/policies", "/etc/chromium/policies/managed/agos-certificates.json",
+                     "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/certs/ca-bundle.crt"] {
+            let conflict = m.clone()
+            conflict.files = [fleet.File { path: path.clone(), text: "mine" }]
+            assert !problems(EW_BASE, conflict, ew_machine_with([]), ew_index(), Map.new())?.is_empty()
+        }
 
         // Config value in home.shell.env wins over the automatic value from U16.
         let t_override = tree(
