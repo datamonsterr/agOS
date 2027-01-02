@@ -102,8 +102,10 @@ const TRACE: str = r#"sudo bash -c '
       { echo "$1 ended with $status: $said" >&2; return 1; }
   }
   some() { grep "$@" || (($? == 1)); }
-  list() {
+  mounts() {
     look cat /proc/[0-9]*/mounts | some agos-box | cut -d" " -f1-3 | sed "s/^/mount /" || exit 1
+  }
+  list() {
     look ls -d /home/*/.local/share/agos-box/storage/overlay-containers/*/ | sed "s/^/container /" || exit 1
     lsns -nr -t net -o UID,NS | awk "\$1 >= 1000 {print \"network\", \$2}" || exit 1
     look ls /run/user/1000/netns /run/user/1000/agos-box/podman/netns | some netns- | sed "s/^/network /" || exit 1
@@ -113,20 +115,20 @@ const TRACE: str = r#"sudo bash -c '
     [[ $1 == things ]] || look find / /run /run/user/1000 /tmp -xdev \( -path /nix -o -path /home/agent/eval -o -path /var/log -o -path /run/log -o -path /run/systemd -o -path /run/user/1000/systemd -o -path /run/udev -o -path /var/lib/systemd -o -path "/var/lib/logrotate.status*" -o -path /proc \) -prune -o -print | sed "s/^/file /"
   }
   if [[ -n $4 ]]; then
-    # Start all three immediately. Separate pipes keep long lines intact. Read the largest list first.
-    exec 4< <(ps -eo pid=,ppid=,uid=,comm= | python3 -IS "$4" "$2") || exit 1
-    processes=$!
-    exec 5< <(list) || exit 1
-    mounts=$!
-    failed=0
-    files "$1" || failed=1
-    cat <&5 || failed=1
-    cat <&4 || failed=1
-    wait "$mounts" || failed=1
-    wait "$processes" || failed=1
-    exit "$failed"
+    # Start ps and mounts together. Drain ps before Python starts. As soon as mounts finish,
+    # start files and the other lists together. Each cat appends the preceding list intact.
+    {
+      rows=$(ps -eo pid=,ppid=,uid=,comm=) || { echo "ps failed" >&2; exit 1; }
+      printf "%s\n" "$rows" | python3 -IS "$4" "$2"
+    } | {
+      mounts </dev/null
+      { list </dev/null; cat; } | { files "$1" </dev/null && cat; } ||
+        { echo "trace failed (networks and ports, files): ${PIPESTATUS[*]}" >&2; exit 1; }
+    } || { echo "trace failed (processes, walks): ${PIPESTATUS[*]}" >&2; exit 1; }
+    exit 0
   fi
   ps -eo pid=,ppid=,uid=,comm= | awk -v me="$2" "$3" || { echo "ps does not show who looks" >&2; exit 1; }
+  mounts
   list
   files "$1"
 ' bash "$kind" "$PPID" "$others" "${scanner:-}" | grep -vE '^file (/run/sudo|/var/\.updated|(/var)?/tmp/(systemd-private-|\.[A-Z0-9a-z]+-unix$))' | sort"#

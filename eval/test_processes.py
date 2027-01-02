@@ -56,7 +56,7 @@ export -f ps cat find lsns ss ls
             probe = Path(folder) / "probe.py"
             probe.write_text("""import os, select, runpy
 fd = int(os.environ["READ"])
-if os.environ["broken"] != "slow-ps":
+if not os.environ["broken"]:
     for _ in range(2):
         assert select.select([fd], [], [], 2)[0], "a walk waited for Python"
         os.read(fd, 1)
