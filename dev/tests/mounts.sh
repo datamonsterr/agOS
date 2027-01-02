@@ -3,54 +3,8 @@
 builds=(test-mounts)
 
 work_dir=/var/tmp/agos-mounts-test
-try=$state/try
-
-write_mounts() { # PARTS [PACKAGES]
-  rm -rf "$try"
-  mkdir "$try"
-  cp -r workspace.blood config schema compose "$try"
-  cat >"$try/config/mine.blood" <<EOF
-namespace fleet
-pub fn mount_parts() -> Vec<Part> { [$1] }
-EOF
-  sed -i '0,/open_ports: .*/s//&, parts: mount_parts()/' "$try/config/machines.blood"
-  if [[ -n ${2:-} ]]; then
-    sed -i "0,/packages: .*/s//packages: $2/" "$try/config/machines.blood"
-  fi
-}
-
-config_mounts() { write_mounts "$@" && apply "$try"; }
-
-remote_bash() {
-  in_vm 'f=$(mktemp /tmp/agos-mounts.XXXXXX) && cat >"$f" && sudo bash -euo pipefail "$f" </dev/null; r=$?; rm -f "$f"; exit "$r"'
-}
-
-tool_path() {
-  local d dirs=()
-  for d in "${built[0]}"/*; do
-    [[ -d $d/bin ]] && dirs+=("$d/bin")
-    [[ -d $d/sbin ]] && dirs+=("$d/sbin")
-  done
-  local IFS=:
-  echo "${dirs[*]}:/run/current-system/sw/bin"
-}
-
-wait_mount_snippet() {
-  cat <<'EOF'
-wait_mount() {
-  local dir=$1 secs=${2:-15} i unit
-  for ((i = 0; i < secs * 5; i++)); do
-    if mountpoint -q "$dir"; then return 0; fi
-    sleep 0.2
-  done
-  unit=$(systemd-escape --path --suffix=mount "$dir")
-  echo "not mounted after ${secs}s: $dir"
-  systemctl status --no-pager "$unit" || true
-  journalctl --no-pager -n 20 -u "$unit" || true
-  return 1
-}
-EOF
-}
+# shellcheck source=dev/tests/mounts.bash
+. dev/tests/mounts.bash
 
 prepare_disks() {
   local path
@@ -400,7 +354,7 @@ echo keep >/srv/local/.local
 EOF
   in_vm 'sudo agos undo' </dev/null >"$state/local-undo" 2>&1 || { cat "$state/local-undo"; return 1; }
   grep -Fq /srv/local "$state/local-undo" || { cat "$state/local-undo"; return 1; }
-  in_vm 'sudo systemctl start srv-local.mount; ! mountpoint -q /srv/local && test "$(cat /srv/local/.local)" = keep' || return
+  in_vm '! sudo systemctl start srv-local.mount && ! mountpoint -q /srv/local && test "$(cat /srv/local/.local)" = keep' || return
   in_vm 'sudo agos-check' >"$state/local-check" || return
   grep -Fq /srv/local "$state/local-check" || { cat "$state/local-check"; return 1; }
   config_mounts "" || return
@@ -564,8 +518,7 @@ got=\$(cat /srv/bind/token)
 if [[ \$got != bind-42 ]]; then echo "/srv/bind after reboot token=\$got want=bind-42"; exit 1; fi
 if mountpoint -q /srv/missing; then echo "/srv/missing unexpectedly mounted"; exit 1; fi
 if mountpoint -q /srv/missingraid; then echo "/srv/missingraid unexpectedly mounted"; exit 1; fi
-systemctl start home-agent-agos-firstboot.mount
-if mountpoint -q /home/agent/agos/firstboot; then
+if systemctl start home-agent-agos-firstboot.mount || mountpoint -q /home/agent/agos/firstboot; then
   systemctl status home-agent-agos-firstboot.mount
   echo "the mount covered local config"
   exit 1

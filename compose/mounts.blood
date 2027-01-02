@@ -166,13 +166,13 @@ priv fn add_mounts_and_swap(mut t: Tree, machine: fleet.Machine, m: fleet.Machin
             let parent = ""
             for part in target[1..].clone().split("/") {
                 parent.push("/$part")
-                out.push("ConditionPathIsSymbolicLink=!$parent\n")
+                out.push("AssertPathIsSymbolicLink=!$parent\n")
             }
-            if bind { out.push("ConditionPathIsDirectory=${mount_value(what)}\n") }
-            out.push("ConditionDirectoryNotEmpty=!$target\n")
-            // systemd ignores hidden and backup files in ConditionDirectoryNotEmpty.
+            if bind { out.push("AssertPathIsDirectory=${mount_value(what)}\n") }
+            out.push("AssertDirectoryNotEmpty=!$target\n")
+            // systemd ignores hidden and backup files in AssertDirectoryNotEmpty.
             for pattern in ["*", ".[!.]*", "..?*"] {
-                out.push("ConditionPathExistsGlob=!$target/$pattern\n")
+                out.push("AssertPathExistsGlob=!$target/$pattern\n")
             }
             if what.starts_with("/dev/md/") {
                 let raid_unit = "raid-${what[8..]}.service"

@@ -132,24 +132,24 @@ unit_diff() { # DIR NEW OLD...
   done
   ((${#gone[@]} + ${#restart[@]} == 0)) || units=
 }
-report_missing_mounts() { # NEW UNITS...
-  local new=$1 unit req where mount_unit state k v
-  shift
+# Only an undo may leave a service stopped when its mount protects local files.
+report_missing_mounts() {
+  local unit required mount_unit state guarded mount_blocked=
   for unit in "$@"; do
-    while read -r req; do
-      [[ -n $req ]] || continue
-      mount_unit=$(systemd-escape --path --suffix=mount "$req")
-      [[ -f $new/units/$mount_unit ]] || continue
-      state=$(systemctl show -P ActiveState "$mount_unit" 2>/dev/null || true)
-      if [[ $state != active ]]; then
-        where=
-        while IFS='=' read -r k v; do
-          [[ $k == Where ]] && { where=${v//%%/%}; break; }
-        done <"$new/units/$mount_unit"
-        say "$unit requires mount $mount_unit (${where:-$req}), which is ${state:-not active}"
-      fi
-    done < <(systemctl show -P RequiresMountsFor "$unit" 2>/dev/null | tr ' ' '\n')
+    state=$(systemctl show -P ActiveState "$unit") || return 1
+    [[ $state != active ]] || continue
+    required=$(systemctl show -P Requires "$unit") || return 1
+    guarded=
+    for mount_unit in $required; do
+      [[ $mount_unit == *.mount && -f $new/units/$mount_unit ]] || continue
+      [[ $(systemctl show -P ActiveState "$mount_unit") != active ]] || continue
+      say "$unit requires mount $mount_unit ($(systemctl show -P Where "$mount_unit"))"
+      [[ $(systemctl show -P AssertResult "$mount_unit") == no ]] && guarded=1
+    done
+    [[ $what == --undo && $state == inactive && -n $guarded ]] || return 1
+    mount_blocked=1
   done
+  [[ -n $mount_blocked ]]
 }
 switch() {
   local new=$1 back=${2:-} from path unit systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0
@@ -343,8 +343,7 @@ switch() {
   ((failed == 0)) || [[ -n $back ]] || return 1
   if ((${#others[@]})); then
     if ! timeout 60 systemctl restart "${others[@]}"; then
-      failed=1
-      [[ ! -s $new/agos/mounts ]] || report_missing_mounts "$new" "${others[@]}"
+      [[ -s $new/agos/mounts ]] && report_missing_mounts "${others[@]}" || failed=1
     fi
   fi
   ((${#retry[@]} == 0)) || timeout 60 systemctl restart "${retry[@]}" || true

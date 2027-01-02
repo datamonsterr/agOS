@@ -2,20 +2,14 @@
 # Swap: file, resize, disk, missing disk and zram, 1.5 GB swap for agent and box, agos-check --all, undo and restart.
 builds=()
 
-try=$state/try
+# shellcheck source=dev/tests/mounts.bash
+. dev/tests/mounts.bash
+
 swap_work=/var/tmp/agos-swap-test
 
-write_swap() { # Blood list items for Machine.swap
-  rm -rf "$try"
-  mkdir "$try"
-  cp -r workspace.blood config schema compose "$try"
-  sed -i "0,/open_ports: .*/s//&, swap: [$1]/" "$try/config/machines.blood"
-}
-
-config_swap() { write_swap "$1" && apply "$try"; }
-
-remote_bash() {
-  in_vm 'f=$(mktemp /tmp/agos-swap.XXXXXX) && cat >"$f" && sudo bash -euo pipefail "$f" </dev/null; r=$?; rm -f "$f"; exit "$r"'
+config_swap() {
+  storage_config || return
+  sed -i "0,/open_ports: .*/s//&, swap: [$1]/" "$try/config/machines.blood" && apply "$try"
 }
 
 allocate_1_5g() { # MODE(agent|box) WANT(ok|fail)

@@ -2,38 +2,10 @@
 # NFS mount from a second network namespace, silent server (service-only, check, busy+silent, undo) and missing NFS on reboot.
 builds=(test-nfs)
 
-try=$state/try
+# shellcheck source=dev/tests/mounts.bash
+. dev/tests/mounts.bash
+
 export_dir=/var/tmp/agos-nfs-export
-
-write_net_mounts() { # PARTS [PACKAGES]
-  rm -rf "$try"
-  mkdir "$try"
-  cp -r workspace.blood config schema compose "$try"
-  cat >"$try/config/mine.blood" <<EOF
-namespace fleet
-pub fn mount_parts() -> Vec<Part> { [$1] }
-EOF
-  sed -i '0,/open_ports: .*/s//&, parts: mount_parts()/' "$try/config/machines.blood"
-  if [[ -n ${2:-} ]]; then
-    sed -i "0,/packages: .*/s//packages: $2/" "$try/config/machines.blood"
-  fi
-}
-
-config_net_mounts() { write_net_mounts "$@" && apply "$try"; }
-
-remote_bash() {
-  in_vm 'f=$(mktemp /tmp/agos-mounts-net.XXXXXX) && cat >"$f" && sudo bash -euo pipefail "$f" </dev/null; r=$?; rm -f "$f"; exit "$r"'
-}
-
-nfs_tool_path() {
-  local d dirs=()
-  for d in "${built[0]}"/*; do
-    [[ -d $d/bin ]] && dirs+=("$d/bin")
-    [[ -d $d/sbin ]] && dirs+=("$d/sbin")
-  done
-  local IFS=:
-  echo "${dirs[*]}:/run/current-system/sw/bin"
-}
 
 check_apply_ms() { # MAX_SEC LOG LABEL
   local max_sec=$1 log=$2 label=$3 ms limit_ms
@@ -51,7 +23,7 @@ check_apply_ms() { # MAX_SEC LOG LABEL
 setup_nfs_netns() {
   local path
   know "${built[@]}" || return
-  path=$(nfs_tool_path)
+  path=$(tool_path)
   remote_bash <<EOF
 export PATH="$path"
 ip netns del nfs 2>/dev/null || true
@@ -95,7 +67,7 @@ refuses_inline_passwords() {
   local marker="MountProbe$RANDOM" before opt log=$state/mount-refused
   before=$(in_vm 'readlink /run/current-system; printf "%s\n" /nix/store/*-agos-vm') || return
   for opt in "pass=$marker" "username=office%$marker\\n"; do
-    if config_net_mounts "Part { mounts: [Mount { to: \"/srv/docs\", from: \"//server/docs\", kind: \"cifs\", options: \"$opt\" }] }" '["cifs-utils"]' >"$log" 2>&1; then
+    if config_mounts "Part { mounts: [Mount { to: \"/srv/docs\", from: \"//server/docs\", kind: \"cifs\", options: \"$opt\" }] }" '["cifs-utils"]' >"$log" 2>&1; then
       echo "inline login accepted"
       return 1
     fi
@@ -111,7 +83,7 @@ refuses_inline_passwords() {
 }
 
 refuses_nfs_without_package() {
-  if config_net_mounts "Part { mounts: [Mount { to: \"/srv/nfs\", from: \"192.0.2.2:/\", kind: \"nfs4\" }] }" >"$state/refused" 2>&1; then
+  if config_mounts "Part { mounts: [Mount { to: \"/srv/nfs\", from: \"192.0.2.2:/\", kind: \"nfs4\" }] }" >"$state/refused" 2>&1; then
     echo "accepted nfs4 mount without nfs-utils"
     return 1
   fi
@@ -119,7 +91,7 @@ refuses_nfs_without_package() {
 }
 
 mounts_nfs_from_netns() {
-  config_net_mounts "Part { mounts: [Mount { to: \"/srv/nfs\", from: \"192.0.2.2:/\", kind: \"nfs4\", options: \"soft,timeo=20,retrans=1\" }] }" '["nfs-utils"]' || return
+  config_mounts "Part { mounts: [Mount { to: \"/srv/nfs\", from: \"192.0.2.2:/\", kind: \"nfs4\", options: \"soft,timeo=20,retrans=1\" }] }" '["nfs-utils"]' || return
   remote_bash <<'EOF'
 for _ in $(seq 1 75); do
   if mountpoint -q /srv/nfs; then break; fi
@@ -135,7 +107,7 @@ EOF
 silent_nfs_does_not_hang_switch_undo_or_check() {
   local pid ms limit_ms
   # A mount below a network mount is refused in the schema.
-  if config_net_mounts 'Part { mounts: [
+  if config_mounts 'Part { mounts: [
     Mount { to: "/srv/nfs", from: "192.0.2.2:/", kind: "nfs4" },
     Mount { to: "/srv/nfs/child", from: "UUID=00000000-0000-0000-0000-00000000dead", kind: "ext4" },
   ] }' '["nfs-utils"]' >"$state/nested-refused" 2>&1; then
@@ -146,7 +118,7 @@ silent_nfs_does_not_hang_switch_undo_or_check() {
 
   # Switch to hard mount options while server still answers, also with an absent child below a
   # manually mounted silent hard NFS parent (actimeo=0 expires cache immediately) and a symlink alias.
-  config_net_mounts 'Part { mounts: [
+  config_mounts 'Part { mounts: [
     Mount { to: "/srv/nfs", from: "192.0.2.2:/", kind: "nfs4", options: "hard,timeo=600" },
     Mount { to: "/srv/nfs-parent/absent", from: "UUID=00000000-0000-0000-0000-00000000dead", kind: "ext4" },
   ] }' '["nfs-utils"]' || return
@@ -172,7 +144,7 @@ EOF
   pid=$(in_vm cat /run/agos-nfs-holder.pid) || return
 
   # 1. Service-only change (NFS mount unchanged + absent child below silent hard parent after cache expiry).
-  config_net_mounts 'Part {
+  config_mounts 'Part {
     mounts: [
       Mount { to: "/srv/nfs", from: "192.0.2.2:/", kind: "nfs4", options: "hard,timeo=600" },
       Mount { to: "/srv/nfs-parent/absent", from: "UUID=00000000-0000-0000-0000-00000000dead", kind: "ext4" },
@@ -182,7 +154,7 @@ EOF
   check_apply_ms 3 "$state/svc-only" "service-only switch with silent NFS and absent child" || return
 
   # 1b. A new mount through a symlink alias into the silent NFS share is refused quickly without hanging.
-  if config_net_mounts 'Part { mounts: [
+  if config_mounts 'Part { mounts: [
     Mount { to: "/srv/nfs", from: "192.0.2.2:/", kind: "nfs4", options: "hard,timeo=600" },
     Mount { to: "/srv/nfs-parent/absent", from: "UUID=00000000-0000-0000-0000-00000000dead", kind: "ext4" },
     Mount { to: "/srv/nfs-alias/new", from: "UUID=00000000-0000-0000-0000-00000000beef", kind: "ext4" },
@@ -199,7 +171,7 @@ EOF
   ((ms <= limit_ms)) || { echo "agos-check hung for ${ms} ms (limit ${limit_ms} ms)"; return 1; }
 
   # 3. Remove mount while silent AND busy (must use /proc/PID/fd, not fuser -m).
-  config_net_mounts "" '["nfs-utils"]' >"$state/rm-silent" 2>&1 || { cat "$state/rm-silent"; return 1; }
+  config_mounts "" '["nfs-utils"]' >"$state/rm-silent" 2>&1 || { cat "$state/rm-silent"; return 1; }
   check_apply_ms 5 "$state/rm-silent" "mount removal while silent and busy" || return
   grep -F '/srv/nfs' "$state/rm-silent" | grep -qF 'after a restart' || { echo "removal did not name /srv/nfs with 'after a restart'"; cat "$state/rm-silent"; return 1; }
   if ! grep -qE "(^|[^0-9])${pid}([^0-9]|$)" "$state/rm-silent"; then
@@ -270,7 +242,7 @@ EOF
     cat "$state/check-missing"
     return 1
   }
-  config_net_mounts "" || return
+  config_mounts "" || return
   s=${EPOCHREALTIME/./}
   halt
   up "$(<"$state/vm")" || return
