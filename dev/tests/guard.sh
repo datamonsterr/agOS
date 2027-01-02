@@ -145,7 +145,7 @@ undo_after_going_back() {
 # Its service also ignores that it must end, and something holds the lock of a switch for ever.
 # Who only waits for the lock is another apply, and must survive.
 card_down_later() {
-  goes_back "$short" "$(root later "trap : TERM; flock /run/agos-activate.lock sleep 1000 & sleep 8; systemd-run --quiet --collect flock /run/agos-activate.lock -c ': >/run/waited'; sleep 4; ip link set eth0 down; while :; do sleep 1; done")" &&
+  goes_back "$short" "$(root later "trap : TERM; rm -f /run/held; flock /run/agos-activate.lock sh -c ': >/run/held; exec sleep 1000' & until [ -e /run/held ]; do sleep 0.1; done; systemd-run --quiet --collect --unit=waiter flock /run/agos-activate.lock -c ': >/run/waited'; until systemctl is-active --quiet waiter; do sleep 0.1; done; sleep 1; ip link set eth0 down; while :; do sleep 1; done")" &&
     in_vm 'for i in $(seq 20); do [[ -e /run/waited ]] && exit; sleep 0.5; done; echo "who waited for the lock was ended"; exit 1'
 }
 # Only for the address that others use. Meanwhile a program like Tailscale adds a chain of its own, which must stay.
@@ -219,7 +219,7 @@ restart_in_the_trial() {
   local before
   trusted
   before=$(system)
-  config "$(root later "sleep 20; ip link set eth0 down")"
+  config "$(root later "sleep 10; ip link set eth0 down")"
   applied "$short"
   [[ $(default) != "$before" ]] || { echo "the change is not the default"; return 1; }
   halt
@@ -229,11 +229,13 @@ restart_in_the_trial() {
 }
 
 # A command that lets nothing out, as if the router was away, and writes down how long the system stays that runs now.
-away() { # SECONDS
+away() { # SECONDS [AFTER]
   later "sleep 1; rm -f /run/changed-after; now=\$(readlink /run/current-system); tc qdisc add dev eth0 clsact; tc filter add dev eth0 egress matchall action drop
+    after=0
     for ((i = 1; i <= $1; i++)); do
       sleep 1
-      [[ -e /run/changed-after || \$(readlink /run/current-system) == \$now ]] || echo \$i >/run/changed-after
+      if ((! after)) && [[ \$(readlink /run/current-system) != \$now ]]; then after=\$i; echo \$i >/run/changed-after; fi
+      ((! after || ! ${2:-0} || i < after + ${2:-0})) || break
     done
     tc qdisc del dev eth0 clsact"
 }

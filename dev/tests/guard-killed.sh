@@ -13,7 +13,7 @@ menu_is_ahead() {
   in_vm "sudo AGOS_GUARD_WAIT=$short agos-activate ${built[1]}" && { echo "it was not cut off"; return 1; }
   in_vm 'test -e /run/killed-menu; sudo grep -m 1 -o "init=[^ ]*" /boot/grub/grub.cfg; readlink /run/current-system'
   [[ $(default) == "$before" && $(system) != "$before" ]] || { echo "it was cut off at another place"; return 1; }
-  sleep $((short + 10))
+  for _ in {1..40}; do [[ $(system) != "$before" ]] || break; sleep 1; done
   as_before "$before" && in_vm 'sudo grep -m 1 -o "init=[^ ]*" /boot/grub/grub.cfg' | tee -a /dev/stderr | grep -x "init=/nix/var/nix/profiles/system/init"
 }
 

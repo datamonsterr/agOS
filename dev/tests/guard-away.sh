@@ -14,7 +14,7 @@ no_way_out() {
   config "$(root route "sleep 5; ip route del default")"
   applied "$short"
   [[ $(system) != "$before" ]] || return
-  sleep $((short + 20))
+  sleep $((short + 15))
   as_before "$before" && in_vm 'for i in $(seq 20); do ip -4 route show default | grep . && exit; sleep 0.5; done; exit 1' &&
     went_back | tee -a /dev/stderr | grep "there is no default route for IPv4"
 }
@@ -27,7 +27,7 @@ second_is_off() {
   in_vm 'sudo grep -q "\"second\"" /run/agos-guard/trial.json' || { echo "the second machine was not asked"; return 1; }
   later "systemctl stop second; iptables -I OUTPUT -o eth0 ! -d $(router)/24 -j REJECT" && sleep 2
   in_vm '! ssh -n -o BatchMode=yes -o ConnectTimeout=1 second true && sudo iptables -C OUTPUT -o eth0 ! -d '"$(router)"'/24 -j REJECT' || { echo "they are not away"; return 1; }
-  sleep $((short * 2 + 10))
+  sleep $((short + 10))
   in_vm 'sudo journalctl -q -b -o cat -t sshd -t sshd-session --since=-20s | grep "^Accepted .* 198.51.100.2 "' && stays "$now"
 }
 

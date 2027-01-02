@@ -51,7 +51,7 @@ done
 echo never
 SH
   in_vm 'systemd-run --quiet --user --unit=look --property=StandardOutput=file:/home/agent/looked --property=StandardError=journal --setenv=PATH="$PATH" bash look'
-  sleep $((short + 40))
+  sleep $((short + 18))
   { for _ in {1..10}; do in_vm test -s looked && break; sleep 2; done; in_vm cat looked; } >"$state/looked"
   echo "--    the other machine could not log in for $(<"$state/looked") s"
   in_vm 'sudo journalctl -q -b -o short-monotonic -t agos-guard | tail -n 15'
