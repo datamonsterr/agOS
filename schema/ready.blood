@@ -16,13 +16,18 @@ pub fn web_page(port: u64, html: str) -> Service {
 }
 
 /// Keep the daemon and its state on this machine. The agent can sign in without sudo.
-pub fn tailscale() -> Service {
+pub fn tailscale(key: str = "", flags: str = "") -> Service {
     Service {
         name: "tailscale"
         user: .Root
         packages: ["tailscale"]
         run: "exec bash /etc/agos/tailscale"
     }
+}
+
+/// Join a WireGuard network without networkd. `wg-NAME` owns the link and `wg-NAME-peers` syncs peers and routes.
+pub fn wireguard(name: str, address: str, key: str, peers: Vec<str>) -> Part {
+    Part {}
 }
 
 priv fn server(name: str) -> Service {

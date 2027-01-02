@@ -1,0 +1,27 @@
+namespace fleet
+
+/// Reasons that a WireGuard part is refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum WireGuardInvalid {
+    BadName { interface: str }
+    BadAddress { interface: str, address: str }
+    BadKeyName { interface: str, key: str }
+    BadPeer { interface: str }
+}
+
+pub fn WireGuardInvalid.explain(w: WireGuardInvalid) -> str {
+    match w {
+        .BadName { interface } =>
+            "wireguard \"$interface\": use 1 to 15 of a-z, 0-9 and -, with no - at the start or end"
+        .BadAddress { interface, address } =>
+            "wireguard \"$interface\": address \"$address\" must be an IP/prefix (CIDR) with no control character or trailing \"\\\""
+        .BadKeyName { interface, key } =>
+            "wireguard \"$interface\": key \"$key\" must use only a-z, A-Z, 0-9, \"-\", \"_\" and \".\", and not start with \".\" or \"-\""
+        .BadPeer { interface } =>
+            "wireguard \"$interface\": each peer must be a [Peer] block with PublicKey and AllowedIPs, no PrivateKey, no control character other than newline, and no trailing \"\\\""
+    }
+}
+
+pub fn WireGuardInvalid.to_invalid(w: WireGuardInvalid, name: str) -> Invalid {
+    .Area { text: "machine \"$name\": ${w.explain()}" }
+}

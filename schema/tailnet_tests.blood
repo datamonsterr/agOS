@@ -1,0 +1,182 @@
+namespace fleet
+
+priv const PEER_A: str = "[Peer]\nPublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAllowedIPs = 198.18.0.2/32\nEndpoint = 192.0.2.2:51820\n"
+priv const PEER_B: str = "[Peer]\nPublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nAllowedIPs = 198.18.1.2/32\nEndpoint = 192.0.2.3:51820\n"
+
+priv fn tn_machine(parts: Vec<Part>) -> Machine {
+    let m = sample()
+    m.parts = parts.clone()
+    m
+}
+
+priv fn tn_ctl_str(prefix: str, b: u8, suffix: str) -> str {
+    let raw: Vec<u8> = std.bytes.of_str(prefix)
+    raw.push(b)
+    for i in 0..suffix.len() { raw.push(suffix.byte(i)) }
+    std.text.from_utf8(raw) ?? ""
+}
+
+priv fn find_service(p: Part, name: str) -> Service fails { NotFound } {
+    for s in p.services {
+        if s.name == name { return s.clone() }
+    }
+    fail std.NotFound {}
+}
+
+priv fn all_wg_text(p: Part) -> str {
+    let out = ""
+    for f in p.files { out.push("${f.text}\n") }
+    for s in p.services {
+        out.push("${s.run}\n${s.more}\n")
+        for f in s.files { out.push("${f.text}\n") }
+    }
+    out
+}
+
+priv fn has_networkd_file(p: Part) -> bool {
+    for f in p.files {
+        if f.path.starts_with("/etc/systemd/network/") { return true }
+    }
+    for s in p.services {
+        for f in s.files {
+            if f.path.starts_with("/etc/systemd/network/") { return true }
+        }
+    }
+    false
+}
+
+priv fn has_sysctl(s: Service, path: str, line: str) -> bool {
+    for f in s.files {
+        if f.path == path && f.text.trim() == line { return true }
+    }
+    false
+}
+
+test "WireGuardInvalid reasons explain the interface and convert with the machine name" {
+    let cases: Vec<(WireGuardInvalid, str)> = [
+        (.BadName { interface: "-bad" }, "-bad"),
+        (.BadAddress { interface: "mesh", address: "198.18.0.1" }, "198.18.0.1"),
+        (.BadKeyName { interface: "mesh", key: "../key" }, "../key"),
+        (.BadPeer { interface: "mesh" }, "PrivateKey"),
+    ]
+    for (reason, token) in cases {
+        let msg = reason.explain()
+        assert !msg.contains("\"box\"") && msg.contains(token)
+        assert reason.to_invalid("box") == .Area { text: "machine \"box\": $msg" }
+    }
+}
+
+test "wireguard creates two root oneshot services without networkd and keeps wg-NAME stable across peer changes" {
+    let p1 = wireguard("mesh", "198.18.0.1/24", "wg-key", [PEER_A.clone()])
+    assert p1.refused == []
+    assert problems(tn_machine([p1.clone()])) == []
+    assert !has_networkd_file(p1)
+    assert p1.packages.contains("wireguard-tools") || p1.services.any({ s => s.packages.contains("wireguard-tools") })
+
+    let link = find_service(p1, "wg-mesh")?
+    let peers = find_service(p1, "wg-mesh-peers")?
+    assert p1.services.len() == 2
+    assert link.user == .Root && peers.user == .Root
+    assert link.keys == ["wg-key"] && peers.keys == ["wg-key"]
+    assert link.more.contains("Type=oneshot") && link.more.contains("RemainAfterExit=yes") && link.more.contains("Restart=no")
+    assert peers.more.contains("Type=oneshot") && peers.more.contains("RemainAfterExit=yes") && peers.more.contains("Restart=no")
+    assert link.run.contains("ip ") && link.more.contains("ExecStop=") && link.more.contains("ip link del")
+    assert peers.more.contains("After=wg-mesh.service")
+    assert peers.run.contains("wg syncconf mesh /dev/stdin")
+    assert peers.run.contains("CREDENTIALS_DIRECTORY/wg-key")
+    assert peers.run.contains("ip route")
+
+    assert peers.files.len() == 1
+    let peer_file = peers.files[0].clone()
+    assert peer_file.path.starts_with("/etc/")
+    assert peer_file.text.contains("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+    assert !peer_file.text.contains("PrivateKey")
+
+    // Adding a second peer must not change wg-mesh at all.
+    let p2 = wireguard("mesh", "198.18.0.1/24", "wg-key", [PEER_A.clone(), PEER_B.clone()])
+    assert p2.refused == []
+    assert problems(tn_machine([p2.clone()])) == []
+    let link2 = find_service(p2, "wg-mesh")?
+    let peers2 = find_service(p2, "wg-mesh-peers")?
+    assert link2 == link
+    assert peers2 != peers
+    assert peers2.files[0].text.contains("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=")
+}
+
+test "wireguard accepts name length boundaries 1 and 15 and IPv6 addresses" {
+    for name in ["a", "a12345678901234"] {
+        let p = wireguard(name, "2001:db8::1/64", "wg.key_1-a", [PEER_A.clone()])
+        assert p.refused == []
+        assert problems(tn_machine([p])) == []
+    }
+}
+
+test "wireguard refuses bad interface names, addresses, key names, peers and duplicate interfaces" {
+    for bad in ["", "-wg", "wg-", "WG0", "wg_0", "a123456789012345"] {
+        let p = wireguard(bad, "198.18.0.1/24", "wg-key", [PEER_A.clone()])
+        assert problems(tn_machine([p])) == [WireGuardInvalid.BadName { interface: bad.clone() }.to_invalid("box")]
+    }
+
+    for bad_addr in ["", "198.18.0.1", "198.18.0.1/", "198.18.0.1/33", "198.18.0.1/24\\", tn_ctl_str("198.18.0.1/24", 10, "")] {
+        let p = wireguard("mesh", bad_addr, "wg-key", [PEER_A.clone()])
+        assert problems(tn_machine([p])) == [WireGuardInvalid.BadAddress { interface: "mesh", address: bad_addr.clone() }.to_invalid("box")]
+    }
+
+    for bad_key in ["", ".key", "-key", "a/b", "a b"] {
+        let p = wireguard("mesh", "198.18.0.1/24", bad_key, [PEER_A.clone()])
+        assert problems(tn_machine([p])) == [WireGuardInvalid.BadKeyName { interface: "mesh", key: bad_key.clone() }.to_invalid("box")]
+    }
+
+    let bad_peers: Vec<str> = [
+        "",
+        "PublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAllowedIPs = 198.18.0.2/32\n",
+        "[Peer]\nPublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n",
+        "[Peer]\nAllowedIPs = 198.18.0.2/32\n",
+        "[Peer]\nPrivateKey = CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=\nPublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAllowedIPs = 198.18.0.2/32\n",
+        "[Peer]\nPublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAllowedIPs = 198.18.0.2/32\\\n",
+        tn_ctl_str(PEER_A, 13, ""),
+        tn_ctl_str(PEER_A, 0, ""),
+    ]
+    for bad_peer in bad_peers {
+        let p = wireguard("mesh", "198.18.0.1/24", "wg-key", [bad_peer.clone()])
+        assert problems(tn_machine([p])) == [WireGuardInvalid.BadPeer { interface: "mesh" }.to_invalid("box")]
+    }
+
+    let first = wireguard("mesh", "198.18.0.1/24", "wg-key", [PEER_A.clone()])
+    let second = wireguard("mesh", "198.18.1.1/24", "wg-key", [PEER_B.clone()])
+    let dup = problems(tn_machine([first, second]))
+    assert dup.len() >= 2
+    assert dup.any({ e => explain(e).contains("wg-mesh") })
+    assert dup.any({ e => explain(e).contains("wg-mesh-peers") })
+}
+
+test "tailscale defaults keep a root service without key or forwarding sysctls" {
+    let s = tailscale()
+    assert s.name == "tailscale"
+    assert s.user == .Root
+    assert s.packages == ["tailscale"]
+    assert s.open_ports == []
+    assert s.files == []
+    assert s.keys == []
+    assert problems(with([s.clone()])) == []
+}
+
+test "tailscale takes an optional key name and flags, adding forwarding sysctls only when advertising" {
+    let with_key = tailscale("ts-auth", "--accept-dns=false")
+    assert with_key.user == .Root
+    assert with_key.files == []
+    assert problems(with([with_key.clone()])) == []
+    assert with_key.run.contains("ts-auth") || with_key.keys.contains("ts-auth")
+    assert with_key.run.contains("--accept-dns=false")
+    assert with_key != tailscale("ts-auth", "--accept-dns=true")
+
+    let routes = tailscale("ts-auth", "--advertise-routes=198.18.42.0/24")
+    assert problems(with([routes.clone()])) == []
+    assert has_sysctl(routes, "/etc/sysctl.d/90-agos-net.ipv4.ip_forward.conf", "net.ipv4.ip_forward = 1")
+    assert has_sysctl(routes, "/etc/sysctl.d/90-agos-net.ipv6.conf.all.forwarding.conf", "net.ipv6.conf.all.forwarding = 1")
+
+    let exit_node = tailscale("", "--advertise-exit-node")
+    assert problems(with([exit_node.clone()])) == []
+    assert has_sysctl(exit_node, "/etc/sysctl.d/90-agos-net.ipv4.ip_forward.conf", "net.ipv4.ip_forward = 1")
+    assert has_sysctl(exit_node, "/etc/sysctl.d/90-agos-net.ipv6.conf.all.forwarding.conf", "net.ipv6.conf.all.forwarding = 1")
+}

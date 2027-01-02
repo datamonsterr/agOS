@@ -11,5 +11,5 @@ jq -r '.[].items[].packages[]' installer/bundle.json | sort -u >"$work/wanted"
 comm -23 "$work/wanted" "$work/names" >"$work/missing"
 if [[ -s $work/missing ]]; then sed 's/^/Unknown package /' "$work/missing"; exit 1; fi
 jq -r '.[].items[].service // empty' installer/bundle.json | while read -r name; do
-  grep -Fq "pub fn $name() -> Service {" schema/ready.blood || { echo "Unknown service $name"; exit 1; }
+  grep -Eq "^pub fn $name\([^)]*\) -> Service \{" schema/ready.blood || { echo "Unknown service $name"; exit 1; }
 done
