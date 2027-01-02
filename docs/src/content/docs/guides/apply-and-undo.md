@@ -62,10 +62,12 @@ What it cannot do for you:
 - A change that breaks the access only after the five minutes is not undone.
 - A router that is away for more than about 40 seconds during the trial undoes a good change. Apply it again. If it stays away for about six minutes, the machine also restarts once.
 - A change to `ssh: false` is not undone because nobody can log in: that is what it asks for. Apply says so. Keep another way in to turn SSH on again, such as GOAT, or a screen and a keyboard.
-- When nobody can log in before a change, that change has no trial, because it may be the repair. Apply says so.
+- When nobody can log in before a change, that change has no trial, because it may be the repair. Apply says so. The machine cannot know that a private key is lost, so if you replace a lost key at the screen, log in with the new key within the time or run `agos guard accept`.
+- After logging in with a new key, wait about 20 seconds before a restart (or run `agos guard accept`), so the guard can save the login on disk; otherwise the change goes back.
 - Undo also works when nobody can look after it, because the test does not work or the disk is full. It warns, and has no trial then.
 - After an undo to a release without `agos guard`, nobody looks any more once the machine restarts. Undo says so.
 - When a network card cannot be tested, a change that closes SSH only there stays. Apply names the card.
+- The self-test connects from an address of the machine itself, so a firewall rule that matches only some source addresses is not seen: a change that blocks only your subnet stays, one that allows only your subnet goes back unless you run `agos guard accept` in time, and when such a rule is already in place, a change has no trial.
 - After an install over SSH, nothing goes back until somebody has reached the machine. A change from before that moment is then tested less strictly: SSH must let the agent in through one of the network cards.
 - 90 seconds is for going back. Two cases can take longer:
   - When going back and repairing does not help and a restart is needed: the restart starts after about 47 seconds normally, or up to 75 seconds when every step is slow (about 77 to 105 seconds in the model with a 30-second boot; about 6 minutes plus boot when only the network is silent). The start time of a real PC is not measured and adds to that.
