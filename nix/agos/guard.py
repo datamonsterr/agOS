@@ -305,7 +305,7 @@ def revoke():
 
 
 @contextlib.contextmanager
-def outside():
+def outside(look=True):
     """The lock also covers revocation, even when a look is cut short before the first command."""
     with open(os.open(LOCKS / "outside", os.O_RDWR | os.O_CREAT, 0o600), "r+") as file:
         while True:
@@ -321,14 +321,16 @@ def outside():
             yield file.fileno()
         finally:
             revoke()
-            # The cleanup keeps the lock and outlives the daemon thread that started it.
-            threading.Thread(target=close, args=(os.dup(file.fileno()),), daemon=False).start()
+            if look:
+                # The cleanup keeps the lock and outlives the daemon thread that started it.
+                threading.Thread(target=close, args=(os.dup(file.fileno()),), daemon=False).start()
 
 
 # This child keeps the lock and an unnamed network. Its /tmp is private. EOF also comes after a SIGKILL of a
 # pretrial look, which has no service to restart it. Nobody else inherits the writing end of the pipe.
 HOLD = """
-import os, subprocess, sys
+import os, signal, subprocess, sys
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
 subprocess.run(["mount", "-n", "-t", "tmpfs", "-o", "mode=0700,size=1m", "tmpfs", "/tmp"], check=True)
 os.write(1, b"+")
 os.read(0, 1)
@@ -349,6 +351,8 @@ def network(held):
                 child.kill()
                 raise OSError("could not make a private network and key folder")
             yield Path("/proc") / str(child.pid)
+            if child.poll() is not None:
+                raise OSError("the private network ended during the look")
         finally:
             child.stdin.close()
             try:
@@ -359,9 +363,6 @@ def network(held):
 
 def open_outside(targets, proc):
     """Packets for the address of a card go through that card, as far as the firewall can tell."""
-    close()
-    (RUN / "keys").mkdir(mode=0o755, exist_ok=True)
-    write(NONCE, secrets.token_hex(16), 0o644)
     inside = ["nsenter", f"--net={proc}/ns/net", "ip"]
     # A kernel without IPv6 needs only the first part.
     for needed, command in ((True, ["ip", "link", "add", SPACE, "type", "veth", "peer", "name", "out", "netns", proc.name]),
@@ -537,8 +538,17 @@ def look_now(before, held):
         if not before:
             now["keys"] = known_to_work(now["keys"], {key for _, key, _ in came}) or now["keys"]
 
-    with network(held) as proc:
-        why = open_outside([(card, address) for card, _, address in targets], proc)
+    close()
+    (RUN / "keys").mkdir(mode=0o755, exist_ok=True)
+    write(NONCE, secrets.token_hex(16), 0o644)
+    with contextlib.ExitStack() as keep:
+        try:
+            proc = keep.enter_context(network(held))
+        except OSError as error:
+            # Other machines can still bring back the challenge.
+            why = str(error) or repr(error)
+        else:
+            why = open_outside([(card, address) for card, _, address in targets], proc)
         together(client, *(lambda r=r: router(*r) and now["routers"].append(r) for family in routes.values() for r in family if r[1]),
                  *(lambda n=n, k=k: now["others"].update({n: ask(n, ours, k)}) for n, k in others.items()),
                  *([] if why else [lambda: now.update(own=login(proc, HERE)), *(lambda c=c, f=f, a=a: now["cards"][c]["logins"].update({f: login(proc, a)}) for c, f, a in targets)]))
@@ -1154,7 +1164,7 @@ def main():
             trial = load()
             if trial and not arrived(trial["want"], trial["menu"]):
                 sys.exit("agos-guard: the last switch is not complete. Run agos apply again")
-            with within(LOOK + STEP), outside():
+            with within(LOOK + STEP), outside(look=False):
                 end()
     elif what == ["skip"]:
         write(SKIP, "")
