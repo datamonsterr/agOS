@@ -258,6 +258,8 @@
         dev-lockout = (devVm { services.openssh.enable = lib.mkForce false; }).toplevel;
         # For dev/tests/backup.sh, so the VM runs backups without the internet.
         restic = pkgs.restic;
+        # Ubuntu 26.04 box rootfs image (EROFS).
+        ubuntu-image = pkgs.callPackage ./nix/ubuntu.nix { };
         # For dev/stick test. The same QEMU as for dev/vm.
         stick-test-tools = pkgs.buildEnv {
           name = "agos-stick-test-tools";
