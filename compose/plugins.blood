@@ -768,6 +768,48 @@ priv fn load_plugin(p: fleet.Plugin, root: str) -> (Option<LoadedPlugin>, Vec<st
     }), [])
 }
 
+priv fn check_program_collisions(a: fleet.Agents, loaded: Vec<LoadedPlugin>, target: fleet.Agent, mut errs: Vec<str>) {
+    let program = if target == .Codex { "Codex" } else { "OpenCode" }
+    let sc_names: Set<str> = Set.new()
+    let sc_paths: Set<str> = Set.new()
+    let ag_names: Set<str> = Set.new()
+    let ag_paths: Set<str> = Set.new()
+    let mcp_names: Set<str> = Set.new()
+    if target == .Codex { let _ = mcp_names.insert("box") }
+    for s in a.skills { let _ = sc_names.insert(s.name.clone()); let _ = sc_paths.insert(s.name.clone()) }
+    for c in a.commands { let _ = sc_names.insert(c.name.clone()); let _ = sc_paths.insert(c.name.clone()) }
+    for ag in a.subagents { let _ = ag_names.insert(ag.name.clone()); let _ = ag_paths.insert(ag.name.clone()) }
+    for s in a.mcp { let _ = mcp_names.insert(s.name.clone()) }
+    for lp in loaded {
+        if !has_agent(lp.agents, target) { continue }
+        for s in lp.skills {
+            if !s.has_fm { continue }
+            let ok = sc_names.insert(s.name.clone())
+            if !sc_paths.insert(s.dir.clone()) || !ok {
+                errs.push("plugin \"${lp.name}\": skill \"${s.name}\" conflicts in $program; leave $program out of agents")
+            }
+        }
+        for c in lp.commands {
+            let ok = sc_names.insert(c.name.clone())
+            if !sc_paths.insert(c.stem.clone()) || !ok {
+                errs.push("plugin \"${lp.name}\": command \"${c.name}\" conflicts in $program; leave $program out of agents")
+            }
+        }
+        for ag in lp.subagents {
+            let ok = ag_names.insert(ag.name.clone())
+            if !ag_paths.insert(ag.stem.clone()) || !ok {
+                errs.push("plugin \"${lp.name}\": subagent \"${ag.name}\" conflicts in $program; leave $program out of agents")
+            }
+        }
+        let mcps = if target == .Codex { lp.codex_mcp } else { lp.opencode_mcp }
+        for (sname, _) in mcps {
+            if !mcp_names.insert(sname.clone()) {
+                errs.push("plugin \"${lp.name}\": MCP server \"$sname\" conflicts in $program; leave $program out of agents")
+            }
+        }
+    }
+}
+
 priv fn load_plugins(m: fleet.Machine, folders: Map<str, str>, archives: Map<str, str>) -> (Vec<LoadedPlugin>, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
     if m.home.agents.plugins.is_empty() { return ([], []) }
     let loaded: Vec<LoadedPlugin> = []
@@ -786,83 +828,17 @@ priv fn load_plugins(m: fleet.Machine, folders: Map<str, str>, archives: Map<str
         errs.append_cloned(perrs)
         if lp is .Some(val) { loaded.push(val) }
     }
-    // Check name and path collisions for Codex and OpenCode against config, base and other plugins.
-    let cx_sc: Set<str> = Set.new()
-    let cx_sc_dir: Set<str> = Set.new()
-    let cx_ag: Set<str> = Set.new()
-    let cx_ag_stem: Set<str> = Set.new()
-    let cx_mcp: Set<str> = Set.new()
-    let _ = cx_mcp.insert("box")
-    let oc_sc: Set<str> = Set.new()
-    let oc_sc_dir: Set<str> = Set.new()
-    let oc_ag: Set<str> = Set.new()
-    let oc_ag_stem: Set<str> = Set.new()
-    let oc_mcp: Set<str> = Set.new()
-
-    for s in m.home.agents.skills {
-        let _ = cx_sc.insert(s.name.clone()); let _ = cx_sc_dir.insert(s.name.clone())
-        let _ = oc_sc.insert(s.name.clone()); let _ = oc_sc_dir.insert(s.name.clone())
-    }
-    for c in m.home.agents.commands {
-        let _ = cx_sc.insert(c.name.clone()); let _ = cx_sc_dir.insert(c.name.clone())
-        let _ = oc_sc.insert(c.name.clone()); let _ = oc_sc_dir.insert(c.name.clone())
-    }
-    for a in m.home.agents.subagents {
-        let _ = cx_ag.insert(a.name.clone()); let _ = cx_ag_stem.insert(a.name.clone())
-        let _ = oc_ag.insert(a.name.clone()); let _ = oc_ag_stem.insert(a.name.clone())
-    }
-    for s in m.home.agents.mcp {
-        let _ = cx_mcp.insert(s.name.clone())
-        let _ = oc_mcp.insert(s.name.clone())
-    }
-
     let cl_names: Set<str> = Set.new()
     for lp in loaded {
-        if has_agent(lp.agents, .Claude) {
-            if lp.claude_name == "agos" {
-                errs.push("plugin \"${lp.name}\": manifest name \"agos\" is reserved by agOS; leave Claude out of agents")
-            } else if !cl_names.insert(lp.claude_name.clone()) {
-                errs.push("plugin \"${lp.name}\": Claude plugin name \"${lp.claude_name}\" conflicts with another plugin; leave Claude out of agents")
-            }
-        }
-        let cx = has_agent(lp.agents, .Codex)
-        let oc = has_agent(lp.agents, .OpenCode)
-        for s in lp.skills {
-            if !s.has_fm { continue }
-            if cx && (!cx_sc.insert(s.name.clone()) || (s.dir != s.name && !cx_sc_dir.insert(s.dir.clone())) || (s.dir == s.name && !cx_sc_dir.insert(s.dir.clone()))) {
-                errs.push("plugin \"${lp.name}\": skill \"${s.name}\" conflicts in Codex; leave Codex out of agents")
-            }
-            if oc && (!oc_sc.insert(s.name.clone()) || (s.dir != s.name && !oc_sc_dir.insert(s.dir.clone())) || (s.dir == s.name && !oc_sc_dir.insert(s.dir.clone()))) {
-                errs.push("plugin \"${lp.name}\": skill \"${s.name}\" conflicts in OpenCode; leave OpenCode out of agents")
-            }
-        }
-        for c in lp.commands {
-            if cx && (!cx_sc.insert(c.name.clone()) || !cx_sc_dir.insert(c.stem.clone())) {
-                errs.push("plugin \"${lp.name}\": command \"${c.name}\" conflicts in Codex; leave Codex out of agents")
-            }
-            if oc && (!oc_sc.insert(c.name.clone()) || !oc_sc_dir.insert(c.stem.clone())) {
-                errs.push("plugin \"${lp.name}\": command \"${c.name}\" conflicts in OpenCode; leave OpenCode out of agents")
-            }
-        }
-        for a in lp.subagents {
-            if cx && (!cx_ag.insert(a.name.clone()) || !cx_ag_stem.insert(a.stem.clone())) {
-                errs.push("plugin \"${lp.name}\": subagent \"${a.name}\" conflicts in Codex; leave Codex out of agents")
-            }
-            if oc && (!oc_ag.insert(a.name.clone()) || !oc_ag_stem.insert(a.stem.clone())) {
-                errs.push("plugin \"${lp.name}\": subagent \"${a.name}\" conflicts in OpenCode; leave OpenCode out of agents")
-            }
-        }
-        for (sname, _) in lp.codex_mcp {
-            if cx && !cx_mcp.insert(sname.clone()) {
-                errs.push("plugin \"${lp.name}\": MCP server \"$sname\" conflicts in Codex; leave Codex out of agents")
-            }
-        }
-        for (sname, _) in lp.opencode_mcp {
-            if oc && !oc_mcp.insert(sname.clone()) {
-                errs.push("plugin \"${lp.name}\": MCP server \"$sname\" conflicts in OpenCode; leave OpenCode out of agents")
-            }
+        if !has_agent(lp.agents, .Claude) { continue }
+        if lp.claude_name == "agos" {
+            errs.push("plugin \"${lp.name}\": manifest name \"agos\" is reserved by agOS; leave Claude out of agents")
+        } else if !cl_names.insert(lp.claude_name.clone()) {
+            errs.push("plugin \"${lp.name}\": Claude plugin name \"${lp.claude_name}\" conflicts with another plugin; leave Claude out of agents")
         }
     }
+    check_program_collisions(m.home.agents, loaded, .Codex, mut errs)
+    check_program_collisions(m.home.agents, loaded, .OpenCode, mut errs)
     (loaded, errs)
 }
 
