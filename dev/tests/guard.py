@@ -1442,7 +1442,7 @@ def accepted_trial_does_not_come_back():
 
 
 def restricted_keys_do_not_count():
-    """Keys whose authorized_keys options keep the agent from a shell must not count as working."""
+    """Shell-removing options never count; from=/future expiry-time stay valid while unchanged and need a login when changed."""
     m = Machine()
     system = Path(root) / "restricted-system"
     (system / "etc/ssh/authorized_keys.d").mkdir(parents=True, exist_ok=True)
@@ -1453,7 +1453,7 @@ def restricted_keys_do_not_count():
         (f'command="echo hi" {key} forced', False),
         (f'restrict {key} no-pty-implicit', False),
         (f'no-pty {key} explicit-no-pty', False),
-        (f'from="192.0.2.1" {key} narrowed', False),
+        (f'from="" {key} empty-from', False),
         (f'expiry-time="20200101" {key} expired-local', False),
         (f'expiry-time="202001010000Z" {key} expired-utc', False),
         (f'expiry-time="notadate" {key} bad-expiry', False),
@@ -1463,27 +1463,61 @@ def restricted_keys_do_not_count():
         (f'no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-user-rc {key} normal', True),
         (f'restrict,pty {key} pty-allowed', True),
         (f'from="*" {key} any-host', True),
+        (f'from="192.0.2.1" {key} narrowed', True),
         (f'expiry-time="20990101Z" {key} future', True),
+        (f'from="192.0.2.0/24",expiry-time="20990101Z" {key} scoped', True),
     ]
     for line, want in cases:
         (system / "etc/ssh/authorized_keys.d/agent").write_text(line + "\n")
-        got = key in g.named_keys(str(system))
-        check(f"key option: {line.split()[0]}", got is want, (line, got))
-    # Full model sequence: replacing the only working key with the same key prefixed by restrict,command=... must roll back.
-    good_sys, bad_sys = m.folder / "good-sys", m.folder / "bad-sys"
-    for folder, auth in ((good_sys, f"{key} laptop\n"),
-                         (bad_sys, f'restrict,command="/run/current-system/sw/bin/nix-daemon --stdio" {key} builder\n')):
+        found = g.named_keys(str(system))
+        got = bool(found) and all(g.fingerprint(k) == g.fingerprint(key) for k in found)
+        check(f"key option: {line.split()[0]}", got is want, (line, found))
+
+    def make_sys(folder, auth):
         (folder / "etc/ssh/authorized_keys.d").mkdir(parents=True, exist_ok=True)
         (folder / "etc/ssh/sshd_config").write_text("AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\n")
         (folder / "etc/ssh/authorized_keys.d/agent").write_text(auth)
-    m = Machine(current=str(good_sys), default=str(good_sys))
-    m.keys = {str(good_sys): sorted(g.named_keys(str(good_sys))), str(bad_sys): sorted(g.named_keys(str(bad_sys)))}
-    m.enter()
-    SAID.clear()
-    trial_of(m, str(bad_sys))
-    check("warned before switching to restricted key", any("within 45 seconds after this change" in s for s in SAID), SAID)
-    end = m.watch(1000)
-    check("restricted replacement rolls back", end == "over" and m.system() == str(good_sys) and m.activations >= 1, (end, m.system(), m.activations))
+        return str(folder)
+
+    def run_key_case(name, good_auth, bad_auth, login_after=False):
+        case_dir = Path(tempfile.mkdtemp(dir=root))
+        good_sys = make_sys(case_dir / "good", good_auth)
+        bad_sys = make_sys(case_dir / "bad", bad_auth)
+        mc = Machine(current=good_sys, default=good_sys)
+        mc.keys = {good_sys: sorted(g.named_keys(good_sys)), bad_sys: sorted(g.named_keys(bad_sys))}
+        mc.enter("old")
+        mc.now += 10
+        SAID.clear()
+        trial_of(mc, bad_sys)
+        said_at_begin = list(SAID)
+        if login_after:
+            mc.events.append((mc.now + 20, lambda mc=mc: mc.enter("old")))
+        end = mc.watch(1000)
+        return mc, good_sys, bad_sys, end, said_at_begin
+
+    # 1. command= added to plain key: goes back.
+    mc, gs, bs, end, said = run_key_case("command-added", f"{key} laptop\n", f'restrict,command="/run/current-system/sw/bin/nix-daemon --stdio" {key} builder\n')
+    check("warned before switching to restricted key", any("within 45 seconds after this change" in s for s in said), said)
+    check("command= added goes back", end == "over" and mc.system() == gs and mc.activations >= 1, (end, mc.system(), mc.activations))
+    # 2. All keys with from=, replaced by a wrong key: goes back.
+    mc, gs, bs, end, said = run_key_case("from-replaced-by-wrong", f'from="192.0.2.0/24" {key} laptop\n', f"{KEYS['wrong']} wrong\n")
+    check("all keys with from=, replaced by wrong key: goes back", end == "over" and mc.system() == gs and mc.activations >= 1, (end, mc.system(), mc.activations, said))
+    # 3. Same from= key stays: stays without a new login.
+    mc, gs, bs, end, said = run_key_case("same-from-stays", f'from="192.0.2.0/24" {key} laptop\n', f'from="192.0.2.0/24" {key} laptop\n')
+    check("same from= key stays", end == "over" and mc.system() == bs and not mc.activations, (end, mc.system(), mc.activations, said))
+    # 4. from= narrowed without new login: goes back; with new login: stays.
+    mc, gs, bs, end, said = run_key_case("from-narrowed-no-login", f'from="192.0.2.0/24" {key} laptop\n', f'from="192.0.2.1" {key} laptop\n', login_after=False)
+    check("from= narrowed without login goes back", end == "over" and mc.system() == gs and mc.activations >= 1 and any("within 45 seconds after this change" in s for s in said), (end, mc.system(), mc.activations, said))
+    mc, gs, bs, end, said = run_key_case("from-narrowed-with-login", f'from="192.0.2.0/24" {key} laptop\n', f'from="192.0.2.1" {key} laptop\n', login_after=True)
+    check("from= narrowed with login stays", end == "over" and mc.system() == bs and not mc.activations, (end, mc.system(), mc.activations, said))
+    # 5. Same future expiry-time stays; changed expiry-time needs a login.
+    mc, gs, bs, end, said = run_key_case("same-expiry-stays", f'expiry-time="20990101Z" {key} laptop\n', f'expiry-time="20990101Z" {key} laptop\n')
+    check("same future expiry-time stays", end == "over" and mc.system() == bs and not mc.activations, (end, mc.system(), mc.activations))
+    mc, gs, bs, end, said = run_key_case("expiry-changed-no-login", f'expiry-time="20990101Z" {key} laptop\n', f'expiry-time="20980101Z" {key} laptop\n')
+    check("changed expiry-time without login goes back", end == "over" and mc.system() == gs and mc.activations >= 1, (end, mc.system(), mc.activations))
+    # 6. Machine with only unjudgeable keys: begin() must warn, not stay silent.
+    mc, gs, bs, end, said = run_key_case("only-unjudgeable", f'command="echo hi" {key} forced\n', f"{KEYS['wrong']} wrong\n")
+    check("begin warns when no SSH key can be judged", any("no SSH key here can be judged" in s for s in said), said)
 
 
 def sshd_config_cannot_bypass_guard():

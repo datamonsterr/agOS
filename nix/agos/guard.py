@@ -464,10 +464,10 @@ def expiry_ok(value):
     return when.timestamp() > time.time()
 
 
-def key_options_ok(raw):
-    """Whether authorized_keys options still allow an interactive shell login. Fail closed on doubt."""
+def key_options(raw):
+    """Normalized where/until options if authorized_keys options allow an interactive shell, else None."""
     if not raw:
-        return True
+        return ()
     parts, buf, quoted, escaped = [], [], False, False
     for ch in raw:
         if escaped:
@@ -484,12 +484,12 @@ def key_options_ok(raw):
         else:
             buf.append(ch)
     if quoted or escaped:
-        return False
+        return None
     parts.append("".join(buf))
-    restricted, has_pty = False, False
+    restricted, has_pty, scope = False, False, []
     for part in parts:
         if not part:
-            return False
+            return None
         name, sep, value = part.partition("=")
         name = name.lower()
         if sep and len(value) >= 2 and value[0] == '"' and value[-1] == '"':
@@ -499,18 +499,21 @@ def key_options_ok(raw):
         elif name == "pty" and not sep:
             has_pty = True
         elif name == "from" and sep:
+            if not value:
+                return None
             if value != "*":
-                return False
+                scope.append(f"from={json.dumps(value)}")
         elif name == "expiry-time" and sep:
             if not expiry_ok(value):
-                return False
+                return None
+            scope.append(f"expiry-time={json.dumps(value)}")
         elif name in SAFE_KEY_OPTIONS and not sep:
             continue
         elif name in VALUED_SAFE_KEY_OPTIONS and sep:
             continue
         else:
-            return False
-    return not restricted or has_pty
+            return None
+    return tuple(sorted(scope)) if not restricted or has_pty else None
 
 
 def parse_key_line(line):
@@ -535,10 +538,14 @@ def parse_key_line(line):
         if quoted or escaped or i >= len(line):
             return None
         opts, rest = line[:i], line[i:].lstrip(" \t")
-    if not key_options_ok(opts):
+    scope = key_options(opts)
+    if scope is None:
         return None
     match = re.match(r"^((?:ssh|ecdsa|sk)-\S+)[ \t]+([A-Za-z0-9+/=]+)(?:[ \t]+(.*))?$", rest)
-    return (f"{match[1]} {match[2]}", (match[3] or "").strip()) if match else None
+    if not match:
+        return None
+    key = f"{match[1]} {match[2]}"
+    return (f"{','.join(scope)} {key}" if scope else key, (match[3] or "").strip())
 
 
 def named_keys(system=""):
@@ -561,7 +568,9 @@ def named_keys(system=""):
 def fingerprint(key):
     """As sshd writes it into the journal."""
     with contextlib.suppress(ValueError, IndexError):
-        return "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(key.split()[1])).digest()).decode().rstrip("=")
+        parts = key.split()
+        blob = next((parts[i + 1] for i in range(len(parts) - 2, -1, -1) if parts[i].startswith(("ssh-", "ecdsa-", "sk-"))), parts[1])
+        return "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(blob)).digest()).decode().rstrip("=")
     return key
 
 
@@ -933,6 +942,8 @@ def begin(new, by):
         say("this config turns SSH off. Nobody can log in after this change, and it does not go back for that")
         return
     soon = f" within {trial['key']} seconds after this change, or it goes back"
+    if not trial["ways"]["keys"]:
+        say("no SSH key here can be judged. When a change replaces the SSH keys, it does not go back by itself")
     if trial["ways"]["keys"] and not set(trial["ways"]["keys"]) & set(stay):
         names = ", ".join(name or fingerprint(key) for key, name in stay.items())
         say((f"of the SSH keys that stay, none was used here in 7 days: {names}. Log in with one of them" if stay else "no SSH key stays. Log in") + soon)
@@ -1232,8 +1243,9 @@ def watch():
                     continue
                 if free and not COPY.exists():
                     try_to(write, COPY, json.dumps(trial))
-                working = known_to_work(ways["keys"], came)
-                entered = any(came[fingerprint(key)] > (trial["keyed"] or CURRENT.lstat().st_mtime) for key in working)
+                since_key = trial["keyed"] or CURRENT.lstat().st_mtime
+                working = [key for key in known_to_work(ways["keys"], came) if came[fingerprint(key)] > since_key]
+                entered = bool(working)
                 wrong, fault = (None, "") if ssh_is_off(trial["want"]) else judge(trial["ways"], ways, working, entered)
                 there = arrived(trial["want"], trial["menu"])
                 if wrong:
