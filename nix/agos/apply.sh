@@ -172,10 +172,15 @@ image_digest() {
   timeout --foreground -k 2 15 "${lookup[@]}" manifest create localhost/lookup "docker://$1" </dev/null >/dev/null || return
   "${lookup[@]}" manifest inspect localhost/lookup </dev/null | jq -er '.manifests[0].digest'
 }
-get_images() {
-  local image digest name status
-  local store=/var/lib/agos/containers
+get_images() (
+  local image digest name status old tmp='' limit
+  local store=/var/lib/agos/containers pulls=/var/lib/agos/image-pulls
   local podman=("$from/sw/bin/podman" --root "$store" --runroot /run/agos-containers --tmpdir /run/agos-containers/libpod)
+  # A killed apply can leave a partial layer. Its lock in /run goes away on exit or reboot.
+  for old in "$pulls"/agos-apply.*; do
+    [[ -d $old ]] || continue
+    if [[ ! -d /run/${old##*/} ]] || flock -n 8 8<"/run/${old##*/}"; then rm -rf "$old"; fi
+  done
   for image in "$@"; do
     if [[ $image != *@sha256:* && ! $image =~ ^(sha256:)?[0-9a-f]{64}$ ]]; then
       if digest=$(image_digest "$image") && [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
@@ -193,14 +198,25 @@ get_images() {
       echo "agos apply: container image $image is not in $store" >&2
       exit 1
     fi
-    timeout --foreground -k 5 300 "${podman[@]}" pull --retry 1 "$image" </dev/null >/dev/null || {
-      echo "agos apply: could not download $image, nothing changed on $(</proc/sys/kernel/hostname)" >&2
+    if [[ -z $tmp ]]; then
+      # Lock our unique name before the directory on disk becomes visible to other applies.
+      exec 8<"$work"
+      flock 8
+      tmp=$pulls/${work##*/}
+      install -d -m 0700 "$tmp"
+      trap 'rm -rf "$tmp"' EXIT
+    fi
+    TMPDIR=$tmp timeout --foreground -k 5 1h "${podman[@]}" pull --retry 1 "$image" </dev/null >/dev/null || {
+      status=$?
+      limit=''
+      ((status != 124)) || limit=' within 1 h'
+      echo "agos apply: could not download $image$limit, nothing changed on $(</proc/sys/kernel/hostname)" >&2
       exit 3
     }
   done
   # Another apply may have finished a pull just before it was killed. Sync local imports too.
   sync -f "$store"
-}
+)
 # Downloads what the machine does not have yet, and keeps it from a cleanup until the end.
 get_packages() {
   local path paths=() others=() own=() recipes=() images=() tools_out tool

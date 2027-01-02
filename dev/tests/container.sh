@@ -137,6 +137,69 @@ PYTHON
   }
 }
 
+check_interrupted_pulls() {
+  local before
+  before=$(in_vm readlink /run/current-system) || return
+  write_ctr_config "container(\"ctr-slow\", \"$CTR_REG/test/slow@$DIGEST_V1\")" || return
+  tar -C "$try" -c config | in_vm 'mkdir agos-slow && tar -C agos-slow -xm && agos-evaluate --with-source agos-slow/config >slow.json' || return
+  in_vm 'sudo python3 -' <<'PYTHON' || return
+import os, pathlib, signal, subprocess, time
+
+root = pathlib.Path("/var/lib/agos/image-pulls")
+pulls = []
+
+def partial():
+    files = set()
+    for d in (root, pathlib.Path("/var/tmp")):
+        for f in d.glob("**/container_images_storage*/*"):
+            try:
+                if f.stat().st_size >= 8192:
+                    files.add(f)
+            except FileNotFoundError:
+                pass  # The next apply may already be removing this layer.
+    return files
+
+def start():
+    old = partial()
+    with open("slow.json") as config:
+        p = subprocess.Popen(["agos-apply", "--evaluated"], stdin=config, stderr=subprocess.PIPE, start_new_session=True)
+    pulls.append(p)
+    end = time.monotonic() + 10
+    while not (new := partial() - old):
+        assert p.poll() is None and time.monotonic() < end, "no layer being downloaded"
+        time.sleep(0.05)
+    return p, next(iter(new))
+
+def expire(p, layer):
+    # Fire the real timer early, while the registry is still sending data.
+    timer = subprocess.check_output(["pgrep", "-a", "-s", str(p.pid), "-x", "timeout"])
+    subprocess.run(["pkill", "-ALRM", "-s", str(p.pid), "-x", "timeout"], check=True)
+    err = p.communicate(timeout=8)[1].decode()
+    assert not layer.exists(), f"timeout left a partial layer at {layer}"
+    assert p.returncode == 3 and b" 1h " in timer and "1 h" in err, err
+
+try:
+    a, first = start()
+    b, second = start()
+    assert first.exists(), "the second apply removed the first download"
+    os.killpg(a.pid, signal.SIGKILL)
+    a.wait(timeout=2)
+    expire(b, second)
+    assert first.exists(), "SIGKILL did not leave a partial layer to collect"
+    c, third = start()
+    assert not first.exists(), "next apply left the killed download on disk"
+    assert root in third.parents, third
+    expire(c, third)
+    assert not list(root.iterdir()) and not partial(), "temporary downloads survived"
+finally:
+    for p in pulls:
+        if p.poll() is None:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+PYTHON
+  [[ $(in_vm readlink /run/current-system) == "$before" ]]
+}
+
 check_container_runs_stack() {
   local parts
   parts="$(ctr_part_app "$DIGEST_V1" "salt-a"), $(ctr_part_closed "$DIGEST_V1"), $(ctr_part_local "$LOCAL_ID"), $(ctr_part_secret "$DIGEST_NONROOT"), $(ctr_part_ignore "$DIGEST_V1")"
@@ -310,6 +373,7 @@ tests() {
   expect - "tag-only image is refused and prints current digest" check_tag_only_refused
   expect - "missing local image ID is refused before switching" check_missing_local_id_refused
   expect - "missing image exits 3, a silent registry leaves the lock free and Ctrl-C stops the pull" check_missing_and_silent_registry
+  expect - "concurrent pulls keep their own layers and clean up after timeout and SIGKILL" check_interrupted_pulls
   expect - "apply pulls missing images and runs containers with env, PATH, quotes and local ID" check_container_runs_stack
   expect - "container reads and writes its folder and refuses writes to :ro folder" check_container_folders
   expect - "non-root container reads secret key from /run/secrets without leaking it" check_container_secret

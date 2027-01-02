@@ -189,7 +189,12 @@ def run_registry(port, root, log_path):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             if body and self.command != "HEAD":
-                self.wfile.write(body)
+                if self.path.startswith("/v2/test/slow/blobs/") and len(body) > 65536:
+                    for i in range(0, len(body), 8192):
+                        self.wfile.write(body[i:i+8192])
+                        time.sleep(0.25)
+                else:
+                    self.wfile.write(body)
         def _read_body(self):
             te = self.headers.get("Transfer-Encoding", "").lower()
             if "chunked" in te:
@@ -503,6 +508,8 @@ cp /run/agos-ctr-app.py "$stage/app/server.py"
 chmod 755 "$stage/app/server.py"
 
 for ver in v1 v2; do
+  # Give the slow registry a real layer that the local import below cannot supply.
+  head -c 1048576 /dev/urandom >"$stage/app/layer"
   tar -C "$stage" -c bin app data cfg quoted run |
     podman --root "$build_store" --runroot "$build_run" --tmpdir "$build_tmp" import \
       --change "ENV APP_VERSION=$ver" \
