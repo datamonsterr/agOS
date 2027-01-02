@@ -446,15 +446,16 @@ set -euo pipefail
 name=$1 phase=$2 repo=$3 file=$4 want_sha=$5
 systemctl reset-failed "backup-$name.service" 2>/dev/null || true
 if [[ $phase == backup ]]; then
-  pat='restic.* backup '
+  pat='backup '
 else
-  pat='restic.* forget .*--prune'
+  pat='forget .*--prune'
 fi
 systemctl start --no-block "backup-$name.service"
 killed=0
 shopt -s nullglob
 for ((i = 0; i < 400; i++)); do
-  pid=$(pgrep -f "$pat" | head -n 1 || true)
+  # flock and timeout also have the whole script in their arguments.
+  pid=$(pgrep -f "^([^ ]*/)?[.]?restic(-wrapped)?( [^ ]+)* $pat" | head -n 1 || true)
   if [[ -n $pid ]]; then
     for ((j = 0; j < 200; j++)); do
       real_locks=0
@@ -462,7 +463,7 @@ for ((i = 0; i < 400; i++)); do
         [[ $lf == *-tmp-* ]] || real_locks=1
       done
       if ((real_locks == 1)); then
-        kill -KILL "$pid" 2>/dev/null || true
+        kill -KILL "$pid" || exit 1
         killed=1
         break 2
       fi
