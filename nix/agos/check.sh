@@ -138,13 +138,21 @@ key_was_missing() { # UNIT
 # A service of the config runs when it listens on its ports, or did not end for half a second. systemd
 # starts one that ends again and again, and never calls it failed.
 service_runs() { # UNIT PORTS...
+  local ctl=(systemctl) journal=(journalctl) user=''
+  if [[ $1 == --user ]]; then
+    shift
+    user=1
+    ctl=(runuser -u agent -- timeout -k 1 5 env XDG_RUNTIME_DIR="/run/user/$(id -u agent)" systemctl --user)
+    journal=(runuser -u agent -- timeout -k 1 5 journalctl --user)
+  fi
   local unit=$1 port protocol uptime value mine age delay start=$SECONDS
   local ActiveState='' ActiveEnterTimestampMonotonic='' NRestarts='' ConditionResult=''
   shift
   while ((SECONDS - start < 10)); do
     ActiveState='' delay=0.05
-    for value in $(systemctl show -p ActiveState,ActiveEnterTimestampMonotonic,NRestarts,ConditionResult "$unit"); do declare "$value"; done
-    if [[ -v AGOS_KNOWN_FAILED && $ActiveState == inactive && $ConditionResult == no && -n ${keys[${unit%.*}]-} ]]; then
+    for value in $("${ctl[@]}" show -p ActiveState,ActiveEnterTimestampMonotonic,NRestarts,ConditionResult "$unit"); do declare "$value"; done
+    [[ -n $ActiveState ]] || { echo "${user:+user manager: }cannot read $unit"; return 1; }
+    if [[ -z $user && -v AGOS_KNOWN_FAILED && $ActiveState == inactive && $ConditionResult == no && -n ${keys[${unit%.*}]-} ]]; then
       key_was_missing "$unit" && return 0
       break
     fi
@@ -167,13 +175,13 @@ service_runs() { # UNIT PORTS...
       if [[ -z $port ]] && ((age >= 50 || ($# > 0 && mine == 0))); then return 0; fi
       # Without a port, the next useful check is when this run is half a second old.
       if (($# == 0)); then printf -v delay '0.%02d' "$((50 - age))"; fi
-    elif ((NRestarts > 1)); then
+    elif ((NRestarts > 1)) || [[ -n $user && $ActiveState != activating ]]; then
       break
     fi
     sleep "$delay"
   done
   echo "$unit does not run${port:+: nothing listens on port $port}. Its last lines:"
-  journalctl --unit "$unit" --lines 10 --output cat --no-pager
+  "${journal[@]}" --unit "$unit" --lines 10 --output cat --no-pager
   return 1
 }
 # A server that the machine downloads itself runs long before it answers. It writes how it is in its folder.
@@ -202,6 +210,10 @@ services_run() {
   read -ra base <<<"${AGOS_RESTARTED_BASE:-}"
   for unit in "${base[@]}"; do
     service_runs "$unit" &
+    pids+=($!)
+  done
+  for unit in ${AGOS_STARTED_USER:-}; do
+    service_runs --user "$unit" &
     pids+=($!)
   done
   [[ -e $list ]] || list=/dev/null
@@ -292,4 +304,8 @@ for result in "$out"/*.result; do
   fi
 done
 ((started == 0)) || { echo "FAIL -     some checks gave no result"; failed=1; }
+if [[ ! -v AGOS_KNOWN_FAILED && -f /run/current-system/home/steps ]]; then
+  runuser -u agent -- timeout -k 1 10 /run/current-system/agos/run-steps ~agent/.local/state/agos/steps --check ||
+    echo "Could not read the results of the home steps"
+fi
 exit "$failed"

@@ -1,0 +1,136 @@
+namespace fleet
+
+// Check before running even "nix config show". It loads plugins and can print the value of a setting.
+priv fn cache_url(url: str) -> bool {
+    if url.contains("@") { return false }
+    let pair = std.text.split_once(url, "?") catch { NotFound => return url == "https://cache.nixos.org/" }
+    let text = std.text.strip_prefix(pair.after, "priority=") catch { NotFound => return false }
+    let priority = std.num.parse_u64(text) ?? 0
+    priority > 40 && priority <= 2147483647 && !text.starts_with("+")
+}
+
+priv fn public_key(name: str, key: str, mut keys: Set<str>) -> Option<NixInvalid> {
+    let parts = key.split(":")
+    let id = parts[0].clone()
+    if parts.len() != 2 || id.is_empty() || !only_has(id, "._-") || parts[1].len() != 44 ||
+        !parts[1].ends_with("=") || (std.enc.base64_decode_vec(parts[1], .Standard) ?? []).len() != 32 {
+        return .Some(.BadPublicKey { name: name.clone(), key: id })
+    }
+    if !keys.insert(id.clone()) {
+        return .Some(.RefusedSetting { name: name.clone(), key: "trusted-public-keys", reason: "the name $id occurs twice" })
+    }
+    .None
+}
+
+// The builder pins in nix.conf and the root SSH restrictions must agree, also for a hand-written Part.
+priv fn builders(name: str, value: str, files: Vec<File>) -> Option<NixInvalid> {
+    let bad = NixInvalid.RefusedSetting { name: name.clone(), key: "builders", reason: "use build_on with a host and its public key" }
+    let hosts: Vec<str> = []
+    for entry in value.split(";") {
+        let words = std.text.split_whitespace(entry)
+        if words.len() < 7 || !words[0].starts_with(BUILDER_URL) || words[1] != "x86_64-linux" ||
+            words[2] != BUILDER_KEY || words[4] != "1" || words[5] != "-" || words[6] != "-" {
+            return .Some(bad)
+        }
+        let host = words[0][BUILDER_URL.len()..].clone()
+        if host.is_empty() || !std.text.is_ascii_alnum(host.byte(0)) || !only_has(host, ".-") {
+            return .Some(.BadBuilderHost { name: name.clone(), host })
+        }
+        let jobs = std.num.parse_u64(words[3]) ?? 0
+        if jobs == 0 || jobs > 4294967295 {
+            return .Some(.BadBuilderJobs { name: name.clone(), host, jobs })
+        }
+        let key = if words.len() == 8 { (std.enc.base64_decode_vec(words[7], .Standard) ?? []).to_str() ?? "" } else { "" }
+        if key.is_empty() || builder_key(key) != key {
+            return .Some(.BadBuilderKey { name: name.clone(), host })
+        }
+        hosts.push(host)
+    }
+    if !files.contains(builder_ssh(hosts)) { return .Some(bad) }
+    .None
+}
+
+// Names that Nix still takes for the settings a config may change. The last one wins, also over the new name.
+priv fn new_name(key: str) -> str {
+    match key {
+        "build-cores" => "cores"
+        "build-max-jobs" => "max-jobs"
+        "build-timeout" => "timeout"
+        "build-max-silent-time" => "max-silent-time"
+        "download-attempts" => "filetransfer-retry-attempts"
+        "binary-caches-parallel-connections" => "http-connections"
+        "substitution-max-jobs" => "max-substitution-jobs"
+        "gc-keep-derivations" => "keep-derivations"
+        "gc-keep-outputs" => "keep-outputs"
+        "binary-caches" => "substituters"
+        "binary-cache-public-keys" => "trusted-public-keys"
+        _ => key.clone()
+    }
+}
+
+priv fn nix_line(name: str, place: str, raw: str, files: Vec<File>, mut seen: Set<str>, mut keys: Set<str>) -> Option<NixInvalid> {
+    let line = raw.replace("\t", " ")
+    let comment = line.find("#") ?? line.len()
+    let text = line[0..comment].trim()
+    let key = text[0..(text.find("=") ?? text.len())].trim()
+    let plain = std.text.strip_prefix(key, "extra-") ?? key.clone()
+    // The store keeps comments too. Only build_on has a fixed SSH login in its URLs.
+    let scan = if key == "builders" { "${text.replace(BUILDER_URL, "")}${line[comment..]}" } else { raw.clone() }
+    let url = scan.find("://") ?? scan.len()
+    if raw.contains("access-tokens") || secret(raw) || scan[url..].contains("@") {
+        let field = if plain == "access-tokens" { "$place.access-tokens" } else { place.clone() }
+        return .Some(.SecretInNix { name: name.clone(), field })
+    }
+    if !no_controls(line) || line.trim().ends_with("\\") {
+        let hint = if !key.is_empty() && only_has(key, "-_") && text.contains("=") { " for \"$key\"" } else { "" }
+        return .Some(.BadNixLine { name: name.clone(), place: place.clone(), line: hint })
+    }
+    if text.is_empty() { return .None }
+    let first = std.text.words_views(text)[0]
+    if first == "include" || first == "!include" {
+        return .Some(.IncludeDirective { name: name.clone(), place: place.clone(), line: first.to_owned() })
+    }
+    if key.is_empty() || !only_has(key, "-_") || !text.contains("=") {
+        return .Some(.BadNixLine { name: name.clone(), place: place.clone(), line: "" })
+    }
+    let setting = new_name(key)
+    if !key.starts_with("extra-") && !seen.insert(setting.clone()) {
+        return .Some(.DuplicateSetting { name: name.clone(), key: setting })
+    }
+    let value = text[(text.find("=") ?? 0) + 1..].trim()
+    match plain {
+        "builders" if key == "builders" => return builders(name, value, files)
+        "builders" | "plugin-files" | "netrc-file" | "substitute" | "build-use-substitutes" => return .Some(.RefusedSetting {
+            name: name.clone(), key, reason: "leave this setting to the base"
+        })
+        "trusted-public-keys" | "binary-cache-public-keys" => {
+            for token in std.text.split_whitespace(value) {
+                if public_key(name, token, mut keys) is .Some(problem) { return .Some(problem) }
+            }
+        }
+        "substituters" | "binary-caches" => {
+            for url in std.text.split_whitespace(value) {
+                if !cache_url(url) {
+                    return .Some(.RefusedSetting {
+                        name: name.clone(), key, reason: "use a cache URL without @ and with only ?priority=N above 40, such as ?priority=50"
+                    })
+                }
+            }
+        }
+        _ => {}
+    }
+    .None
+}
+
+priv fn check_nix(m: Machine, mut found: Vec<Invalid>) {
+    let seen: Set<str> = Set.new()
+    let keys: Set<str> = Set.new()
+    for i in 0..m.parts.len() {
+        if m.parts[i].nix.is_empty() { continue }
+        for raw in m.parts[i].nix.split("\n") {
+            if nix_line(m.name, "parts[$i].nix", raw, m.parts[i].files, mut seen, mut keys) is .Some(problem) {
+                found.push(problem.to_invalid())
+            }
+        }
+    }
+}

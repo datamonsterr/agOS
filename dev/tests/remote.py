@@ -583,13 +583,14 @@ def private_copy(text):
         assert content is None or (out / name).read_text().strip() == content, f"{name} in the copy has other content"
     shutil.rmtree(out)
     names_files(text)
-    assert "LOST       what 1 container wrote outside of a volume: db." in text, text
 
 
 def names_files(text):
     """The plan says of each file what happens to it. What is in no copy matters most."""
     for name in ("/usr", "/boot", "/var/lib/docker", "/var/cache", "/usr/local", "/srv", "/etc", "/home/you", "~/.goat2", "~/code", "~/video", "~/.cache"):
         assert re.search(rf"^ +[\d.]+ [KMG]B  {re.escape(name)}(/|$)", text, re.M), f"{name} is not in the plan:\n{text}"
+    assert "LOST       what 1 container wrote outside of a volume: db." in text, text
+    assert "open to other machines: db 8080\n" in text and " open_ports: [8080]\n" in text, text
 
 
 IDENTITY = ["/etc/ssh/ssh_host_ed25519_key.pub", "/etc/ssh/ssh_host_rsa_key.pub", "/home/user/.goat2/environment-id"]
@@ -611,8 +612,11 @@ def keeps_own():
         assert found == text, f"the settings of the owner in ~/{name} are not what they were: {found!r}"
 
 
-# A container that exists, for the plan.
-CONTAINER = """sudo sh -c 'mkdir -p /var/lib/docker/containers/0123 && echo "{\\"Name\\": \\"/db\\"}" >/var/lib/docker/containers/0123/config.v2.json'"""
+# A container that exists, for the plan: one port for everybody, and one for its own machine.
+PORTS = {"80/tcp": [{"HostIp": "", "HostPort": "8080"}], "5432/tcp": [{"HostIp": "127.0.0.1", "HostPort": "5432"}]}
+CONTAINER = "sudo mkdir -p /var/lib/docker/containers/0123" + "".join(
+    f" && echo {shlex.quote(json.dumps(content))} | sudo tee /var/lib/docker/containers/0123/{name} >/dev/null"
+    for name, content in (("config.v2.json", {"Name": "/db"}), ("hostconfig.json", {"PortBindings": PORTS})))  # fmt: skip
 
 
 def local_clock(zone):
@@ -674,6 +678,7 @@ def looks(firmware):
         wait_for("user", 300)
         time.sleep(20)
         no_timers()
+        ssh("user", CONTAINER)
         before = manifest()
         text = Command(log=f"{firmware}-plan").end(300)
         assert f"--erase {SERIAL[firmware]}" in text and "Nothing was changed" in text, text

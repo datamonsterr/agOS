@@ -71,17 +71,27 @@ priv fn drop_in(mut t: Tree, s: fleet.Service) {
     t.put_text("units/$name.d/zz-agos.conf", out)
 }
 
-pub fn service_unit(s: fleet.Service, path: str, scripts: str) -> str {
-    let out = "[Unit]\nDescription=${s.name}, from the config\nAfter=network.target\nStartLimitIntervalSec=0\n"
-    if s.user is .Agent { out.push("After=agos-home.service\n") }
+priv fn home_start(path: str, run: str) -> str {
+    "/bin/sh -c ${argument("export PATH=$path:$$PATH; $run")}"
+}
+
+pub fn service_unit(s: fleet.Service, path: str, scripts: str, home: bool = false) -> str {
+    let out = "[Unit]\nDescription=${s.name}, from the config\n"
+    if !home { out.push("After=network.target\n") }
+    out.push("StartLimitIntervalSec=0\n")
+    if !home && s.user is .Agent { out.push("After=agos-home.service\n") }
     if !s.on_fail.is_empty() { out.push("OnFailure=agos-failed@${s.name}.service\n") }
-    out.push(key_conditions(s))
-    out.push("${files_mark(s)}$scripts")
-    let start = if s.when is .OnConnect { to } && s.run.is_empty() { proxy(to) } else { "/bin/sh -c ${argument(s.run)}" }
-    out.push(service_section(s, path, start, true))
-    out.push(credentials(s))
+    if home {
+        out.push("$scripts[Service]\nExecStart=${home_start(path, s.run)}\n")
+    } else {
+        out.push(key_conditions(s))
+        out.push("${files_mark(s)}$scripts")
+        let start = if s.when is .OnConnect { to } && s.run.is_empty() { proxy(to) } else { "/bin/sh -c ${argument(s.run)}" }
+        out.push(service_section(s, path, start, true))
+        out.push(credentials(s))
+    }
     out.push(environment(s))
-    if !s.on_fail.is_empty() { out.push(note_stop(s.name)) }
+    if !s.on_fail.is_empty() { out.push(if home { note_home_stop(s.name) } else { note_stop(s.name) }) }
     out.push(match s.when {
         .Always => "Type=exec\nRestart=always\nRestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=60\n"
         .At { .. } | .OnChange { .. } => "Type=oneshot\n"
@@ -91,7 +101,7 @@ pub fn service_unit(s: fleet.Service, path: str, scripts: str) -> str {
     out
 }
 
-priv fn add_socket(mut t: Tree, s: fleet.Service, to: str, path: str) {
+priv fn add_socket(mut t: Tree, s: fleet.Service, to: str, path: str, dir: str) {
     let out = "${trigger_header(s, "Socket")}RemoveOnStop=yes\n"
     for port in listeners(s) { out.push("ListenStream=$port\n") }
     if !to.is_empty() && !s.run.is_empty() {
@@ -105,16 +115,18 @@ priv fn add_socket(mut t: Tree, s: fleet.Service, to: str, path: str) {
             "ss -Hltn --cgroup \"sport = :$${1##*:}\" | grep -Fq '/${s.name}.service'"
         }
         let wait = "PATH=/run/current-system/sw/bin; until $listens; do sleep 0.05; done"
-        unit.push("${service_section(s, path, proxy(to), false)}${environment(s)}Type=exec\n")
+        if dir == "units" { unit.push(service_section(s, path, proxy(to), false)) }
+        else { unit.push("[Service]\nExecStart=${proxy(to)}\n") }
+        unit.push("${environment(s)}Type=exec\n")
         unit.push("ExecStartPre=/bin/sh -c ${argument(wait)} sh ${argument(to)}\n")
-        t.put_text("units/$name", unit)
+        t.put_text("$dir/$name", unit)
         out.push("Service=$name\n")
     }
     out.push(more(s, true))
-    t.put_text("units/${s.name}.socket", out)
+    t.put_text("$dir/${s.name}.socket", out)
 }
 
-priv fn service_path(mut t: Tree, s: fleet.Service, index: Index) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn service_path(mut t: Tree, s: fleet.Service, index: Index, home: bool) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = ""
     for name in s.packages {
         let .Some(p) = index.find(name) else { continue }
@@ -125,11 +137,13 @@ priv fn service_path(mut t: Tree, s: fleet.Service, index: Index) -> str needs {
             }
             // A package of one file is the program itself. PATH needs a folder, with the version in its name.
             let folder = "programs/${at["/nix/store/".len()..]}"
-            t.put("$folder/${p.program}", .Link { to: at.clone() })
+            let program = program_file(p)
+            t.put("$folder/$program", .Link { to: at.clone() })
             path.push("/run/current-system/$folder:")
         }
     }
-    path.push("/run/current-system/sw/bin:/run/current-system/commands")
+    if !home { path.push("/run/current-system/sw/bin:") }
+    path.push("/run/current-system/commands")
     path
 }
 
@@ -144,40 +158,46 @@ priv fn scripts_mark(base: str, run: str) -> str needs { std.sys.Fs } fails { st
 }
 
 /// systemd starts the wanted units at boot. agos-check reads the same list and their ports.
-priv fn add_services(mut t: Tree, base: str, m: fleet.Machine, index: Index) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn add_services(mut t: Tree, base: str, m: fleet.Machine, services: Vec<fleet.Service>, index: Index, home: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
     let list = ""
     let keys = ""
-    for s in m.services {
+    let dir = if home { "home/units" } else { "units" }
+    for s in services {
         if s.is_drop_in() {
             drop_in(mut t, s)
             continue
         }
-        let programs = service_path(mut t, s, index)?
+        let programs = service_path(mut t, s, index, home)?
         if !s.keys.is_empty() { keys.push("${s.name} ${std.text.join(s.keys, " ")}\n") }
-        t.put_text("units/${s.name}.service", service_unit(s, programs, scripts_mark(base, s.run)?))
-        if !s.on_fail.is_empty() { t.put_text("units/agos-failed@${s.name}.service", failure_unit(s, programs)) }
+        t.put_text("$dir/${s.name}.service", service_unit(s, programs, scripts_mark(base, s.run)?, home))
+        if !s.on_fail.is_empty() {
+            let hook = if home { home_failure_unit(s, programs) } else { failure_unit(s, programs) }
+            t.put_text("$dir/agos-failed@${s.name}.service", hook)
+        }
         let (target, unit) = match s.when {
-            .Always => ("multi-user", "${s.name}.service")
+            .Always => (if home { "default" } else { "multi-user" }, "${s.name}.service")
             .At { calendar } => {
                 let timer = "[Timer]\nOnCalendar=${calendar.replace("%", "%%")}\nAccuracySec=1s\nPersistent=true\n"
-                t.put_text("units/${s.name}.timer", "$timer${more(s, true)}")
+                t.put_text("$dir/${s.name}.timer", "$timer${more(s, true)}")
                 ("timers", "${s.name}.timer")
             }
             .OnConnect { to } => {
-                add_socket(mut t, s, to, programs)
+                add_socket(mut t, s, to, programs, dir)
                 ("sockets", "${s.name}.socket")
             }
             .OnChange { path } => {
-                t.put_text("units/${s.name}.path", "${trigger_header(s, "Path")}PathChanged=${path.replace("%", "%%")}\n${more(s, true)}")
+                t.put_text("$dir/${s.name}.path", "${trigger_header(s, "Path")}PathChanged=${path.replace("%", "%%")}\n${more(s, true)}")
                 ("paths", "${s.name}.path")
             }
             .OnDemand => continue
         }
-        t.put("units/$target.target.wants/$unit", .Link { to: "../$unit" })
+        t.put("$dir/$target.target.wants/$unit", .Link { to: "../$unit" })
+        if home { continue }
         list.push(unit)
         if s.when is .Always { for port in listeners(s) { list.push(" $port") } }
         list.push("\n")
     }
+    if home { return }
     // All installed machines share a base, where this timer is off. Others have it in their own base.
     if m.auto_update && std.sys.Fs.exists("$base/agos/installed")? {
         t.put_text("units/agos-update.timer", "[Timer]\nOnBootSec=2min\nOnUnitActiveSec=10min\nRandomizedDelaySec=1min\n")

@@ -14,7 +14,9 @@ priv fn label(name: str, limit: u64) -> bool {
 }
 
 /// "type base64 comment", with a key of at least 68 characters, as the shortest type (ed25519) has.
-priv fn is_ssh_key(key: str) -> bool {
+priv fn is_ssh_key(line: str) -> bool {
+    let restricted = "restrict,command=\"/run/current-system/sw/bin/nix-daemon --stdio\" "
+    let key = std.text.strip_prefix(line, restricted) ?? line.clone()
     let known = key.starts_with("ssh-") || key.starts_with("ecdsa-") || key.starts_with("sk-")
     known && !key.contains("\n") && !key.contains("\r") && key.contains(" AAAA") && key.len() >= 80
 }
@@ -58,7 +60,7 @@ priv fn is_of_system(path: str, folder: bool = false) -> bool {
     for own in [
         "passwd", "group", "shadow", "gshadow", "subuid", "subgid", "machine-id", "resolv.conf", "hostname", "static",
         "adjtime", ".clean", "NIXOS", "localtime", "localtime.mode", "hostname.mode", "pam.d", "systemd/system",
-        "systemd/user", ssh, "agos", "udev/hwdb.d",
+        "systemd/user", ssh, "agos", "udev/hwdb.d", "nix/agos.conf", "nix/nix.conf", "nix/machines",
     ] { if path == "/etc/$own" || path.starts_with("/etc/$own/") { return true } }
     false
 }
@@ -77,9 +79,6 @@ priv fn service_problems(m: Machine, services: Vec<str>, paths: Vec<str>, mut fo
         // Only compose knows whether an empty command names a unit of the base.
         else if !s.run.is_empty() && s.run.trim() == "" { found.push(.NothingToRun { name, service }) }
         check_service(m.name, s, mut found)
-        if s.when is .At { calendar } && (calendar.trim() == "" || !only_has(calendar, " *:-/.,~")) {
-            found.push(.BadCalendar { name: m.name.clone(), service: s.name.clone(), calendar: calendar.clone() })
-        }
     }
     let files = m.all_files()
     for i in 0..files.len() {
@@ -159,6 +158,7 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
     // These share their parents with a path above or with the file being replaced.
     let reserved: Set<str> = Set.new()
     let _ = reserved.insert(".local/state/agos/settings")
+    let _ = reserved.insert(".local/state/agos/steps")
     if !m.home.git.ignore.is_empty() { let _ = paths.insert(".config/git/ignore") }
     for file in m.home.files {
         let ok = home_path(mut found, mut paths, m.name, file.path)
@@ -224,6 +224,8 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
     if git.lfs && !m.packages.contains("git-lfs") { found.push(.NoGitLfs { name: m.name.clone() }) }
     check_shell(mut found, m.name, m.home.shell, m.packages)
     check_ssh(mut found, m.name, m.home.ssh)
+    check_home_services(mut found, m.name, m.home.services)
+    check_steps(mut found, m, paths)
     for problem in agents_problems(m) { found.push(problem.to_invalid()) }
 }
 
@@ -237,6 +239,14 @@ pub fn problems(machine: Machine) -> Vec<Invalid> {
         paths.append_move(Vec.filled(m.services[i].files.len(), services[i].clone()))
     }
     let found: Vec<Invalid> = []
+    for part in machine.parts {
+        for text in part.refused { found.push(.Area { text: "machine \"${m.name}\": $text" }) }
+        for image in part.images {
+            if (try container_image(image)) is .Err(problem) {
+                found.push(.Area { text: "machine \"${m.name}\": ${problem.explain()}" })
+            }
+        }
+    }
     if !is_host_name(m.name) { found.push(.BadName { name: m.name.clone() }) }
     if m.timezone == "" || !only_has(m.timezone, "/_+-") || m.timezone.split("/").contains("") {
         found.push(.BadTimeZone { name: m.name.clone(), zone: m.timezone.clone() })
@@ -246,6 +256,7 @@ pub fn problems(machine: Machine) -> Vec<Invalid> {
         if !is_ssh_key(m.ssh_keys[i]) { found.push(.BadSshKey { name: m.name.clone(), key: m.ssh_keys[i].clone() }) }
     }
     check_ports(machine, m, services, mut found)
+    check_nix(machine, mut found)
     service_problems(m, services, paths, mut found)
     if m.watchdog_secs > 0 && m.watchdog_secs < 10 {
         found.push(.WatchdogTooShort { name: m.name.clone(), secs: m.watchdog_secs })

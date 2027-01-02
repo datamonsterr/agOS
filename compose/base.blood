@@ -51,6 +51,14 @@ priv fn check_base(base: str, m: fleet.Machine, built_for: fleet.Machine, folder
             found.push(.ServiceOfBase { machine: m.name.clone(), name: s.name.clone() })
         }
     }
+    if !m.home.services.is_empty() && is_dir("$base/etc/systemd/user")? {
+        let units = std.sys.Fs.list("$base/etc/systemd/user")?
+        for s in m.home.services {
+            if !s.name.starts_with("agos-") && !fleet.secret(s.name) && units.any({ u => u.name.starts_with("${s.name}.") }) {
+                found.push(.UserUnitOfBase { machine: m.name.clone(), name: s.name.clone() })
+            }
+        }
+    }
     let files = m.all_files()
     let agents: Map<str, str> = Map.new()
     if !files.is_empty() && m.home.agents != fleet.empty_agents() {

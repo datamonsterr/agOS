@@ -1,0 +1,41 @@
+namespace fleet
+
+/// Reasons that a backup part is refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum BackupInvalid {
+    BadName { backup: str }
+    NoFolders { backup: str }
+    BadFolder { backup: str, path: str }
+    BadTarget { backup: str }
+    InsideSource { backup: str }
+    MissingHostKey { backup: str }
+    BadHostKey { backup: str }
+    BadKeep { backup: str }
+    Credentials
+}
+
+pub fn BackupInvalid.explain(b: BackupInvalid) -> str {
+    match b {
+        .BadName { backup } =>
+            "backup \"$backup\": use 1 to 19 of a-z, 0-9 and -, with no - at the start or end"
+        .NoFolders { backup } =>
+            "backup \"$backup\": give at least one folder to copy"
+        .BadFolder { backup, path } =>
+            "backup \"$backup\": folder \"$path\" must be an absolute path with no control character or trailing \"\\\""
+        .BadTarget { backup } =>
+            "backup \"$backup\": target must start with \"/\", \"sftp:\" or \"s3:\" with no control character or trailing \"\\\""
+        .InsideSource { backup } =>
+            "backup \"$backup\": put the repository outside the folders being copied"
+        .MissingHostKey { backup } =>
+            "backup \"$backup\": sftp needs a host_key line for known_hosts"
+        .BadHostKey { backup } =>
+            "backup \"$backup\": host_key must be one line with no control character or trailing \"\\\""
+        .BadKeep { backup } =>
+            "backup \"$backup\": give restic --keep-* options on one line with a nonzero count, duration or a tag"
+        .Credentials => "backup: put credentials in /run/agos/keys, outside the public config"
+    }
+}
+
+pub fn BackupInvalid.to_invalid(b: BackupInvalid, name: str) -> Invalid {
+    .Area { text: "machine \"$name\": ${b.explain()}" }
+}

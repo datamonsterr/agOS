@@ -2,6 +2,7 @@
 # it was. Takes the folder of the config, or uses the one that you are in.
 #   agos apply [FOLDER]
 #   agos apply --base SYSTEM [FOLDER]    also changes to another base system
+unset NIX_CONFIG NIX_CONF_DIR NIX_USER_CONF_FILES
 base=
 if [[ ${1:-} == --base ]]; then
   base=$(realpath "$2")
@@ -58,6 +59,36 @@ take_lock() {
   until flock 9 && [[ -z $(find /run/agos-guard/first -mmin -2 2>/dev/null) ]]; do flock -u 9; sleep 0.2; done
 }
 compose() { "$from/agos/compose" "$from" "$(</proc/sys/kernel/hostname)" "$@" <<<"$fleet" || return 1; }
+show_nix() {
+  local status=0
+  "$from/sw/bin/nix" config show --json >"$1" 2>"$work/errors" || status=$?
+  [[ ! -s $work/errors ]] || sed -i "/^warning: you don't have Internet access; disabling some network-dependent features$/d" "$work/errors"
+  if ((status != 0)) || [[ -s $work/errors ]]; then
+    cat "$work/errors" >&2
+    echo "agos apply: cannot use the Nix settings, nothing changed" >&2
+    return 1
+  fi
+}
+# get_packages runs outside the lock. Read the two immutable systems, never the live /etc/nix.
+check_nix() {
+  local caches
+  NIX_CONF_DIR=$from/etc/nix
+  [[ -s $work/proposed ]] || return 0
+  if [[ $now/base -ef $from && -f $now/files/nix/agos.conf && $(<"$now/files/nix/agos.conf") == "$(<"$work/proposed")" ]]; then
+    NIX_CONF_DIR=$now/etc/nix
+    return 0
+  fi
+  # Some defaults depend on NIX_CONF_DIR, so use the same directory for both readings.
+  NIX_CONF_DIR=$work
+  ln -sfn "$from/etc/nix/nix.conf" "$work/nix.conf"
+  [[ ! -e $work/agos.conf ]] || rm "$work/agos.conf"
+  show_nix "$work/base.json"
+  mv "$work/proposed" "$work/agos.conf"
+  show_nix "$work/proposed.json"
+  python3 -IS "$from/agos/nix.py" "$work/base.json" "$work/proposed.json" >"$work/caches"
+  mapfile -t caches <"$work/caches"
+  download+=(--option substituters "${caches[0]}" --option trusted-public-keys "${caches[1]}")
+}
 # What the cache may not have, such as Claude Code, has a recipe here: a download from its maker.
 realise() { # NAME OF THE ROOT, PATHS...
   local root=$1 path recipe missing inputs=() options=()
@@ -70,10 +101,10 @@ realise() { # NAME OF THE ROOT, PATHS...
     [[ $root != own ]] || path=$(readlink -e "$recipe")
     inputs+=("$path")
   done
-  # No cache has these, and who asks one has a thread for it when Nix forks, see below.
-  [[ $root != own ]] || options=(--option substitute false)
+  # A download from its maker counts as a build, even on a machine that sends every build elsewhere.
+  [[ $root != own ]] || options=(--option substitute false --option max-jobs 1 --option builders '')
   # Keep Nix's exit code. A failed build or a wrong hash gets 100 or more.
-  nix-store --add-root "$work/$root" --realise "${inputs[@]}" "${options[@]}" >/dev/null || {
+  nix-store --add-root "$work/$root" --realise "${inputs[@]}" "${download[@]}" "${options[@]}" >/dev/null || {
     [[ $? == 1 ]] || exit 1
     missing=$(nix-store --check-validity --print-invalid "$@") || exit 1
     [[ -n $missing ]] || exit 1
@@ -149,18 +180,84 @@ for op in outputs:
     print(op)
 PY
 }
+# A one-entry manifest asks the registry for this machine's image without fetching its layers.
+# Keep it in the temporary folder, away from the images of any generation.
+image_digest() {
+  local lookup=("$from/sw/bin/podman" --root "$work/store" --runroot "$work/run" --tmpdir "$work/tmp" --storage-driver vfs)
+  timeout --foreground -k 2 15 "${lookup[@]}" manifest create localhost/lookup "docker://$1" </dev/null >/dev/null || return
+  "${lookup[@]}" manifest inspect localhost/lookup </dev/null | jq -er '.manifests[0].digest'
+}
+get_images() (
+  local image digest name status old tmp='' limit unsynced='' live=''
+  local store=/var/lib/agos/containers pulls=/var/lib/agos/image-pulls
+  local podman=("$from/sw/bin/podman" --root "$store" --runroot /run/agos-containers --tmpdir /run/agos-containers/libpod)
+  # A killed apply can leave a partial layer. Its lock in /run goes away on exit or reboot.
+  for old in "$pulls"/agos-apply.*; do
+    [[ -d $old ]] || continue
+    if [[ ! -d /run/${old##*/} ]] || flock -n 8 8<"/run/${old##*/}"; then rm -rf "$old"; fi
+  done
+  [[ ! -f $now/agos/images ]] || live=$'\n'$(<"$now/agos/images")$'\n'
+  for image in "$@"; do
+    if [[ $image != *@sha256:* && ! $image =~ ^(sha256:)?[0-9a-f]{64}$ ]]; then
+      if digest=$(image_digest "$image") && [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+        name=$image
+        [[ ${image##*/} != *:* ]] || name=${image%:*}
+        echo "agos apply: container image $image has no digest. Use $name@$digest" >&2
+        exit 1
+      fi
+      echo "agos apply: cannot look up $image. Use NAME@sha256:... or a local image ID" >&2
+      exit 3
+    fi
+    if "${podman[@]}" image exists "$image" </dev/null; then
+      # A sync waits for everything that agents write, so a live image does not ask for it again.
+      [[ $live == *$'\n'"$image"$'\n'* ]] || unsynced=1
+      continue
+    else status=$?; fi
+    ((status == 1)) || exit 1
+    if [[ $image != *@* ]]; then
+      echo "agos apply: container image $image is not in $store" >&2
+      exit 1
+    fi
+    if [[ -z $tmp ]]; then
+      # Lock our unique name before the directory on disk becomes visible to other applies.
+      exec 8<"$work"
+      flock 8
+      tmp=$pulls/${work##*/}
+      install -d -m 0700 "$tmp"
+      trap 'rm -rf "$tmp"' EXIT
+    fi
+    TMPDIR=$tmp timeout --foreground -k 5 1h "${podman[@]}" pull --retry 1 "$image" </dev/null >/dev/null || {
+      status=$?
+      limit=''
+      ((status != 124)) || limit=' within 1 h'
+      echo "agos apply: could not download $image$limit, nothing changed on $(</proc/sys/kernel/hostname)" >&2
+      exit 3
+    }
+    sync -f "$store"
+    unsynced=''
+  done
+  # Another apply may have finished a pull just before it was killed. Sync local imports too.
+  [[ -z $unsynced ]] || sync -f "$store"
+)
 # Downloads what the machine does not have yet, and keeps it from a cleanup until the end.
 get_packages() {
-  local path paths=() others=() own=() recipes=() tools_out tool
+  local path paths=() others=() own=() recipes=() images=() tools_out tool
+  local -x NIX_CONF_DIR XDG_CONFIG_HOME=$work XDG_CONFIG_DIRS=$work
+  local download=(--option connect-timeout 5 --option stalled-download-timeout 5 --option download-attempts 2)
   now=$(realpath /run/current-system)
   from=${base:-$(readlink "$now/base" || echo "$now")}
-  compose >"$work/packages"
+  compose --prepare "$work/proposed" >"$work/packages"
   # An older base system does not know this field, and would go on.
   [[ $fleet != '{"problems":['* ]] || { echo "agos apply: the config is wrong, see agos evaluate" >&2; exit 1; }
+  check_nix
   mapfile -t paths <"$work/packages"
   for path in "${paths[@]}"; do
     # What is live needs no download, and no second process.
-    if [[ ! -e $from/agos/downloads/${path##*/} ]] || is_live "$path"; then
+    if [[ $path == "image "* ]]; then
+      images+=("${path#image }")
+    elif [[ $path == "store "* ]]; then
+      others+=("${path#store }")
+    elif [[ ! -e $from/agos/downloads/${path##*/} ]] || is_live "$path"; then
       others+=("$path")
     else
       own+=("$path")
@@ -180,15 +277,19 @@ get_packages() {
   # example to copy from the cache, stays locked in the fork, and it waits forever. So in Nix 2.34, 2.35 and 2.36.
   realise others "${others[@]}"
   realise own "${own[@]}"
+  ((${#images[@]} == 0)) || get_images "${images[@]}"
 }
-get_packages
-got=$from
-# From here on alone, because the base must stay the same until the end. A download can take minutes, so
-# it comes before. When the base has changed since, the same names can be other packages.
-take_lock
-now=$(realpath /run/current-system)
-from=${base:-$(readlink "$now/base" || echo "$now")}
-[[ $from == "$got" ]] || get_packages
+# If a switch changed the base during a download, the same names can mean other packages.
+# Release the lock before trying again. A silent registry must never hold up another switch.
+while true; do
+  get_packages
+  got=$from
+  take_lock
+  now=$(realpath /run/current-system)
+  from=${base:-$(readlink "$now/base" || echo "$now")}
+  [[ $from != "$got" ]] || break
+  exec 9>&-
+done
 new=$(compose "$work/system")
 # The check reads the files of the new system before either system link changes.
 if [[ $new != "$now" ]]; then
@@ -218,7 +319,8 @@ if [[ -n $repair || -f $start && ( ! -f $previous || $(<"$start") != "$(<"$previ
   }
 fi
 # A switch that was cut off is not finished, see agos-activate.
-if [[ $new == "$now" && $live == "$new" && $new == "$(realpath /nix/var/nix/profiles/system)" ]]; then
+if [[ $new == "$now" && $live == "$new" && ! -e /run/agos-steps && $new == "$(realpath /nix/var/nix/profiles/system)" &&
+      ( ! -d $new/home/units || ! -f $new/agos/live || $(<"$new/agos/live") != *"session "* ) ]]; then
   [[ -z $repair ]] || AGOS_REPAIR_HOME=$repair timeout 60 "$now/sw/bin/agos-home" link /run/current-system
   echo "agos apply: this config is live already"
   exit 0

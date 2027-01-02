@@ -562,14 +562,14 @@ test "H7 removing nested settings keeps program edits, empty tables and the spel
     assert parse_v(keep.text)?.get("made")? == parse_v("{\"program\":4}")?
 }
 
-test "empty ssh emits no ssh leaves" {
+test "H8 empty ssh emits no ssh leaves" {
     let h = fleet.empty_home()
     let leaves = home_leaves(h)
     assert find_leaf(leaves, "ssh/config") == .None
     assert find_leaf(leaves, "ssh/known_hosts") == .None
 }
 
-test "ssh hosts and known_hosts render ssh/config and ssh/known_hosts with quoting and verbatim extra" {
+test "H8 SSH keeps host order, quotes key paths and writes extra options and known hosts verbatim" {
     let h = fleet.empty_home()
     h.ssh = fleet.Ssh {
         hosts: [
@@ -592,6 +592,7 @@ test "ssh hosts and known_hosts render ssh/config and ssh/known_hosts with quoti
                 identity_file: "/home/agent/.ssh/id personal"
                 identities_only: false
             },
+            fleet.SshHost { host: "github-*", port: 2222 },
         ]
         known_hosts: [
             "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
@@ -603,7 +604,7 @@ test "ssh hosts and known_hosts render ssh/config and ssh/known_hosts with quoti
         return
     }
     assert !cfg_run
-    assert cfg == "Host github-work\n  HostName github.com\n  User git\n  Port 22\n  IdentityFile /home/agent/.ssh/id_work\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n  ProxyCommand ssh -W %h:%p bastion\n\nHost github-personal\n  HostName github.com\n  User git\n  IdentityFile \"/home/agent/.ssh/id personal\"\n"
+    assert cfg == "Host github-work\n  HostName github.com\n  User git\n  Port 22\n  IdentityFile /home/agent/.ssh/id_work\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n  ProxyCommand ssh -W %h:%p bastion\n\nHost github-personal\n  HostName github.com\n  User git\n  IdentityFile \"/home/agent/.ssh/id personal\"\n\nHost github-*\n  Port 2222\n"
 
     let .Some((kh, kh_run)) = find_leaf(leaves, "ssh/known_hosts") else {
         assert false

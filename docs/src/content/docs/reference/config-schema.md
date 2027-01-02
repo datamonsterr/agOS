@@ -16,9 +16,9 @@ sidebar: { order: 2 }
 | `state_version` | NixOS release at first installation. Keep it fixed |
 | `timezone` | A name from `/etc/zoneinfo`, such as `Asia/Ho_Chi_Minh`. Defaults to `UTC` |
 | `ssh` | Open TCP port 22 for keys. Defaults to true. When off, no SSH server runs |
-| `ssh_keys` | Public key strings. The shape check requires an `ssh-`, `ecdsa-` or `sk-` prefix, a space followed by `AAAA` and at least 80 bytes |
+| `ssh_keys` | Public key strings. The shape check requires an `ssh-`, `ecdsa-` or `sk-` prefix, a space followed by `AAAA` and at least 80 bytes. See [remote builds](#remote-builds) for the one allowed command prefix |
 | `open_ports` | TCP ports open to every network. Use `ssh` for port 22. See [Ports](#ports) |
-| `packages` | Indexed package names from the first column of `agos search WORD` |
+| `packages` | Names from `agos search WORD` or full [Nix output paths](#nix-settings-and-caches) |
 | `services` | List of `Service`, see below. Empty when left out |
 | `files` | List of files in `/etc`, with optional `mode`, `owner` and `group`. Empty when left out |
 | `watchdog_secs` | 0 disables the watchdog. Otherwise at least 10 |
@@ -40,6 +40,64 @@ pub fn status_page(port: u64) -> Part {
 ```
 
 Set `parts: [status_page(8080)]` on a machine. The machine's own settings come first, followed by the parts in order. Each package is kept once. Service names, file paths and port rules must be unique across all parts and the machine, including the files and ports of services. A conflict names both places, such as `machine` and `parts[0]`. Changes to parts go live with `agos apply`.
+
+## Backups
+
+Mount a separate disk at `/mnt/backups` and add this part for a daily encrypted copy.
+
+```blood
+parts: [backup("data", ["/var/lib/app"], "/mnt/backups")]
+```
+
+Give root a [service key](#service-keys) at `/run/agos/keys/backup-data` with one line, `RESTIC_PASSWORD=your password`. Everything after `=` is literal. Keep the password somewhere safe off the machine. Supply it again after boot.
+
+For another machine, set `to` to `sftp:agent@backup.example:/backups`, set `host_key` to its verified `known_hosts` line and put the private SSH key in `/run/agos/keys/backup-data-ssh`. For `s3:`, add `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` lines to the password file. Tests check S3 only as generated text.
+
+If machines share a new repository, let the first machine finish one copy before adding the others. If the first copy may exceed the 12-hour limit per run, use a separate repository so another job cannot remove the data already copied. If initial setup was interrupted, empty the repository folder only after confirming that it has never held a copy.
+
+Use `at` for the schedule, `before` for a database dump and `on_fail` for a [failure hook](#failures-and-overrides). By default `keep` retains 7 daily, 5 weekly and 12 monthly copies for this host and backup name. To run now and restore one file into a new folder, use
+
+```sh
+sudo systemctl start backup-data.service
+out=$(mktemp -d)
+sudo /etc/backup/data restore latest --include /var/lib/app/notes.txt --target "$out"
+```
+
+Check the restored file count because restic can report success with zero files when the path is absent. The file is at `$out/var/lib/app/notes.txt`. For a shared repository or after an incomplete copy, run `sudo /etc/backup/data snapshots` and replace `latest` with the snapshot ID you want.
+
+## Containers
+
+Add `container(name, image, ports, folders, env, command, keys)` to `parts`. Only `name` and `image` are required. Include the registry in `NAME@sha256:…` or use the full ID of an image in `/var/lib/agos/containers`. With a tag alone, `agos apply` stops and suggests the current digest.
+
+After installation, run `agos apply` to fetch the images. Each apply downloads missing images before the switch, even when the config is unchanged. `agos undo` uses the previous image offline.
+
+Use `docker.io/library/mysql:8.4`, `docker.io/library/mongo:8` and `docker.io/library/influxdb:2` to get the digests, then pass the pinned images to `databases`. Create the host folders with write access for the user in each image. An undo keeps their data, including any database upgrades.
+
+```blood
+namespace fleet
+
+pub fn databases(mysql: str, mongo: str, influx2: str) -> Vec<Part> {
+    [
+        container("mysql", mysql, [], ["/srv/mysql:/var/lib/mysql"],
+            [EnvVar { name: "MYSQL_ROOT_PASSWORD_FILE", value: "/run/secrets/mysql-root" }],
+            "", ["mysql-root"]),
+        container("mongo", mongo, [], ["/srv/mongo:/data/db"], [], "mongod --bind_ip 127.0.0.1"),
+        container("influx", influx2, [], ["/srv/influx:/var/lib/influxdb2", "/srv/influx-config:/etc/influxdb2"]),
+    ]
+}
+```
+
+Map each image `VOLUME` you want to keep in `folders`. An unmapped volume starts empty on each restart. Append `:ro` for a read-only mount.
+
+The image reads [service keys](#service-keys) under `/run/secrets`. Keep secrets out of `env` and `command`. Quotes group command arguments. The host shell does no expansion.
+
+Podman runs as root on the host network. The image can reach localhost. Two programs cannot share a fixed port. For a non-root program choose a port above 1023. The firewall blocks incoming traffic unless a [port rule](#ports) opens it.
+
+If a database takes more than 10 seconds to start, apply with `ports` empty first, then open the port once the database is listening.
+
+Use `sudo podman --root /var/lib/agos/containers ps` to see these services. `docker ps` shows the agent's containers.
+
+Upgrades keep old images for undo. Once no saved generation needs an image, remove it with `sudo podman --root /var/lib/agos/containers rmi NAME@sha256:…`.
 
 ## Ports
 
@@ -86,6 +144,27 @@ Set `more: "[Service]\nIPAddressDeny=192.0.2.0/24\n"` on a service to block that
 Service { name: "user-1000.slice", run: "", more: "[Slice]\nIPAddressDeny=any\n" }
 ```
 
+## Nix settings and caches
+
+Add lines of `nix.conf` to a part. For example, limit local builds to two at once.
+
+```blood
+Part { nix: "max-jobs = 2\n" }
+```
+
+Use `extra-substituters` for the cache URL and `extra-trusted-public-keys` for its public key (`NAME:` followed by 44 base64 characters). Keep the base entries and use a distinct key name. Leave credentials out. Every cache except `https://cache.nixos.org/` requires a priority above 40, such as `?priority=50`, so Nix asks the official cache first. No other URL option is allowed. A trusted key can sign **any** path, including one the official cache serves.
+
+Machine and service `packages` also accept a whole `/nix/store/HASH-NAME` output path. agOS downloads missing outputs and never builds a derivation from a path. A valid path already on the machine needs no signature.
+
+`agos apply` checks the proposed settings before downloading, then writes `/etc/nix/agos.conf` and restarts the active daemon. Running builds continue. Use `agos undo` to restore the previous settings. You can change build capacity and platforms, caches, builders, time and connection limits, free space thresholds, `keep-outputs`, `keep-derivations` and `log-lines`. The checks catch mistakes. A config can still run code as root.
+
+### Remote builds
+
+1. On the build machine, add the requesting machine's `/etc/ssh/ssh_host_ed25519_key.pub` to `ssh_keys`. Prefix the line with `restrict,command="/run/current-system/sw/bin/nix-daemon --stdio" ` including the space. Never authorize the bare key.
+2. On the requesting machine, add one `build_on([Builder { host: "b1", host_key: key }])` to `parts`. Set `key` to the build machine's verified public host key line from that same path. Use a hostname or IPv4 address. The optional `jobs` defaults to 1. List all builders in that one call.
+
+Share a builder only among machines that trust one another. The restricted login permits only Nix, but a trusted Nix user effectively has root access. Other users there can read build inputs, and your machine accepts the results without a signature.
+
 ## Home profiles
 
 Share a profile by returning a `Home` from a function in `config/`. Set `home: my_home()` on each machine that shares the defaults. Use `home: box_home()` on the one that needs its own email address.
@@ -110,7 +189,7 @@ pub fn box_home() -> Home {
 
 `home.files` takes `HomeFile { path, text, run }` entries. Set `run` to make a file executable. Everybody can read the store, so keep secrets out of the profile, including Git settings.
 
-Give every file, settings file and folder its own path below the home folder. A path cannot contain empty, `.` or `..` parts or control characters. No entry can contain another. Leave `.gitconfig`, `.config/git/config`, `.local/state/agos/home` and `.local/state/agos/settings` free for Git and agOS, including their parents and descendants. A nonempty `git.ignore` list also reserves `.config/git/ignore`.
+Give every file, settings file and folder its own path below the home folder. A path cannot contain empty, `.` or `..` parts or control characters. No entry can contain another. Leave `.gitconfig`, `.config/git/config`, `.local/state/agos/home`, `.local/state/agos/settings` and `.local/state/agos/steps` free for Git and agOS, including their parents and descendants. A nonempty `git.ignore` list also reserves `.config/git/ignore`.
 
 Each `HomeFile` in the home of `agent` links to a read-only file. Its text changes with the system. If a program replaces the link with a file, the next `agos apply` refuses the whole change. [Move the file aside or change the profile](/agOS/guides/apply-and-undo/#check-and-switch) before trying again.
 
@@ -208,6 +287,33 @@ Alias and command names use ASCII letters, digits, `_`, `.`, `+` and `-`. Never 
 `projects` trusts every `.envrc` in the named folders and below. Choose folders whose code you trust. Start with `/` or `~/` and avoid `..`, the home folder and its parents. An empty list turns this off. Interactive shells load on entry and unload on exit. Elsewhere, review the file before running `direnv allow`. A project's `use flake` runs Nix through nix-direnv.
 
 Bash commands, scripts and Claude Code's Bash tool load the project of their starting directory. To run a command after changing directories, use `cd ~/dev/project && bash -c 'make'`.
+
+### User services and steps
+
+This profile starts an SSH agent before anyone logs in. Its step saves the current Git email whenever the profile's Git settings change.
+
+```blood
+namespace fleet
+
+pub fn session_home() -> Home {
+    let h = empty_home()
+    h.shell.env = [EnvVar { name: "SSH_AUTH_SOCK", value: "~/.local/state/agent.sock" }]
+    h.services = [Service { name: "key-agent", run: "mkdir -p ~/.local/state; if test -S \"$$SSH_AUTH_SOCK\"; then rm -f \"$$SSH_AUTH_SOCK\"; fi; exec ssh-agent -D -a \"$$SSH_AUTH_SOCK\"" }]
+    h.git.email = "agent@example.com"
+    h.steps = [Step { name: "git-email", run: "git config user.email >~/.local/state/git-email", reads: [".gitconfig"] }]
+    h
+}
+```
+
+`home.services` uses [Service](#service). The program starts in the home folder with the session bus, shell variables and Podman socket. Use `systemctl --user stop key-agent` and `journalctl --user-unit key-agent`. The next apply starts a stopped service. Each call to the user manager has a ten-second limit. Changing its `env` restarts it. Changing `shell.env` affects only new processes. A unit or mask in `~/.config/systemd/user` wins. Move it aside to use the profile's unit.
+
+Leave `user` at `.Agent`. Use a machine service for `files`, `keys`, `ports`, `open_ports` or ports below 1024. For a user socket, put `[Socket]\nListenStream=127.0.0.1:18080\n` in `more` with `.OnConnect {}`. A timer can add `[Timer]\nOnUnitActiveSec=5m\n` to run again five minutes after a start. The user manager has no network target. An `.Always` service retries after failure.
+
+Give each service and each step a unique name of 1–26 lowercase ASCII letters, digits or hyphens. Avoid a leading or trailing hyphen and the prefix `agos-`. Both need a nonempty `run`.
+
+`home.steps` runs in order at boot and after a change is kept or undone. Apply returns without waiting. A step runs when its command or a listed input differs from its last success. `reads` accepts profile paths and names from the machine's `packages`. `.gitconfig` includes folder identities. List `.config/git/ignore` separately.
+
+**Make steps safe to repeat.** A power cut can interrupt recording success in `~/.local/state/agos/steps/NAME`. Each step has an hour. A failure leaves later steps free to run and retries after a minute, then more slowly up to an hour. Use `agos check` to see unfinished steps and their last lines.
 
 ### Git
 

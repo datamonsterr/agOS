@@ -238,6 +238,8 @@
           (devVm { users.users.agent.openssh.authorizedKeys.keys = lib.mkForce [ dev.otherPublicKey ]; })
           .toplevel;
         dev-other-key = dev.otherKey;
+        # For dev/tests/backup.sh, so the VM runs backups without the internet.
+        restic = pkgs.restic;
         # For dev/stick test. The same QEMU as for dev/vm.
         stick-test-tools = pkgs.buildEnv {
           name = "agos-stick-test-tools";

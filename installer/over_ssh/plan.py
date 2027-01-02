@@ -114,6 +114,13 @@ def describe(facts):
         names = facts["containers"]
         lines.append(f"LOST       what {len(names)} container{'s' * (len(names) > 1)} wrote outside of a volume: {', '.join(names[:8])}{', ...' * (len(names) > 8)}. "
                      "It is in no copy. To keep it, use 'docker cp' or 'podman cp' first")  # fmt: skip
+    if facts["ports"]:
+        lines += closed(facts["ports"])
+    if facts["host_network"]:
+        lines.append(f"Closed     every port of {', '.join(facts['host_network'])}: Docker runs this in the network of the machine, so nobody can list its ports here. "
+                     "Each port that it listens on needs a line in the config")  # fmt: skip
+    if facts["podman"]:
+        lines.append("Closed     ports of Podman containers. They are not read: look with 'podman ps -a' and 'sudo podman ps -a' before the erase")
     for folder, kind in facts["elsewhere"]:
         lines.append(f"Not copied {folder}: it is another file system ({kind})")
     if facts["others"]:
@@ -122,6 +129,23 @@ def describe(facts):
         lines.append(f"Note       {facts['restricted_keys']} SSH keys with a restriction stay in ~/.ssh/authorized_keys, and do not open the installer")
     if facts["tailscale"] and not facts["tailnet"]:
         lines.append("Note       Tailscale is not signed in, and it will not be on agOS")
+    return lines
+
+
+def closed(ports):
+    """The published ports of the old containers, and the lines that open them in a machine of the config."""
+    names = [f"{name} {first}{f'-{last}' * (last > first)}{'/udp' * (protocol == 'udp')}" for name, first, last, protocol in ports]
+    rules = sorted({tuple(port[1:]) for port in ports})
+    # The short form knows only single ports of TCP.
+    short = [str(first) for first, last, protocol in rules if protocol == "tcp" and first == last]
+    long = [f"Port {{ number: {first}{f', to: {last}' * (last > first)}{', udp: true' * (protocol == 'udp')} }}"
+            for first, last, protocol in rules if protocol == "udp" or last > first]  # fmt: skip
+    lines = [f"Closed     ports of Docker containers that were open to other machines: {', '.join(names)}",
+             "           agOS keeps them closed until its config opens them, also for a container that you start again:"]  # fmt: skip
+    if short:
+        lines.append(f"             open_ports: [{', '.join(short)}]")
+    if long:
+        lines.append(f"             parts: [Part {{ ports: [{', '.join(long)}] }}]")
     return lines
 
 

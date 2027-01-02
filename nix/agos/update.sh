@@ -40,8 +40,11 @@ if [[ $firmware == /nix/store/* ]] && ! nix-store --check-validity "$firmware" 2
   get firmware.tar.zst
 fi
 # Nix takes only what has our signature or that of the official cache.
-nix-store --add-root "$dir/root" --realise "$base" --option extra-substituters "file://$dir/release" \
-  --option extra-trusted-public-keys "$(</etc/agos/release.pub)" >/dev/null
+unset NIX_CONFIG NIX_USER_CONF_FILES NIX_CONF_DIR
+official=cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
+nix-store --add-root "$dir/root" --realise "$base" \
+  --option substituters "file://$dir/release https://cache.nixos.org/" \
+  --option trusted-public-keys "$(</etc/agos/release.pub) $official" >/dev/null
 # With the programs of the new release, because they know its settings.
 XDG_CACHE_HOME=$dir/cache "$base/sw/bin/agos-apply" --base "$base" "$config" || {
   # A home file in the way or a failed package download can clear up before the next run.

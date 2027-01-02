@@ -73,7 +73,7 @@ priv fn has_section(s: Service, section: str) -> bool {
     }
 }
 
-priv fn check_more(name: str, s: Service, mut found: Vec<Invalid>) {
+priv fn check_more(name: str, s: Service, mut found: Vec<Invalid>, home: bool) {
     let socket = false
     let reserved: Vec<str> = ["User", "Group", "DynamicUser", "Slice", "ExecStart"]
     for (section, raw) in s.unit_lines() {
@@ -93,7 +93,9 @@ priv fn check_more(name: str, s: Service, mut found: Vec<Invalid>) {
         }
         let pair = std.text.split_once(line, "=") catch { NotFound => continue }
         let key = pair.before.trim()
-        if reserved.contains(key) {
+        if home && section == "Socket" && low_port(key, pair.after.trim()) {
+            found.push(SessionInvalid.LowPort { name: name.clone(), service }.to_invalid())
+        } else if reserved.contains(key) {
             found.push(ServiceInvalid.ReservedDirective { name: name.clone(), service, key }.to_invalid())
         } else if ((section == "Timer" || section == "Path") && key == "Unit") || (section == "Socket" && key == "Service") {
             found.push(ServiceInvalid.RetargetedUnit { name: name.clone(), service, section: section.clone(), key }.to_invalid())
@@ -112,7 +114,7 @@ priv fn check_more(name: str, s: Service, mut found: Vec<Invalid>) {
     }
 }
 
-priv fn check_service(machine: str, s: Service, mut found: Vec<Invalid>) {
+priv fn check_service(machine: str, s: Service, mut found: Vec<Invalid>, home: bool = false) {
     if s.user is .Named { name } && !is_user_name(name) {
         found.push(ServiceInvalid.BadUserName { name: machine.clone(), service: s.name.clone(), user: name.clone() }.to_invalid())
     }
@@ -127,7 +129,17 @@ priv fn check_service(machine: str, s: Service, mut found: Vec<Invalid>) {
             found.push(ServiceInvalid.BadUnitText { name: machine.clone(), service: s.name.clone(), field: field.clone() }.to_invalid())
         }
     }
+    if s.name == "nix-daemon" {
+        for var in ["NIX_CONFIG", "NIX_CONF_DIR", "NIX_USER_CONF_FILES"] {
+            if s.more.contains(var) || s.env.any({ v => v.name == var }) {
+                found.push(.Area { text: "machine \"$machine\": leave $var out of nix-daemon. Use Part.nix" })
+            }
+        }
+    }
     check_env(machine, s, mut found)
     check_keys(machine, s, mut found)
-    check_more(machine, s, mut found)
+    check_more(machine, s, mut found, home)
+    if s.when is .At { calendar } && (calendar.trim() == "" || !only_has(calendar, " *:-/.,~")) {
+        found.push(.BadCalendar { name: machine.clone(), service: s.name.clone(), calendar: calendar.clone() })
+    }
 }

@@ -3,12 +3,30 @@ namespace compose
 /// A system that is ready for "nix-store --import".
 pub struct Ready { pub path: str, pub archive: std.bytes.Bytes }
 
+const NIX32: str = "0123456789abcdfghijklmnpqrsvwxyz"
+
+// Only a whole output path. Giving nix-store a derivation would run a build.
+priv fn is_output_path(path: str) -> bool {
+    if !path.starts_with("/nix/store/") || path.len() < 45 || path.len() > 255 || path.byte(43) != '-' || path.ends_with(".drv") { return false }
+    let alphabet: [u8] = NIX32
+    for i in 11..43 {
+        if std.bytes.find_byte(alphabet, 0, alphabet.len(), path.byte(i)) == alphabet.len() { return false }
+    }
+    let name = path[44..]
+    if name == "." || name == ".." || name.starts_with(".-") || name.starts_with("..-") { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '+' && b != '-' && b != '.' && b != '_' && b != '?' && b != '=' { return false }
+    }
+    true
+}
+
 /// The hash in a store path, as Nix makes it: 256 bits folded to 160, and written from the last to the first.
 pub fn nix_hash(data: [u8]) -> str {
     let full = std.crypto.sha256(data)
     let digest: Vec<u8> = Vec.filled(20, 0)
     for i in 0..32 { digest[i % 20] = digest[i % 20] ^ full[i] }
-    let letters: [u8] = "0123456789abcdfghijklmnpqrsvwxyz"
+    let letters: [u8] = NIX32
     let out = std.bytes.Bytes.new()
     for k in 0..32 {
         let bit: u64 = (31 - k) * 5

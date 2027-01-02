@@ -96,9 +96,9 @@ once_and_missed_timer_across_restart() {
   config_units "$steady, $once" || return
   in_vm '[[ $(sudo wc -l < /var/lib/once/times) == 1 ]]' || { echo "unchanged apply re-ran once"; return 1; }
 
-  # Schedule both timers slightly ahead of VM UTC clock, halt before they fire, boot after they pass.
+  # Schedule both timers ahead of VM UTC clock, halt before they fire, boot after they pass.
   now=$(in_vm date -u +%s) || return
-  target=$((now + 6))
+  target=$((now + 15))
   target_cal=$(date -u -d "@$target" '+%Y-%m-%d %H:%M:%S')
   missed="Service { name: \"missed\", run: \"echo ran >> ran\", when: .At { calendar: \"$target_cal\" } }"
   nomiss="Service { name: \"nomiss\", run: \"echo ran >> ran\", when: .At { calendar: \"$target_cal\" }, more: \"[Timer]\\nPersistent=false\\n\" }"
@@ -107,14 +107,21 @@ once_and_missed_timer_across_restart() {
 
   # halt cuts the power. Keep the first boot's evidence and the timer stamp on disk.
   in_vm '[[ $(sudo wc -l < /var/lib/once/times) == 1 ]] && sudo sync -f /var/lib/once/times' || return
+  now=$(in_vm date -u +%s) || return
+  ((now < target)) || { echo "timer time already reached before halt (now=$now, target=$target)"; return 1; }
   halt
   while (($(date -u +%s) < target + 2)); do sleep 0.5; done
   up "$(<"$state/vm")" && make_outside || return
 
-  in_vm 'agos-check &&
-    [[ $(sudo wc -l < /var/lib/once/times) == 2 ]] &&
-    [[ $(sudo wc -l < /var/lib/missed/ran) == 1 ]] &&
-    ! sudo test -e /var/lib/nomiss/ran' || { echo "unexpected state after restart"; return 1; }
+  in_vm 'set -eu
+    agos-check
+    once_n=$(sudo test -e /var/lib/once/times && sudo sh -c "wc -l < /var/lib/once/times" || echo missing)
+    missed_n=$(sudo test -e /var/lib/missed/ran && sudo sh -c "wc -l < /var/lib/missed/ran" || echo missing)
+    nomiss_n=$(sudo test -e /var/lib/nomiss/ran && sudo sh -c "wc -l < /var/lib/nomiss/ran" || echo absent)
+    if [[ $once_n != 2 || $missed_n != 1 || $nomiss_n != absent ]]; then
+      echo "unexpected state after restart: once=$once_n (want 2), missed=$missed_n (want 1), nomiss=$nomiss_n (want absent)"
+      exit 1
+    fi' || return 1
   # Opposite: RemainAfterExit=no fails agos-check.
   ! config_units "$steady, Service { name: \"once\", run: \"echo once >> times\", more: \"[Service]\\nType=oneshot\\nRemainAfterExit=no\\nRestart=no\\n\" }" >/dev/null 2>&1 || { echo "RemainAfterExit=no was accepted"; return 1; }
 }

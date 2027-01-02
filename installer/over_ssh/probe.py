@@ -1,5 +1,6 @@
 """Looks at the old Linux and changes nothing. installer/remote sends this and files.py to its Python."""
 
+import ipaddress
 import json
 import os
 import pwd
@@ -231,6 +232,44 @@ def look_at_containers(root=""):
     return sorted(found)
 
 
+def look_at_ports(home, root=""):
+    """ports: [container, first port, last port, protocol] of what Docker opens to other machines, also for containers that
+    do not run. The plan must say what it cannot list: a container in the network of the machine has no list of ports, and
+    Podman has its own in a database."""
+    found, host_network = set(), set()
+    folder = f"{root}/var/lib/docker/containers"
+    broken = (ValueError, KeyError, TypeError, AttributeError)
+    for one in listed(folder):
+        try:
+            name = json.loads(read(f"{folder}/{one}/config.v2.json"))["Name"].lstrip("/")
+        except broken:
+            name = one[:12]
+        try:
+            settings = json.loads(read(f"{folder}/{one}/hostconfig.json"))
+            if settings.get("NetworkMode") == "host":
+                host_network.add(name)
+                continue
+            ports = [(inside, place) for inside, places in settings["PortBindings"].items() for place in places or []]
+        except broken:
+            continue
+        for inside, place in ports:
+            try:
+                protocol = inside.split("/")[1]
+                # Without a number, each start takes another one.
+                first, _, last = place["HostPort"].partition("-")
+                first, last = int(first), int(last or first)
+                # No address means all of them.
+                local = ipaddress.ip_address(place.get("HostIp") or "0.0.0.0").is_loopback
+            except (*broken, IndexError):
+                continue
+            # SSH is open already, and the config refuses its number.
+            if protocol in ("tcp", "udp") and not local and 0 < first <= last < 65536 and (first, last, protocol) != (22, 22, "tcp"):
+                found.add((name, first, last, protocol))
+    stores = [f"{root}{top}/containers/storage" for top in ("/var/lib", home + "/.local/share")]
+    podman = any(read(f"{store}/{one}/containers.json") not in ("", "[]", "null") for store in stores for one in listed(store) if one.endswith("-containers"))
+    return dict(ports=[list(port) for port in sorted(found)], host_network=sorted(host_network), podman=podman)
+
+
 def look_at_home(home, devices, problems):
     """The home folder is what matters most, so it must be on what is copied. Names what is mounted below it."""
     elsewhere = []
@@ -260,7 +299,7 @@ def facts(user, rules):
                 problems.append(f"{work} is a Git checkout that is only in memory. Move it below {home.pw_dir}")
     zone = os.path.realpath("/etc/localtime").partition("/zoneinfo/")[2] or read("/etc/timezone")
     return dict(
-        disks, **look_at_keys(home.pw_dir), **look_at_network(), **look_at_grub(problems), **look_at_tailscale(problems),
+        disks, **look_at_keys(home.pw_dir), **look_at_network(), **look_at_grub(problems), **look_at_tailscale(problems), **look_at_ports(home.pw_dir),
         version=1, elsewhere=look_at_home(home.pw_dir, devices, problems), containers=look_at_containers(), user=user, uid=home.pw_uid, gid=home.pw_gid, home=home.pw_dir, home_is_folder=os.path.isdir(home.pw_dir) and not os.path.islink(home.pw_dir),
         name=os.uname().nodename.split(".")[0], arch=os.uname().machine,
         system=re.sub(r'.*^PRETTY_NAME="?([^"\n]*).*', r"\1", read("/etc/os-release"), flags=re.S | re.M),

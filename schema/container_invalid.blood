@@ -1,0 +1,32 @@
+namespace fleet
+
+/// Reasons that a container definition is refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum ContainerInvalid {
+    BadImage { image: str }
+    NoRegistry { full: str }
+    BadFolder { folder: str }
+    DuplicateFolder { target: str }
+    PodmanEnv { name: str }
+    BadCommand
+    Secret
+}
+
+pub fn ContainerInvalid.explain(c: ContainerInvalid) -> str {
+    match c {
+        .BadImage { image } =>
+            "container image ${std.json.encode(image)} must be NAME@sha256:... or a full image ID"
+        .NoRegistry { full } => "container image needs a registry. Write $full"
+        .BadFolder { folder } =>
+            "container folder ${std.json.encode(folder)} must be \"/here:/there\" or \"/here:/there:ro\" with no \"..\", control characters or trailing \"\\\""
+        .DuplicateFolder { target } =>
+            "container folder target \"$target\" is mounted twice"
+        .PodmanEnv { name } => "leave $name out of the container environment. It configures Podman on the host"
+        .BadCommand => "container command needs balanced quotes and no control characters or trailing backslash"
+        .Secret => "remove the private key or token from the container settings. Use keys instead"
+    }
+}
+
+pub fn ContainerInvalid.to_invalid(c: ContainerInvalid) -> Invalid {
+    .Area { text: c.explain() }
+}

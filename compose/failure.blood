@@ -36,3 +36,21 @@ priv fn failure_unit(s: fleet.Service, path: str) -> str {
     out.push("ExecCondition=+/bin/sh -c ${argument(gate)}\nExecStartPre=+/bin/sh -c ${argument(read)}\n")
     out
 }
+
+/// A helper queued during a switch may run when the switch has already finished.
+priv fn note_home_stop(name: str) -> str {
+    let stop = "PATH=/run/current-system/sw/bin; if test -e /run/agos-session.lock && ! flock -sn /run/agos-session.lock true; then touch \"$$1\"; else rm -f \"$$1\"; fi"
+    "ExecStopPost=-/bin/sh -c ${argument(stop)} sh %t/agos-stopped-$name\n"
+}
+
+priv fn home_failure_unit(s: fleet.Service, path: str) -> str {
+    let gate = "PATH=/run/current-system/sw/bin; stamp=$$1; "
+    gate.push("if test -e $$stamp && test $$(( $$(date +%s) - $$(stat -c%Y $$stamp) )) -lt 3600; then exit 1; fi; touch $$stamp")
+    let run = "/run/current-system/sw/bin/journalctl --user -q --no-pager -o cat -n 50 \"_SYSTEMD_INVOCATION_ID=$$MONITOR_INVOCATION_ID\" | "
+    run.push("/run/current-system/sw/bin/timeout -k 1 30 /bin/sh -c \"$$1\"")
+    let out = "[Unit]\nStartLimitIntervalSec=0\nConditionPathExists=!%t/agos-stopped-${s.name}\n"
+    out.push("[Service]\nType=oneshot\n${environment(s)}")
+    out.push("ExecCondition=/bin/sh -c ${argument(gate)} sh %t/agos-hour-${s.name}\n")
+    out.push("ExecStart=-${home_start(path, run)} sh ${argument(s.on_fail)}\n")
+    out
+}

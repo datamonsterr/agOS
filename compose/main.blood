@@ -4,6 +4,8 @@ namespace compose
 ///     one JSON request and reply per line, so even a retry uses the same process
 /// compose BASE MACHINE <config.json
 ///     prints the store paths of the packages in the config. They must be there for the next step
+/// compose BASE MACHINE --prepare CONF <config.json
+///     also writes the proposed agos.conf, lists container images and marks packages without a recipe
 /// compose BASE MACHINE OUT <config.json
 ///     writes the new system to OUT, for "nix-store --import", and prints its store path
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
@@ -13,7 +15,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             merges()?
             return 0
         }
-        if args.len() != 2 && args.len() != 3 { fail Wrong { text: "usage: compose BASE MACHINE [OUT] <config.json" } }
+        let prepare = args.len() == 4 && args[2] == "--prepare"
+        if !prepare && args.len() != 2 && args.len() != 3 { fail Wrong { text: "usage: compose BASE MACHINE [OUT | --prepare CONF] <config.json" } }
         let base = args[0].clone()
         let config = std.json.decode<Config>(std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?)?
         let all = config.machines
@@ -31,8 +34,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let wrong = problems(base, all[at], built_for, index, config.folders)?
         for problem in wrong { std.sys.Stdio.eprintln(explain(problem)) }
         if wrong.len() + config.problems.len() + invalid.len() > 0 { return 1 }
-        if args.len() == 2 {
-            for path in package_paths(all[at], index) { std.sys.Stdio.write_out("$path\n")? }
+        if args.len() == 2 || prepare {
+            if prepare {
+                std.sys.write_text(args[3], nix_settings(all[at]))?
+                for image in images(all[at]) { std.sys.Stdio.write_out("image $image\n")? }
+            }
+            for path in package_paths(all[at], index, prepare) { std.sys.Stdio.write_out("$path\n")? }
             for path in config.folders.values_view() { std.sys.Stdio.write_out("$path\n")? }
             return 0
         }

@@ -84,6 +84,8 @@ rec {
       guard
       coreutils
       findutils
+      gnused
+      jq
       nix
       python3
       util-linux
@@ -201,6 +203,7 @@ rec {
     ];
     runtimeEnv = {
       LIVE_FILES = "${./live.py}";
+      USER_VARIABLES = "${./session.py}";
       SSHD = "${lib.getExe' openssh "sshd"}";
       SYSTEMD_SYSCTL = "${systemd}/lib/systemd/systemd-sysctl";
       UDEV_LIB = "${systemd}/lib/udev";

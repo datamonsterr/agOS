@@ -73,11 +73,11 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U8 | load or block a kernel module, set its options, and add one that CI built, or firmware | 1,051 | ⬜ |
 | U9 | set an environment variable for every program, also for services and commands over SSH | 891 | ⬜ |
 | U10 | have a folder made with an owner and rights, and old files in it deleted | 812 | ✅ |
-| U11 | run a container image as a service | 317 | ⬜ |
+| U11 | run a container image as a service | 317 | ✅ |
 | U12 | start a virtual machine with KVM, UEFI and a network, and throw it away or have it back after a restart | 477 | ⬜ |
 | U13 | run and build programs for another processor, such as arm64, and start a file of another format, such as an AppImage | 401 | ⬜ |
-| U14 | add a package cache with its key, and set the limits of the Nix daemon | 1,176 | ⬜ |
-| U15 | build on another machine | 212 | ⬜ |
+| U14 | add a package cache with its key, and set the limits of the Nix daemon | 1,176 | ✅ |
+| U15 | build on another machine | 212 | ✅ |
 | U16 | trust the certificate of a company or a test server, in every program | 191 | ⬜ |
 | U17 | give a name an address, choose the DNS servers, and add another source of names, such as mDNS | 889 | ⬜ |
 | U18 | use a device without root, or start a service when it appears: a phone, a USB or serial port, a camera | 793 | ✅ |
@@ -87,13 +87,13 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U22 | have a database for a project, ready with a user and a password file | 330 | ⬜ |
 | U23 | set a fixed address or a wireless network, without losing the machine when it is wrong | 1,062 | ⬜ |
 | U24 | join a private network without a person, such as Tailscale or WireGuard | 836 | ⬜ |
-| U25 | start the containers of a project with Docker commands, Compose files and the Docker socket, without root | 885 | ⬜ |
+| U25 | start the containers of a project with Docker commands, Compose files and the Docker socket, without root | 885 | ✅ |
 | U26 | give one program more rights than its user has (setuid or a capability), and not the whole command | 146 | ⬜ |
 | U27 | add the driver libraries for graphics, video and computing on a GPU or NPU, for programs and containers | 895 | ⬜ |
 | U28 | choose where the memory goes when it is full: a swap file, a swap disk or compressed memory | 947 | ⬜ |
 | U29 | have an encrypted disk on a machine that still starts again without a person, and reach it over the network when that fails | 390 | ⬜ |
 | U30 | give a service a key by its name, as a file or a variable, and the new value after a change | 700 | ✅ |
-| U31 | keep copies of a folder or a database on another machine, and bring one file back | 361 | ⬜ |
+| U31 | keep copies of a folder or a database on another machine, and bring one file back | 361 | ✅ |
 | U32 | run a program when a service fails, with its last log lines | 223 | ✅ |
 | U33 | say what must work after each change, so that a change that breaks it is taken back | 37 | ⬜ |
 | U34 | choose the fonts that a browser, a PDF and a picture of a page use | 1,047 | ⬜ |
@@ -114,13 +114,13 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | H5 | sets environment variables and the search path, also for the user's services and commands over SSH | 1,020 | ✅ |
 | H6 | writes the settings of any tool as JSON, TOML, YAML, INI or lines of key and value from Blood values, and starts it in each shell | 1,081 | ✅ |
 | H7 | sets keys in a file that a program also changes itself: ours win, and the others stay | 461 | ✅ |
-| H8 | sets the SSH client: hosts, order, keys, and known hosts | 852 | ⬜ |
+| H8 | sets the SSH client: hosts, order, keys, and known hosts | 852 | ✅ |
 | H9 | loads the environment of a project when a shell enters its folder, without a question | 957 | ✅ |
-| H10 | runs services, sockets and timers of the user, and starts them again when their settings change | 960 | ⬜ |
+| H10 | runs services, sockets and timers of the user, and starts them again when their settings change | 960 | ✅ |
 | H11 | gives Claude Code, Codex and OpenCode the same instructions, skills, commands and subagents from one source, next to those that an agent adds | 625 | ✅ |
 | H12 | gives each of them the same MCP servers in its own format, with keys by name and never as text | 407 | ✅ |
 | H13 | sets the model, permissions, hooks and status line of each agent, and keeps what the agent changes | 502 | ✅ |
-| H14 | runs a program once after a change of the profile, and says so when it fails | 906 | ⬜ |
+| H14 | runs a program once after a change of the profile, and says so when it fails | 906 | ✅ |
 | H15 | puts a large file, a binary file or a whole folder next to the config into the home folder | 501 | ✅ |
 | H16 | gives an agent a plugin or a folder of skills from a repository, at a fixed version | 480 | ⬜ |
 | H17 | chooses which program opens a web address, a file type or the address scheme of an app, on the machine and in a box | 507 | ⬜ |
