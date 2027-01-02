@@ -9,16 +9,16 @@ builds=(dev-emulate-bins)
 arm64_runs() {
   make_project || return
   remote_bash "$bin/arm64" <<'SH' | grep -Fx arm64-ok
-[[ $("$1") == 1000:1000 ]]
-[[ $(sudo "$1") == 0:0 ]]
+"$1" | grep -Fx 1000:1000
+sudo "$1" | grep -Fx 0:0
 rootfs=$(mktemp -d /var/tmp/arm64.XXXXXX)
 trap 'sudo rm -rf "$rootfs"' EXIT
 mkdir -p "$rootfs"/{dev,proc,sys,tmp}
 cp "$1" "$rootfs/arm64"
-[[ $(sudo podman run --rm --network=none --rootfs "$rootfs" /arm64) == 0:0 ]]
-[[ $(podman run --rm --network=none --rootfs "$rootfs" /arm64) == 0:0 ]]
+sudo podman run --rm --network=none --rootfs "$rootfs" /arm64 | grep -Fx 0:0
+podman run --rm --network=none --rootfs "$rootfs" /arm64 | grep -Fx 0:0
 cd ~/dev/app
-[[ $(agos box run -- "$1") == 1000:1000 ]]
+agos box run -- "$1" | grep -Fx 1000:1000
 agos box rm
 echo arm64-ok
 SH
@@ -31,7 +31,7 @@ trap 'sudo rm -rf "$dir"' EXIT
 [[ ,$(findmnt -no OPTIONS -T "$dir"), != *,nosuid,* ]]
 sudo install -o root -m 4755 "$1" "$dir/arm64"
 [[ -u $dir/arm64 && $(stat -c %u "$dir/arm64") == 0 ]]
-[[ $("$dir/arm64") == 1000:1000 ]]
+"$dir/arm64" | grep -Fx 1000:1000
 grep -Eq '^flags: [^C]+$' /proc/sys/fs/binfmt_misc/aarch64-linux
 echo setuid-ok
 SH
