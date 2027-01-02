@@ -481,14 +481,25 @@ test "H16 mcp-keys escapes spaces and newlines in plugin server names" {
         std.sys.write_text("$PLUG_DIR/skills/s1/SKILL.md", "---\nname: s1\ndescription: S1\n---\nBody\n")?
         std.sys.write_text(
             "$PLUG_DIR/.mcp.json",
-            "{\"my mcp\":{\"command\":\"/bin/m\",\"env\":{\"TOK1\":\"$${TOK1}\"}},\"line\\nname\":{\"command\":\"/bin/m2\",\"env\":{\"TOK2\":\"$${TOK2}\"}}}",
+            "{\"my mcp\":{\"command\":\"/bin/m\",\"env\":{\"TOK1\":\"$${TOK1}\"}},\"line\\nname\":{\"command\":\"/bin/m2\",\"env\":{\"TOK2\":\"$${TOK2}\"}},\"bad url\":{\"url\":\"https://example.com\"},\"my-mcp\":{\"command\":\"/bin/good\"},\"a:b@c/d.e_1\":{\"command\":\"/bin/also-good\"}}",
         )?
         let m = machine([])
         m.home.agents.plugins = [fleet.Plugin { name: "sp", from: "p/sp" }]
         let folders: Map<str, str> = Map.new()
         folders.insert("p/sp", PLUG_DIR.clone())
+        let (loaded, errs) = load_plugins(m, folders, Map.new())?
+        assert errs == []
+        for name in ["my mcp", "line\\nname", "bad url"] {
+            assert loaded[0].warnings.any { w => w.contains("sp") && w.contains(name) && w.contains("Codex") }
+        }
         let t = tree(BASE, m, index(), [], folders)?
+        let cx = text_of(t, "home/agents/codex/config.toml")?
+        assert !cx.contains("my mcp") && !cx.contains("line\\nname") && !cx.contains("bad url")
+        assert cx.contains("my-mcp") && cx.contains("a:b@c/d.e_1")
+        let oc = text_of(t, "home/agents/opencode/opencode.json")?
+        assert oc.contains("my mcp") && oc.contains("line\\nname") && oc.contains("bad url")
         let keys = text_of(t, "home/agents/mcp-keys")?
+        assert keys.contains("my%20mcp TOK1") && keys.contains("line%0Aname TOK2")
         let lines = keys.lines()
         assert lines.len() == 2
         for line in lines {

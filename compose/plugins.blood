@@ -61,6 +61,15 @@ priv fn is_env_ident(name: str) -> bool {
     true
 }
 
+priv fn codex_mcp_name(name: str) -> bool {
+    let extra = std.bytes.ByteSet.of("_:@/.-")
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && !extra.contains(b) { return false }
+    }
+    !name.is_empty()
+}
+
 priv enum VarPart {
     Lit { text: str }
     Var { name: str }
@@ -339,6 +348,11 @@ priv fn read_mcp_file(path: str, plugin_name: str, root: str, has_codex: bool, h
             continue
         }
         res.raw_count += 1
+        let cx_ok = has_codex && codex_mcp_name(sname)
+        if has_codex && !cx_ok {
+            res.warnings.push("plugin \"$plugin_name\": MCP server ${quote(sname)} has an unsupported name and is skipped for Codex")
+            if !has_oc { continue }
+        }
         let vars: Vec<str> = []
         if !cmd_raw.is_empty() {
             let cmd_parts = match parse_var_str(cmd_raw, root, mut vars) {
@@ -359,7 +373,6 @@ priv fn read_mcp_file(path: str, plugin_name: str, root: str, has_codex: bool, h
                 }
                 continue
             }
-            let cx_ok = has_codex
             for (k, p) in env_entries {
                 if cx_ok && has_var(p) && !is_env_ident(k) {
                     res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" uses invalid shell variable name ${quote(k)} and is skipped for Codex")
@@ -380,7 +393,7 @@ priv fn read_mcp_file(path: str, plugin_name: str, root: str, has_codex: bool, h
                 .Err(why) => { if has_codex || has_oc { res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" $why and is skipped for Codex/OpenCode") }; continue }
             }
             for vn in vars { res.vars.push((sname.clone(), vn.clone())) }
-            if has_codex {
+            if cx_ok {
                 if build_url_codex(plugin_name, sname, url_parts, headers, mut res.warnings) is .Some(val) {
                     res.codex.push((sname.clone(), val))
                 }

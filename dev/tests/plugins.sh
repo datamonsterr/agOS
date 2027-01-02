@@ -462,6 +462,7 @@ pub fn test_home() -> Home {
 }" >"$state/apply-tricky" 2>&1 || { cat "$state/apply-tricky"; return 1; }
   cat "$state/apply-tricky"
   grep -q 'BAD-KEY' "$state/apply-tricky" && grep -q 'CLAUDE_PLUGIN_ROOT' "$state/apply-tricky" || return 1
+  grep -q 'tricky.*my mcp.*skipped for Codex' "$state/apply-tricky" || { echo "missing Codex skip warning"; return 1; }
 
   in_vm bash -s -- "$plug_token" <<'SH' || return 1
     set -eu
@@ -472,6 +473,8 @@ pub fn test_home() -> Home {
     agos check >/tmp/agos-plugins/check-tricky.out 2>&1 || { cat /tmp/agos-plugins/check-tricky.out; exit 1; }
     grep -q 'my%20mcp needs PLUG_TOKEN' /tmp/agos-plugins/check-tricky.out || { cat /tmp/agos-plugins/check-tricky.out; exit 1; }
     grep -q 'goodmcp needs PLUG_TOKEN' /tmp/agos-plugins/check-tricky.out || { cat /tmp/agos-plugins/check-tricky.out; exit 1; }
+    codex mcp list --json </dev/null >/tmp/agos-plugins/cx-tricky.json
+    jq -e 'any(.[]; .name == "goodmcp") and all(.[]; .name != "my mcp")' /tmp/agos-plugins/cx-tricky.json >/dev/null
     timeout 45 codex exec --skip-git-repo-check 'hi' </dev/null >/tmp/agos-plugins/cx-tricky.out 2>&1 || { cat /tmp/agos-plugins/cx-tricky.out; exit 1; }
     root=$(readlink /run/current-system/home/agents/plugins/tricky)
     [[ $root == /nix/store/*"/sub \$HOME 'q' \${TAG}" ]]
@@ -483,6 +486,7 @@ pub fn test_home() -> Home {
     opencode service stop </dev/null >/dev/null 2>&1 || true
     rm -f /tmp/agos-plugins/mcp.log
     timeout 30 opencode mcp list </dev/null >/tmp/agos-plugins/oc-tricky.txt 2>&1
+    grep -qE 'my mcp[[:space:]]+connected' /tmp/agos-plugins/oc-tricky.txt || { echo "missing original OpenCode MCP name"; exit 1; }
     grep -qxF "$expected" /tmp/agos-plugins/mcp.log || { echo "wrong OpenCode MCP root"; exit 1; }
     # Seed untouched manual user skill before removal test.
     mkdir -p ~/.claude/skills/manual-keep
