@@ -137,6 +137,7 @@ jobs:
                   ;;
                 lists)
                   dev/vm ssh "$tool prepare G6"
+                  dev/vm ssh "ln -s $tool eval/eval"
                   dev/vm ssh 'cat >eval/old.blood' <eval/box.blood
                   for file in box.blood test_left.py processes.py; do
                     dev/vm ssh "cat >eval/$file" <"$ruler/eval/$file"
@@ -156,12 +157,13 @@ jobs:
               }
               '''
               shell = cmd[2].replace('echo "$1 start', '''local label=$1
+                if [[ $2 == networks ]]; then label=lsns; fi
                 if [[ $1 == ls ]]; then
                   if [[ $2 == -d ]]; then label=containers; else label=netns; fi
                 fi
                 echo "$label start''').replace('echo "$1 end', 'echo "$label end')
               shell = shell.replace("set -o pipefail\n", "set -o pipefail\n" + timer)
-              for tool in ["ps -eo", "lsns -nr", "ss -Hlntu"]:
+              for tool in ["ps -eo", "lsns -nr", '"$2" networks /proc', "ss -Hlntu"]:
                   shell = shell.replace(tool, "timed " + tool)
               cmd[2] = shell
               return cmd
