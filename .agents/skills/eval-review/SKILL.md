@@ -49,8 +49,9 @@ of `plan` in `eval/guest.blood`. Metrics without turns of their own, such as `ki
 that a slow minute hits only one eval. Two whole runs, one after the other, show the computer and not the eval: with the same eval, G5 `one` gave 912 and
 2693 ms there on 2027-01-02.
 
-- N is TIMES of the plan, not less and not more. Show how many samples each side got, next to `samples` in `goals.json`. A table with too
-  few does not count, and runs once more: `ssh` of G1 has as many as there was time for. Too few twice is a 0.
+- N is TIMES of the plan, not less and not more. Show how many samples each side got for each metric, next to `samples` in `goals.json`. All keys of a goal
+  count together, as in `finish`: `left` of G6 comes from three. When a metric still has too few, run the tables that give it once more, and count only the
+  new ones: `ssh` of G1 has as many samples as there was time for. Too few twice is a 0.
 - A key with `starts` in the plan, today G5 `ten`, is slow in the first rounds after a start. `table` gives both versions one start together. So here each
   version gets that many starts of its own, alternately, with TIMES / `starts` rounds after each, and all its samples are scored together.
 - `table` takes only the program of `eval/` in two versions. `dev/eval`, the plan, `goals.json` and the scoring are the new ones for both sides. When the change is
