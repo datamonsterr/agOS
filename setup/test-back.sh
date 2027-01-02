@@ -7,24 +7,6 @@ unset "${!AGOS_@}"
 dir=$(realpath "$(mktemp -d)")
 trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir/commands"
-real_timeout=$(command -v timeout)
-cat >"$dir/commands/timeout" <<TIMEOUT
-#!/usr/bin/env bash
-# Note when timeout ends a step that was not made to hang, or ended it before it reached its hang.
-if [[ -z \${TEST_HUNG:-} ]]; then
-  mark=\$(mktemp "\$ROOT/hung.XXXXXX")
-  rm -f "\$mark"
-  status=0
-  TEST_HUNG=\$mark "$real_timeout" "\$@" || status=\$?
-  if ((status == 124)) && [[ ! -e \$mark ]]; then
-    echo "\$*" >>"\$ROOT/starved"
-  fi
-  rm -f "\$mark"
-  exit "\$status"
-fi
-exec "$real_timeout" "\$@"
-TIMEOUT
-chmod +x "$dir/commands/timeout"
 cat >"$dir/commands/command" <<'STUB'
 #!/usr/bin/env bash
 # Its first words, without options and places: "systemctl stop", "switch-to-configuration test".
@@ -136,12 +118,23 @@ machine() { # ROOT BASE [LOADER]
   fi
   echo "$root/bad" >"$root/run/agos-live"
   # shellcheck disable=SC2016
-  { echo 'set -euo pipefail'; cat nix/agos/live.sh 2>/dev/null || true; cat nix/agos/activate.sh; } |
-    sed -E "/EUID == 0/d; s#python3 -IS \"[$]LIVE_FILES\"#agos-files#; s#(^|[^A-Za-z0-9_}/.])/(run|etc|boot|home|nix/var)/#\1$root/\2/#g; s#/\.agos-remote/#$root&#g; s#~agent/#$root/home/agent/#g" >"$root/activate"
+  {
+    cat <<'PRELUDE'
+set -euo pipefail
+timeout() {
+  local mark=$ROOT/hung.$BASHPID.$EPOCHREALTIME status=0
+  TEST_HUNG=$mark command timeout "$@" || status=$?
+  ((status != 124)) || [[ -e $mark ]] || echo "$*" >>"$ROOT/starved"
+  return "$status"
+}
+PRELUDE
+    { cat nix/agos/live.sh 2>/dev/null || true; cat nix/agos/activate.sh; } |
+      sed -E "/EUID == 0/d; s#python3 -IS \"[$]LIVE_FILES\"#agos-files#; s#(^|[^A-Za-z0-9_}/.])/(run|etc|boot|home|nix/var)/#\1$root/\2/#g; s#/\.agos-remote/#$root&#g; s#~agent/#$root/home/agent/#g"
+  } >"$root/activate"
 }
 apply() { # ROOT SYSTEM BAD: what fails
   status=0
-  ROOT=$1 BAD=$3 HOW=fails AGOS_LOCKED=1 PATH=$dir/commands:$PATH "$real_timeout" 25 bash "$1/activate" "$1/$2" >"$1/said" 2>&1 9>"$1/lock" || status=$?
+  ROOT=$1 BAD=$3 HOW=fails AGOS_LOCKED=1 PATH=$dir/commands:$PATH timeout 25 bash "$1/activate" "$1/$2" >"$1/said" 2>&1 9>"$1/lock" || status=$?
 }
 # A busy computer shows only here: this was cut off, or one step had no time. Without a command that hangs, no step needs 8 s.
 back() { # ROOT BAD HOW
@@ -149,7 +142,7 @@ back() { # ROOT BAD HOW
   case $3 in hangs) most=20 ;; slow) most=25 ;; esac
   status=0
   rm -f "$1/starved"
-  ROOT=$1 BAD=$2 HOW=$3 AGOS_LOCKED=1 AGOS_MENU=1 PATH=$dir/commands:$PATH "$real_timeout" 25 bash "$1/activate" --back "$1/good" >"$1/said" 2>&1 9>"$1/lock" || status=$?
+  ROOT=$1 BAD=$2 HOW=$3 AGOS_LOCKED=1 AGOS_MENU=1 PATH=$dir/commands:$PATH timeout 25 bash "$1/activate" --back "$1/good" >"$1/said" 2>&1 9>"$1/lock" || status=$?
   took=$(((${EPOCHREALTIME/./} - ${start/./}) / 1000000))
   if ((status == 124 || status == 137)); then late=${late:-it was cut off after $took s}
   elif [[ -s $1/starved ]]; then late=${late:-a step timed out: $(head -n 1 "$1/starved")}
