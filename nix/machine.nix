@@ -259,6 +259,10 @@ in
     lib.importJSON ./downloads.json // lib.importJSON ./maker-agents.json
   );
   environment.etc."agos/tailscale".source = ./tailscale.sh;
+  environment.etc."agos/db-lib.sh".source = ./db-lib.sh;
+  environment.etc."agos/postgres".source = ./postgres.sh;
+  environment.etc."agos/postgres-setup".source = ./postgres-setup.sh;
+  environment.etc."agos/redis".source = ./redis.sh;
   # Who may sign a release. setup/github.sh makes the key.
   environment.etc."agos/release.pub".source = lib.mkDefault ./release.pub;
   # A global setting that the agent writes must still win.

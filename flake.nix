@@ -217,6 +217,22 @@
         dev-liberation = pkgs.liberation_ttf;
         # Only the names.sh locale test needs glibcLocales.
         dev-glibc-locales = pkgs.glibcLocales;
+        # Only dev/tests/databases.sh needs PostgreSQL 18, Redis and strace in its VM.
+        dev-databases = pkgs.linkFarm "dev-databases" (
+          lib.concatMap
+            (
+              name:
+              map (o: {
+                name = "${name}-${o}";
+                path = pkgs.${name}.${o};
+              }) pkgs.${name}.meta.outputsToInstall
+            )
+            [
+              "postgresql_18"
+              "redis"
+              "strace"
+            ]
+        );
         # dev/eval runs it in the VM.
         eval = pkgs.callPackage ./nix/eval.nix { };
         # For the tests of agos-activate: a good change, and one that locks you out.

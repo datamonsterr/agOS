@@ -1,0 +1,281 @@
+namespace fleet
+
+priv fn db_machine(parts: Vec<Part>) -> Machine {
+    let m = sample()
+    m.open_ports = []
+    m.parts = parts.clone()
+    m
+}
+
+priv fn db_with_ctl(prefix: str, b: u8, suffix: str) -> str {
+    let raw: Vec<u8> = std.bytes.of_str(prefix)
+    raw.push(b)
+    for i in 0..suffix.len() { raw.push(suffix.byte(i)) }
+    std.text.from_utf8(raw) ?? ""
+}
+
+priv fn db_find_service(p: Part, name: str) -> Option<Service> {
+    for s in p.services {
+        if s.name == name { return .Some(s.clone()) }
+    }
+    .None
+}
+
+priv fn db_has_more_line(more: str, line: str) -> bool {
+    for raw in more.lines() {
+        if raw.trim() == line { return true }
+    }
+    false
+}
+
+priv fn db_fake_token() -> str {
+    let out = "ghp_"
+    for _ in 0..36 { out.push("a") }
+    out
+}
+
+priv fn db_repeat_a(count: u64) -> str {
+    let out = ""
+    for _ in 0..count { out.push("a") }
+    out
+}
+
+priv fn db_refused_has(p: Part, needle: str) -> bool {
+    for msg in p.refused {
+        if msg.contains(needle) { return true }
+    }
+    false
+}
+
+priv fn db_problems_has(m: Machine, needle: str) -> bool {
+    for problem in problems(m) {
+        if explain(problem).contains(needle) { return true }
+    }
+    false
+}
+
+priv fn db_problems_has_all(m: Machine, needles: Vec<str>) -> bool {
+    for problem in problems(m) {
+        let msg = explain(problem)
+        let ok = true
+        for needle in needles {
+            if !msg.contains(needle) { ok = false; break }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+test "postgres_18 builds postgres-18 and postgres-18-setup services as agent with safe defaults" {
+    let p = postgres_18(["alpha", "app_1", "my-app", "order"])
+    assert p.refused == []
+    assert p.open_ports == []
+    assert p.ports == []
+    assert p.packages.contains("postgresql_18")
+    assert p.services.len() == 2
+
+    let .Some(pg) = db_find_service(p, "postgres-18") else { assert false; return }
+    assert pg.user == .Agent
+    assert pg.packages.contains("postgresql_18")
+    assert pg.open_ports == []
+    assert pg.ports == []
+    assert pg.listens == [5432]
+    assert db_has_more_line(pg.more, "RequiresMountsFor=/var/lib/postgres-18")
+    assert db_has_more_line(pg.more, "Type=notify")
+    assert db_has_more_line(pg.more, "TimeoutStartSec=infinity")
+    assert db_has_more_line(pg.more, "RuntimeDirectory=postgresql")
+    assert db_has_more_line(pg.more, "RuntimeDirectoryMode=0700")
+    assert db_has_more_line(pg.more, "KillSignal=SIGINT")
+    assert db_has_more_line(pg.more, "KillMode=mixed")
+    assert db_has_more_line(pg.more, "TimeoutStopSec=120")
+    assert pg.run == "exec bash /etc/agos/postgres"
+    assert !pg.run.contains("alpha")
+    assert !pg.run.contains("my-app")
+    assert !pg.run.contains("order")
+
+    let .Some(setup) = db_find_service(p, "postgres-18-setup") else { assert false; return }
+    assert setup.user == .Agent
+    assert setup.packages.contains("postgresql_18")
+    assert setup.open_ports == []
+    assert setup.ports == []
+    assert setup.listens == []
+    assert db_has_more_line(setup.more, "After=postgres-18.service")
+    assert db_has_more_line(setup.more, "Requires=postgres-18.service")
+    assert db_has_more_line(setup.more, "PartOf=postgres-18.service")
+    assert db_has_more_line(setup.more, "Type=oneshot")
+    assert db_has_more_line(setup.more, "RemainAfterExit=yes")
+    assert db_has_more_line(setup.more, "Restart=no")
+    assert setup.run == "exec bash /etc/agos/postgres-setup alpha app_1 my-app order"
+    assert setup.env == []
+
+    assert problems(db_machine([p])) == []
+}
+
+test "adding a database changes only postgres-18-setup and leaves postgres-18 identical" {
+    let p1 = postgres_18(["alpha", "my-app"])
+    let p2 = postgres_18(["alpha", "my-app", "beta"])
+    assert p1.refused == [] && p2.refused == []
+    let .Some(pg1) = db_find_service(p1, "postgres-18") else { assert false; return }
+    let .Some(pg2) = db_find_service(p2, "postgres-18") else { assert false; return }
+    let .Some(s1) = db_find_service(p1, "postgres-18-setup") else { assert false; return }
+    let .Some(s2) = db_find_service(p2, "postgres-18-setup") else { assert false; return }
+    assert pg1 == pg2
+    assert s1 != s2
+    assert !s1.run.contains("beta")
+    assert s2.run.contains("beta")
+}
+
+test "postgres_18 accepts empty list, 63-byte and quote-needing names and refuses bad, duplicate and reserved names" {
+    let empty = postgres_18([])
+    assert empty.refused == []
+    assert empty.services.len() == 2
+    assert problems(db_machine([empty])) == []
+
+    let max_ok = db_repeat_a(63)
+    let ok = postgres_18([max_ok, "my-app", "order", "app_1"])
+    assert ok.refused == []
+    assert problems(db_machine([ok])) == []
+
+    let too_long = db_repeat_a(64)
+    let bad_names: Vec<str> = [
+        "",
+        "-app",
+        ".app",
+        "a/b",
+        "../app",
+        "app\\",
+        "my app",
+        "app;drop",
+        "app'x",
+        "app\"x",
+        "app$$x",
+        "app`x`",
+        "MyApp",
+        db_fake_token(),
+        db_with_ctl("app", 10, "x"),
+        db_with_ctl("app", 13, "x"),
+        db_with_ctl("app", 0, "x"),
+        db_with_ctl("app", 9, "x"),
+        too_long,
+    ]
+    for bad in bad_names {
+        let p = postgres_18([bad.clone()])
+        assert !p.refused.is_empty()
+        if !bad.is_empty() { assert !db_refused_has(p, bad) }
+        assert !problems(db_machine([p])).is_empty()
+    }
+
+    for reserved in ["postgres", "template0", "template1", "agent", "public", "none", "pg_stat"] {
+        let p = postgres_18([reserved.clone()])
+        assert db_refused_has(p, reserved)
+        assert db_problems_has(db_machine([p]), reserved)
+    }
+
+    let dup = postgres_18(["alpha", "alpha"])
+    assert db_refused_has(dup, "alpha")
+    assert db_problems_has(db_machine([dup]), "alpha")
+}
+
+test "redis builds an isolated redis-NAME service with default or custom port and no secret in argv or env" {
+    let def = redis("cache")
+    assert def.refused == []
+    assert def.open_ports == []
+    assert def.ports == []
+    assert def.packages.contains("redis")
+    assert def.services.len() == 1
+    let .Some(r1) = db_find_service(def, "redis-cache") else { assert false; return }
+    assert r1.user == .Agent
+    assert r1.packages.contains("redis")
+    assert r1.open_ports == []
+    assert r1.ports == []
+    assert r1.listens == [6379]
+    assert r1.env == []
+    assert db_has_more_line(r1.more, "RequiresMountsFor=/var/lib/redis-cache")
+    assert db_has_more_line(r1.more, "Type=notify")
+    assert r1.run == "exec bash /etc/agos/redis cache 6379"
+
+    let custom = redis("sessions", 6381)
+    assert custom.refused == []
+    let .Some(r2) = db_find_service(custom, "redis-sessions") else { assert false; return }
+    assert db_has_more_line(r2.more, "RequiresMountsFor=/var/lib/redis-sessions")
+    assert r2.listens == [6381]
+    assert r2.run == "exec bash /etc/agos/redis sessions 6381"
+
+    assert problems(db_machine([def, custom])) == []
+}
+
+test "redis checks name length, characters and port edges" {
+    let max_ok = db_repeat_a(20)
+    assert redis(max_ok, 1024).refused == []
+    assert redis("edge-hi", 65535).refused == []
+
+    let too_long = db_repeat_a(21)
+    let bad_names: Vec<str> = [
+        "",
+        "Cache",
+        "my_cache",
+        "my cache",
+        "-cache",
+        "cache-",
+        "a/b",
+        "cache\\",
+        db_fake_token(),
+        db_with_ctl("a", 10, "b"),
+        db_with_ctl("a", 0, "b"),
+        too_long,
+    ]
+    for bad in bad_names {
+        let p = redis(bad, 6379)
+        assert !p.refused.is_empty()
+        if !bad.is_empty() { assert !db_refused_has(p, bad) }
+        assert !problems(db_machine([p])).is_empty()
+    }
+
+    for port in [0u64, 1, 1023, 65536] {
+        let p = redis("cache", port)
+        assert db_refused_has(p, "$port")
+        assert db_problems_has(db_machine([p]), "$port")
+    }
+}
+
+test "duplicate postgres_18 or redis service names are refused and Part.refused reaches problems" {
+    let dup_pg = db_machine([postgres_18(["alpha"]), postgres_18(["beta"])])
+    assert db_problems_has(dup_pg, "postgres-18")
+
+    let dup_redis = db_machine([redis("cache", 6380), redis("cache", 6381)])
+    assert db_problems_has(dup_redis, "redis-cache")
+
+    let custom_refused = db_machine([Part { refused: ["database refused for test"] }])
+    assert db_problems_has(custom_refused, "database refused for test")
+}
+
+test "two services on the same TCP port via listens, open_ports or ports are refused with both names" {
+    let two_redis = db_machine([redis("a"), redis("b")])
+    assert db_problems_has_all(two_redis, ["6379", "redis-a", "redis-b"])
+
+    let vs_open = db_machine([redis("cache", 6379)])
+    vs_open.services = [Service { name: "web", run: "true", open_ports: [6379] }]
+    assert db_problems_has_all(vs_open, ["6379", "redis-cache", "web"])
+
+    let vs_ports = db_machine([redis("cache", 6380)])
+    vs_ports.services = [Service { name: "api", run: "true", ports: [Port { number: 6380, from: "192.0.2.2" }] }]
+    assert db_problems_has_all(vs_ports, ["6380", "redis-cache", "api"])
+
+    let pg_vs_open = db_machine([postgres_18(["alpha"])])
+    pg_vs_open.services = [Service { name: "pg-front", run: "true", open_ports: [5432] }]
+    assert db_problems_has_all(pg_vs_open, ["5432", "postgres-18", "pg-front"])
+
+    let two_listens = db_machine([])
+    two_listens.services = [
+        Service { name: "first", run: "true", listens: [9000] },
+        Service { name: "second", run: "true", listens: [9000] },
+    ]
+    assert db_problems_has_all(two_listens, ["9000", "first", "second"])
+
+    let bad_listen = db_machine([])
+    bad_listen.services = [Service { name: "bad", run: "true", listens: [0, 65536] }]
+    assert problems(bad_listen).len() == 2
+
+    let with_listen = Service { name: "nix-daemon", run: "", listens: [8088], more: "[Service]\nMemoryMax=1G\n" }
+    assert !with_listen.is_drop_in()
+}

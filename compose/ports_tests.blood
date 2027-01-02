@@ -108,6 +108,7 @@ test "agos/services lists single TCP and UDP ports of a service, and not ranges"
         m.services = [fleet.Service {
             name: "app"
             run: "exec sleep infinity"
+            listens: [5432]
             ports: [
                 fleet.Port { number: 8080 },
                 fleet.Port { number: 8081, to: 8081 },
@@ -116,8 +117,11 @@ test "agos/services lists single TCP and UDP ports of a service, and not ranges"
                 fleet.Port { number: 9100, to: 9110, udp: true },
             ]
         }]
-        let list = text_of(tree(BASE, m, index(), [], Map.new())?, "agos/services")?
-        assert list == "app.service 8080 8081 5353/udp\n"
+        let t = tree(BASE, m, index(), [], Map.new())?
+        let list = text_of(t, "agos/services")?
+        assert list == "app.service 8080 8081 5353/udp 5432\n"
+        assert !text_of(t, "agos/ports4")?.contains("5432")
+        assert !text_of(t, "agos/ports6")?.contains("5432")
     }
 }
 
