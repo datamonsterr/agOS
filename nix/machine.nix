@@ -318,8 +318,12 @@ in
     serviceConfig = {
       # That of the good system, because the one on trial can be broken.
       ExecStart = "/nix/var/agos-guard/tools/agos-guard watch";
+      Type = "notify";
+      NotifyAccess = "main";
       Restart = "on-failure";
+      RestartForceExitStatus = "SIGHUP SIGINT SIGTERM SIGPIPE";
       RestartSec = 1;
+      WatchdogSec = 20;
       OOMScoreAdjust = -900;
     };
   };

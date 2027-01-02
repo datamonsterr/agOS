@@ -75,6 +75,20 @@ RESERVED = 16 * 2**20
 LATE = "no time left"
 # When everything that runs now must end, see within().
 end_at = None
+NOTIFY, WATCHDOG_EVERY, LAST_HEARTBEAT = "", 0.0, 0.0
+
+
+def notify(message):
+    if NOTIFY:
+        with contextlib.suppress(OSError), socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as to:
+            to.sendto(message.encode(), "\0" + NOTIFY[1:] if NOTIFY[0] == "@" else NOTIFY)
+
+
+def heartbeat():
+    global LAST_HEARTBEAT
+    if WATCHDOG_EVERY and uptime() - LAST_HEARTBEAT >= WATCHDOG_EVERY:
+        LAST_HEARTBEAT = uptime()
+        notify("WATCHDOG=1")
 
 
 @contextlib.contextmanager
@@ -99,8 +113,30 @@ def run(*command, seconds=STEP, always=False, **more):
     if time_left <= 0:
         return subprocess.CompletedProcess(command, 124, "", LATE)
     try:
-        return subprocess.run(command, stdin=None if "input" in more else subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=time_left, **more)
+        if WATCHDOG_EVERY and time_left > WATCHDOG_EVERY:
+            data = more.pop("input", None)
+            deadline = uptime() + time_left
+            with subprocess.Popen(command, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", **more) as proc:
+                while True:
+                    remaining = deadline - uptime()
+                    if remaining <= 0:
+                        proc.kill()
+                        said, _ = proc.communicate()
+                        heartbeat()
+                        return subprocess.CompletedProcess(command, 124, said or "", LATE if time_left < seconds else "no answer")
+                    try:
+                        out, err = proc.communicate(input=data, timeout=min(remaining, WATCHDOG_EVERY))
+                        heartbeat()
+                        return subprocess.CompletedProcess(command, proc.returncode, out, err)
+                    except subprocess.TimeoutExpired:
+                        data = None
+                        heartbeat()
+        done = subprocess.run(command, stdin=None if "input" in more else subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=time_left, **more)
+        heartbeat()
+        return done
     except subprocess.TimeoutExpired as late:
+        heartbeat()
         said = late.stdout or ""
         return subprocess.CompletedProcess(command, 124, said if isinstance(said, str) else said.decode(errors="replace"), LATE if time_left < seconds else "no answer")
     except OSError as error:
@@ -937,9 +973,10 @@ def start_watcher():
         if not free:
             return
         done = run("systemd-run", "--quiet", "--collect", f"--unit=agos-guard-{int(uptime() * 1000)}", "--description=Go back when nobody can log in",
-                   "--service-type=notify", "--property=NotifyAccess=main", "--property=Restart=on-failure", "--property=RestartSec=1",
-                   "--property=StartLimitIntervalSec=0", "--property=OOMScoreAdjust=-900", "--property=SyslogIdentifier=agos-guard",
-                   str(TOOLS / "agos-guard"), "watch", seconds=10)
+                   "--service-type=notify", "--property=NotifyAccess=main", "--property=Restart=on-failure",
+                   "--property=RestartForceExitStatus=SIGHUP SIGINT SIGTERM SIGPIPE", "--property=RestartSec=1",
+                   "--property=WatchdogSec=20", "--property=StartLimitIntervalSec=0", "--property=OOMScoreAdjust=-900",
+                   "--property=SyslogIdentifier=agos-guard", str(TOOLS / "agos-guard"), "watch", seconds=10)
         if done.returncode == 0:
             return
         time.sleep(0.2)
@@ -947,11 +984,14 @@ def start_watcher():
 
 
 def ready():
-    """Tells systemd that we watch now."""
-    address = os.environ.pop("NOTIFY_SOCKET", "")
-    if address:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as to:
-            to.sendto(b"READY=1", "\0" + address[1:] if address[0] == "@" else address)
+    """Tells systemd that we watch now, and enables watchdog pings when systemd asks for them."""
+    global NOTIFY, WATCHDOG_EVERY, LAST_HEARTBEAT
+    NOTIFY = os.environ.pop("NOTIFY_SOCKET", "")
+    usec = os.environ.pop("WATCHDOG_USEC", "")
+    pid = os.environ.pop("WATCHDOG_PID", "")
+    WATCHDOG_EVERY = int(usec) / 3e6 if usec.isdigit() and int(usec) > 0 and pid in ("", str(os.getpid())) else 0.0
+    LAST_HEARTBEAT = uptime()
+    notify("READY=1")
 
 
 def owner(fd):
@@ -995,6 +1035,7 @@ def take_switch_lock(trial, patience):
                 say("who has the lock of the switch was ended, and does not go away")
                 return file
         last = now
+        heartbeat()
         time.sleep(0.2)
 
 
@@ -1090,6 +1131,7 @@ def restart(trial):
     run("sync", "-f", str(STATE))
     # Without waiting for the services: one of them can be the reason.
     run("systemctl", "reboot", "--force", seconds=10)
+    heartbeat()
     time.sleep(10)
     SYSRQ.write_text("b")
     return True
@@ -1099,6 +1141,7 @@ def nap(seconds):
     """Until the trial ends, at most."""
     until = uptime() + seconds
     while uptime() < until and (COPY.exists() or STATE.exists()):
+        heartbeat()
         time.sleep(0.2)
 
 
@@ -1120,6 +1163,7 @@ def watch():
     reserve_number()
     with lock(LOCKS / "watch", wait=False) as mine:
         if not mine:
+            ready()
             return
         FIRST.unlink(missing_ok=True)
         trial = load()
@@ -1139,6 +1183,7 @@ def watch():
         seen = float(read(SEEN) or uptime())
         whole, tried, told, repaired, went, since, lost = uptime(), 0, 0, 0, 0, None, False
         while True:
+            heartbeat()
             at, trial = uptime(), load()
             if trial and (trial["waits"] or installing()):
                 seen = whole = at
@@ -1164,6 +1209,7 @@ def watch():
                     if home:
                         looks, due, key_due = 0, None, None
                 ways, new, cursor = one_look(trial, cursor, LOOK if home else min(LOOK, max(4, (due or seen + trial["network"]) - at)))
+                heartbeat()
                 for when, key, _ in new:
                     if when > CURRENT.lstat().st_mtime >= came.get(key, 0):
                         say(f"somebody logged in to this system with {key or 'something else than a key'}")

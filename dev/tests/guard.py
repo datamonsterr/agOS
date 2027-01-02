@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -1585,10 +1586,65 @@ def repair_is_not_taken_back():
     check("peer access still counts", g.works(with_peer))
 
 
+def watcher_restarts_on_sigterm_and_pings_watchdog():
+    """Both watcher units must restart on SIGTERM and enable a watchdog; watch() must ping WATCHDOG=1 during slow looks, naps, and long activations."""
+    m = Machine()
+    m.until = m.now + 100
+    m.ran.clear()
+    g.start_watcher()
+    cmd = next((c for c in m.ran if c and c[0] == "systemd-run"), ())
+    check("systemd-run restarts on SIGTERM", any(a.startswith("--property=RestartForceExitStatus=") and "SIGTERM" in a for a in cmd), cmd)
+    check("systemd-run sets WatchdogSec", any(a.startswith("--property=WatchdogSec=") for a in cmd), cmd)
+    unit_nix = (Path(__file__).parents[2] / "nix/machine.nix").read_text()
+    block = unit_nix.split("systemd.services.agos-guard = {", 1)[1].split("networking.dhcpcd.denyInterfaces", 1)[0]
+    check("machine.nix restarts on SIGTERM", "RestartForceExitStatus" in block and "SIGTERM" in block, block)
+    check("machine.nix sets WatchdogSec", "WatchdogSec" in block, block)
+    # Real AF_UNIX SOCK_DGRAM notify socket: verify READY=1 and periodic WATCHDOG=1 pings without missing a slow healthy look or long subprocess.
+    sock_path = m.folder / "notify.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as srv:
+        srv.bind(str(sock_path))
+        srv.setblocking(False)
+        os.environ["NOTIFY_SOCKET"] = str(sock_path)
+        os.environ["WATCHDOG_USEC"] = "18000000"  # 18 s -> ping every ~6 s
+        os.environ["WATCHDOG_PID"] = str(os.getpid())
+        m.slow = True
+        trial_of(m, BAD)
+        m.watch(30)
+        got = []
+        while True:
+            try:
+                got.append(srv.recv(64).decode())
+            except BlockingIOError:
+                break
+        check("ready sent READY=1 and cleared env", "READY=1" in got and "NOTIFY_SOCKET" not in os.environ and "WATCHDOG_USEC" not in os.environ, got)
+        check("watch sent WATCHDOG=1 pings during slow looks", got.count("WATCHDOG=1") >= 2, got)
+        # Also verify real_run() pings during a long-running subprocess (e.g. slow agos-activate --back).
+        os.environ["NOTIFY_SOCKET"] = str(sock_path)
+        os.environ["WATCHDOG_USEC"] = "300000"  # 0.3 s -> ping every 0.1 s
+        os.environ["WATCHDOG_PID"] = str(os.getpid())
+        g.uptime = time.monotonic
+        g.ready()
+        got.clear()
+        while True:
+            try:
+                srv.recv(64)
+            except BlockingIOError:
+                break
+        done = real_run(sys.executable, "-c", "import time; time.sleep(0.35)", seconds=5)
+        while True:
+            try:
+                got.append(srv.recv(64).decode())
+            except BlockingIOError:
+                break
+        check("long subprocess keeps watchdog alive", done.returncode == 0 and got.count("WATCHDOG=1") >= 2, (done.returncode, got))
+        # Reset watchdog state for any later code in this process.
+        g.ready()
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
