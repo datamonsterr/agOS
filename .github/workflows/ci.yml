@@ -157,7 +157,6 @@ jobs:
               }
               '''
               shell = cmd[2].replace('echo "$1 start', '''local label=$1
-                if [[ $2 == networks ]]; then label=lsns; fi
                 if [[ $1 == ls ]]; then
                   if [[ $2 == -d ]]; then label=containers; else label=netns; fi
                 fi
@@ -179,6 +178,7 @@ jobs:
               for line in job.stderr.decode().splitlines():
                   parts = line.split()
                   if len(parts) == 3 and parts[1] in ("start", "end"):
+                      if parts[0].endswith("/eval"): parts[0] = "lsns"
                       key = parts[0] + "-" + parts[1]
                       assert key not in stamps
                       stamps[key] = round(1000 * (float(parts[2]) - start), 3)
