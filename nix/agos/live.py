@@ -363,11 +363,12 @@ def sshd():
                 ("pubkeyauthentication", "yes"), ("usepam", "yes"), ("authenticationmethods", "any"),
                 ("forcecommand", "none"), ("chrootdirectory", "none"), ("revokedkeys", "none")}
     if (not required <= keys
-            or not any(key == "authorizedkeysfile" and "/etc/ssh/authorized_keys.d/%u" in values
+            or not any(key == "authorizedkeysfile"
+                       and {"/etc/ssh/authorized_keys.d/%u", "/run/agos-guard/keys/%u"} <= set(values)
                        for key, *values in keys)
             or any(key in ("allowusers", "denyusers", "allowgroups", "denygroups") for key, *_ in keys)):
         missing = ", ".join(" ".join(entry) for entry in sorted(required - keys))
-        raise ValueError(f"{config}: keep port 22 and public key login with authorized_keys.d/%u, "
+        raise ValueError(f"{config}: keep port 22 and public key login with /etc/ssh/authorized_keys.d/%u and /run/agos-guard/keys/%u, "
                          "without allow or deny lists for users or groups" + (f". Required: {missing}" if missing else ""))
 
 

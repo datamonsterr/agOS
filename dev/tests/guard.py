@@ -2368,10 +2368,43 @@ def firewall_restores_rule_order():
     check("middle rule inserted between neighbors", state3["lines"] == [restrict, mid, nixos_fw, docker], state3["lines"])
 
 
+def live_sshd_requires_guard_keys_file():
+    """live.py sshd validator must require /run/agos-guard/keys/%u in AuthorizedKeysFile alongside /etc/ssh/authorized_keys.d/%u."""
+    sshd = shutil.which("sshd") or ("/usr/sbin/sshd" if os.access("/usr/sbin/sshd", os.X_OK) else None)
+    check("sshd binary available", bool(sshd), sshd)
+    if not sshd:
+        return
+    case_dir = Path(tempfile.mkdtemp(dir=root))
+    host_key = case_dir / "host_ed25519"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(host_key)], check=True)
+    common = (
+        f"HostKey {host_key}\nPort 22\nListenAddress 0.0.0.0:22\nListenAddress [::]:22\n"
+        f"UsePAM yes\nPubkeyAuthentication yes\nAuthenticationMethods any\n"
+    )
+
+    def run_check(name, auth_line):
+        sys_dir = case_dir / name
+        (sys_dir / "etc/ssh").mkdir(parents=True, exist_ok=True)
+        (sys_dir / "etc/ssh/sshd_config").write_text(common + f"AuthorizedKeysFile {auth_line}\n")
+        return subprocess.run(
+            [sys.executable, "-IS", str(Path(__file__).parents[2] / "nix/agos/live.py"), "check", "sshd", str(sys_dir)],
+            env={**os.environ, "SSHD": sshd, "LIVE_SECONDS": "10"}, capture_output=True, text=True,
+        )
+
+    ok_res = run_check("both", "/etc/ssh/authorized_keys.d/%u /run/agos-guard/keys/%u")
+    check("accepts AuthorizedKeysFile with both paths", ok_res.returncode == 0, (ok_res.returncode, ok_res.stderr))
+    no_guard = run_check("no-guard", "/etc/ssh/authorized_keys.d/%u")
+    check("refuses AuthorizedKeysFile missing /run/agos-guard/keys/%u with clear message",
+          no_guard.returncode != 0 and "/run/agos-guard/keys/%u" in no_guard.stderr, (no_guard.returncode, no_guard.stderr))
+    no_owner = run_check("no-owner", "/run/agos-guard/keys/%u")
+    check("refuses AuthorizedKeysFile missing /etc/ssh/authorized_keys.d/%u",
+          no_owner.returncode != 0 and "/etc/ssh/authorized_keys.d/%u" in no_owner.stderr, (no_owner.returncode, no_owner.stderr))
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order, live_sshd_requires_guard_keys_file)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
