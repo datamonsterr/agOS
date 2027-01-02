@@ -49,8 +49,26 @@ def snapshot(pids):
     for pid in pids:
         try:
             ps[pid] = task(pid)
-        except (FileNotFoundError, ProcessLookupError):
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
             continue
+    return ps
+
+
+def initial(rows):
+    # Use the same ps reading as the name rule, including its effective UID and parent.
+    # A task that exits before Python starts is still in this reading. Never drop it.
+    ps = {}
+    for line in rows:
+        pid, parent, uid, *words = line.split()
+        pid = int(pid)
+        if pid in ps:
+            raise ValueError("duplicate PID in ps")
+        ps[pid] = Task(int(parent), 0, None, int(uid), os.fsdecode(b" ".join(words)), "", "", None)
+    wanted = (p for p, t in ps.items() if t.uid >= 1000 or t.name in ("sshd", "sshd-session"))
+    for pid, now in snapshot(wanted).items():
+        first = ps[pid]
+        if (first.parent, first.uid, first.name) == (now.parent, now.uid, now.name):
+            ps[pid] = now
     return ps
 
 
@@ -118,7 +136,7 @@ def lines(ps, me, boot, exempt):
             # exec keeps the start tick. Keep the current name too, even for the same interpreter.
             # Without an image (e.g. a zombie), only this observation is known, never a match.
             image = "%d:%d" % row.image if row.image is not None else f"unknown-{time.monotonic_ns()}"
-            label = "process " + " ".join(row.name.split())
+            label = "process " + row.name
             yield f"{label}\t{boot}:{pid}:{row.start}:{image}"
 
 
@@ -137,18 +155,9 @@ def evidence(ps, me):
     return leaders, again
 
 
-def trace(me, kind, rest):
-    ps = snapshot(int(p) for p in os.listdir("/proc") if p.isdecimal())
-    # Start the other lists immediately. The login can end while find runs, so capture its evidence
-    # alongside the lists and decide afterwards. A missing second reading never erases the first.
-    args = ["bash", "-o", "pipefail", "-c", rest + '\nlist "$1" </dev/null', "bash", kind]
-    child = os.posix_spawnp("bash", args, os.environ)
-    try:
-        leaders, again = evidence(ps, me)
-    finally:
-        status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
-    if status:
-        sys.exit(status if status > 0 else 128 - status)
+def trace(me):
+    ps = initial(sys.stdin.buffer)
+    leaders, again = evidence(ps, me)
     with open("/proc/sys/kernel/random/boot_id") as f:
         boot = f.read().strip()
     for line in lines(ps, me, boot, guard(ps, leaders, again)):
@@ -156,4 +165,4 @@ def trace(me, kind, rest):
 
 
 if __name__ == "__main__":
-    trace(int(sys.argv[1]), sys.argv[2], sys.argv[3])
+    trace(int(sys.argv[1]))
