@@ -347,6 +347,7 @@ class Box:
                 "-p", f"ExecStopPost={' '.join(PODMAN)} rm --force --ignore --time 0 {self.name}",
                 *extra_unit,
                 *PODMAN, "run", "--detach", "--replace", "--name", self.name, "--hostname", "box",
+                f"--hosts-file={system}/etc/hosts",
                 "--log-driver=passthrough", "--sdnotify=container", "--cgroups=split", "--init", "--shm-size=256m",
                 "--userns=keep-id:uid=1000,gid=100", "--env-file=@environment@",
                 *profile_environment(system),

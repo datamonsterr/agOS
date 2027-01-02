@@ -32,7 +32,7 @@ priv fn in_base(base: str, path: str) -> Option<str> needs { std.sys.Fs } fails 
     .Some(at)
 }
 
-priv fn agent_conflict(file: str, path: str) -> bool {
+priv fn file_conflict(file: str, path: str) -> bool {
     if file == path || file.starts_with("$path/") || path.starts_with("$file/") { return true }
     // setup-etc stages links in .tmp, reads .mode, and uses .uid and .gid for copies.
     file == "$path.tmp" || file == "$path.mode" || (agent_copy(path) && (file == "$path.uid" || file == "$path.gid")) || path == "$file.tmp" ||
@@ -45,7 +45,7 @@ priv fn is_tzif(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError 
     bytes.len() >= 4 && bytes[0] == 'T' && bytes[1] == 'Z' && bytes[2] == 'i' && bytes[3] == 'f'
 }
 
-priv fn check_base(base: str, m: fleet.Machine, built_for: fleet.Machine, folders: Map<str, str>, archives: Map<str, str>, plugins: Vec<LoadedPlugin>, mut found: Vec<Problem>) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn check_base(base: str, m: fleet.Machine, built_for: fleet.Machine, folders: Map<str, str>, archives: Map<str, str>, plugins: Vec<LoadedPlugin>, generated: Vec<str>, mut found: Vec<Problem>) needs { std.sys.Fs } fails { std.sys.IoError } {
     for s in m.services {
         let exists = std.sys.Fs.exists("$base/etc/systemd/system/${s.name}.service")?
         if s.run.is_empty() && !s.forwards() {
@@ -72,7 +72,9 @@ priv fn check_base(base: str, m: fleet.Machine, built_for: fleet.Machine, folder
     let paths = ["/etc/$at" for at in agents.keys_view()]
     for f in files {
         if fleet.secret(f.path) { continue }
-        if paths.any({ p => agent_conflict(f.path, p) }) {
+        if generated.any({ p => file_conflict(f.path, p) }) {
+            found.push(.GeneratedFile { machine: m.name.clone(), path: f.path.clone() })
+        } else if paths.any({ p => file_conflict(f.path, p) }) {
             found.push(.FileOfAgents { machine: m.name.clone(), path: f.path.clone() })
         } else if in_base(base, f.path)? is .Some(at) {
             found.push(.FileOfBase { machine: m.name.clone(), path: f.path.clone(), base: at })

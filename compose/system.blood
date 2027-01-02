@@ -14,6 +14,8 @@ pub enum Problem {
     NothingToRun { machine: str, name: str }
     FileOfBase { machine: str, path: str, base: str }
     FileOfAgents { machine: str, path: str }
+    HostOfBase { machine: str }
+    GeneratedFile { machine: str, path: str }
     BadFolder { machine: str, from: str }
     BadSkill { machine: str, skill: str }
     BadPlugin { machine: str, text: str }
@@ -35,6 +37,8 @@ pub fn explain(problem: Problem) -> str {
         .NothingToRun { machine, name } => fleet.explain(.NothingToRun { name: machine.clone(), service: name.clone() })
         .FileOfBase { machine, path, base } => "machine \"$machine\": file \"$path\": $base is part of the base system"
         .FileOfAgents { machine, path } => "machine \"$machine\": file \"$path\" conflicts with home.agents. Choose another path"
+        .HostOfBase { machine } => "machine \"$machine\": a name in hosts already belongs to the base system"
+        .GeneratedFile { machine, path } => "machine \"$machine\": file \"$path\" conflicts with a file made from the config"
         .BadFolder { machine, from } => "machine \"$machine\": folder from \"$from\": choose a readable file or folder under the config. Use only relative links that stay inside it. Fix any errors above and run agos apply again"
         .BadSkill { machine, skill } => "machine \"$machine\": skill \"$skill\": choose a folder under the config with a readable SKILL.md starting with name: $skill and a description in its frontmatter"
         .BadPlugin { machine, text } => "machine \"$machine\": $text"
@@ -81,7 +85,7 @@ pub fn problems(
     folders: Map<str, str>,
     archives: Map<str, str> = Map.new(),
     preloaded: Option<(Vec<LoadedPlugin>, Vec<str>)> = .None,
-) -> Vec<Problem> needs { std.sys.Fs } fails { std.sys.IoError } {
+) -> Vec<Problem> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let m = fleet.join_parts(machine)
     let (plugins, plug_errs) = match preloaded {
         .Some(pair) => pair.clone()
@@ -101,7 +105,12 @@ pub fn problems(
             found.push(.NoNixInclude { machine: m.name.clone() })
         }
     }
-    check_base(base, m, built_for, folders, archives, plugins, mut found)?
+    check_hosts(base, machine, mut found)?
+    let generated: Vec<str> = [FONT_DIRS]
+    generated.append_cloned(CA_POLICIES)
+    if machine.parts.any({ p => !p.certificates.is_empty() }) { generated.append_cloned(CA_FILES) }
+    if machine.parts.any({ p => !p.hosts.is_empty() }) { generated.push("/etc/hosts") }
+    check_base(base, m, built_for, folders, archives, plugins, generated, mut found)?
     for f in m.home.folders {
         // The schema already reported a pasted secret without printing it.
         if fleet.secret(f.path) || fleet.secret(f.from) || (f.archive is .Some(a) && (fleet.secret(a.url) || fleet.secret(a.hash))) { continue }
@@ -187,7 +196,9 @@ pub fn tree(
     let t = Tree.new()
     let own = self_path("agos-${m.name}")
     let files = m.all_files()
+    add_hosts(base, machine.parts, mut files)?
     let shell = effective_shell(m.home.shell, index)
+    add_certificates(base, machine.parts, mut files, mut shell)?
     if !shell.env.is_empty() {
         files.push(fleet.File { path: "/etc/systemd/system.conf.d/50-agos-env.conf", text: system_env_conf(shell.env) })
         files.push(fleet.File { path: "/etc/sudoers.d/50-agos-env", text: sudoers_env(shell.env) })
@@ -201,7 +212,7 @@ pub fn tree(
         // setup-etc copies the keys as root. sshd refuses a link through a writable directory.
         files.push(fleet.File { path: "/etc/ssh/authorized_keys.d/agent", text: keys, mode: "0444" })
     }
-    let rules = package_rules(m, index)?
+    let rules = package_rules(m, index, mut files)?
     for f in files { let _ = rules.remove(f.path[5..].clone()) }
     let agents = if m.home.agents == fleet.empty_agents() { [] } else {
         agent_leaves(m.home, std.sys.Fs.read_text("$base/home/agents/codex/config.toml")?, plugins)

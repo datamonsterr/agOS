@@ -8,7 +8,7 @@ namespace compose
 ///     also writes the proposed agos.conf, lists container images and marks packages without a recipe
 /// compose BASE MACHINE OUT <config.json
 ///     writes the new system to OUT, for "nix-store --import", and prints its store path
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     try {
         let args = std.os.args()
         if args == ["merge"] {
@@ -36,6 +36,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         for problem in wrong { std.sys.Stdio.eprintln(explain(problem)) }
         if wrong.len() + config.problems.len() + invalid.len() > 0 { return 1 }
         if args.len() == 2 || prepare {
+            if !check_certificates(base, all[at].parts)? { return say("OpenSSL refused a certificate, nothing changed") }
             if prepare {
                 std.sys.write_text(args[3], nix_settings(all[at]))?
                 for image in images(all[at]) { std.sys.Stdio.write_out("image $image\n")? }
