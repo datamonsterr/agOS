@@ -426,6 +426,7 @@ if [[ $cmd == /bin/sh\ -c\ \"*\" ]]; then
   inner=${inner%\"}
   inner=${inner//\\\"/\"}
   inner=${inner//\\\\/\\}
+  inner=${inner//\\n/$'\n'}
   inner=${inner//\$\$/\$}
   cmd=$inner
 fi

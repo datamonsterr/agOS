@@ -215,6 +215,7 @@
         dev-qemu-kvm = pkgs.qemu_kvm;
         dev-vm-guest = pkgs.callPackage ./nix/dev-vm-guest.nix {
           kernel = devConfig.boot.kernelPackages.kernel;
+          modulesTree = devConfig.system.modulesTree;
         };
         # dev/eval runs it in the VM.
         eval = pkgs.callPackage ./nix/eval.nix { };

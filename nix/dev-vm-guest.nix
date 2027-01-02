@@ -3,6 +3,7 @@
   lib,
   pkgs,
   kernel,
+  modulesTree,
 }:
 let
   busybox = pkgs.pkgsStatic.busybox;
@@ -71,7 +72,7 @@ let
       "nls_iso8859-1"
       "efivarfs"
     ];
-    inherit kernel;
+    kernel = modulesTree;
     firmware = [ ];
     allowMissing = true;
   };
@@ -97,7 +98,8 @@ let
         cp ${powerbtn} root/bin/powerbtn
         chmod 755 root/bin/powerbtn
 
-        cp -a ${modules}/lib/modules/* root/lib/modules/
+        cp -a ${modules}/lib/modules/. root/lib/modules/
+        test -n "$(find root/lib/modules -name 'modules.dep')"
 
         cat > root/bin/udhcpc.sh <<'EOF'
         #!/bin/sh
