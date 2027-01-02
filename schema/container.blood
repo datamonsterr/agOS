@@ -1,0 +1,81 @@
+namespace fleet
+
+priv fn image_problem(image: str) -> ContainerInvalid {
+    if secret(image) || (image.contains("@") && image.split("@")[1].contains("/")) { return .Secret }
+    .BadImage { image: image.clone() }
+}
+
+// Podman takes a name with a digest or a tag. Drop a tag only after the last slash, never a registry port.
+priv fn container_image(image: str) -> Option<str> {
+    if image.is_empty() || secret(image) || !only_has(image, "/._-:@[]") || image.contains("//") ||
+        (!std.text.is_ascii_alnum(image.byte(0)) && !image.starts_with("[")) { return .None }
+    let parts = image.split("@")
+    if parts.len() == 1 && !image.starts_with("sha256:") { return .Some(image.clone()) }
+    if parts.len() > 2 { return .None }
+    let digest = parts[parts.len() - 1]
+    let id = std.text.strip_prefix(digest, "sha256:") catch { NotFound => return .None }
+    if id.len() != 64 || !std.enc.is_lower_hex(id) { return .None }
+    if parts.len() == 1 { return .Some(id) }
+    let name = parts[0].clone()
+    let tag: Option<std.text.Pair> = try std.text.rsplit_once(name, ":")
+    if tag is .Some(pair) && !pair.after.contains("/") { name = pair.before.clone() }
+    if name.ends_with("/") || name.is_empty() { return .None }
+    .Some("$name@$digest")
+}
+
+priv fn container_folder(folder: str, mut targets: Set<str>) -> Option<ContainerInvalid> {
+    let fields = folder.split(":")
+    if (fields.len() != 2 && !(fields.len() == 3 && fields[2] == "ro")) ||
+        !is_unit_path(fields[0]) || !is_unit_path(fields[1]) ||
+        fields[0].split("/").contains("..") || fields[1].split("/").contains("..") {
+        return .Some(.BadFolder { folder: folder.clone() })
+    }
+    let target = std.path.normalize(fields[1])
+    if !targets.insert(target.clone()) { return .Some(.DuplicateFolder { target }) }
+    .None
+}
+
+// Quotes group arguments for the image. Nothing in them expands on the host.
+priv fn container_command(command: str) -> Option<str> {
+    if !no_controls(command) || command.ends_with("\\") { return .None }
+    let out = ""
+    let word = ""
+    let quoted: u32 = 0
+    let escape = false
+    let started = false
+    for c in "$command ".chars() {
+        let ch: u32 = c
+        if escape {
+            std.text.push_char(mut word, c)
+            escape = false
+        } else if ch == '\\' && quoted != '\'' {
+            escape = true
+        } else if ch == quoted {
+            quoted = 0
+        } else if quoted == 0 && (ch == '\'' || ch == '"') {
+            quoted = ch
+        } else if quoted == 0 && ch == ' ' {
+            if started {
+                let arg = if !word.is_empty() && only_has(word, "/_.,=-+:@") { word.clone() } else { std.os.shell_quote(word) }
+                out.push(" $arg")
+                word = ""
+                started = false
+            }
+            continue
+        } else {
+            std.text.push_char(mut word, c)
+        }
+        started = true
+    }
+    if quoted != 0 { return .None }
+    .Some(out)
+}
+
+// Only the subdirectory is visible in the container. Its parent on the host stays private to root.
+priv fn container_keys(name: str, keys: Vec<str>) -> str {
+    let install = "/run/current-system/sw/bin/install"
+    let dest = "/run/$name/secrets"
+    let setup = "$install -d -m 0755 $dest && $install -m 0444 -t $dest"
+    for key in keys { setup.push(" \"$$CREDENTIALS_DIRECTORY/$key\"") }
+    "$setup && "
+}

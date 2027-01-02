@@ -6,16 +6,20 @@ pub enum ContainerInvalid {
     BadImage { image: str }
     BadFolder { folder: str }
     DuplicateFolder { target: str }
+    BadCommand
+    Secret
 }
 
 pub fn ContainerInvalid.explain(c: ContainerInvalid) -> str {
     match c {
         .BadImage { image } =>
-            "container image \"$image\" must be NAME@sha256:... or an image ID with no spaces, control characters or trailing \"\\\""
+            "container image ${std.json.encode(image)} must be NAME@sha256:... or a full image ID"
         .BadFolder { folder } =>
-            "container folder \"$folder\" must be \"/here:/there\" or \"/here:/there:ro\" with no \"..\", control characters or trailing \"\\\""
+            "container folder ${std.json.encode(folder)} must be \"/here:/there\" or \"/here:/there:ro\" with no \"..\", control characters or trailing \"\\\""
         .DuplicateFolder { target } =>
             "container folder target \"$target\" is mounted twice"
+        .BadCommand => "container command needs balanced quotes and no control characters or trailing backslash"
+        .Secret => "remove the private key or token from the container settings. Use keys instead"
     }
 }
 

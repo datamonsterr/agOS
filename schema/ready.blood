@@ -1,6 +1,6 @@
 namespace fleet
 
-// Ready-made services. Each one is a function that returns a `Service`, or a list of them, with all that it
+// Ready-made services. Each one is a function that returns a `Service` or a `Part`, with all that it
 // needs: its packages, files and ports. Your own can be in `config/`.
 
 /// One page on a port, for example to say what this machine is for.
@@ -49,5 +49,34 @@ pub fn container(
     command: str = "",
     keys: Vec<str> = [],
 ) -> Part {
-    Part {}
+    let service = Service {
+        name: name.clone(), run: command.clone(), user: .Root, ports: ports.clone(), env: env.clone(), keys: keys.clone()
+    }
+    if service_secret(service) || folders.any({ f => secret(f) }) {
+        return Part { refused: [ContainerInvalid.Secret.explain()] }
+    }
+    let .Some(reference) = container_image(image) else { return Part { refused: [image_problem(image).explain()] } }
+    let .Some(args) = container_command(command) else { return Part { refused: [ContainerInvalid.BadCommand.explain()] } }
+    let podman = "/run/current-system/sw/bin/podman --root /var/lib/agos/containers --runroot /run/agos-containers --tmpdir /run/agos-containers/libpod"
+    let run = ""
+    let more = "[Service]\nType=notify\nNotifyAccess=all\nDelegate=yes\nKillMode=mixed\nSuccessExitStatus=143\n"
+    let targets: Set<str> = Set.new()
+    if !keys.is_empty() {
+        more.push("RuntimeDirectory=$name\nRuntimeDirectoryMode=0700\n[Unit]\nAssertPathExists=!/run/$name\n[Service]\n")
+        run.push(container_keys(name, keys))
+        let _ = targets.insert("/run/secrets")
+    }
+    more.push("ExecStop=$podman stop -i -t 10 $name\nExecStopPost=$podman rm -f -i $name\n")
+    run.push("exec $podman run -d --replace --rm --cgroups=split --sdnotify=conmon --pull=never --network=host --log-driver=passthrough --name $name")
+    let refused: Vec<str> = []
+    for folder in folders {
+        if container_folder(folder, mut targets) is .Some(problem) { refused.push(problem.explain()) }
+        else { run.push(" -v ${std.os.shell_quote(folder)}") }
+    }
+    if !keys.is_empty() { run.push(" -v /run/$name/secrets:/run/secrets:ro") }
+    for v in env { run.push(" -e ${v.name}") }
+    run.push(" ${std.os.shell_quote(reference)}$args")
+    service.run = run
+    service.more = more
+    Part { services: [service], images: [reference], refused }
 }
