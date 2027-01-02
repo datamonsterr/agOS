@@ -687,7 +687,10 @@ def yes(level):
 
 def works(ways):
     """Could somebody log in?"""
-    return bool(yes(ways["own"]) or ways["others"] or any(yes(level) for card in ways["cards"].values() for level in card["logins"].values()))
+    if ways["others"] or any(yes(level) for card in ways["cards"].values() for level in card["logins"].values()):
+        return True
+    connected = any(card["up"] and card["carrier"] and card["addresses"] for card in ways["cards"].values())
+    return not connected and yes(ways["own"])
 
 
 def ssh_is_off(system):

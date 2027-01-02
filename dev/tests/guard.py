@@ -1556,10 +1556,39 @@ def successive_applies_do_not_extend_lockout():
     check("repeated applies during key lockout still return within 90 s", end == "over" and m.system() == GOOD and took <= 90, (end, m.system(), took))
 
 
+def repair_is_not_taken_back():
+    """When connected cards refuse SSH and no peer can log in, private own=2 must not start a trial that undoes a repair."""
+    m = Machine(keys={GOOD: [KEYS["old"]], BAD: [KEYS["new"]]})
+    orig_ways = m.ways
+
+    def broken_outside(can):
+        w = orig_ways(can)
+        if m.system() == GOOD:
+            w["own"] = 2
+            w["cards"]["eth0"]["logins"] = {"4": 0}
+        return w
+
+    m.ways = broken_outside
+    m.enter()
+    SAID.clear()
+    m.until = m.now + 1000
+    m.begin(BAD)
+    m.switch(BAD)
+    check("no trial starts when connected card refuses SSH", not g.STATE.exists() and any("nobody can log in here now" in s for s in SAID), (g.STATE.exists(), SAID[-3:]))
+    end = m.watch(200)
+    check("repair stays live without a human login", end == "over" and m.system() == BAD and not m.activations, (end, m.system(), m.activations))
+    # Without any connected card, own=2 still counts; with a working peer, works() is also True.
+    no_cards = {**orig_ways(True), "cards": {}, "own": 2, "others": {}}
+    no_carrier = {**orig_ways(True), "cards": {"eth0": {"up": True, "carrier": False, "addresses": {"4": "a"}, "logins": {}}}, "own": 2, "others": {}}
+    with_peer = {**orig_ways(True), "cards": {"eth0": {"up": True, "carrier": True, "addresses": {"4": "a"}, "logins": {"4": 0}}}, "own": 2, "others": {"second": []}}
+    check("machine without connected cards still tests itself", g.works(no_cards) and g.works(no_carrier))
+    check("peer access still counts", g.works(with_peer))
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
