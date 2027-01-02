@@ -1316,6 +1316,31 @@ def older_guard():
               not (g.RUN / "key").exists() and not (g.RUN / "key.pub").exists())
 
 
+def interrupted_look():
+    """A late or failed command revokes even after the grant went live."""
+    for late in (True, False):
+        m = Machine()
+        grant = g.RUN / "keys/agent"
+        with contextlib.suppress(Crash):
+            with g.within(1), g.outside():
+                real_write(grant, "live")
+                real_write(g.NONCE, "fresh")
+                if not late:
+                    raise Crash
+                m.sleep(2)
+                check("out of time", g.run("ssh").stderr == g.LATE)
+        check("grant and challenge gone", not g.read(grant) and not g.read(g.NONCE))
+
+    # Even a failed local network setup must let another machine prove a login.
+    m = Machine()
+    def unavailable(held):
+        raise OSError("no private network")
+    g.network = unavailable
+    g.ask = lambda *args: (2 if g.read(g.NONCE) else 0, [])
+    ways = real_look({**m.ways(True), "others": {"second": []}})
+    check("another machine could log in", ways["measured"] and ways["own"] is None and ways["others"]["second"][0] == 2, ways)
+
+
 def nothing_stays_when_it_ends():
     """The network of a look goes away after the look, also when the trial is over and the service ends at once."""
     work = Path(tempfile.mkdtemp())
@@ -1350,7 +1375,7 @@ g.together(look)
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, nothing_stays_when_it_ends)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)

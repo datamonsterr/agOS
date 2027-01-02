@@ -116,7 +116,7 @@ for how in (signal.SIGTERM, signal.SIGKILL):
             look.send_signal(signal.SIGCONT)
         look.wait(5)
     until = time.monotonic() + 3
-    while time.monotonic() < until and not clear():
+    while time.monotonic() < until and (not clear() or key.exists()):
         time.sleep(.02)
     check(how.name + " before the trial leaves no key", clear() and not key.exists())
     run("agos-guard", "look")
