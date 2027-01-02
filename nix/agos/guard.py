@@ -1206,7 +1206,9 @@ def begin(new, by):
     if ssh_is_off(new):
         say("this config turns SSH off. Nobody can log in after this change, and it does not go back for that")
         return
-    soon = f" within {max(0, trial['key'] - STEP)} seconds after this change, or it goes back"
+    full = max(0, trial["key"] - STEP)
+    left = max(0, min(full, int(max(seen + trial["network"], key_since + trial["key"]) - STEP - now))) if key_since < now else full
+    soon = f" within {left} seconds {'from now' if key_since < now else 'after this change'}, or it goes back"
     if not trial["ways"]["keys"]:
         say("no SSH key here can be judged. When a change replaces the SSH keys, it does not go back by itself")
     elif set(trial["ways"]["keys"]) - set(stay) and not (set(trial["ways"].get("proven", ())) & set(stay) or any(fingerprint(k) in confirmed for k in stay)):
