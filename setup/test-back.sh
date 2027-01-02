@@ -221,15 +221,7 @@ one() { # BASE HOW BAD
   return 1
 }
 
-failed=0 running=0 slots=$(($(nproc) * 4)) late='' list=$dir/wrong
-start() { # COMMAND...
-  while ((running >= slots)); do
-    wait -n || failed=1
-    running=$((running - 1))
-  done
-  beside "$@" &
-  running=$((running + 1))
-}
+failed=0 jobs=() late='' list=$dir/wrong
 for base in same other dropins; do
   root=$dir/$base
   machine "$root" "$base"
@@ -240,6 +232,11 @@ for base in same other dropins; do
     cat "$root/said"
     exit 1
   fi
+done
+for base in same other dropins; do
+  while read -r bad; do
+    for how in fails hangs; do beside one "$base" "$how" "$bad" & jobs+=($!); done
+  done <"$dir/$base-all"
 done
 # systemd answers nothing at all. The new link comes in the time that agos-guard gives the first attempt.
 silent() {
@@ -254,27 +251,10 @@ silent() {
   wait "$waiting"
   return 1
 }
-start silent
-# Writing the menu takes longer than a step has in the first attempt. In a later one, agos-guard gives each step more.
-slow_menu() { # SECONDS
-  local root=$dir/slow-$1 got=8
-  machine "$root" other
-  AGOS_STEP=$1 back "$root" "switch-to-configuration boot" slow
-  ! arrived "$root" || got=13
-  if ((got == $1)); then echo "ok: a menu that takes 9 s, with $1 s for it"; return; fi
-  wrong "a menu that takes 9 s, with $1 s for it"
-  sed 's/^/  /' "$root/said"
-  return 1
-}
-for step in 8 13; do start slow_menu "$step"; done
-for base in same other dropins; do
-  while read -r bad; do
-    for how in fails hangs; do start one "$base" "$how" "$bad"; done
-  done <"$dir/$base-all"
-done
+beside silent & jobs+=($!)
 # An agent takes the settings of a program from the config: they go back too, and cannot use up the time.
 cp "$dir/same-all" "$dir/settings-all"
-for how in fails hangs; do start one settings "$how" "agos-home link"; done
+for how in fails hangs; do beside one settings "$how" "agos-home link" & jobs+=($!); done
 # What the menu can look like. Afterwards it starts the good system.
 p=nix/var/nix/profiles
 menu() { # NAME LOADER COMMANDS, in the folder of the machine
@@ -288,17 +268,29 @@ menu() { # NAME LOADER COMMANDS, in the folder of the machine
   sed 's/^/  /' "$root/said"
   return 1
 }
+# Writing the menu takes longer than a step has in the first attempt. In a later one, agos-guard gives each step more.
+slow_menu() { # SECONDS
+  local root=$dir/slow-$1 got=8
+  machine "$root" other
+  AGOS_STEP=$1 back "$root" "switch-to-configuration boot" slow
+  ! arrived "$root" || got=13
+  if ((got == $1)); then echo "ok: a menu that takes 9 s, with $1 s for it"; return; fi
+  wrong "a menu that takes 9 s, with $1 s for it"
+  sed 's/^/  /' "$root/said"
+  return 1
+}
+for step in 8 13; do beside slow_menu "$step" & jobs+=($!); done
 # The power went after the menu got the bad system, and before the profile had it.
-start menu "GRUB is ahead" grub "ln -sfn system-1-link $p/system; echo \"linux /kernel init=\$root/bad/init quiet\" >boot/grub/grub.cfg"
-start menu "UEFI is ahead" systemd-boot "ln -sfn system-1-link $p/system"
-start menu "GRUB has an empty menu" grub "ln -sfn system-1-link $p/system; : >boot/grub/grub.cfg"
-start menu "GRUB has a menu that was cut" grub "ln -sfn system-1-link $p/system; echo 'linux /kernel init=/nix/va' >boot/grub/grub.cfg"
-start menu "UEFI has an empty menu" systemd-boot "ln -sfn system-1-link $p/system; : >boot/loader/loader.conf"
-start menu "UEFI has an entry that was cut" systemd-boot "ln -sfn system-1-link $p/system; for f in boot/loader/entries/*; do echo title >\$f; done"
-start menu "the power went while loader.conf was written" systemd-boot "touch boot/loader/loader.tmp boot/loader/entries/nixos-x.confabc.tmp"
-start menu "the good entry has no starts left" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); mv \$f \${f%.conf}+0-3.conf"
-start menu "an entry of the profile has no starts left" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); sed -i s#init=\$root/good/#init=\$root/$p/system/# \$f; mv \$f \${f%.conf}+0-3.conf"
-start menu "the good entry still has starts" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); mv \$f \${f%.conf}+2-1.conf"
+beside menu "GRUB is ahead" grub "ln -sfn system-1-link $p/system; echo \"linux /kernel init=\$root/bad/init quiet\" >boot/grub/grub.cfg" & jobs+=($!)
+beside menu "UEFI is ahead" systemd-boot "ln -sfn system-1-link $p/system" & jobs+=($!)
+beside menu "GRUB has an empty menu" grub "ln -sfn system-1-link $p/system; : >boot/grub/grub.cfg" & jobs+=($!)
+beside menu "GRUB has a menu that was cut" grub "ln -sfn system-1-link $p/system; echo 'linux /kernel init=/nix/va' >boot/grub/grub.cfg" & jobs+=($!)
+beside menu "UEFI has an empty menu" systemd-boot "ln -sfn system-1-link $p/system; : >boot/loader/loader.conf" & jobs+=($!)
+beside menu "UEFI has an entry that was cut" systemd-boot "ln -sfn system-1-link $p/system; for f in boot/loader/entries/*; do echo title >\$f; done" & jobs+=($!)
+beside menu "the power went while loader.conf was written" systemd-boot "touch boot/loader/loader.tmp boot/loader/entries/nixos-x.confabc.tmp" & jobs+=($!)
+beside menu "the good entry has no starts left" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); mv \$f \${f%.conf}+0-3.conf" & jobs+=($!)
+beside menu "an entry of the profile has no starts left" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); sed -i s#init=\$root/good/#init=\$root/$p/system/# \$f; mv \$f \${f%.conf}+0-3.conf" & jobs+=($!)
+beside menu "the good entry still has starts" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); mv \$f \${f%.conf}+2-1.conf" & jobs+=($!)
 # The good system is not in the menu any more. The next undo still goes to the one before it, which has number 1.
 many="ln -sfn ../../../../base $p/system-1-link; mv $p/system-2-link gone; ln -s \$root/good $p/system-3-link
   for n in {4..30}; do ln -s \$root/bad $p/system-\$n-link; done; ln -sfn system-30-link $p/system"
@@ -310,11 +302,8 @@ many_changes() { # LOADER
   before=$(find "$root/$p" -name 'system-*-link' | grep -o '[0-9]*-link$' | grep -o '[0-9]*' | sort -n | while read -r n; do ((n >= now)) || echo "$n"; done | tail -n 1)
   [[ $before == 1 ]] || { wrong "the next undo goes to $before, $1"; return 1; }
 }
-for loader in grub systemd-boot; do start many_changes "$loader"; done
-while ((running > 0)); do
-  wait -n || failed=1
-  running=$((running - 1))
-done
+for loader in grub systemd-boot; do beside many_changes "$loader" & jobs+=($!); done
+for job in "${jobs[@]}"; do wait "$job" || failed=1; done
 for again in "$dir"/out.*.again; do
   [[ -e $again ]] || break
   eval "case=($(<"$again"))"
