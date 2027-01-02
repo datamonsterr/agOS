@@ -1200,7 +1200,7 @@ def begin(new, by):
     if ssh_is_off(new):
         say("this config turns SSH off. Nobody can log in after this change, and it does not go back for that")
         return
-    soon = f" within {trial['key']} seconds after this change, or it goes back"
+    soon = f" within {max(0, trial['key'] - STEP)} seconds after this change, or it goes back"
     if not trial["ways"]["keys"]:
         say("no SSH key here can be judged. When a change replaces the SSH keys, it does not go back by itself")
     if trial["ways"]["keys"] and not set(trial["ways"]["keys"]) & set(stay):
@@ -1556,9 +1556,9 @@ def watch():
                 at, due = uptime(), seen + trial["network"]
                 if fault == "key":
                     base = trial.get("key_since", since)
-                    if key_due is None:
-                        key_due = min(ago(now[-1]) if free else at, base + BEGINS) + trial["key"]
-                    due = max(due, min(key_due, base + BEGINS + trial["key"]))
+                    if free and key_due is None:
+                        key_due = min(ago(now[-1]), base + BEGINS) + trial["key"]
+                    due = max(due, min(key_due if key_due is not None else min(at, base + BEGINS) + trial["key"], base + BEGINS + trial["key"]))
                 step = decide(trial, wrong, fault == "machine", looks > 1, there, bool(free), at, began, seen, due, whole, tried, repaired, went)
                 if step == "end" and lost and trial["by"] == "guard" and at - since < TRIAL and not sshd_is_new(trial):
                     run("systemctl", "restart", "sshd.service", seconds=10)
@@ -1579,8 +1579,8 @@ def watch():
             with alone(trial, at + 20 if home else due) as (file, trial):
                 if not trial:
                     continue
-                if uptime() > at + 1 and ways["own"] != -1:
-                    # It took a while. Who came meanwhile moves the time, and the next look reads that.
+                if (uptime() > at + 1 or fault == "key") and ways["own"] != -1:
+                    # It took a while, or a key login came during the look. Who came meanwhile moves the time, and the next look reads that.
                     with within(1):
                         recent = logins(cursor)[0]
                         if recent:

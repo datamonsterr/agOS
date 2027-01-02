@@ -13,7 +13,7 @@ wrong_key() {
   before=$(system)
   in_vm "sudo agos-activate ${built[1]}" && in_vm true || return
   start=$EPOCHSECONDS
-  in_vm "sudo agos-activate ${built[0]}" 2>&1 | tee -a /dev/stderr | grep "none was used here in 7 days: .* within 45 seconds after this change" || return
+  in_vm "sudo agos-activate ${built[0]}" 2>&1 | tee -a /dev/stderr | grep "none was used here in 7 days: .* within 39 seconds after this change" || return
   ! in_vm true || { echo "the old key still opens it"; return 1; }
   comes_back 90 || return
   echo "--    the old key works $((EPOCHSECONDS - start)) s after the start of the change"

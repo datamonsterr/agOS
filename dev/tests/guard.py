@@ -374,7 +374,7 @@ def slowest():
             continue
         longest["key"] = max(longest.get("key", 0), (m.back_at or 9999) - m.lost_at)
         going = next(s for s in SAID[::-1] if s.startswith("nobody can log in since"))
-        check("and there were about 45 s for the new one", m.back_at - 24 - start - min(done, 13) >= 38, (done, m.back_at - 24 - start, going))
+        check("and there were at least 39 s for the new one", m.back_at - 24 - start - min(done, 13) >= g.KEY - g.STEP, (done, m.back_at - 24 - start, going))
     # The one case that can take longer: the first switch back hangs until its time is over, and the second needs all of its time.
     for fault, moment in itertools.product(("machine", "network"), range(0, 40, 3)):
         m = Machine(refuses=[BAD], ours=fault == "machine", breaks=moment + 60, hangs=1)
@@ -430,7 +430,7 @@ def keys_of_a_fleet():
         m.enter("new")
         m.now += 1000
         m.begin(BAD)
-        check("it warns before the switch, and names the machine", any(" b" in s and "within 45 seconds after this change" in s for s in SAID), SAID)
+        check("it warns before the switch, and names the machine", any(" b" in s and "within 39 seconds after this change" in s for s in SAID), SAID)
         m.switch(BAD)
         if comes:
             m.events.append((m.now + 20, lambda m=m: m.enter("new")))
@@ -807,7 +807,7 @@ def only_a_key_that_was_used():
         SAID.clear()
         m.until = m.now + 1000
         m.begin(OTHER)
-        check("it says so before the switch", any("within 45 seconds after this change" in s for s in SAID), SAID)
+        check("it says so before the switch", any("within 39 seconds after this change" in s for s in SAID), SAID)
         m.switch(OTHER)
         end = m.watch(1000)
         check("a key that nobody used is no way in", m.system() == (BAD if ended else GOOD) and end == "over" and not m.restarts, (ended, m.system(), end, SAID[-5:]))
@@ -1511,7 +1511,7 @@ def restricted_keys_do_not_count():
 
     # 1. command= added to plain key: goes back.
     mc, gs, bs, end, said = run_key_case("command-added", f"{key} laptop\n", f'restrict,command="/run/current-system/sw/bin/nix-daemon --stdio" {key} builder\n')
-    check("warned before switching to restricted key", any("within 45 seconds after this change" in s for s in said), said)
+    check("warned before switching to restricted key", any("within 39 seconds after this change" in s for s in said), said)
     check("command= added goes back", end == "over" and mc.system() == gs and mc.activations >= 1, (end, mc.system(), mc.activations))
     # 2. All keys with from=, replaced by a wrong key: goes back.
     mc, gs, bs, end, said = run_key_case("from-replaced-by-wrong", f'from="192.0.2.0/24" {key} laptop\n', f"{KEYS['wrong']} wrong\n")
@@ -1521,7 +1521,7 @@ def restricted_keys_do_not_count():
     check("same from= key stays", end == "over" and mc.system() == bs and not mc.activations, (end, mc.system(), mc.activations, said))
     # 4. from= narrowed without new login: goes back; with new login: stays.
     mc, gs, bs, end, said = run_key_case("from-narrowed-no-login", f'from="192.0.2.0/24" {key} laptop\n', f'from="192.0.2.1" {key} laptop\n', login_after=False)
-    check("from= narrowed without login goes back", end == "over" and mc.system() == gs and mc.activations >= 1 and any("within 45 seconds after this change" in s for s in said), (end, mc.system(), mc.activations, said))
+    check("from= narrowed without login goes back", end == "over" and mc.system() == gs and mc.activations >= 1 and any("within 39 seconds after this change" in s for s in said), (end, mc.system(), mc.activations, said))
     mc, gs, bs, end, said = run_key_case("from-narrowed-with-login", f'from="192.0.2.0/24" {key} laptop\n', f'from="192.0.2.1" {key} laptop\n', login_after=True)
     check("from= narrowed with login stays", end == "over" and mc.system() == bs and not mc.activations, (end, mc.system(), mc.activations, said))
     # 5. Same future expiry-time stays; changed expiry-time needs a login.
@@ -2518,10 +2518,58 @@ def agent_unreadable_key_file_does_not_count():
     check("tightening root-owned key file to 0600 rolls back", end == "over" and m.system() == s_0644 and m.activations >= 1, (end, m.system(), m.activations))
 
 
+def timely_key_login_never_rolls_back():
+    """A login with the new key inside the promised window (39 s after switch, 52 s from start when switch > 13 s) must never be undone."""
+    promise = g.KEY - g.STEP
+    check("promised key window is 39 s", promise == 39, promise)
+    for done, slow in itertools.product((1, 5, 13, 20), (False, True)):
+        m = Machine(keys={GOOD: [KEYS["old"]], BAD: [KEYS["new"]]})
+        m.until = m.now + 1000
+        m.enter()
+        SAID.clear()
+        m.begin(BAD)
+        check("begin promises exact window", any(f"within {promise} seconds after this change" in s for s in SAID), SAID)
+        start = g.load()["since"]
+        lock = open(g.SWITCH_LOCK, "r+")
+        g.fcntl.flock(lock, g.fcntl.LOCK_EX)
+        m.live(f"{GOOD}\n{BAD}")
+        login_at = start + min(done, g.BEGINS) + promise
+        m.events += [
+            (start + min(1, done), lambda m=m: m.link(g.CURRENT, BAD)),
+            (start + done, lambda m=m, lock=lock: (m.switch(BAD), lock.close())),
+            (login_at, lambda m=m: m.enter("new")),
+        ]
+        m.slow = slow
+        end = m.watch(500)
+        check(f"login at promised boundary stays (done={done}, slow={slow})",
+              end == "over" and m.system() == BAD and m.activations == 0, (done, slow, end, m.system(), m.activations, SAID[-4:]))
+    # Second apply during an existing trial (seen earlier than new key_since) with a 13 s switch must still honor the full 39 s window.
+    m = Machine(keys={GOOD: [KEYS["old"]], BAD: [KEYS["old"]], OTHER: [KEYS["new"]]})
+    m.until = m.now + 1000
+    m.enter()
+    trial_of(m, BAD)
+    m.slow = True
+    m.watch(25)
+    m.until = m.now + 1000
+    m.begin(OTHER)
+    start = g.load()["since"]
+    lock = open(g.SWITCH_LOCK, "r+")
+    g.fcntl.flock(lock, g.fcntl.LOCK_EX)
+    m.live(f"{BAD}\n{OTHER}")
+    m.events += [
+        (start + 1, lambda: m.link(g.CURRENT, OTHER)),
+        (start + 13, lambda: (m.switch(OTHER), lock.close())),
+        (start + 13 + promise, lambda: m.enter("new")),
+    ]
+    end = m.watch(500)
+    check("second apply with slow switch honors full promised window",
+          end == "over" and m.system() == OTHER and m.activations == 0, (end, m.system(), m.activations, SAID[-4:]))
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order, live_sshd_requires_guard_keys_file, silent_peer_uses_works_without_others, agent_unreadable_key_file_does_not_count)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order, live_sshd_requires_guard_keys_file, silent_peer_uses_works_without_others, agent_unreadable_key_file_does_not_count, timely_key_login_never_rolls_back)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
