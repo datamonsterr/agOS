@@ -15,14 +15,19 @@ matrix() { # JOB LIST
   fi
   mapfile -t names <<<"$found"
 }
-must=() evals=()
+must=() evals=() seen=" "
 for job in $JOBS; do
+  seen+="${job%%=*} "
   case $job in
     *=skipped) ;;
     vm=*) matrix vm "${PARTS:-}"; must+=("${names[@]}") ;;
+    ubuntu=*) ;;
     eval=*) matrix eval "${EVALS:-}"; evals=("${names[@]}") ;;
     *) must+=("${job%%=*}") ;;
   esac
+done
+for req in image ubuntu; do
+  [[ $seen == *" $req "* ]] || { echo "JOBS does not say what happened to $req" >&2; exit 1; }
 done
 line() {
   jq -rs --argjson limit 240 --argjson eval_limit 480 --argjson count "${#evals[@]}" '

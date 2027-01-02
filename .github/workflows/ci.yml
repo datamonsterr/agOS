@@ -25,6 +25,8 @@ jobs:
       code: ${{ steps.files.outputs.code }}
       docs: ${{ steps.files.outputs.docs }}
       parts: ${{ steps.files.outputs.parts }}
+      vm_parts: ${{ steps.files.outputs.vm_parts }}
+      ubuntu_parts: ${{ steps.files.outputs.ubuntu_parts }}
       evals: ${{ steps.files.outputs.evals }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,7 +39,11 @@ jobs:
           dev/changed | tee -a "$GITHUB_OUTPUT"
           # The remote installer boots two stock machines repeatedly. Run dev/vm test remote by name.
           parts=$(basename -as .sh dev/tests/*.sh | grep -vx remote | jq -Rnc '[inputs]')
+          vm_parts=$(jq -c 'map(select(test("^ubuntu(-|$)") | not))' <<<"$parts")
+          ubuntu_parts=$(jq -c 'map(select(test("^ubuntu(-|$)")))' <<<"$parts")
           echo "parts=$parts" | tee -a "$GITHUB_OUTPUT"
+          echo "vm_parts=$vm_parts" | tee -a "$GITHUB_OUTPUT"
+          echo "ubuntu_parts=$ubuntu_parts" | tee -a "$GITHUB_OUTPUT"
           evals=$(jq -Rc 'split(" ")' eval/in-ci)
           echo "evals=$evals" | tee -a "$GITHUB_OUTPUT"
       - run: dev/rules
@@ -132,14 +138,66 @@ jobs:
           include-hidden-files: true
           retention-days: 7
 
-  # One job for each file in dev/tests/.
+  # Builds the Ubuntu box image once for all ubuntu* VM tests, cached by its derivation path.
+  image:
+    needs: rules
+    if: ${{ !cancelled() && needs.rules.outputs.code != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    outputs:
+      path: ${{ steps.drv.outputs.path }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - id: drv
+        name: Derivation key
+        run: |
+          info=$(nix eval --json .#ubuntu-image --apply 'x: { drv = x.drvPath; out = x.outPath; }')
+          drv=$(jq -r .drv <<<"$info")
+          out=$(jq -r .out <<<"$info")
+          key="ubuntu-image-${drv##*/}"
+          echo "key=$key" >>"$GITHUB_OUTPUT"
+          echo "path=$out" >>"$GITHUB_OUTPUT"
+      - id: cache
+        name: Restore Ubuntu image cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ubuntu-cache
+          key: ${{ steps.drv.outputs.key }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Build Ubuntu image
+        run: |
+          out=$(nix build --no-link --print-out-paths --log-format raw .#ubuntu-image)
+          rm -rf "$RUNNER_TEMP/ubuntu-cache"
+          mkdir -p "$RUNNER_TEMP/ubuntu-cache"
+          nix copy --to "file://$RUNNER_TEMP/ubuntu-cache?compression=none" "$out"
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Save Ubuntu image cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ubuntu-cache
+          key: ${{ steps.drv.outputs.key }}
+      # Hand off as a run artifact too, so fork PRs and "Re-run failed jobs" do not depend on cache eviction.
+      - name: Upload Ubuntu image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ubuntu-image
+          path: ${{ runner.temp }}/ubuntu-cache
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # One job for each file in dev/tests/ except ubuntu and ubuntu-*.
   vm:
     needs: rules
     if: ${{ !cancelled() && needs.rules.outputs.code != 'false' }}
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(needs.rules.outputs.parts) }}
+        part: ${{ fromJSON(needs.rules.outputs.vm_parts) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -154,6 +212,63 @@ jobs:
       # The main that GitHub merged this pull request into. The newest one can be faster for another reason.
       - if: matrix.part == 'speed'
         run: dev/compare prepare HEAD^1
+      - run: dev/vm test "$PART"
+        env:
+          PART: ${{ matrix.part }}
+          AGOS_TIME_PERCENT: 200
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-vm-${{ matrix.part }}
+          path: |
+            .agos/*
+            !.agos/base
+          include-hidden-files: true
+          retention-days: 7
+
+  # VM tests that use the Ubuntu image built by the job image.
+  ubuntu:
+    needs:
+      - rules
+      - image
+    if: ${{ !cancelled() && needs.rules.outputs.code != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.rules.outputs.ubuntu_parts) }}
+    name: vm (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Download Ubuntu image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ubuntu-image
+          path: ${{ runner.temp }}/ubuntu-cache
+      - name: Import Ubuntu image
+        run: |
+          if [[ -z $IMAGE_PATH ]]; then
+            echo "image job did not output the Ubuntu image store path" >&2
+            exit 1
+          fi
+          if [[ ! -f "$RUNNER_TEMP/ubuntu-cache/nix-cache-info" ]]; then
+            echo "Missing Ubuntu image binary cache in $RUNNER_TEMP/ubuntu-cache" >&2
+            exit 1
+          fi
+          nix copy --no-check-sigs --from "file://$RUNNER_TEMP/ubuntu-cache" "$IMAGE_PATH" || {
+            echo "Failed to import Ubuntu image $IMAGE_PATH from binary cache" >&2
+            exit 1
+          }
+          nix path-info "$IMAGE_PATH" >/dev/null || {
+            echo "Imported Ubuntu image $IMAGE_PATH is missing from the Nix store" >&2
+            exit 1
+          }
+        env:
+          IMAGE_PATH: ${{ needs.image.outputs.path }}
       - run: dev/vm test "$PART"
         env:
           PART: ${{ matrix.part }}
@@ -200,7 +315,7 @@ jobs:
           GOAL: ${{ matrix.goal }}
 
   ci:
-    needs: [rules, config, nix, vm, eval, docs]
+    needs: [rules, config, nix, image, vm, ubuntu, eval, docs]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -240,7 +355,7 @@ jobs:
           fi
           exit "$failed"
         env:
-          JOBS: rules=${{ needs.rules.result }} docs=${{ needs.docs.result }} config=${{ needs.config.result }} nix=${{ needs.nix.result }} vm=${{ needs.vm.result }} eval=${{ needs.eval.result }}
+          JOBS: rules=${{ needs.rules.result }} docs=${{ needs.docs.result }} config=${{ needs.config.result }} nix=${{ needs.nix.result }} image=${{ needs.image.result }} vm=${{ needs.vm.result }} ubuntu=${{ needs.ubuntu.result }} eval=${{ needs.eval.result }}
           EVALS: ${{ needs.rules.outputs.evals }}
           CODE: ${{ needs.rules.outputs.code }}
           DOCS: ${{ needs.rules.outputs.docs }}

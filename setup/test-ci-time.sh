@@ -7,7 +7,7 @@ dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir"/{bin,setup,dev/tests}
 cp "$here/ci-time.sh" "$dir/setup/"
-touch "$dir"/dev/tests/{home,parts,remote}.sh
+touch "$dir"/dev/tests/{home,parts,ubuntu-image,remote}.sh
 # As the real one, it gives two objects with --paginate, and only the first without. "late" has the first answers, and
 # "before" the list of the attempt before, for who does not say which one. With "broken", it fails after the first answers.
 cat >"$dir/bin/gh" <<'GH'
@@ -41,31 +41,41 @@ run() { # NAME WANTED JOBS
   now=$("$dir/setup/ci-time.sh" 1 2>"$dir/log") || now=error
   if [[ $now == "$wanted" ]]; then echo "ok: $name"; else echo "wrong: $name. Wanted \"$wanted\", and it is \"$now\""; cat "$dir/log"; failed=1; fi
 }
-export GITHUB_RUN_ATTEMPT=2 PARTS='["home","parts"]'
-export JOBS='rules=success docs=skipped config=success nix=success vm=success'
+export GITHUB_RUN_ATTEMPT=2 PARTS='["home","parts","ubuntu-image"]'
+export JOBS='rules=success docs=skipped config=success nix=success image=success vm=success ubuntu=success'
 ci=("ci=" "docs=900=skipped")
-vms=("rules=10" "vm (parts)=230" "vm (home)=90" "config=50" "nix=40" "${ci[@]}")
+vms=("rules=10" "vm (parts)=230" "vm (home)=90" "vm (ubuntu-image)=120" "config=50" "nix=40" "image=60" "${ci[@]}")
 run "no eval" "ok   S9.1  a pull request takes 240 s, limit 240" "${vms[@]}"
-run "a slow job on the second page" "FAIL S9.1  a pull request takes 241 s, limit 240" "rules=10" "vm (parts)=230" "vm (home)=90" "config=50" "${ci[@]}" "nix=231"
-run "no end for a job" error "rules=10" "vm (parts)=230" "vm (home)=90" "config=50" "nix=" "${ci[@]}"
-run "a job is not in the list" error "rules=10" "vm (parts)=230" "vm (home)=90" "config=50" "${ci[@]}"
-run "a VM test is not in the list" error "rules=10" "vm (parts)=230" "config=50" "nix=40" "${ci[@]}"
+run "a slow job on the second page" "FAIL S9.1  a pull request takes 241 s, limit 240" "rules=10" "vm (parts)=230" "vm (home)=90" "vm (ubuntu-image)=120" "config=50" "image=60" "${ci[@]}" "nix=231"
+run "image is too slow" "FAIL S9.1  a pull request takes 241 s, limit 240" "${vms[@]/image=60/image=231}"
+run "image is not in the list" error "rules=10" "vm (parts)=230" "vm (home)=90" "vm (ubuntu-image)=120" "config=50" "nix=40" "${ci[@]}"
+run "image has no end" error "${vms[@]/image=60/image=}"
+run "no end for a job" error "rules=10" "vm (parts)=230" "vm (home)=90" "vm (ubuntu-image)=120" "config=50" "image=60" "nix=" "${ci[@]}"
+run "a job is not in the list" error "rules=10" "vm (parts)=230" "vm (home)=90" "vm (ubuntu-image)=120" "config=50" "image=60" "${ci[@]}"
+run "a VM test is not in the list" error "rules=10" "vm (parts)=230" "vm (ubuntu-image)=120" "config=50" "nix=40" "image=60" "${ci[@]}"
+run "an ubuntu VM test is not in the list" error "rules=10" "vm (parts)=230" "vm (home)=90" "config=50" "nix=40" "image=60" "${ci[@]}"
 run "no time for the rules" error "${vms[@]:1}"
-list "rules=10" "vm (parts)=230" "vm (home)=90" "config=50" "nix=" "${ci[@]}" >"$dir/late"
+list "rules=10" "vm (parts)=230" "vm (home)=90" "vm (ubuntu-image)=120" "config=50" "image=60" "nix=" "${ci[@]}" >"$dir/late"
 run "the end comes some seconds later" "ok   S9.1  a pull request takes 240 s, limit 240" "${vms[@]}"
-list "rules=10" "vm (parts)=230" "vm (home)=90" "config=50" "${ci[@]}" >"$dir/late"
+list "rules=10" "vm (parts)=230" "vm (home)=90" "vm (ubuntu-image)=120" "config=50" "image=60" "${ci[@]}" >"$dir/late"
 run "the job comes some seconds later" "ok   S9.1  a pull request takes 240 s, limit 240" "${vms[@]}"
 rm "$dir/late"
-list "rules=10" "vm (parts)=30" "vm (home)=90" "config=50" "nix=40" "${ci[@]}" >"$dir/before"
+list "rules=10" "vm (parts)=30" "vm (home)=90" "vm (ubuntu-image)=120" "config=50" "nix=40" "image=60" "${ci[@]}" >"$dir/before"
 run "the list of the attempt before does not count" "ok   S9.1  a pull request takes 240 s, limit 240" "${vms[@]}"
 rm "$dir/before"
-list "rules=10" "vm (parts)=30" "vm (home)=90" "config=50" "nix=40" "${ci[@]}" >"$dir/late"
+list "rules=10" "vm (parts)=30" "vm (home)=90" "vm (ubuntu-image)=120" "config=50" "nix=40" "image=60" "${ci[@]}" >"$dir/late"
 touch "$dir/broken"
 run "an answer that broke off does not count" "ok   S9.1  a pull request takes 240 s, limit 240" "${vms[@]}"
 rm "$dir/broken" "$dir/late"
 run "only the evals have 8 minutes" "FAIL S9.1  a pull request takes 241 s, limit 240" "${vms[@]}" "eval docs=231"
 for PARTS in '' '[]' null '["home","parts"] bad' '{"x": "home", "y": "parts"}'; do run "\"$PARTS\" names no VM test" error "${vms[@]}"; done
-PARTS='["home","parts"]'
+PARTS='["home","parts","ubuntu-image"]'
+saved_jobs=$JOBS
+JOBS=${saved_jobs/image=success /}
+run "image is missing from JOBS" error "${vms[@]}"
+JOBS=${saved_jobs/ubuntu=success/}
+run "ubuntu is missing from JOBS" error "${vms[@]}"
+JOBS=$saved_jobs
 
 JOBS+=' eval=success'
 run "nobody says which evals ran" error "${vms[@]}" "eval (G6.rm)=150" "eval (G2.see)=150"
@@ -79,10 +89,14 @@ run "an eval that nobody named has 4 minutes" "FAIL S9.1  a pull request takes 2
 
 # No VM runs, so nobody must name one.
 unset PARTS EVALS
-JOBS='rules=success docs=success config=skipped nix=skipped vm=skipped'
-run "only the docs" "ok   S9.1  a pull request takes 40 s, limit 240" "rules=10" "docs=30" "nix=0=skipped" "vm=0=skipped" "ci="
-JOBS='rules=success docs=skipped config=skipped nix=skipped vm=skipped'
+JOBS='rules=success docs=success config=skipped nix=skipped image=skipped vm=skipped ubuntu=skipped'
+run "only the docs" "ok   S9.1  a pull request takes 40 s, limit 240" "rules=10" "docs=30" "nix=0=skipped" "image=0=skipped" "vm=0=skipped" "vm (ubuntu-image)=0=skipped" "ci="
+JOBS='rules=success docs=skipped config=skipped nix=skipped image=skipped vm=skipped ubuntu=skipped'
 run "nothing but the rules" "ok   S9.1  a pull request takes 10 s, limit 240" "rules=10" "ci="
+JOBS='rules=success docs=success config=skipped nix=skipped vm=skipped ubuntu=skipped'
+run "only docs, image is missing from JOBS" error "rules=10" "docs=30" "ci="
+JOBS='rules=success docs=success config=skipped nix=skipped image=skipped vm=skipped'
+run "only docs, ubuntu is missing from JOBS" error "rules=10" "docs=30" "ci="
 for answer in '' '{}' '{"jobs": []}'; do
   echo "$answer" >"$dir/jobs"
   if "$dir/setup/ci-time.sh" 1 >/dev/null 2>&1; then echo "wrong: it takes \"$answer\" for an answer of GitHub"; failed=1; else echo "ok: \"${answer:0:40}\" is no answer"; fi
