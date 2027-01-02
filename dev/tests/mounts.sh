@@ -278,15 +278,17 @@ for i in 3 4; do
   truncate -s 32M "$work_dir/raid\$i.raw"
   losetup --find --show "$work_dir/raid\$i.raw" >"$work_dir/raid\$i.loop"
 done
-mdadm --create --quiet --metadata=1.2 --level=1 --raid-devices=2 --run --homehost=any --name=agostest /dev/md0 \
+mdadm --create --quiet --metadata=1.2 --level=1 --raid-devices=2 --run --homehost=any --name=agostest /dev/md/agostest \
   "\$(cat "$work_dir/raid3.loop")" "\$(cat "$work_dir/raid4.loop")"
 udevadm settle --timeout=5
-mkfs.ext4 -q -F /dev/md0
+mkfs.ext4 -q -F /dev/md/agostest
 mkdir "$work_dir/m"
-mount /dev/md0 "$work_dir/m"
+mount /dev/md/agostest "$work_dir/m"
 echo other-42 >"$work_dir/m/token"
 umount "$work_dir/m"
+rmdir "$work_dir/m"
 mdadm --detail --export /dev/md/agostest | sed -n 's/^MD_UUID=//p' >"$work_dir/other.uuid"
+readlink -f /dev/md/agostest >"$work_dir/other.dev"
 if systemctl start srv-raid.mount || mountpoint -q /srv/raid; then
   echo "mounted the other array"
   exit 1
@@ -312,9 +314,7 @@ EOF
   remote_bash <<EOF
 export PATH="$path"
 ! mountpoint -q /srv/raid || exit 1
-dev=/dev/md/agostest
-[[ -e \$dev ]] || dev=/dev/md0
-mdadm --detail --export "\$dev" | grep -Fx MD_UUID=$b
+mdadm --detail --export "\$(cat "$work_dir/other.dev")" | grep -Fx MD_UUID=$b
 EOF
 }
 
@@ -585,6 +585,7 @@ EOF
       return 1
     }
   done
+  in_vm 'sudo rm -rf /home/agent/agos/firstboot' || return
   config_mounts "" || return
   s=${EPOCHREALTIME/./}
   halt
