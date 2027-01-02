@@ -355,6 +355,48 @@ test "Swap.Disk resolves LABEL= and Swap.File changes path with its size (U28)" 
     }
 }
 
+test "Swap.Memory updates zram0 with spaced assignments and other sections, and refuses unsupported base configs (U28)" {
+    provide { std.sys.MemFs } {
+        mounts_store()?
+        let m = machine([])
+        m.swap = [.Memory { gb: 2 }]
+
+        // 1. Spaced assignment in [zram0] plus another section [zram1] that must stay intact.
+        std.sys.write_text(
+            "$ETC/systemd/zram-generator.conf",
+            "[zram0]\ncompression-algorithm = zstd\nzram-size = 50 / 100 * ram\n\n[zram1]\nzram-size = 512\n",
+        )?
+        assert problems(BASE, m, machine([]), mounts_index(), Map.new())? == []
+        let t1 = tree(BASE, m, mounts_index(), [], Map.new())?
+        let z1 = text_of(t1, "files/systemd/zram-generator.conf")?
+        assert z1.contains("compression-algorithm = zstd\n")
+        assert z1.contains("zram-size=2048\n")
+        assert z1.find("zram-size=2048")? < z1.find("[zram1]")?
+        assert z1.contains("[zram1]\nzram-size = 512\n")
+
+        // 2. [zram0] without zram-size followed by [zram1]: insert into [zram0], not [zram1].
+        std.sys.write_text(
+            "$ETC/systemd/zram-generator.conf",
+            "[zram0]\ncompression-algorithm = zstd\n[zram1]\nzram-size = 512\n",
+        )?
+        assert problems(BASE, m, machine([]), mounts_index(), Map.new())? == []
+        let t2 = tree(BASE, m, mounts_index(), [], Map.new())?
+        let z2 = text_of(t2, "files/systemd/zram-generator.conf")?
+        assert z2.find("zram-size=2048")? < z2.find("[zram1]")?
+        assert z2.contains("[zram1]\nzram-size = 512\n")
+
+        // 3. Unsupported layout (no [zram0] section) is refused in problems().
+        std.sys.write_text("$ETC/systemd/zram-generator.conf", "[zram1]\nzram-size = 512\n")?
+        let bad_layout = problems(BASE, m, machine([]), mounts_index(), Map.new())?
+        assert bad_layout.len() == 1 && explain(bad_layout[0]).contains("zram-generator.conf")
+
+        // 4. Missing base zram-generator.conf is refused in problems().
+        std.sys.Fs.remove("$ETC/systemd/zram-generator.conf")?
+        let missing = problems(BASE, m, machine([]), mounts_index(), Map.new())?
+        assert missing.len() == 1 && explain(missing[0]).contains("zram-generator.conf")
+    }
+}
+
 test "mounts and swap are live settings and never need a new base (U20 U28)" {
     let base = machine([])
     let changed = base.clone()

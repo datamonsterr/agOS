@@ -20,6 +20,7 @@ pub enum Problem {
     BadSkill { machine: str, skill: str }
     BadPlugin { machine: str, text: str }
     MissingMountPackage { machine: str, path: str, kind: str, package: str }
+    BadZramConfig { machine: str }
 }
 
 pub fn explain(problem: Problem) -> str {
@@ -44,6 +45,7 @@ pub fn explain(problem: Problem) -> str {
         .BadSkill { machine, skill } => "machine \"$machine\": skill \"$skill\": choose a folder under the config with a readable SKILL.md starting with name: $skill and a description in its frontmatter"
         .BadPlugin { machine, text } => "machine \"$machine\": $text"
         .MissingMountPackage { machine, path, kind, package } => "machine \"$machine\": mount \"$path\" ($kind) needs \"$package\" in packages"
+        .BadZramConfig { machine } => "machine \"$machine\": base $ZRAM_CONF is missing or has an unsupported [zram0] section"
     }
 }
 
@@ -103,6 +105,7 @@ pub fn problems(
         }
     }
     check_mounts_packages(machine, m.packages, mut found)
+    check_zram_config(base, m, mut found)
     if !nix_settings(machine).is_empty() {
         let conf: Option<str> = try std.sys.Fs.read_text("$base/etc/nix/nix.conf")
         if !(conf is .Some(text) && text.lines().contains("!include agos.conf")) {

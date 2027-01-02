@@ -80,26 +80,70 @@ priv fn check_mounts_packages(machine: fleet.Machine, pkgs: Vec<str>, mut found:
     }
 }
 
-priv fn add_zram(base: str, swap: Vec<fleet.Swap>, mut files: Vec<fleet.File>) needs { std.sys.Fs } {
+priv fn zram_memory_gb(swap: Vec<fleet.Swap>) -> u64 {
     let size_gb: u64 = 0
     for entry in swap {
         if entry is .Memory { gb } { size_gb = gb }
     }
-    if size_gb == 0 { return }
-    let current: Option<str> = try std.sys.Fs.read_text("$base$ZRAM_CONF")
-    let source = current ?? "[zram0]\n"
+    size_gb
+}
+
+priv fn update_zram_conf(source: str, size_gb: u64) -> Option<str> {
     let out = ""
+    let in_zram0 = false
+    let zram0_count: u64 = 0
     let replaced = false
     for line in source.lines() {
-        if line.trim().starts_with("zram-size=") {
-            out.push("zram-size=${size_gb * 1024}\n")
-            replaced = true
-        } else {
+        let trimmed = line.trim()
+        if trimmed.starts_with("[") && trimmed.ends_with("]") {
+            if in_zram0 && !replaced {
+                out.push("zram-size=${size_gb * 1024}\n")
+                replaced = true
+            }
+            if trimmed == "[zram0]" {
+                zram0_count += 1
+                if zram0_count > 1 { return .None }
+                in_zram0 = true
+            } else {
+                in_zram0 = false
+            }
             out.push("$line\n")
+            continue
         }
+        if in_zram0 {
+            let pair = std.text.split_once(trimmed, "=") catch { NotFound => { out.push("$line\n"); continue } }
+            if pair.before.trim() == "zram-size" {
+                if replaced { return .None }
+                out.push("zram-size=${size_gb * 1024}\n")
+                replaced = true
+                continue
+            }
+        }
+        out.push("$line\n")
     }
-    if !replaced { out.push("zram-size=${size_gb * 1024}\n") }
-    files.push(fleet.File { path: ZRAM_CONF, text: out })
+    if zram0_count != 1 { return .None }
+    if in_zram0 && !replaced { out.push("zram-size=${size_gb * 1024}\n") }
+    .Some(out)
+}
+
+priv fn check_zram_config(base: str, machine: fleet.Machine, mut found: Vec<Problem>) needs { std.sys.Fs } {
+    let size_gb = zram_memory_gb(machine.swap)
+    if size_gb == 0 { return }
+    let current: Option<str> = try std.sys.Fs.read_text("$base$ZRAM_CONF")
+    let ok = match current {
+        .Some(source) => update_zram_conf(source, size_gb).is_some()
+        .None => false
+    }
+    if !ok { found.push(.BadZramConfig { machine: machine.name.clone() }) }
+}
+
+priv fn add_zram(base: str, swap: Vec<fleet.Swap>, mut files: Vec<fleet.File>) needs { std.sys.Fs } {
+    let size_gb = zram_memory_gb(swap)
+    if size_gb == 0 { return }
+    let current: Option<str> = try std.sys.Fs.read_text("$base$ZRAM_CONF")
+    if current is .Some(source) && update_zram_conf(source, size_gb) is .Some(out) {
+        files.push(fleet.File { path: ZRAM_CONF, text: out })
+    }
 }
 
 priv fn add_mounts_and_swap(mut t: Tree, machine: fleet.Machine, m: fleet.Machine) {
