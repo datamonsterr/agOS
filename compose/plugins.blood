@@ -15,17 +15,6 @@ priv struct PlugPrompt {
     text: str
 }
 
-priv struct PlugHook {
-    command: str
-    timeout: Option<std.json.Value>
-}
-
-priv struct PlugHookGroup {
-    event: str
-    matcher: Option<str>
-    hooks: Vec<PlugHook>
-}
-
 priv struct LoadedPlugin {
     name: str
     claude_name: str
@@ -37,7 +26,7 @@ priv struct LoadedPlugin {
     codex_mcp: Vec<(str, std.json.Value)>
     opencode_mcp: Vec<(str, std.json.Value)>
     mcp_vars: Vec<(str, str)>
-    hooks: Vec<PlugHookGroup>
+    hooks: Vec<(str, std.json.Value)>
     warnings: Vec<str>
 }
 
@@ -430,100 +419,93 @@ priv fn valid_codex_timeout(v: std.json.Value) -> bool {
     parsed >= 0
 }
 
+priv fn extra_json_key(v: std.json.Value, allowed: Vec<str>) -> Option<str> {
+    let .Object { keys, .. } = v else { return .None }
+    for i in 0..keys.len() {
+        let k = keys.get(i)
+        if !allowed.contains(k) { return .Some(k.clone()) }
+    }
+    .None
+}
+
 priv struct HooksRead {
     raw_count: u64
-    groups: Vec<PlugHookGroup>
+    groups: Vec<(str, std.json.Value)>
     warnings: Vec<str>
     error: Option<str>
 }
 
-priv fn read_hooks_file(path: str, plugin_name: str, has_codex: bool, has_oc: bool) -> HooksRead needs { std.sys.Fs } {
+priv fn read_hooks_file(path: str, plugin_name: str, root: str, has_codex: bool, has_oc: bool) -> HooksRead needs { std.sys.Fs } {
     let res = HooksRead { raw_count: 0, groups: [], warnings: [], error: .None }
     let raw = match read_optional_text(path) {
         .Ok(.Some(s)) => s
         .Ok(.None) => return res
-        .Err(why) => {
-            res.error = .Some("hooks/hooks.json could not be read: $why")
-            return res
-        }
+        .Err(why) => { res.error = .Some("hooks/hooks.json could not be read: $why"); return res }
     }
     let parsed = std.json.Value.parse(raw) catch {
-        std.json.Bad { .. } => {
-            res.error = .Some("hooks/hooks.json is not valid JSON")
-            return res
-        }
+        std.json.Bad { .. } => { res.error = .Some("hooks/hooks.json is not valid JSON"); return res }
     }
     let .Some(.Object { keys, values }) = parsed.get_view("hooks") else { return res }
+    let quoted_root = std.os.shell_quote(root)
     for i in 0..keys.len() {
         let event = keys.get(i).clone()
         let .List { items: groups } = values.get(i) else { continue }
         for g in 0..groups.len() {
             let grp = groups.get(g)
-            let .Object { keys: gkeys, values: gvals } = grp else { continue }
-            let extra_group_key = ""
-            let matcher: Option<str> = .None
-            let bad_matcher = false
-            for k in 0..gkeys.len() {
-                let gk = gkeys.get(k)
-                if gk == "matcher" {
-                    if gvals.get(k) is .Str { value } { matcher = .Some(value.clone()) }
-                    else { bad_matcher = true }
-                } else if gk != "hooks" {
-                    extra_group_key = gk.clone()
-                }
-            }
             let .Some(.List { items: hooks }) = grp.get_view("hooks") else { continue }
             if hooks.len() == 0 { continue }
             res.raw_count += hooks.len()
-            if !extra_group_key.is_empty() || bad_matcher {
-                if has_codex {
-                    let why = if !extra_group_key.is_empty() { "unsupported field \"$extra_group_key\"" } else { "non-string matcher" }
-                    res.warnings.push("plugin \"$plugin_name\": hook group for $event uses $why and is skipped for Codex")
-                }
+            if extra_json_key(grp, ["matcher", "hooks"]) is .Some(bad) {
+                if has_codex { res.warnings.push("plugin \"$plugin_name\": hook group for $event uses unsupported field \"$bad\" and is skipped for Codex") }
                 continue
             }
-            let kept: Vec<PlugHook> = []
+            let matcher: Option<str> = match grp.get_view("matcher") {
+                .None => .None
+                .Some(.Str { value }) => .Some(value.clone())
+                _ => {
+                    if has_codex { res.warnings.push("plugin \"$plugin_name\": hook group for $event uses non-string matcher and is skipped for Codex") }
+                    continue
+                }
+            }
+            let kept = std.buf.new<std.json.Value>()
             for h in 0..hooks.len() {
                 let spec = hooks.get(h)
-                let .Object { keys: hkeys, values: hvals } = spec else { continue }
                 let htype = match spec.get_view("type") { .Some(.Str { value }) => value.clone(), _ => "" }
                 if htype != "command" {
-                    if has_codex {
-                        res.warnings.push("plugin \"$plugin_name\": hook type \"$htype\" for $event is skipped for Codex")
-                    }
+                    if has_codex { res.warnings.push("plugin \"$plugin_name\": hook type \"$htype\" for $event is skipped for Codex") }
                     continue
                 }
                 if !codex_hook_event(event) {
-                    if has_codex {
-                        res.warnings.push("plugin \"$plugin_name\": hook event \"$event\" is skipped for Codex")
-                    }
+                    if has_codex { res.warnings.push("plugin \"$plugin_name\": hook event \"$event\" is skipped for Codex") }
                     continue
                 }
-                let extra_key = ""
-                let timeout: Option<std.json.Value> = .None
-                let bad_timeout = false
-                for k in 0..hkeys.len() {
-                    let hk = hkeys.get(k)
-                    if hk == "timeout" {
-                        let tv = hvals.get(k)
-                        if valid_codex_timeout(tv) { timeout = .Some(tv.clone()) } else { bad_timeout = true }
-                    } else if hk != "type" && hk != "command" {
-                        extra_key = hk.clone()
-                    }
-                }
-                if !extra_key.is_empty() || bad_timeout {
-                    if has_codex {
-                        let why = if !extra_key.is_empty() { "unsupported field \"$extra_key\"" } else { "invalid timeout" }
-                        res.warnings.push("plugin \"$plugin_name\": hook for $event uses $why and is skipped for Codex")
-                    }
+                if extra_json_key(spec, ["type", "command", "timeout"]) is .Some(bad) {
+                    if has_codex { res.warnings.push("plugin \"$plugin_name\": hook for $event uses unsupported field \"$bad\" and is skipped for Codex") }
                     continue
                 }
-                // Keep ${CLAUDE_PLUGIN_ROOT} intact so /bin/sh expands the safely exported variable.
-                let cmd = match spec.get_view("command") { .Some(.Str { value }) => value.clone(), _ => continue }
-                if has_codex { kept.push(PlugHook { command: cmd, timeout }) }
+                let timeout: Option<std.json.Value> = match spec.get_view("timeout") {
+                    .None => .None
+                    .Some(tv) => {
+                        if !valid_codex_timeout(tv) {
+                            if has_codex { res.warnings.push("plugin \"$plugin_name\": hook for $event uses invalid timeout and is skipped for Codex") }
+                            continue
+                        }
+                        .Some(tv.to_owned())
+                    }
+                }
+                let .Some(.Str { value: cmd }) = spec.get_view("command") else { continue }
+                if !has_codex { continue }
+                let entry = std.json.object()
+                entry.push("type", .Str { value: "command" })
+                entry.push("command", .Str { value: "export CLAUDE_PLUGIN_ROOT=$quoted_root; $cmd" })
+                if timeout is .Some(tv) { entry.push("timeout", tv) }
+                kept.push(std.json.ObjectBuilder.finish(move entry))
             }
-            if !kept.is_empty() {
-                res.groups.push(PlugHookGroup { event: event.clone(), matcher, hooks: kept })
+            if kept.len() > 0 {
+                let obj = std.json.object()
+                if matcher is .Some(m) { obj.push("matcher", .Str { value: m }) }
+                obj.push("hooks", .List { items: kept })
+                res.groups.push((event.clone(), std.json.ObjectBuilder.finish(move obj)))
             }
         }
     }
@@ -535,7 +517,7 @@ priv fn read_hooks_file(path: str, plugin_name: str, has_codex: bool, has_oc: bo
 
 priv fn has_plugin_content(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     if read_mcp_file("$dir/.mcp.json", "", dir, false, false).raw_count > 0 { return true }
-    if read_hooks_file("$dir/hooks/hooks.json", "", false, false).raw_count > 0 { return true }
+    if read_hooks_file("$dir/hooks/hooks.json", "", dir, false, false).raw_count > 0 { return true }
     if is_dir("$dir/skills")? && !std.sys.Fs.list("$dir/skills")?.is_empty() { return true }
     if is_dir("$dir/commands")? && !std.sys.Fs.list("$dir/commands")?.is_empty() { return true }
     if is_dir("$dir/agents")? && !std.sys.Fs.list("$dir/agents")?.is_empty() { return true }
@@ -603,7 +585,7 @@ priv fn load_plugin(p: fleet.Plugin, root: str) -> (Option<LoadedPlugin>, Vec<st
     let mcp = read_mcp_file("$root/.mcp.json", p.name, root, has_codex, has_oc)
     if mcp.error is .Some(e) { errs.push("plugin \"${p.name}\": $e") }
     warnings.append_cloned(mcp.warnings)
-    let hooks_read = read_hooks_file("$root/hooks/hooks.json", p.name, has_codex, has_oc)
+    let hooks_read = read_hooks_file("$root/hooks/hooks.json", p.name, root, has_codex, has_oc)
     if hooks_read.error is .Some(e) { errs.push("plugin \"${p.name}\": $e") }
     warnings.append_cloned(hooks_read.warnings)
 
@@ -775,30 +757,14 @@ priv fn load_plugins(m: fleet.Machine, folders: Map<str, str>, archives: Map<str
     (loaded, errs)
 }
 
-priv fn codex_hook_group_json(root: str, grp: PlugHookGroup) -> std.json.Value {
-    let obj = std.json.object()
-    if grp.matcher is .Some(m) { obj.push("matcher", .Str { value: m.clone() }) }
-    let items = std.buf.new<std.json.Value>()
-    for hk in grp.hooks {
-        let h = std.json.object()
-        h.push("type", .Str { value: "command" })
-        let cmd = "export CLAUDE_PLUGIN_ROOT=${std.os.shell_quote(root)}; ${hk.command}"
-        h.push("command", .Str { value: cmd })
-        if hk.timeout is .Some(tv) { h.push("timeout", tv) }
-        items.push(std.json.ObjectBuilder.finish(move h))
-    }
-    obj.push("hooks", .List { items })
-    std.json.ObjectBuilder.finish(move obj)
-}
-
 priv fn merge_codex_hooks(codex_table: std.json.Value, plugins: Vec<LoadedPlugin>) -> std.json.Value {
     let extra: Map<str, Vec<std.json.Value>> = Map.new()
     for lp in plugins {
         if !has_agent(lp.agents, .Codex) { continue }
-        for grp in lp.hooks {
-            let list = extra.remove(grp.event) ?? []
-            list.push(codex_hook_group_json(lp.root, grp))
-            extra.insert(grp.event.clone(), list)
+        for (ev, grp) in lp.hooks {
+            let list = extra.remove(ev) ?? []
+            list.push(grp.clone())
+            extra.insert(ev.clone(), list)
         }
     }
     if extra.len() == 0 { return codex_table.clone() }
