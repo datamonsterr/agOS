@@ -44,18 +44,19 @@ let one be killed. Memory: a service that holds 20 MiB. Processor: a loop that u
 Do it for every metric that the change touches, and look if its number moves. `dev/eval compare` alone is not enough: it said `FAIL` for a
 20% slower G5 `one` in only 3 of 5 runs.
 
-**R5, the measurement:** `dev/compare prepare origin/main`, then `TURNS=N dev/eval table G6.worktree` on the reference box, and the same for each other
-key. Old and new eval take turns on one agOS, so a slow minute of the computer hits both. Two whole runs, one after the other, show the computer and
-not the eval: with the same eval, G5 `one` gave 912 and 2693 ms there on 2027-01-02.
+**R5, the measurement:** `dev/compare prepare origin/main`, then `TURNS=N dev/eval table G6.worktree` on the reference box, and the same for each key
+of `plan` in `eval/guest.blood`. Metrics without turns of their own, such as `kills`, come with one of these. Taking turns on one agOS makes it less likely
+that a slow minute hits only one eval. Two whole runs, one after the other, show the computer and not the eval: with the same eval, G5 `one` gave 912 and
+2693 ms there on 2027-01-02.
 
-- Show how many samples each side got, next to `samples` in `goals.json`. Metrics that come with another one, such as `kills`, count too.
-- `table` changes only the program of `eval/`, and `dev/eval` itself is the new one on both sides. When the change is there, as in the timer of G4, let
-  the two versions take turns in another way, and show how.
-- Two numbers count for each metric that the change can move: the percent after "change:", and the difference of the two values in the brackets, which are the
-  p95, maximum or median of all samples, divided by the smaller one. One slow moment can hit only one side. So when only the values in the brackets
-  are more than 15% apart, measure that key once more with twice the turns. It is a 0 when they are again, in the same direction.
+- Show how many samples each side got, next to `samples` in `goals.json`.
+- `table` takes only the program of `eval/` in two versions. `dev/eval`, the plan, `goals.json` and the scoring are the new ones for both sides. When the change is
+  in one of these, measure or score each version with its own, in turns too, and show how.
+- Two numbers count for each metric that the change can move: the percent after "change:", and the difference between the p95, maximum or median of
+  all samples, not rounded, from `.agos/eval-old` and `.agos/eval-new`, divided by the smaller one. One slow moment can hit only one side. So when only the second
+  number is above 15%, repeat that table once, with the same turns. Above 15% again, in the same direction, is a 0.
 - You decide from the diff which metrics it can move, not from the author's list. Another one that differs by more than 15% is no 0, but write it down.
-- Counts: compare the two values in the brackets, for all metrics. They must be equal, unless the fault is a wrong count and explains each difference.
+- Counts must be equal, for all metrics, unless the fault is a wrong count and explains each difference.
 - A turn that fails or gives no number fails the table. The author finds out why, and lists every table that was started.
 
 **R8** is for every change that lets more pass, whatever its name: a higher target, `p95` to `median`, fewer samples, another unit, a later date,
