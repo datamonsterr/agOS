@@ -1,9 +1,14 @@
 """Run with python3 -IS eval/test_processes.py. No VM or root needed."""
+from collections import Counter
 import contextlib
 import io
 import os
 from pathlib import Path
+import random
 import runpy
+import select
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -90,12 +95,71 @@ class Processes(unittest.TestCase):
         ps = {**tree, 50: command, 51: command._replace(parent=50)}
         old = list(lines(ps, 50, "boot", set(), []))
         self.assertEqual(len(old), 2)
-        self.assertEqual(list(lines({**ps, 5: command._replace(name="new")}, 50, "boot", set(), old)), old)
-        for current, boot in [(ps, "next"), ({**ps, 5: command._replace(start=99)}, "boot"),
+        for current, boot in [(ps, "next"), ({**ps, 5: command._replace(name="new")}, "boot"),
+                              ({**ps, 5: command._replace(start=99)}, "boot"),
                               ({**ps, 7: command}, "boot")]:
             self.assertTrue(set(lines(current, 50, boot, set(), old)) - set(old))
         with self.assertRaises(ValueError):
             list(lines(ps, 99, "boot", set(), []))
+
+    def test_exec(self):
+        # Two programs with the same kernel name. The echo from cat proves exec has completed.
+        with tempfile.TemporaryDirectory() as folder:
+            here = Path(folder)
+            for tool in ("bash", "cat"):
+                (here / tool).mkdir()
+                (here / tool / "stay").symlink_to(shutil.which(tool))
+            script = 'echo ready; read -r line; exec "$1"'
+            with subprocess.Popen([here / "bash/stay", "-c", script, "bash", here / "cat/stay"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+                try:
+                    def read(word):
+                        self.assertTrue(select.select([child.stdout], [], [], 5)[0])
+                        self.assertEqual(child.stdout.readline(), word)
+                        return code["task"](child.pid)._replace(uid=1000)
+                    first = read(b"ready\n")
+                    child.stdin.write(b"go\nnow\n")
+                    child.stdin.flush()
+                    second = read(b"now\n")
+                    self.assertEqual((first.name, first.start), (second.name, second.start))
+                    def one(task, before):
+                        return list(lines({50: command, 60: task}, 50, "boot", set(), before))
+                    before = one(first, [])
+                    self.assertEqual(one(first, before), before)
+                    self.assertNotEqual(one(second, before), before)
+                finally:
+                    child.kill()
+
+    def test_old_rule(self):
+        # Run the actual name rule (still used after a reboot) on the same two forests.
+        source = Path(__file__).with_name("box.blood").read_text()
+        awk = source.split("others='\n", 1)[1].split("}'", 1)[0] + "}"
+        def old(ps):
+            table = "".join(f"{pid} {t.parent} {t.uid} {t.name}\n" for pid, t in ps.items())
+            return Counter(subprocess.check_output(["awk", "-v", "me=50", awk], input=table, text=True).splitlines())
+
+        rng = random.Random(80)
+        for turn in range(64):
+            before = {50: command._replace(parent=1)}
+            after = before.copy()
+            for root in range(100, 612, 8):
+                for pid in range(root, root + 8):
+                    parent = rng.choice([1, 50, *range(root, pid)])
+                    row = command._replace(parent=parent, uid=rng.choice([0, 999, 1000, 1001, 65534]),
+                                           name=rng.choice(["bash", "podman pause", "sshd-session", "sleep"]))
+                    if rng.randrange(4):
+                        before[pid] = row
+                    if rng.randrange(4):
+                        after[pid] = rng.choice([row, row._replace(start=100), row._replace(uid=1001),
+                                                 row._replace(parent=1), row._replace(name="new")])
+            after.update(tree)
+            exempt = guard(after, {3}, after if turn % 2 else {})
+            self.assertEqual(exempt, {4, 5} if turn % 2 else set())
+            saved = Counter(lines(before, 50, "boot", set(), []))
+            now = Counter(lines(after, 50, "boot", exempt, saved))
+            found = Counter(line.split("\t")[0] for line in (now - saved).elements())
+            allowed = Counter("process " + after[p].name for p in exempt)
+            self.assertFalse(old(after) - old(before) - allowed - found, turn)
 
 
 if __name__ == "__main__":
