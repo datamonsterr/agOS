@@ -179,7 +179,7 @@ let
   '';
   # The files that a program expects outside of the Nix store.
   skeleton = runCommand "agos-box-skeleton" { } ''
-    mkdir -p $out/{bin,usr/bin,lib64,etc/{chromium,pki/tls/certs,ssl/certs},home/box/{.cache,.config,.local/{bin,share,state}},nix/store,root,run,proc,sys,dev,tmp,var/tmp}
+    mkdir -p $out/{bin,usr/bin,lib64,etc/{chromium,opt/{chrome,chrome_for_testing},pki/tls/certs,ssl/certs},home/box/{.cache,.config,.local/{bin,share,state}},nix/store,root,run,proc,sys,dev,tmp,var/tmp}
     chmod 1777 $out/tmp $out/var/tmp
     ln -s ${lib.getExe bashInteractive} $out/bin/sh
     ln -s ${lib.getExe bashInteractive} $out/bin/bash
@@ -187,7 +187,9 @@ let
     ln -s ${nix-ld}/libexec/nix-ld $out/lib64/ld-linux-x86-64.so.2
     ln -s /run/current-system/etc/ssl/certs/{ca-bundle.crt,ca-certificates.crt} $out/etc/ssl/certs/
     ln -s /run/current-system/etc/pki/tls/certs/ca-bundle.crt $out/etc/pki/tls/certs/
-    ln -s /run/current-system/etc/chromium/policies $out/etc/chromium/
+    for browser in chromium opt/chrome opt/chrome_for_testing; do
+      ln -s /run/current-system/etc/$browser/policies $out/etc/$browser/
+    done
     # "agos box add mesa" makes this a real one, for apps that draw with OpenGL.
     ln -s ${later "${mesa}"} $out/run/opengl-driver
     ln -s /run $out/var/run

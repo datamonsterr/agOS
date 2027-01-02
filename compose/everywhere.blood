@@ -1,7 +1,12 @@
 namespace compose
 
 const CA_FILES: Vec<str> = ["/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/certs/ca-bundle.crt", "/etc/pki/tls/certs/ca-bundle.crt"]
-const CA_POLICY: str = "/etc/chromium/policies/managed/agos-certificates.json"
+// Chromium, Google Chrome, and Chrome for Testing, which Playwright downloads.
+const CA_POLICIES: Vec<str> = [
+    "/etc/chromium/policies/managed/agos-certificates.json",
+    "/etc/opt/chrome/policies/managed/agos-certificates.json",
+    "/etc/opt/chrome_for_testing/policies/managed/agos-certificates.json",
+]
 
 priv fn certificates(parts: Vec<fleet.Part>) -> Vec<str> {
     let bodies: Set<str> = Set.new()
@@ -36,7 +41,7 @@ priv fn add_certificates(base: str, parts: Vec<fleet.Part>, mut files: Vec<fleet
     if bodies.is_empty() { return }
     let text = ca_bundle(base, bodies)?
     for path in CA_FILES { files.push(fleet.File { path: path.clone(), text: text.clone() }) }
-    files.push(fleet.File { path: CA_POLICY, text: ca_policy(bodies) })
+    for path in CA_POLICIES { files.push(fleet.File { path: path.clone(), text: ca_policy(bodies) }) }
     for name in ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"] {
         if !shell.env.any({ v => v.name == name }) { shell.env.push(fleet.EnvVar { name: name.clone(), value: CA_FILES[0].clone() }) }
     }
@@ -49,7 +54,7 @@ priv fn check_certificates(base: str, parts: Vec<fleet.Part>) -> bool needs { st
     // The reserved policy records the entire list that passed on this base.
     let now = std.sys.Fs.read_link("/run/current-system") ?? ""
     if is_output_path(now) && (std.sys.Fs.read_link("$now/base") ?? "") == base &&
-        (std.sys.Fs.read_text("$now$CA_POLICY") ?? "") == ca_policy(bodies) { return true }
+        (std.sys.Fs.read_text("$now${CA_POLICIES[0]}") ?? "") == ca_policy(bodies) { return true }
     let text = ca_bundle(base, bodies)?
     let cmd = std.sys.command("$base/agos/openssl")
     cmd.env = .Some([])

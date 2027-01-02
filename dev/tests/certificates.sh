@@ -203,22 +203,24 @@ u16_refused_before() {
   done
 }
 
+# Chrome and the Chrome of Playwright are not in this VM. Show that each finds its policy.
+ew_policies() { # BOX_COMMAND
+  local browser
+  for browser in chromium opt/chrome opt/chrome_for_testing; do
+    in_vm "$1 grep -q CACertificates /etc/$browser/policies/managed/agos-certificates.json </dev/null" </dev/null || {
+      echo "no certificate policy for $browser (${1:-outside})"
+      return 1
+    }
+  done
+}
+
 u16_trusted_outside() {
   local ca_pem cert_blood client
   ca_pem=$(in_vm cat /tmp/ew-tls/ca.crt </dev/null) || return
   cert_blood=$(blood_str "$ca_pem")
   config_ew "Part { open_ports: [$tls_port], certificates: [$cert_blood], services: [$(cert_probe_service "$tls_port")] }" || return
 
-  remote_bash <<'SH' || return
-if [[ ! -f /etc/chromium/policies/managed/agos-certificates.json ]]; then
-  echo "missing /etc/chromium/policies/managed/agos-certificates.json"
-  exit 1
-fi
-if ! grep -q CACertificates /etc/chromium/policies/managed/agos-certificates.json; then
-  echo "agos-certificates.json missing CACertificates key"
-  exit 1
-fi
-SH
+  ew_policies '' || return
 
   for client in curl sudo-curl git python requests node chromium; do
     tls_check_client trust host "$client" || return
@@ -229,6 +231,7 @@ SH
 u16_trusted_in_box() {
   local client
   ew_rm_box tlsbox || return
+  ew_policies 'agos box run --name tlsbox --' || return
   for client in curl git python requests node chromium; do
     tls_check_client trust box "$client" || return
   done

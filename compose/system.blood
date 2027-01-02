@@ -106,7 +106,8 @@ pub fn problems(
         }
     }
     check_hosts(base, machine, mut found)?
-    let generated: Vec<str> = [FONT_DIRS, CA_POLICY]
+    let generated: Vec<str> = [FONT_DIRS]
+    generated.append_cloned(CA_POLICIES)
     if machine.parts.any({ p => !p.certificates.is_empty() }) { generated.append_cloned(CA_FILES) }
     if machine.parts.any({ p => !p.hosts.is_empty() }) { generated.push("/etc/hosts") }
     check_base(base, m, built_for, folders, archives, plugins, generated, mut found)?

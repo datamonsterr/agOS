@@ -59,7 +59,7 @@ The base includes `en_US.UTF-8`, `C`, `C.UTF-8` and `POSIX`. When `LANG`, `LC_AL
 
 A new box reads the machine's certificates, Chromium policies, host names, fonts, time zone and shell variables when it starts. The machine's files are read-only in the box. After `agos apply` or `agos undo`, running boxes keep their old settings.
 
-Give `certificates` one public PEM `CERTIFICATE` block per string. Keep private keys out of the config. With `certificates: [company_pem]`, agOS adds the certificate to the system bundle and Chromium's trusted authorities. It points `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` at the bundle unless you set them in `home.shell.env`. Java and Firefox have their own trust stores.
+Give `certificates` one public PEM `CERTIFICATE` block per string. Keep private keys out of the config. With `certificates: [company_pem]`, agOS adds the certificate to the system bundle and to the trusted authorities of Chromium, Chrome and the Chrome that Playwright downloads. It points `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` at the bundle unless you set them in `home.shell.env`. Java and Firefox have their own trust stores. Playwright's `chrome-headless-shell` reads no policy. Use `channel: "chromium"` there, or `ignoreHTTPSErrors`.
 
 Each `hosts` line adds an IPv4 or IPv6 address and one or more names to `/etc/hosts`. Leave `localhost`, the machine's name and other names of the base alone.
 
