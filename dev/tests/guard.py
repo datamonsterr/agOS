@@ -1213,7 +1213,8 @@ def who_can_log_in():
         ("alone, without a network", ways({}), ways({}), fine),
         ("alone, and SSH stops", ways({}), ways({}, own=0), wrong),
         ("only asks for a key", ways({"a": card(2)}), ways({"a": card(1)}, own=1), wrong),
-        ("an older release only asks for a key", ways({"a": card(2)}), ways({"a": card(1)}, own=1, knows=False), fine),
+        ("an older release only asks for a key", ways({"a": card(2)}), ways({"a": card(1)}, own=1, knows=False, older=True), fine),
+        ("a release with agos-guard drops its key folder and only asks for a key", ways({"a": card(2)}), ways({"a": card(1)}, own=1, knows=False, older=False), wrong),
         ("the router is away", ways({"a": card(2)}, routers=["r"]), ways({"a": card(2)}), silent),
         ("another machine can", ways({"a": card(2)}, others={"b": []}), ways({"a": card(0)}, others={"b": (2, [])}), fine),
         ("another machine is there and cannot", ways({"a": card(2)}, others={"b": []}), ways({"a": card(2)}, others={"b": (0, [])}), wrong),
@@ -1483,10 +1484,60 @@ def restricted_keys_do_not_count():
     check("restricted replacement rolls back", end == "over" and m.system() == str(good_sys) and m.activations >= 1, (end, m.system(), m.activations))
 
 
+def sshd_config_cannot_bypass_guard():
+    """Dropping the guard key folder from sshd_config must not bypass level-2 login checks on a system that brings agos-guard."""
+    m = Machine()
+    good_sys, bad_sys, old_sys = m.folder / "good-sys", m.folder / "bad-sys", m.folder / "old-sys"
+    for folder, has_guard, cfg in (
+        (good_sys, True, f"AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u {g.RUN}/keys/%u\n"),
+        (bad_sys, True, "AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\nPubkeyAcceptedAlgorithms ecdsa-sha2-nistp521\n"),
+        (old_sys, False, "AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\n"),
+    ):
+        (folder / "etc/ssh/authorized_keys.d").mkdir(parents=True, exist_ok=True)
+        (folder / "etc/ssh/sshd_config").write_text(cfg)
+        (folder / "etc/ssh/authorized_keys.d/agent").write_text(f"{KEYS['old']} laptop\n")
+        if has_guard:
+            (folder / "sw/bin").mkdir(parents=True, exist_ok=True)
+            (folder / "sw/bin/agos-guard").touch(mode=0o755)
+
+    def probe(target, level):
+        m.link(g.CURRENT, str(target))
+        real_read, real_login = g.read, g.login
+        g.read = lambda path: real_read(target / "etc/ssh/sshd_config") if str(path) == "/etc/ssh/sshd_config" else real_read(path)
+        g.login = lambda proc, addr: level
+        g.run = lambda *c, **k: subprocess.CompletedProcess(c, 0, '[{"ifname":"eth0","flags":["UP","LOWER_UP"],"addr_info":[{"family":"inet","local":"192.0.2.1","scope":"global"}]}]' if c[:2] == ("ip", "-j") and c[2] == "addr" else ("192.0.2.1" if c[:3] == ("tc", "filter", "show") else ""), "")
+        g.cards = lambda: {"eth0": {"up": True, "carrier": True, "addresses": {"4": "192.0.2.1"}}}
+        g.defaults = lambda: {"4": [["eth0", "192.0.2.254"]]}
+        g.router = lambda *a: True
+        try:
+            return real_look()
+        finally:
+            g.read, g.login = real_read, real_login
+
+    real_cards, real_defaults, real_router = g.cards, g.defaults, g.router
+    try:
+        before = probe(good_sys, 2)
+        bad_now = probe(bad_sys, 1)
+        old_now = probe(old_sys, 1)
+    finally:
+        g.cards, g.defaults, g.router = real_cards, real_defaults, real_router
+    check("system with agos-guard refusing our key is a machine refusal", g.judge(before, bad_now)[1] == "machine", (bad_now.get("knows"), bad_now.get("older"), g.judge(before, bad_now)))
+    check("real older release without agos-guard may accept level 1", g.judge(before, old_now)[1] == "", (old_now.get("knows"), old_now.get("older"), g.judge(before, old_now)))
+    # Full model run: candidate with agos-guard refusing our key (level 1, knows=False) must roll back.
+    m = Machine(current=str(good_sys), default=str(good_sys))
+    orig_ways = m.ways
+    m.ways = lambda can: {**orig_ways(can), "knows": m.system() != str(bad_sys), "older": False,
+                          "own": 1 if m.system() == str(bad_sys) else 2,
+                          "cards": {"eth0": {"up": True, "carrier": True, "addresses": {"4": "a"}, "logins": {"4": 1 if m.system() == str(bad_sys) else 2}}}}
+    trial_of(m, str(bad_sys))
+    end = m.watch(1000)
+    check("bad sshd_config rolls back in model", end == "over" and m.system() == str(good_sys) and m.activations >= 1, (end, m.system(), m.activations))
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)

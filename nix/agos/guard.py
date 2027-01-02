@@ -619,9 +619,10 @@ def unmeasured(why):
 
 
 def look_now(before, held):
-    now = {"at": uptime(), "boot": read(BOOT), "system": os.path.realpath(CURRENT), "cards": cards(), "others": {}, "routers": [], "keys": sorted(named_keys()), "own": None,
-           # An older release does not know the folder of our key, and can only ask for one.
-           "knows": str(RUN) in read("/etc/ssh/sshd_config")}
+    system = os.path.realpath(CURRENT)
+    now = {"at": uptime(), "boot": read(BOOT), "system": system, "cards": cards(), "others": {}, "routers": [], "keys": sorted(named_keys()), "own": None,
+           # Only an older release without agos-guard of its own cannot know the folder of our key.
+           "knows": str(RUN) in read("/etc/ssh/sshd_config"), "older": not os.path.lexists(f"{system}/sw/bin/agos-guard")}
     routes = defaults()
     now["default"] = sorted(routes)
     if allowed(1) <= 0:
@@ -706,7 +707,7 @@ def judge(before, now, working=(), entered=False):
     network = []
     # Somebody else has a key, and that is enough.
     key = [f"the SSH key of {name} does not open this machine any more" for name, can in others.items() if can == 1 and not entered]
-    enough = lambda level: min(level, 2 if now["knows"] else 1)
+    enough = lambda level: min(level, 1 if now.get("older") and not now["knows"] else 2)
     had = {name: {f: level for f, level in card["logins"].items() if yes(level)} for name, card in before["cards"].items()}
     had = {name: logins for name, logins in had.items() if logins}
     if before.get("guessed") and any(yes(level) and level >= enough(2) for card in now["cards"].values() for level in card["logins"].values()):
