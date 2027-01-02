@@ -173,12 +173,10 @@ image_digest() {
   "${lookup[@]}" manifest inspect localhost/lookup </dev/null | jq -er '.manifests[0].digest'
 }
 get_images() {
-  local image digest name previous='' changed='' status
+  local image digest name status
   local store=/var/lib/agos/containers
   local podman=("$from/sw/bin/podman" --root "$store" --runroot /run/agos-containers --tmpdir /run/agos-containers/libpod)
-  [[ ! -f $now/agos/images ]] || previous=$'\n'$(<"$now/agos/images")$'\n'
   for image in "$@"; do
-    [[ $previous != *$'\n'"$image"$'\n'* ]] || continue
     if [[ $image != *@sha256:* && ! $image =~ ^(sha256:)?[0-9a-f]{64}$ ]]; then
       if digest=$(image_digest "$image") && [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
         name=$image
@@ -189,7 +187,6 @@ get_images() {
       echo "agos apply: cannot look up $image. Use NAME@sha256:... or a local image ID" >&2
       exit 3
     fi
-    changed=1
     if "${podman[@]}" image exists "$image" </dev/null; then continue; else status=$?; fi
     ((status == 1)) || exit 1
     if [[ $image != *@* ]]; then
@@ -202,7 +199,7 @@ get_images() {
     }
   done
   # Another apply may have finished a pull just before it was killed. Sync local imports too.
-  [[ -z $changed ]] || sync -f "$store"
+  sync -f "$store"
 }
 # Downloads what the machine does not have yet, and keeps it from a cleanup until the end.
 get_packages() {

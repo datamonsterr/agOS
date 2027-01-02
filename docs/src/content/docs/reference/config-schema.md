@@ -67,7 +67,9 @@ Check the restored file count because restic can report success with zero files 
 
 ## Containers
 
-Add `container(name, image, ports, folders, env, command, keys)` to `parts`. Only `name` and `image` are required. Include the registry in `NAME@sha256:…` or use the full ID of an image in `/var/lib/agos/containers`. With a tag alone, `agos apply` stops and suggests the current digest. It downloads missing images before the switch. `agos undo` uses the previous image offline.
+Add `container(name, image, ports, folders, env, command, keys)` to `parts`. Only `name` and `image` are required. Include the registry in `NAME@sha256:…` or use the full ID of an image in `/var/lib/agos/containers`. With a tag alone, `agos apply` stops and suggests the current digest.
+
+After installation, run `agos apply` to fetch the images. Each apply downloads missing images before the switch, even when the config is unchanged. `agos undo` uses the previous image offline.
 
 Use `docker.io/library/mysql:8.4`, `docker.io/library/mongo:8` and `docker.io/library/influxdb:2` to get the digests, then pass the pinned images to `databases`. Create the host folders first. An undo keeps their data, including any database upgrades.
 

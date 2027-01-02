@@ -159,6 +159,20 @@ check_container_secret() {
   ctr_check_secret ctr-secret 127.0.0.1 "$CTR_PORT_SECRET"
 }
 
+check_restore_missing_image() {
+  # Reproduce a boot without the image. Restart=always will retry the failed start.
+  in_vm "sudo systemctl stop ctr-secret &&
+    sudo podman --root $CTR_ROOT_STORE rmi $CTR_REG/test/app@$DIGEST_NONROOT &&
+    { sudo podman --root $CTR_ROOT_STORE image exists $CTR_REG/test/app@$DIGEST_NONROOT; test \$? = 1; } &&
+    ! sudo systemctl start ctr-secret" || return
+  in_vm 'agos apply agos/config' || return
+  in_vm "sudo podman --root $CTR_ROOT_STORE image exists $CTR_REG/test/app@$DIGEST_NONROOT" || {
+    echo "FAIL: reapplying the live config left the image missing"
+    return 1
+  }
+  ctr_check_info host 127.0.0.1 "$CTR_PORT_SECRET" v1-nr secret-s1
+}
+
 check_container_ports() {
   # Open port is reachable from external namespace ctrns.
   ctr_check_info ctrns 192.0.2.1 "$CTR_PORT_OPEN" v1 salt-a seed-from-host quoted-ok-42 || return
@@ -303,6 +317,7 @@ tests() {
   expect - "apply pulls missing images and runs containers with env, PATH, quotes and local ID" check_container_runs_stack
   expect - "container reads and writes its folder and refuses writes to :ro folder" check_container_folders
   expect - "non-root container reads secret key from /run/secrets without leaking it" check_container_secret
+  expect - "reapplying the live config restores a missing image and its service" check_restore_missing_image
   expect - "container port is closed from outside unless opened in ports" check_container_ports
   expect - "container memory counts in agos.slice and not machine.slice" check_container_memory_in_agos_slice
   expect - "SIGKILL of conmon and then the app restarts the container" check_sigkill_recovery
