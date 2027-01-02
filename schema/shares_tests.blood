@@ -1,0 +1,202 @@
+namespace fleet
+
+priv fn find_service(part: Part, needle: str) -> Option<Service> {
+    for s in part.services {
+        if s.run.contains(needle) { return .Some(s.clone()) }
+    }
+    .None
+}
+
+priv fn export_text(part: Part) -> str {
+    let .Some(s) = find_service(part, "exportfs -ra") else { return "" }
+    let out = ""
+    for f in s.files {
+        if f.path == "/etc/exports" || f.path.starts_with("/etc/exports.d/") {
+            out.push(f.text)
+            if !f.text.ends_with("\n") { out.push("\n") }
+        }
+    }
+    out
+}
+
+priv fn export_line_for(text: str, folder: str) -> str {
+    let escaped = folder.replace(" ", "\\040")
+    let quoted = "\"$folder\""
+    for line in text.lines() {
+        let t = line.trim()
+        if t.starts_with("$folder ") || t.starts_with("$escaped ") || t.starts_with("$quoted ") {
+            return t
+        }
+    }
+    ""
+}
+
+priv fn is_refused_with(part: Part, needles: Vec<str>) -> bool {
+    if part.refused.is_empty() { return false }
+    let joined = std.text.join(part.refused, "\n")
+    for n in needles {
+        if !joined.contains(n) { return false }
+    }
+    true
+}
+
+test "Share write defaults to false, also from older JSON" {
+    let s = Share { folder: "/srv/data", to: ["192.0.2.2"] }
+    assert !s.write
+    let old = std.json.encode(s).replace(",\"write\":false", "")
+    assert !old.contains("\"write\"")
+    let decoded = std.json.decode<Share>(old)?
+    assert decoded == s
+}
+
+test "shares with an empty list returns an empty Part" {
+    let p = shares([])
+    assert p == Part {}
+}
+
+test "ShareInvalid.explain names each refusal reason and offending value" {
+    let bad_folder = ShareInvalid.explain(.BadFolder { folder: "../bad" })
+    assert bad_folder.contains("../bad") && bad_folder.contains("share")
+    let dup = ShareInvalid.explain(.DuplicateFolder { folder: "/srv/dup" })
+    assert dup.contains("/srv/dup") && dup.contains("twice")
+    let empty_to = ShareInvalid.explain(.EmptyTo { folder: "/srv/a" })
+    assert empty_to.contains("/srv/a") && empty_to.contains("to")
+    let bad_to = ShareInvalid.explain(.BadTo { folder: "/srv/a", entry: "*" })
+    assert bad_to.contains("/srv/a") && bad_to.contains("*")
+    assert ShareInvalid.to_invalid(.EmptyTo { folder: "/srv/a" }, "box") == .Area { text: "machine \"box\": $empty_to" }
+}
+
+test "valid read-only share produces four root services, export file and restricted TCP 2049" {
+    let p = shares([Share { folder: "/srv/pub", to: ["192.0.2.2"] }])
+    assert p.refused == []
+    assert p.packages.contains("nfs-utils")
+    assert p.open_ports == []
+    assert p.ports == [Port { number: 2049, from: "192.0.2.2" }]
+    assert p.services.len() == 4
+
+    let .Some(mountd) = find_service(p, "rpc.mountd") else { assert false; return }
+    let .Some(cld) = find_service(p, "nfsdcld") else { assert false; return }
+    let .Some(nfsd) = find_service(p, "rpc.nfsd") else { assert false; return }
+    let .Some(exp) = find_service(p, "exportfs -ra") else { assert false; return }
+
+    // The four roles must be distinct services.
+    let names: Set<str> = Set.new()
+    for s in [mountd.clone(), cld.clone(), nfsd.clone(), exp.clone()] {
+        assert names.insert(s.name.clone())
+        assert s.user is .Root
+        assert s.packages.contains("nfs-utils")
+    }
+    // Only the exportfs service owns the export list, so changes do not restart the daemons.
+    for s in [mountd, cld, nfsd] {
+        for f in s.files {
+            assert f.path != "/etc/exports" && !f.path.starts_with("/etc/exports.d/")
+        }
+    }
+
+    let exports = export_text(p)
+    let line = export_line_for(exports, "/srv/pub")
+    assert !line.is_empty()
+    assert line.contains("192.0.2.2(")
+    assert line.contains("ro") && !line.contains("rw")
+    assert line.contains("all_squash") && line.contains("anonuid=1000") && line.contains("anongid=100")
+    assert !exports.contains("*(")
+}
+
+test "writable share with space in path and IPv4/IPv6/CIDR targets formats exports and ports" {
+    let p = shares([Share {
+        folder: "/srv/my share"
+        to: ["192.0.2.2", "198.51.100.0/24", "2001:db8:1::2", "2001:db8:2::/64"]
+        write: true
+    }])
+    assert p.refused == []
+    assert p.open_ports == []
+    assert p.ports == [
+        Port { number: 2049, from: "192.0.2.2" },
+        Port { number: 2049, from: "198.51.100.0/24" },
+        Port { number: 2049, from: "2001:db8:1::2" },
+        Port { number: 2049, from: "2001:db8:2::/64" },
+    ]
+    let line = export_line_for(export_text(p), "/srv/my share")
+    assert !line.is_empty()
+    assert line.contains("\\040") || line.contains("\"/srv/my share\"")
+    assert line.contains("rw")
+    assert line.contains("all_squash") && line.contains("anonuid=1000") && line.contains("anongid=100")
+    for addr in ["192.0.2.2", "198.51.100.0/24", "2001:db8:1::2", "2001:db8:2::/64"] {
+        assert line.contains("$addr(") || line.contains("[$addr](")
+    }
+}
+
+test "two shares with overlapping to deduplicate port 2049 rules and pass schema checks" {
+    let p = shares([
+        Share { folder: "/srv/ro", to: ["192.0.2.2", "2001:db8:1::2"], write: false },
+        Share { folder: "/srv/rw", to: ["192.0.2.2", "198.51.100.2"], write: true },
+    ])
+    assert p.refused == []
+    assert p.ports == [
+        Port { number: 2049, from: "192.0.2.2" },
+        Port { number: 2049, from: "2001:db8:1::2" },
+        Port { number: 2049, from: "198.51.100.2" },
+    ]
+    let m = sample()
+    m.parts = [p]
+    assert problems(m) == []
+}
+
+test "shares refuses invalid folder paths" {
+    for bad in [
+        "",
+        "srv/data",
+        "/",
+        "/srv/./a",
+        "/srv/../a",
+        "/srv//a",
+        "/srv/a\nb",
+        "/srv/a\tb",
+        "/srv/a\\",
+        "/srv/a\"b",
+    ] {
+        let p = shares([Share { folder: bad.clone(), to: ["192.0.2.2"] }])
+        assert !p.refused.is_empty()
+        if !bad.is_empty() { assert is_refused_with(p, [bad.clone()]) }
+    }
+}
+
+test "shares refuses duplicate folders including trailing slash variants" {
+    let exact = shares([
+        Share { folder: "/srv/a", to: ["192.0.2.2"] },
+        Share { folder: "/srv/a", to: ["198.51.100.2"], write: true },
+    ])
+    assert is_refused_with(exact, ["/srv/a", "twice"])
+
+    let slash = shares([
+        Share { folder: "/srv/a", to: ["192.0.2.2"] },
+        Share { folder: "/srv/a/", to: ["198.51.100.2"] },
+    ])
+    assert is_refused_with(slash, ["/srv/a", "twice"])
+}
+
+test "shares refuses empty to and invalid or wildcard entries" {
+    let empty = shares([Share { folder: "/srv/a", to: [] }])
+    assert is_refused_with(empty, ["/srv/a", "to"])
+
+    for bad in [
+        "",
+        "*",
+        "192.0.2.*",
+        "eth0",
+        "not-an-ip",
+        "192.0.2.999",
+        "192.0.2.0/33",
+        "2001:db8::/129",
+        "192.0.2.0/08",
+        "192.0.2.2(rw)",
+        "192.0.2.2 192.0.2.3",
+        "192.0.2.2\n",
+        "192.0.2.2\\",
+        "-192.0.2.2",
+    ] {
+        let p = shares([Share { folder: "/srv/a", to: [bad.clone()] }])
+        assert !p.refused.is_empty()
+        if !bad.is_empty() { assert is_refused_with(p, ["/srv/a", bad.clone()]) }
+    }
+}

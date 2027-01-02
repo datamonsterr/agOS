@@ -1,0 +1,131 @@
+namespace compose
+
+const NFS_PKG: str = "/nix/store/00000000000000000000000000000036-nfs-utils"
+const NFS_MAN: str = "/nix/store/00000000000000000000000000000036-nfs-utils-man"
+
+priv fn nfs_index() -> Index {
+    Index { text: "nfs-utils\t$NFS_PKG $NFS_MAN\t\n" }
+}
+
+priv fn nfs_store() needs { std.sys.Fs } fails { std.sys.IoError } {
+    store()?
+    std.sys.Fs.make_dir_all("$NFS_PKG/bin")?
+    std.sys.Fs.make_dir_all("$NFS_MAN/share/man")?
+}
+
+priv fn service_name_for(part: fleet.Part, needle: str) -> str {
+    for s in part.services {
+        if s.run.contains(needle) { return s.name.clone() }
+    }
+    ""
+}
+
+test "compose emits share units, restricted ports4/ports6 and agos/live without changing base settings" {
+    provide { std.sys.MemFs } {
+        nfs_store()?
+        let base = machine([])
+        let base_vals = base_settings(base, false)
+        let part = fleet.shares([
+            fleet.Share { folder: "/srv/pub", to: ["192.0.2.2", "2001:db8:1::2"] },
+            fleet.Share { folder: "/srv/my share", to: ["198.51.100.0/24"], write: true },
+        ])
+        let m = base.clone()
+        m.parts = [part.clone()]
+
+        assert base_settings(m, false) == base_vals
+        assert problems(BASE, m, base, nfs_index(), Map.new())? == []
+
+        let t = tree(BASE, m, nfs_index(), [], Map.new())?
+        let mountd = service_name_for(part, "rpc.mountd")
+        let cld = service_name_for(part, "nfsdcld")
+        let nfsd = service_name_for(part, "rpc.nfsd")
+        let exp = service_name_for(part, "exportfs -ra")
+        assert !mountd.is_empty() && !cld.is_empty() && !nfsd.is_empty() && !exp.is_empty()
+
+        let services_list = text_of(t, "agos/services")?
+        for name in [mountd.clone(), cld.clone(), nfsd.clone(), exp.clone()] {
+            assert t.leaves.contains("units/$name.service")
+            assert services_list.contains("$name.service")
+        }
+        let exp_unit = text_of(t, "units/$exp.service")?
+        assert exp_unit.contains("exportfs -ra")
+        assert exp_unit.contains("X-Files=")
+
+        // Port 2049 TCP is restricted to `to` in each family, never unrestricted or UDP.
+        let p4 = text_of(t, "agos/ports4")?
+        let p6 = text_of(t, "agos/ports6")?
+        assert p4.contains("-A agos-ports -s 192.0.2.2 -p tcp --dport 2049 -j ACCEPT\n")
+        assert p4.contains("-A agos-ports -s 198.51.100.0/24 -p tcp --dport 2049 -j ACCEPT\n")
+        assert !p4.contains("-A agos-ports -p tcp --dport 2049 -j ACCEPT\n")
+        assert !p4.contains("-p udp --dport 2049")
+        assert !p4.contains("2001:db8:")
+
+        assert p6.contains("-A agos-ports -s 2001:db8:1::2 -p tcp --dport 2049 -j ACCEPT\n")
+        assert !p6.contains("-A agos-ports -p tcp --dport 2049 -j ACCEPT\n")
+        assert !p6.contains("-p udp --dport 2049")
+        assert !p6.contains("192.0.2.")
+        assert !p6.contains("198.51.100.")
+
+        // agos/live tracks the port change.
+        let .Some(h1) = live_line(t, "ports")? else { assert false; return }
+        let m2 = base.clone()
+        m2.parts = [fleet.shares([fleet.Share { folder: "/srv/pub", to: ["192.0.2.2"] }])]
+        let .Some(h2) = live_line(tree(BASE, m2, nfs_index(), [], Map.new())?, "ports")? else { assert false; return }
+        assert h1 != h2
+    }
+}
+
+test "changing a share list leaves rpc.mountd, nfsdcld and rpc.nfsd units byte-for-byte unchanged" {
+    provide { std.sys.MemFs } {
+        nfs_store()?
+        let p1 = fleet.shares([
+            fleet.Share { folder: "/srv/a", to: ["192.0.2.2"], write: false },
+            fleet.Share { folder: "/srv/b", to: ["192.0.2.2"], write: true },
+        ])
+        let p2 = fleet.shares([
+            fleet.Share { folder: "/srv/a", to: ["192.0.2.2"], write: true },
+            fleet.Share { folder: "/srv/b", to: ["192.0.2.2"], write: true },
+        ])
+        let m1 = machine([])
+        m1.parts = [p1.clone()]
+        let m2 = machine([])
+        m2.parts = [p2.clone()]
+
+        let t1 = tree(BASE, m1, nfs_index(), [], Map.new())?
+        let t2 = tree(BASE, m2, nfs_index(), [], Map.new())?
+
+        for needle in ["rpc.mountd", "nfsdcld", "rpc.nfsd"] {
+            let n1 = service_name_for(p1, needle)
+            let n2 = service_name_for(p2, needle)
+            assert n1 == n2 && !n1.is_empty()
+            assert text_of(t1, "units/$n1.service")? == text_of(t2, "units/$n2.service")?
+        }
+        let e1 = service_name_for(p1, "exportfs -ra")
+        let e2 = service_name_for(p2, "exportfs -ra")
+        assert e1 == e2 && !e1.is_empty()
+        assert text_of(t1, "units/$e1.service")? != text_of(t2, "units/$e2.service")?
+        assert text_of(t1, "agos/ports4")? == text_of(t2, "agos/ports4")?
+        assert text_of(t1, "agos/ports6")? == text_of(t2, "agos/ports6")?
+    }
+}
+
+test "removing shares removes its units and port 2049 rules" {
+    provide { std.sys.MemFs } {
+        nfs_store()?
+        let part = fleet.shares([fleet.Share { folder: "/srv/pub", to: ["192.0.2.2"] }])
+        let with_shares = machine([])
+        with_shares.parts = [part.clone()]
+        let t_with = tree(BASE, with_shares, nfs_index(), [], Map.new())?
+        assert text_of(t_with, "agos/ports4")?.contains("--dport 2049")
+
+        let without = machine([])
+        let t_without = tree(BASE, without, nfs_index(), [], Map.new())?
+        assert !t_without.leaves.contains("agos/ports4")
+        assert !t_without.leaves.contains("agos/ports6")
+        for needle in ["rpc.mountd", "nfsdcld", "rpc.nfsd", "exportfs -ra"] {
+            let name = service_name_for(part, needle)
+            assert !name.is_empty()
+            assert !t_without.leaves.contains("units/$name.service")
+        }
+    }
+}

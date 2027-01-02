@@ -36,3 +36,17 @@ priv fn server(name: str) -> Service {
 pub fn goat2() -> Service { server("goat2") }
 pub fn t3code() -> Service { server("t3code") }
 pub fn orca() -> Service { server("orca") }
+
+/// One folder exported over NFSv4 only to the listed IP addresses or CIDR ranges.
+/// Everything written by clients belongs to `agent` (`all_squash,anonuid=1000,anongid=100`).
+@derive(std.Json, Eq, Show)
+pub struct Share {
+    pub folder: str
+    pub to: Vec<str>
+    pub write: bool = false
+}
+
+/// Export folders over NFSv4 only, opening TCP port 2049 only for addresses in `to`.
+pub fn shares(list: Vec<Share>) -> Part {
+    Part {}
+}
