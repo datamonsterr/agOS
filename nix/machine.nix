@@ -508,6 +508,7 @@ in
     PLAYWRIGHT_BROWSERS_PATH = "$HOME/.cache/ms-playwright";
     # Keep uv off nixpkgs python3 so standalone Python uses /lib64/ld-linux-x86-64.so.2 (nix-ld).
     UV_PYTHON_PREFERENCE = "only-managed";
+    APPIMAGE_EXTRACT_AND_RUN = "1";
   };
   virtualisation.podman = {
     enable = true;
