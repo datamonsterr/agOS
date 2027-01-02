@@ -161,42 +161,28 @@ priv fn build_program_codex(
     let spec = std.json.object()
     let env = std.json.object()
     env.push("CLAUDE_PLUGIN_ROOT", .Str { value: root.clone() })
-    let dynamic_env: Vec<(str, Vec<VarPart>)> = []
+    let exports: Vec<str> = []
     for (k, parts) in env_entries {
         if !has_var(parts) {
             env.push(k, .Str { value: join_lits(parts) })
-        } else if single_var(parts) is .Some(vn) && vn == k {
-            // Codex passes the variable directly via env_vars.
-        } else {
-            dynamic_env.push((k.clone(), parts.clone()))
+        } else if !(single_var(parts) is .Some(vn) && vn == k) {
+            exports.push("$k=${shell_expand(parts)}")
         }
     }
     spec.push("env", std.json.ObjectBuilder.finish(move env))
     if !vars.is_empty() { spec.push("env_vars", strings(vars)) }
-    let need_shell = !dynamic_env.is_empty() || has_var(cmd_parts) || arg_parts.any { a => has_var(a) }
-    if !need_shell {
-        let cmd = join_lits(cmd_parts)
-        let args: Vec<str> = [join_lits(a) for a in arg_parts]
-        spec.push("command", .Str { value: cmd })
-        spec.push("args", strings(args))
+    if exports.is_empty() && !has_var(cmd_parts) && !arg_parts.any({ a => has_var(a) }) {
+        spec.push("command", .Str { value: join_lits(cmd_parts) })
+        spec.push("args", strings([join_lits(a) for a in arg_parts]))
     } else {
-        // Expand all sources before exporting any renamed or composed variable.
-        let script = ""
-        if !dynamic_env.is_empty() {
-            let exports: Vec<str> = []
-            let unsets: Vec<str> = []
-            for i in 0..dynamic_env.len() {
-                let (k, parts) = dynamic_env[i]
-                let tmp = "_agos_v$i"
-                script.push("$tmp=${shell_expand(parts)}; ")
-                exports.push("$k=\"$$$tmp\"")
-                unsets.push(tmp)
-            }
-            script.push("export ${std.text.join(exports, " ")}; unset ${std.text.join(unsets, " ")}; ")
+        let words: Vec<str> = [shell_expand(cmd_parts)]
+        for a in arg_parts { words.push(shell_expand(a)) }
+        let script = if exports.is_empty() {
+            "exec ${std.text.join(words, " ")}"
+        } else {
+            // Expand argv before exporting, and expand all export values in one builtin call.
+            "set -- ${std.text.join(words, " ")}; export ${std.text.join(exports, " ")}; exec \"$$@\""
         }
-        let exec_words: Vec<str> = [shell_expand(cmd_parts)]
-        for a in arg_parts { exec_words.push(shell_expand(a)) }
-        script.push("exec ${std.text.join(exec_words, " ")}")
         spec.push("command", .Str { value: "/bin/sh" })
         spec.push("args", strings(["-c", script]))
     }
