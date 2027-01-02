@@ -233,6 +233,10 @@
               "strace"
             ]
         );
+        # Only dev/tests/secrets.sh needs oo7-server, libsecret and strace without the internet.
+        oo7-server = pkgs.oo7-server;
+        libsecret = pkgs.libsecret;
+        strace = pkgs.strace;
         # dev/eval runs it in the VM.
         eval = pkgs.callPackage ./nix/eval.nix { };
         # For the tests of agos-activate: a good change, and one that locks you out.

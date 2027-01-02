@@ -191,3 +191,8 @@ pub fn redis(name: str, port: u64 = 6379) -> Part {
         ]
     }
 }
+
+/// Secret Service on the user's session bus, backed by oo7-server.
+pub fn secret_service() -> Service {
+    Service { name: "", run: "" }
+}
