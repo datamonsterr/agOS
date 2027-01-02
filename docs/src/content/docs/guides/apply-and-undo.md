@@ -64,6 +64,8 @@ What it cannot do for you:
 - A change to `ssh: false` is not undone because nobody can log in: that is what it asks for. Apply says so. Keep another way in to turn SSH on again, such as GOAT, or a screen and a keyboard.
 - When nobody can log in before a change, that change has no trial, because it may be the repair. Apply says so. The machine cannot know that a private key is lost, so if you replace a lost key at the screen, log in with the new key within the time or run `agos guard accept`.
 - After logging in with a new key, wait about 20 seconds before a restart (or run `agos guard accept`), so the guard can save the login on disk; otherwise the change goes back.
+- A login with a key that stays counts for the whole trial, also for later changes in that trial.
+- Restarting the machine yourself while nobody can log in starts the rollback clock again: going back then takes up to 90 seconds after that start.
 - Undo also works when nobody can look after it, because the test does not work or the disk is full. It warns, and has no trial then.
 - After an undo to a release without `agos guard`, nobody looks any more once the machine restarts. Undo says so.
 - When a network card cannot be tested, a change that closes SSH only there stays. Apply names the card.

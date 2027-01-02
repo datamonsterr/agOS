@@ -1475,7 +1475,8 @@ def watch():
             with lock(SWITCH_LOCK):
                 trial = load()
                 if trial:
-                    trial.update(boot=read(BOOT), since=uptime())
+                    now_boot = uptime()
+                    trial.update(boot=read(BOOT), since=now_boot, key_since=now_boot)
                     save(trial)
         elif trial:
             with lock(SWITCH_LOCK, wait=False) as free:

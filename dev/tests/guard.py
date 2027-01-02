@@ -63,7 +63,7 @@ class Machine:
         self.folder = Path(tempfile.mkdtemp(dir=root))
         self.refuses, self.ours, self.sticky, self.dead, self.full = set(refuses), ours, sticky, dead, full
         self.fail, self.how, self.calls = fail, how, 0
-        self.now, self.restarts, self.boots, self.lost_at, self.back_at, self.activations = 1000.0, 0, 0, None, None, 0
+        self.now, self.boot_at, self.restarts, self.boots, self.lost_at, self.back_at, self.activations = 1000.0, 0.0, 0, 0, None, None, 0
         self.stuck, self.slow, self.fault_is, self.keys, self.events, self.looks = sticky, slow, fault if ours else "network", keys or {}, [], 0
         self.until, self.held, self.hangs, self.needs = float("inf"), None, hangs, needs
         self.breaks_at, self.epoch, self.ran = self.now + breaks, time.time() - self.now, []
@@ -78,7 +78,7 @@ class Machine:
         self.at_look, self.logins_ = None, []
         os.environ["AGOS_ACTIVATE"] = "/nix/store/tools-agos-activate/bin/agos-activate"
         sys.argv = ["/nix/store/tools-agos-guard/bin/agos-guard"]
-        g.uptime, g.run, g.look, g.logins = lambda: self.now, self.run, self.look, self.logins
+        g.uptime, g.run, g.look, g.logins = lambda: self.now - self.boot_at, self.run, self.look, self.logins
         g.time, g.SYSRQ = self, Sysrq()
         g.write, g.nap = self.write, self.nap
         g.strict_uids = lambda: {0, os.geteuid()}
@@ -129,7 +129,7 @@ class Machine:
         return self.epoch + self.now
 
     def monotonic(self):
-        return self.now
+        return self.now - self.boot_at
 
     def nap(self, seconds):
         self.sleep(seconds)
@@ -238,6 +238,7 @@ class Machine:
         self.link(g.CURRENT, os.path.realpath(g.DEFAULT))
         g.LIVE.unlink(missing_ok=True)
         self.now += 30
+        self.boot_at = self.now
 
 
 real_write, real_look, real_run, real_logins = g.write, g.look, g.run, g.logins
