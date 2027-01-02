@@ -59,7 +59,8 @@ class SwapSafety(LiveTest):
     def setUp(self):
         super().setUp()
         self.directory = self.live.SWAP_DIR = self.root / "agos/swap"
-        self.directory.mkdir(parents=True, mode=0o700)
+        self.directory.parent.mkdir(mode=0o755)
+        self.directory.mkdir(mode=0o700)
         self.target = self.directory / "swap-2g"
         self.config = self.live.new / "agos/swap"
         self.config.write_text(f"file {self.target} 2 test.swap\n")
