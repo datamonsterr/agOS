@@ -490,13 +490,18 @@ SH
 pub fn test_home() -> Home { empty_home() }' || return
   in_vm bash -s <<'SH' || return 1
     set -eu
-    test ! -e /etc/codex/skills/plugskill
-    test ! -e /etc/codex/agents/plugagent.toml
-    test ! -e /etc/opencode/skills/plugskill
-    test ! -e /run/current-system/home/agents/plugins
-    test ! -e /run/current-system/home/agents/mcp-keys
-    grep -q MANUAL_OK ~/.claude/skills/manual-keep/SKILL.md
-    ! codex mcp list --json </dev/null | jq -e 'any(.[]; .name == "plugmcp")' >/dev/null
+    for gone in \
+      /etc/codex/skills/plugskill/SKILL.md \
+      /etc/codex/skills/plugskill/scripts/run.sh \
+      /etc/codex/agents/plugagent.toml \
+      /etc/opencode/skills/plugskill/SKILL.md \
+      /etc/opencode/skills/plugskill/scripts/run.sh \
+      /run/current-system/home/agents/plugins \
+      /run/current-system/home/agents/mcp-keys; do
+      if [[ -e $gone || -L $gone ]]; then echo "expected $gone to be removed"; exit 1; fi
+    done
+    grep -q MANUAL_OK ~/.claude/skills/manual-keep/SKILL.md || { echo "manual skill lost"; exit 1; }
+    ! codex mcp list --json </dev/null | jq -e 'any(.[]; .name == "plugmcp")' >/dev/null || { echo "plugmcp still listed in codex"; exit 1; }
 SH
   start_t=$SECONDS
   apply_agents 'namespace fleet
