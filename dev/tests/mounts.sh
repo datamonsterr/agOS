@@ -551,9 +551,12 @@ systemctl stop home-agent-agos-firstboot.mount
 echo keep >/home/agent/agos/firstboot/machines.blood
 sync -f /home/agent/agos/firstboot
 EOF
-  # Reboot with a real mount (/srv/bind) plus missing disk and missing RAID.
+  # Reboot with a real mount (/srv/bind) plus missing disk and missing RAID, and compare boot time to SSH against a control boot.
+  local s missing_ms control_ms delta_ms limit_ms
+  s=${EPOCHREALTIME/./}
   halt
   up "$(<"$state/vm")" || return
+  missing_ms=$(((${EPOCHREALTIME/./} - s) / 1000))
   remote_bash <<EOF || return
 $(wait_mount_snippet)
 wait_mount /srv/bind 15
@@ -582,6 +585,15 @@ EOF
       return 1
     }
   done
+  config_mounts "" || return
+  s=${EPOCHREALTIME/./}
+  halt
+  up "$(<"$state/vm")" || return
+  control_ms=$(((${EPOCHREALTIME/./} - s) / 1000))
+  delta_ms=$((missing_ms - control_ms))
+  limit_ms=$((150 * ${AGOS_TIME_PERCENT:-100}))
+  echo "--    boot to SSH: missing=${missing_ms} ms, control=${control_ms} ms (delta=${delta_ms} ms, limit ${limit_ms} ms)"
+  ((delta_ms <= limit_ms)) || { echo "missing local devices delayed boot to SSH by ${delta_ms} ms (limit ${limit_ms} ms)"; return 1; }
 }
 
 cleanup_disks() {

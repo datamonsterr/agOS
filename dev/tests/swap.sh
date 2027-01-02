@@ -179,14 +179,17 @@ resize_disk_zram_restart_and_undo() {
   in_vm 'sudo agos undo' </dev/null >"$state/undo" 2>&1 || { cat "$state/undo"; return 1; }
   grep -F -- "$swapfile1" "$state/undo" | grep -qF 'after a restart' || { echo "undo did not name $swapfile1 with 'after a restart'"; cat "$state/undo"; return 1; }
   check_swap_limits 1073741824 || return
+  # Old swap file must remain active until reboot.
+  in_vm "awk -v f='$swapfile1' 'NR>1 && \$1==f{ok=1} END{exit !ok}' /proc/swaps" || { echo "old swap file $swapfile1 left /proc/swaps before reboot"; return 1; }
 
-  # Prepare a swap disk (loop file with UUID) and test .File (new size) + .Disk + .Memory.
+  # Prepare a swap disk image (with real UUID) both on a loop device now and as a persistent virtio disk across reboot.
   remote_bash <<EOF || return
 rm -rf "$swap_work"
 mkdir -p "$swap_work"
 truncate -s 256M "$swap_work/swap.raw"
 loop=\$(losetup --find --show "$swap_work/swap.raw")
 mkswap -q "\$loop" >/dev/null
+sync "$swap_work/swap.raw"
 udevadm settle --timeout=5
 uuid=\$(blkid -s UUID -o value "\$loop")
 for _ in \$(seq 1 25); do
@@ -198,12 +201,20 @@ echo "\$uuid" >"$swap_work/swap.uuid"
 echo "\$loop" >"$swap_work/swap.loop"
 EOF
   disk_uuid=$(in_vm "cat $swap_work/swap.uuid") || return
+  in_vm "head -c 65536 $swap_work/swap.raw" >"$state/swapdisk.raw" || return
+  truncate -s 256M "$state/swapdisk.raw" || return
+
   config_swap ".File { gb: 1 }, .Disk { from: \"UUID=$disk_uuid\", gb: 1 }, .Memory { gb: 2 }" || return
   check_swap_limits 5368709120 || return
   remote_bash <<EOF || return
 disk_dev=\$(readlink -f "/dev/disk/by-uuid/$disk_uuid")
 if ! awk -v d="\$disk_dev" 'NR>1 && \$1==d{found=1} END{exit !found}' /proc/swaps; then
   echo "swap disk \$disk_dev is not active in /proc/swaps:"
+  cat /proc/swaps
+  exit 1
+fi
+if ! awk -v f="$swapfile1" 'NR>1 && \$1==f{found=1} END{exit !found}' /proc/swaps; then
+  echo "old swap file $swapfile1 left /proc/swaps before reboot:"
   cat /proc/swaps
   exit 1
 fi
@@ -219,7 +230,15 @@ if [[ -z \$newfile ]]; then
   cat /proc/swaps
   exit 1
 fi
+# zram must outrank both file and disk swap.
+awk -v f="\$newfile" -v d="\$disk_dev" '
+  NR>1 && \$1 ~ /zram/ { zp=\$5 }
+  NR>1 && \$1 == f { fp=\$5 }
+  NR>1 && \$1 == d { dp=\$5 }
+  END { exit !(zp != "" && fp != "" && dp != "" && zp > fp && zp > dp) }
+' /proc/swaps || { echo "unexpected swap priorities before reboot:"; cat /proc/swaps; exit 1; }
 echo "\$newfile" >/run/agos-test-swapfile2
+echo "\$disk_dev" >/run/agos-test-swapdisk
 EOF
   swapfile2=$(in_vm cat /run/agos-test-swapfile2) || return
   [[ $swapfile2 == *1* && $swapfile2 != "$swapfile1" ]] || {
@@ -227,10 +246,24 @@ EOF
     return 1
   }
 
-  # Restart with .File { gb: 1 }, .Memory { gb: 2 }, and a missing .Disk.
-  config_swap '.File { gb: 1 }, .Disk { from: "UUID=00000000-0000-0000-0000-00000000dead", gb: 1 }, .Memory { gb: 2 }' || return
-  missing_swap=$(in_vm 'for u in /run/current-system/units/*.swap; do if grep -q "00000000-0000-0000-0000-00000000dead" "$u"; then basename "$u"; break; fi; done') || return
-  [[ -n $missing_swap ]] || { echo "could not find missing .swap unit in /run/current-system/units"; return 1; }
+  # Undo before reboot: limits drop immediately while old file and disk stay active under pressure until reboot.
+  in_vm 'sudo agos undo' </dev/null >"$state/undo-disk" 2>&1 || { cat "$state/undo-disk"; return 1; }
+  check_swap_limits 1073741824 || return
+  remote_bash <<EOF || return
+disk_dev=\$(cat /run/agos-test-swapdisk)
+for entry in "$swapfile1" "$swapfile2" "\$disk_dev"; do
+  awk -v e="\$entry" 'NR>1 && \$1==e{ok=1} END{exit !ok}' /proc/swaps || {
+    echo "\$entry disappeared from /proc/swaps before reboot:"
+    cat /proc/swaps
+    exit 1
+  }
+done
+EOF
+  in_vm 'systemd-run --user --wait --pipe --collect -p MemoryMax=128M python3 -c "n=384*1024*1024; b=bytearray(n); b[::4096]=bytes([1])*(n//4096)"' </dev/null || return
+
+  # Re-apply .File { gb: 1 }, persistent .Disk (UUID=$disk_uuid), and .Memory { gb: 2 }, then reboot with the real virtio disk.
+  config_swap ".File { gb: 1 }, .Disk { from: \"UUID=$disk_uuid\", gb: 1 }, .Memory { gb: 2 }" || return
+  extra_qemu="-drive file=$state/swapdisk.raw,format=raw,if=none,id=swapdisk -device virtio-blk-pci,drive=swapdisk,serial=agos-swap"
   halt
   up "$(<"$state/vm")" || return
   remote_bash <<EOF || return
@@ -240,11 +273,51 @@ if ! awk -v f="$swapfile2" 'NR>1 && \$1==f{found=1} END{exit !found}' /proc/swap
   cat /proc/swaps
   exit 1
 fi
+disk_dev=\$(readlink -f "/dev/disk/by-uuid/$disk_uuid")
+if ! awk -v d="\$disk_dev" 'NR>1 && \$1==d{found=1} END{exit !found}' /proc/swaps; then
+  echo "persistent swap disk \$disk_dev is not active after restart:"
+  cat /proc/swaps
+  exit 1
+fi
 zram_size=\$(cat /sys/block/zram0/disksize)
 if [[ \$zram_size != 2147483648 ]]; then
   echo "/sys/block/zram0/disksize=\$zram_size want=2147483648"
   exit 1
 fi
+awk -v f="$swapfile2" -v d="\$disk_dev" '
+  NR>1 && \$1 ~ /zram/ { zp=\$5 }
+  NR>1 && \$1 == f { fp=\$5 }
+  NR>1 && \$1 == d { dp=\$5 }
+  END { exit !(zp != "" && fp != "" && dp != "" && zp > fp && zp > dp) }
+' /proc/swaps || { echo "unexpected swap priorities after restart:"; cat /proc/swaps; exit 1; }
+echo "\$disk_dev" >/run/agos-test-swapdisk
+EOF
+
+  # Remove file and real disk (replacing with a missing disk) and verify both stay active until reboot.
+  config_swap '.Disk { from: "UUID=00000000-0000-0000-0000-00000000dead", gb: 1 }' >"$state/swap-off" 2>&1 || { cat "$state/swap-off"; return 1; }
+  grep -F -- "$swapfile2" "$state/swap-off" | grep -qF 'after a restart' || { echo "removing swap did not name $swapfile2 with 'after a restart'"; cat "$state/swap-off"; return 1; }
+  grep -F -- "$disk_uuid" "$state/swap-off" | grep -qF 'after a restart' || { echo "removing swap did not name $disk_uuid with 'after a restart'"; cat "$state/swap-off"; return 1; }
+  check_swap_limits 2147483648 || return
+  remote_bash <<EOF || return
+disk_dev=\$(cat /run/agos-test-swapdisk)
+for entry in "$swapfile2" "\$disk_dev"; do
+  awk -v e="\$entry" 'NR>1 && \$1==e{ok=1} END{exit !ok}' /proc/swaps || {
+    echo "\$entry disappeared before reboot:"
+    cat /proc/swaps
+    exit 1
+  }
+done
+EOF
+  missing_swap=$(in_vm 'for u in /run/current-system/units/*.swap; do if grep -q "00000000-0000-0000-0000-00000000dead" "$u"; then basename "$u"; break; fi; done') || return
+  [[ -n $missing_swap ]] || { echo "could not find missing .swap unit in /run/current-system/units"; return 1; }
+  extra_qemu=""
+  halt
+  up "$(<"$state/vm")" || return
+  remote_bash <<EOF || return
+if [[ -e "$swapfile2" ]]; then echo "swap file still exists after restart: $swapfile2"; exit 1; fi
+if grep -qF "$swapfile2" /proc/swaps; then echo "swap file still active after restart"; cat /proc/swaps; exit 1; fi
+[[ \$(</var/lib/agos/swap-notes) == keep && \$(<"$swapfile1.new") == keep ]]
+rm -rf "$swap_work"
 EOF
   in_vm 'sudo agos-check' </dev/null >"$state/check-missing-swap" 2>&1 || { cat "$state/check-missing-swap"; return 1; }
   if grep -q '^FAIL .*no_failed_service' "$state/check-missing-swap"; then
@@ -257,19 +330,8 @@ EOF
     cat "$state/check-missing-swap"
     return 1
   }
-
-  # Remove all swap and restart: limits return immediately, file disappears after restart.
-  config_swap "" >"$state/swap-off" 2>&1 || { cat "$state/swap-off"; return 1; }
-  grep -F -- "$swapfile2" "$state/swap-off" | grep -qF 'after a restart' || { echo "removing swap did not name $swapfile2 with 'after a restart'"; cat "$state/swap-off"; return 1; }
-  check_swap_limits 1073741824 || return
-  halt
-  up "$(<"$state/vm")" || return
-  remote_bash <<EOF
-if [[ -e "$swapfile2" ]]; then echo "swap file still exists after restart: $swapfile2"; exit 1; fi
-if grep -qF "$swapfile2" /proc/swaps; then echo "swap file still active after restart"; cat /proc/swaps; exit 1; fi
-[[ \$(</var/lib/agos/swap-notes) == keep && \$(<"$swapfile1.new") == keep ]]
-rm -rf "$swap_work"
-EOF
+  config_swap "" || return
+  check_swap_limits 1073741824
 }
 
 tests() {

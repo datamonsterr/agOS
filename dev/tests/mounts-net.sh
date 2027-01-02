@@ -246,13 +246,16 @@ EOF
 }
 
 missing_nfs_boots_and_check_names_it() {
+  local s missing_ms control_ms delta_ms limit_ms
   if ! in_vm 'test -e /run/current-system/units/srv-nfs.mount' </dev/null; then
     echo "srv-nfs.mount is not in /run/current-system/units before reboot"
     return 1
   fi
   cleanup_nfs
+  s=${EPOCHREALTIME/./}
   halt
   up "$(<"$state/vm")" || return
+  missing_ms=$(((${EPOCHREALTIME/./} - s) / 1000))
   remote_bash <<'EOF' || return
 if mountpoint -q /srv/nfs; then echo "/srv/nfs unexpectedly mounted without server"; exit 1; fi
 EOF
@@ -267,6 +270,15 @@ EOF
     cat "$state/check-missing"
     return 1
   }
+  config_net_mounts "" || return
+  s=${EPOCHREALTIME/./}
+  halt
+  up "$(<"$state/vm")" || return
+  control_ms=$(((${EPOCHREALTIME/./} - s) / 1000))
+  delta_ms=$((missing_ms - control_ms))
+  limit_ms=$((150 * ${AGOS_TIME_PERCENT:-100}))
+  echo "--    boot to SSH: missing-nfs=${missing_ms} ms, control=${control_ms} ms (delta=${delta_ms} ms, limit ${limit_ms} ms)"
+  ((delta_ms <= limit_ms)) || { echo "missing NFS delayed boot to SSH by ${delta_ms} ms (limit ${limit_ms} ms)"; return 1; }
 }
 
 tests() {
