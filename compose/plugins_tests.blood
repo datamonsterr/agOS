@@ -452,6 +452,9 @@ test "H16 empty or broken hooks.json is refused while Claude-only hook is accept
             ("empty-obj", "{}"),
             ("empty-list", "{\"hooks\":{\"SessionStart\":[]}}"),
             ("broken-hooks", "{not json"),
+            ("missing-command", "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\"}]}]}}"),
+            ("blank-command", "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"  \"}]}]}}"),
+            ("null-hook", "{\"hooks\":{\"SessionStart\":[{\"hooks\":[null]}]}}"),
         ] {
             let dir = "/nix/store/000000000000000000000000000000h-$idx"
             std.sys.Fs.make_dir_all("$dir/hooks")?
@@ -471,6 +474,29 @@ test "H16 empty or broken hooks.json is refused while Claude-only hook is accept
         let fc: Map<str, str> = Map.new()
         fc.insert("p/clonly", cl_dir)
         assert problems(BASE, mc, machine([]), index(), fc)? == []
+    }
+}
+
+test "H16 a marketplace omits a child with only unusable hooks" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        std.sys.Fs.make_dir_all("$MARKET_DIR/plugins/broken/hooks")?
+        std.sys.write_text("$MARKET_DIR/plugins/broken/hooks/hooks.json",
+            "{\"hooks\":{\"SessionStart\":[{\"hooks\":[null,{\"type\":\"command\"},{\"type\":\"command\",\"command\":\" \"}]}]}}")?
+        assert find_marketplace_children(MARKET_DIR)? == []
+    }
+}
+
+test "H16 mixed hooks count real Claude handlers and warn instead of emitting empty commands" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("$PLUG_DIR/hooks")?
+        let path = "$PLUG_DIR/hooks/hooks.json"
+        std.sys.write_text(path, "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\" \"},{\"type\":\"command\"},null,{\"type\":\"prompt\",\"prompt\":\"Check\"},{\"type\":\"command\",\"command\":\"echo ok\"}]}]}}")?
+        let read = read_hooks_file(path, "mixed", PLUG_DIR, true, false)
+        assert read.raw_count == 2
+        assert read.groups.len() == 1
+        assert read.groups[0].1.get_view("hooks") is .Some(.List { items }) && items.len() == 1
+        assert read.warnings.any { w => w.contains("mixed") && w.contains("command") && w.contains("Codex") }
     }
 }
 

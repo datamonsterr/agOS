@@ -428,6 +428,21 @@ priv fn extra_json_key(v: std.json.Value, allowed: Vec<str>) -> Option<str> {
     .None
 }
 
+priv fn hook_text(spec: std.json.Value, field: str) -> bool {
+    spec.get_view(field) is .Some(.Str { value }) && !value.trim().is_empty()
+}
+
+priv fn usable_hook(spec: std.json.Value) -> bool {
+    let .Some(.Str { value }) = spec.get_view("type") else { return false }
+    match value {
+        "command" => hook_text(spec, "command")
+        "http" => hook_text(spec, "url")
+        "agent" | "prompt" => hook_text(spec, "prompt")
+        "mcp_tool" => hook_text(spec, "server") && hook_text(spec, "tool")
+        _ => false
+    }
+}
+
 priv struct HooksRead {
     raw_count: u64
     groups: Vec<(str, std.json.Value)>
@@ -454,16 +469,20 @@ priv fn read_hooks_file(path: str, plugin_name: str, root: str, has_codex: bool,
             let grp = groups.get(g)
             let .Some(.List { items: hooks }) = grp.get_view("hooks") else { continue }
             if hooks.len() == 0 { continue }
-            res.raw_count += hooks.len()
+            // Count Claude handlers even when the group cannot be translated for Codex.
+            for h in 0..hooks.len() {
+                if usable_hook(hooks.get(h)) { res.raw_count += 1 }
+            }
+            if !has_codex { continue }
             if extra_json_key(grp, ["matcher", "hooks"]) is .Some(bad) {
-                if has_codex { res.warnings.push("plugin \"$plugin_name\": hook group for $event uses unsupported field \"$bad\" and is skipped for Codex") }
+                res.warnings.push("plugin \"$plugin_name\": hook group for $event uses unsupported field \"$bad\" and is skipped for Codex")
                 continue
             }
             let matcher: Option<str> = match grp.get_view("matcher") {
                 .None => .None
                 .Some(.Str { value }) => .Some(value.clone())
                 _ => {
-                    if has_codex { res.warnings.push("plugin \"$plugin_name\": hook group for $event uses non-string matcher and is skipped for Codex") }
+                    res.warnings.push("plugin \"$plugin_name\": hook group for $event uses non-string matcher and is skipped for Codex")
                     continue
                 }
             }
@@ -472,29 +491,32 @@ priv fn read_hooks_file(path: str, plugin_name: str, root: str, has_codex: bool,
                 let spec = hooks.get(h)
                 let htype = match spec.get_view("type") { .Some(.Str { value }) => value.clone(), _ => "" }
                 if htype != "command" {
-                    if has_codex { res.warnings.push("plugin \"$plugin_name\": hook type \"$htype\" for $event is skipped for Codex") }
+                    res.warnings.push("plugin \"$plugin_name\": hook type \"$htype\" for $event is skipped for Codex")
                     continue
                 }
                 if !codex_hook_event(event) {
-                    if has_codex { res.warnings.push("plugin \"$plugin_name\": hook event \"$event\" is skipped for Codex") }
+                    res.warnings.push("plugin \"$plugin_name\": hook event \"$event\" is skipped for Codex")
                     continue
                 }
                 if extra_json_key(spec, ["type", "command", "timeout"]) is .Some(bad) {
-                    if has_codex { res.warnings.push("plugin \"$plugin_name\": hook for $event uses unsupported field \"$bad\" and is skipped for Codex") }
+                    res.warnings.push("plugin \"$plugin_name\": hook for $event uses unsupported field \"$bad\" and is skipped for Codex")
                     continue
                 }
                 let timeout: Option<std.json.Value> = match spec.get_view("timeout") {
                     .None => .None
                     .Some(tv) => {
                         if !valid_codex_timeout(tv) {
-                            if has_codex { res.warnings.push("plugin \"$plugin_name\": hook for $event uses invalid timeout and is skipped for Codex") }
+                            res.warnings.push("plugin \"$plugin_name\": hook for $event uses invalid timeout and is skipped for Codex")
                             continue
                         }
                         .Some(tv.to_owned())
                     }
                 }
+                if !hook_text(spec, "command") {
+                    res.warnings.push("plugin \"$plugin_name\": missing or blank hook command for $event is skipped for Codex")
+                    continue
+                }
                 let .Some(.Str { value: cmd }) = spec.get_view("command") else { continue }
-                if !has_codex { continue }
                 let entry = std.json.object()
                 entry.push("type", .Str { value: "command" })
                 entry.push("command", .Str { value: "export CLAUDE_PLUGIN_ROOT=$quoted_root; $cmd" })
