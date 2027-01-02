@@ -439,8 +439,17 @@ pub fn test_home() -> Home {
   [[ $(system) == "$before" ]] || return 1
 }
 
+warm_apply() {
+  local out ms
+  out=$(apply "$try" 2>&1) || { echo "$out"; return 1; }
+  ms=$(sed -nE 's/^--    agos apply: ([0-9]+) ms$/\1/p' <<<"$out")
+  [[ $ms =~ ^[0-9]+$ && $out == *"this config is live already"* ]] || { echo "$out"; return 1; }
+  echo "--    warm no-op apply $1 plugins: $ms ms"
+  ((ms <= 20 * ${AGOS_TIME_PERCENT:-100}))
+}
+
 h16_tricky_removal_and_timing() {
-  local model_port srv_port h_tricky h1 h3 start_t elapsed
+  local model_port srv_port h_tricky h1 h3
   model_port=$(in_vm cat /tmp/agos-agents/port </dev/null) || return
   srv_port=$(in_vm cat /tmp/agos-plugins/port </dev/null) || return
   h_tricky=$(plug_hash tricky) || return
@@ -495,10 +504,7 @@ SH
 
   # Restore v2 and time a warm no-op apply with plugins.
   apply_agents "$(live_v2_body "$model_port" "$srv_port" "$h1" "$h3")" || return
-  start_t=$SECONDS
-  apply_agents "$(live_v2_body "$model_port" "$srv_port" "$h1" "$h3")" || return
-  elapsed=$((SECONDS - start_t))
-  echo "--    warm no-op apply with plugins: ${elapsed} s"
+  warm_apply with || return
 
   # Remove plugins to empty profile, verify cleanup & manual preservation, time empty no-op, then undo back.
   apply_agents 'namespace fleet
@@ -526,11 +532,7 @@ pub fn test_home() -> Home { empty_home() }' || return
     if server_removed echo '[{"name":"plugmcp"}]'; then echo "retained server accepted as removal"; exit 1; fi
     server_removed codex mcp list --json || { echo "could not verify removal of plugmcp in Codex"; exit 1; }
 SH
-  start_t=$SECONDS
-  apply_agents 'namespace fleet
-pub fn test_home() -> Home { empty_home() }' || return
-  elapsed=$((SECONDS - start_t))
-  echo "--    warm no-op apply without plugins: ${elapsed} s"
+  warm_apply without || return
 
   in_vm 'agos undo </dev/null && test -e /etc/codex/skills/plugskill/SKILL.md && grep -q MANUAL_OK ~/.claude/skills/manual-keep/SKILL.md' </dev/null || return
 }
@@ -550,7 +552,7 @@ archive_offline_reapply_and_undo() {
   in_vm 'if [[ -s /tmp/agos-plugins/req.log ]]; then echo "unexpected requests:"; cat /tmp/agos-plugins/req.log; exit 1; fi' </dev/null || return
 
   # Undo back to the previous system with server off: must succeed with zero requests.
-  in_vm 'agos undo </dev/null' </dev/null || return
+  undo_within 1 </dev/null || return
   prev=$(system) || return
   [[ $prev != "$before" ]] || { echo "undo did not change system"; return 1; }
   in_vm 'if [[ -s /tmp/agos-plugins/req.log ]]; then echo "undo made requests:"; cat /tmp/agos-plugins/req.log; exit 1; fi' </dev/null || return
