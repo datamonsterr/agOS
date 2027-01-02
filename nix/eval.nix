@@ -25,4 +25,5 @@ runCommand "agos-eval"
     cd src/eval
     mkdir -p $out/bin
     blood build eval.main -o $out/bin/eval
+    cp ${../eval/processes.py} $out/bin/processes.py
   ''

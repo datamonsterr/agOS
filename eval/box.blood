@@ -102,14 +102,29 @@ const TRACE: str = r#"sudo bash -c '
       { echo "$1 ended with $status: $said" >&2; return 1; }
   }
   some() { grep "$@" || (($? == 1)); }
+  list() {
+    look cat /proc/[0-9]*/mounts | some agos-box | cut -d" " -f1-3 | sed "s/^/mount /" || exit 1
+    look ls -d /home/*/.local/share/agos-box/storage/overlay-containers/*/ | sed "s/^/container /" || exit 1
+    lsns -nr -t net -o UID,NS | awk "\$1 >= 1000 {print \"network\", \$2}" || exit 1
+    look ls /run/user/1000/netns /run/user/1000/agos-box/podman/netns | some netns- | sed "s/^/network /" || exit 1
+    ss -Hlntu | awk "{print \"port\", \$1, \$5}" || exit 1
+    [[ $1 == things ]] || look find / /run /run/user/1000 /tmp -xdev \( -path /nix -o -path /home/agent/eval -o -path /var/log -o -path /run/log -o -path /run/systemd -o -path /run/user/1000/systemd -o -path /run/udev -o -path /var/lib/systemd -o -path "/var/lib/logrotate.status*" -o -path /proc \) -prune -o -print | sed "s/^/file /" || exit 1
+  }
+  if [[ -n $4 ]]; then
+    exec python3 -IS "$4" "$2" "$1" "$(declare -f look some list)"
+  fi
   ps -eo pid=,ppid=,uid=,comm= | awk -v me="$2" "$3" || { echo "ps does not show who looks" >&2; exit 1; }
-  look cat /proc/[0-9]*/mounts | some agos-box | cut -d" " -f1-3 | sed "s/^/mount /" || exit 1
-  look ls -d /home/*/.local/share/agos-box/storage/overlay-containers/*/ | sed "s/^/container /" || exit 1
-  lsns -nr -t net -o UID,NS | awk "\$1 >= 1000 {print \"network\", \$2}" || exit 1
-  look ls /run/user/1000/netns /run/user/1000/agos-box/podman/netns | some netns- | sed "s/^/network /" || exit 1
-  ss -Hlntu | awk "{print \"port\", \$1, \$5}" || exit 1
-  [[ $1 == things ]] || look find / /run /run/user/1000 /tmp -xdev \( -path /nix -o -path /home/agent/eval -o -path /var/log -o -path /run/log -o -path /run/systemd -o -path /run/user/1000/systemd -o -path /run/udev -o -path /var/lib/systemd -o -path "/var/lib/logrotate.status*" -o -path /proc \) -prune -o -print | sed "s/^/file /" || exit 1
-' bash "$kind" "$PPID" "$others" | grep -vE '^file (/run/sudo|/var/\.updated|(/var)?/tmp/(systemd-private-|\.[A-Z0-9a-z]+-unix$))' | sort"#
+  list "$1"
+' bash "$kind" "$PPID" "$others" "${scanner:-}" | grep -vE '^file (/run/sudo|/var/\.updated|(/var)?/tmp/(systemd-private-|\.[A-Z0-9a-z]+-unix$))' | sort"#
+
+/// In a table the other eval uses the same disk and may even have a different format for its list.
+priv fn trace_folder() -> str needs { std.sys.Env } fails { Broken } {
+    let side = std.sys.Env.var("AGOS_EVAL_SIDE") ?? ""
+    if side == "new" { "${home()?}/eval/trace-new" } else { "${home()?}/eval/trace" }
+}
+
+const SNAPSHOT: str = r#"scanner=${1%/*}/processes.py; shift
+    if [[ -e before ]]; then exec <before || exit 1; else exec </dev/null; fi"#
 
 /// Of the lines PID PARENT USER NAME, the processes of users that are not ours. Ours are this eval, all that it
 /// started and still waits for, and the login that it runs in. Who only has the name of one of them is left of a box.
@@ -136,8 +151,10 @@ const PLACES: str = r#"places='^file (/home/agent/[.]local/share|/run/user/1000)
 /// are new: something else that a box of the last goal left would get lost here. And a file of a box is never
 /// remembered, unless it may stay.
 pub fn remember() needs { std.sys.Env, std.sys.Process } fails { Broken } {
-    let _ = sh("set -o pipefail; kind=all; $OTHERS; $TRACE >~/eval/now && (($(wc -l <~/eval/now) > 100))", home()?)?
-    let _ = sh("$KEPT; $PLACES; $REMEMBER", "${home()?}/eval")?
+    let folder = trace_folder()?
+    let _ = sh_with(r#"mkdir -p "$1""#, [folder.clone()], home()?)?
+    let _ = sh_with("set -o pipefail; kind=all; $SNAPSHOT; $OTHERS; $TRACE >now && (($(wc -l <now) > 100))", [me()?], folder)?
+    let _ = sh("$KEPT; $PLACES; $REMEMBER", folder)?
 }
 const REMEMBER: str = r#"set -eo pipefail; boot=$(cat /proc/sys/kernel/random/boot_id)
         lines() { grep "$@" || (($? == 1)); }
@@ -150,14 +167,14 @@ const REMEMBER: str = r#"set -eo pipefail; boot=$(cat /proc/sys/kernel/random/bo
 const SHARED: str = r#"^(process podman pause|process dbus-broker|process dbus-broker-lau|mount tmpfs /run/user/1000/agos-box/podman/netns tmpfs)$"#
 
 /// Of the lines that it reads, those that are not such a thing, or are there twice.
-const UNKNOWN: str = r#"awk -v shared="$1" '$0 !~ shared || seen[$0]++'"#
+const UNKNOWN: str = r#"awk -F "\t" -v shared="$1" '$1 !~ shared || seen[$1]++'"#
 
 /// After the first box: only that, and the files that may stay. Once for each start of the machine: then all of it is
 /// there, and a later box may leave nothing. The log has all of it.
 pub fn remember_shared() needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Broken } {
-    let folder = "${home()?}/eval"
+    let folder = trace_folder()?
     let shared = if sh("[[ -e shared ]] || echo first", folder)?.is_empty() { r#"^$"# } else { SHARED }
-    gone_except(shared)?
+    gone_except(shared, false)?
     std.sys.Stdio.eprintln("The first box left this for all others:\n${left()?}")
     // Once more for exactly what will be forgiven from now on.
     let other = sh_with("$KEPT; $FORGIVE", [shared.clone()], folder)?
@@ -165,18 +182,27 @@ pub fn remember_shared() needs { std.sys.Clock, std.sys.Env, std.sys.Process, st
 }
 const FORGIVE: str = r#"set -eo pipefail; lines() { grep "$@" || (($? == 1)); }
     comm -13 before now >new
-    { lines -v "^file " new | awk -v shared="$1" '$0 !~ shared || seen[$0]++'; lines "^file " new | lines -vE "$kept"; } >other
+    { lines -v "^file " new | awk -F "\t" -v shared="$1" '$1 !~ shared || seen[$1]++'; lines "^file " new | lines -vE "$kept"; } >other
     cat other
     [[ -s other ]] || { mv new shared.new; sort -o before before shared.new; mv shared.new shared; }"#
 
 /// No process, mount, container, network or port that was not there before the first box. "agos box rm" says so
 /// too, but here it is a question to Linux. What needs longer than 10 s is an error.
-pub fn no_box() needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { Broken } { gone_except(r#"^$"#)? }
+pub fn no_box() needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { Broken } { gone_except(r#"^$"#, false)? }
 
-priv fn gone_except(shared: str) needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { Broken } {
+/// G8 keeps its check by name because its first box runs after a power cut and every process has a new identity.
+pub fn no_box_after_boot() needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { Broken } {
+    let _ = sh(r#"set -o pipefail; sed '/^process /s/\t.*$//' before | sort >names"#, trace_folder()?)?
+    gone_except(r#"^$"#, true)?
+}
+
+priv fn gone_except(shared: str, reboot: bool) needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { Broken } {
+    let before = if reboot { "names" } else { "before" }
+    let how = if reboot { "scanner=" } else { SNAPSHOT }
+    let args: Vec<str> = if reboot { [shared.clone()] } else { [me()?, shared.clone()] }
     let start = std.perf.now_ns()
     loop {
-        let things = sh_with("set -o pipefail; kind=things; $OTHERS; $TRACE >~/eval/now && [[ -s ~/eval/now ]] && comm -13 ~/eval/before ~/eval/now | $UNKNOWN", [shared.clone()], home()?)?
+        let things = sh_with("set -o pipefail; kind=things; $how; $OTHERS; $TRACE >now && [[ -s now ]] && comm -13 $before now | $UNKNOWN", args, trace_folder()?)?
         if things.is_empty() { return }
         if since(start) > 10_000.0 { fail Broken { text: "a box is still there, 10 s after it was deleted:\n$things" } }
         pause(100)
@@ -185,7 +211,7 @@ priv fn gone_except(shared: str) needs { std.sys.Clock, std.sys.Env, std.sys.Pro
 
 /// What is there now and was not there before. Each process, mount, container, network, port and file counts.
 pub fn left() -> str needs { std.sys.Env, std.sys.Process } fails { Broken } {
-    sh("set -o pipefail; kind=all; $OTHERS; $TRACE >~/eval/now && (($(wc -l <~/eval/now) > 100)) && comm -13 ~/eval/before ~/eval/now", home()?)?
+    sh_with("set -o pipefail; kind=all; $SNAPSHOT; $OTHERS; $TRACE >now && (($(wc -l <now) > 100)) && comm -13 before now", [me()?], trace_folder()?)?
 }
 
 pub fn nothing_left() needs { std.sys.Env, std.sys.Process } fails { Broken } {
