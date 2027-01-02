@@ -1258,10 +1258,18 @@ def who_can_log_in():
 def other_machine_brings_the_number():
     Machine()
     real_write(g.NONCE, "number")
+    seen_cmds = []
     for said, status, want in (("asked\ngot number\n", 0, 2), ("asked\ngot number\n", 255, 0), ("asked\nyes\ngot \n", 0, 0), ("asked\n", 124, None), ("asked\ngot ssh: connect to host 192.0.2.5 port 22: Connection timed out\n", 0, 0), ("", 255, None), ("", 124, None), ("yes", 0, None),
                                ("asked\ngot agent@192.0.2.5: Permission denied (publickey).\n", 0, 1), ("asked\ngot agent@a: Permission denied (publickey).\ngot number\n", 0, 2)):
-        g.run = lambda *c, **k: subprocess.CompletedProcess(c, status, said, "")
+        g.run = lambda *c, **k: (seen_cmds.append(c), subprocess.CompletedProcess(c, status, said, ""))[1]
         check("another machine", g.ask("b", ["a"])[0] is want, (said, status, want))
+    ask_cmd = seen_cmds[0]
+    check("outbound peer ssh disables ControlMaster and ControlPath", "ControlMaster=no" in ask_cmd and "ControlPath=none" in ask_cmd, ask_cmd)
+    check("peer callback ssh disables ControlMaster and ControlPath", "-o ControlMaster=no" in ask_cmd[-1] and "-o ControlPath=none" in ask_cmd[-1], ask_cmd[-1])
+    own_cmds = []
+    g.run = lambda *c, **k: (own_cmds.append(c), subprocess.CompletedProcess(c, 0, g.SPACE, ""))[1]
+    g.login(g.RUN, "198.51.100.1")
+    check("own login ssh disables ControlMaster and ControlPath", "ControlMaster=no" in own_cmds[0] and "ControlPath=none" in own_cmds[0], own_cmds[0])
 
 
 def firewall():

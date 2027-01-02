@@ -72,7 +72,7 @@ GRUB, LOADER = Path("/boot/grub/grub.cfg"), Path("/boot/loader")
 INSTALLER, REACHED = Path("/.agos-remote/confirm"), Path("/run/agos-reached")
 # Addresses for documentation, which no network has.
 HERE, THERE, HERE6, THERE6, SPACE = "198.51.100.1", "198.51.100.2", "2001:db8:a905::1", "2001:db8:a905::2", "agos-guard"
-LOGIN = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=3"]
+LOGIN = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "ControlMaster=no", "-o", "ControlPath=none"]
 STRANGER = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR"]
 BOOT, SYSRQ = Path("/proc/sys/kernel/random/boot_id"), Path("/proc/sysrq-trigger")
 DHCP = ("dhcpcd.service", "NetworkManager.service", "systemd-networkd.service")
@@ -726,7 +726,7 @@ def router(card, address):
 # "asked" comes first: then we know that it is there, also when the rest hangs.
 ASK = """echo asked
 for to in %s ${SSH_CONNECTION%%%% *}; do
-  echo "got $(ssh -o BatchMode=yes -o ConnectTimeout=2 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "agent@$to" cat %s 2>&1)" &
+  echo "got $(ssh -o BatchMode=yes -o ConnectTimeout=2 -o ControlMaster=no -o ControlPath=none -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "agent@$to" cat %s 2>&1)" &
 done
 ip -o addr show scope global; wait"""
 
