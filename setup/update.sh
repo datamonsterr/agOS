@@ -3,6 +3,7 @@
 #   setup/update.sh nixpkgs
 #   setup/update.sh blood
 #   setup/update.sh claude-code
+#   setup/update.sh ubuntu
 #   setup/update.sh egm        not weekly: these are instructions for agents, so an agent reads the difference first
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -64,6 +65,9 @@ case ${1:-} in
       '."claude-code" += {$version, $url, $hash}' nix/downloads.json >nix/downloads.json.new
     mv nix/downloads.json.new nix/downloads.json
     echo "$version"
+    ;;
+  ubuntu)
+    setup/ubuntu-lock.sh
     ;;
   egm)
     # Only the reviewers and what they judge by, unchanged. SKILL.md is ours: theirs waits for a person at each step.

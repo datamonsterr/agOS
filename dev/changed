@@ -15,14 +15,20 @@ cd "$(git rev-parse --show-toplevel)"
 if [[ ${1:-} == jobs ]]; then
   code=$2 docs=$3 failed=0
   shift 3
+  seen=" "
   for job in "$@"; do
-    case ${job%%=*} in
+    name=${job%%=*}
+    seen+="$name "
+    case $name in
       rules) wanted=success ;;
       docs) wanted=skipped; [[ $docs != true ]] || wanted=success ;;
       *) wanted=success; [[ $code != false ]] || wanted=skipped ;;
     esac
-    [[ $job != *=success || $wanted != skipped ]] || echo "FAIL S9.1  a change of the docs started ${job%%=*}"
+    [[ $job != *=success || $wanted != skipped ]] || echo "FAIL S9.1  a change of the docs started $name"
     [[ $job == *="$wanted" ]] || { echo "job $job, and it must be $wanted"; failed=1; }
+  done
+  for name in rules docs config nix image vm ubuntu eval; do
+    [[ $seen == *" $name "* ]] || { echo "missing job $name"; failed=1; }
   done
   exit "$failed"
 fi

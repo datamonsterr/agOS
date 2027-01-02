@@ -36,17 +36,23 @@ jobs() { # yes|no NAME CODE DOCS RESULTS...
   if "$changed" jobs "$@" >out; then got=yes; fi
   if [[ $got == "$wanted" ]]; then echo "ok: $name"; else echo "wrong: $name"; cat out; failed=1; fi
 }
-build="config=success nix=success vm=success eval=success" none="config=skipped nix=skipped vm=skipped eval=skipped"
+build="config=success nix=success image=success vm=success ubuntu=success eval=success" none="config=skipped nix=skipped image=skipped vm=skipped ubuntu=skipped eval=skipped"
 # shellcheck disable=SC2086
 {
   jobs yes "code, and every job is green" true false rules=success docs=skipped $build
   jobs yes "code and docs" true true rules=success docs=success $build
   jobs yes "only docs" false true rules=success docs=success $none
   jobs yes "nothing to test" false false rules=success docs=skipped $none
-  for job in config nix vm eval; do
+  for job in config nix image vm ubuntu eval; do
     jobs no "code, and $job was skipped" true false rules=success docs=skipped ${build/$job=success/$job=skipped}
     jobs no "code, and $job failed" true false rules=success docs=skipped ${build/$job=success/$job=failure}
     jobs no "only docs, and $job ran" false true rules=success docs=success ${none/$job=skipped/$job=success}
+  done
+  for job in image ubuntu; do
+    mapfile -t missing_code < <(tr ' ' '\n' <<<"$build" | grep -v "^$job=")
+    jobs no "code, and $job is missing" true false rules=success docs=skipped "${missing_code[@]}"
+    mapfile -t missing_docs < <(tr ' ' '\n' <<<"$none" | grep -v "^$job=")
+    jobs no "only docs, and $job is missing" false true rules=success docs=success "${missing_docs[@]}"
   done
   jobs no "the docs were skipped" false true rules=success docs=skipped $none
   jobs no "the rules were cancelled, so nobody knows what changed" "" "" rules=cancelled docs=skipped $none
