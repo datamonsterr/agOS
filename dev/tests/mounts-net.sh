@@ -104,6 +104,27 @@ if [[ $got != nfs-42 ]]; then echo "nfs token=$got want=nfs-42"; exit 1; fi
 EOF
 }
 
+foreign_subtree_stays() {
+  local before
+  before=$(in_vm readlink /run/current-system) || return
+  remote_bash <<'SH' || return
+mkdir -p /srv/export
+mount.nfs 192.0.2.2:/ /srv/export -o vers=4,soft,timeo=20,retrans=1
+mkdir /srv/export/sub
+echo subtree >/srv/export/sub/token
+systemctl stop srv-nfs.mount
+mount --bind /srv/export/sub /srv/nfs
+[[ $(</srv/nfs/token) == subtree && $(</srv/export/token) == nfs-42 ]]
+SH
+  refuses_replacement /srv/nfs "$before" || return
+  remote_bash <<'SH'
+[[ $(</srv/nfs/token) == subtree ]]
+umount /srv/nfs /srv/export
+systemctl start srv-nfs.mount
+[[ $(</srv/nfs/token) == nfs-42 ]]
+SH
+}
+
 silent_nfs_does_not_hang_switch_undo_or_check() {
   local pid ms limit_ms
   # A mount below a network mount is refused in the schema.
@@ -258,6 +279,7 @@ tests() {
   expect - "start NFSv4 server in a second network namespace" setup_nfs_netns
   expect - "nfs4 mount without nfs-utils is refused" refuses_nfs_without_package
   expect - "NFSv4 share from second namespace mounts and serves its token" mounts_nfs_from_netns
+  expect - "removal and undo leave another subtree of the export alone" foreign_subtree_stays
   expect - "silent NFS server leaves service switch, check, busy removal and undo fast" silent_nfs_does_not_hang_switch_undo_or_check
   expect - "missing NFS server boots cleanly and agos-check names srv-nfs.mount" missing_nfs_boots_and_check_names_it
   cleanup_nfs

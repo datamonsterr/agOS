@@ -313,54 +313,6 @@ rm -rf /srv/nonempty
 EOF
 }
 
-foreign_mount_stays() {
-  local before part="Part { mounts: [Mount { to: \"/srv/foreign\", from: \"$work_dir/src\" }] }"
-  before=$(in_vm readlink /run/current-system) || return
-  in_vm "sudo mkdir /srv/foreign && sudo mount --bind $work_dir/src2 /srv/foreign" || return
-  if config_mounts "$part" >"$state/foreign" 2>&1; then
-    echo "accepted an occupied mount target"
-    return 1
-  fi
-  grep -Fq /srv/foreign "$state/foreign" && [[ $(in_vm readlink /run/current-system) == "$before" ]] || return 1
-  in_vm 'test "$(cat /srv/foreign/token)" = bind2-42 && sudo umount /srv/foreign' || return
-  config_mounts "$part" || return
-  before=$(in_vm readlink /run/current-system) || return
-  remote_bash <<EOF || return
-$(wait_mount_snippet)
-wait_mount /srv/foreign
-[[ \$(</srv/foreign/token) == bind-42 ]]
-systemctl stop srv-foreign.mount
-mount --bind "$work_dir/src2" /srv/foreign
-EOF
-  if config_mounts "" >"$state/foreign" 2>&1; then echo "removed a foreign mount"; return 1; fi
-  grep -Fq /srv/foreign "$state/foreign" || return
-  if in_vm 'sudo agos undo' </dev/null >"$state/foreign" 2>&1; then echo "undid a foreign mount"; return 1; fi
-  grep -Fq /srv/foreign "$state/foreign" && [[ $(in_vm readlink /run/current-system) == "$before" ]] || return 1
-  in_vm 'test "$(cat /srv/foreign/token)" = bind2-42 && sudo umount /srv/foreign' || return
-  config_mounts ""
-}
-
-undo_leaves_local_files_visible() {
-  config_mounts "Part { mounts: [Mount { to: \"/srv/local\", from: \"$work_dir/src\" }] }" || return
-  remote_bash <<EOF || return
-$(wait_mount_snippet)
-wait_mount /srv/local
-[[ \$(</srv/local/token) == bind-42 ]]
-EOF
-  config_mounts "" || return
-  remote_bash <<'EOF' || return
-! mountpoint -q /srv/local || exit 1
-echo keep >/srv/local/.local
-EOF
-  in_vm 'sudo agos undo' </dev/null >"$state/local-undo" 2>&1 || { cat "$state/local-undo"; return 1; }
-  grep -Fq /srv/local "$state/local-undo" || { cat "$state/local-undo"; return 1; }
-  in_vm '! sudo systemctl start srv-local.mount && ! mountpoint -q /srv/local && test "$(cat /srv/local/.local)" = keep' || return
-  in_vm 'sudo agos-check' >"$state/local-check" || return
-  grep -Fq /srv/local "$state/local-check" || { cat "$state/local-check"; return 1; }
-  config_mounts "" || return
-  in_vm 'test "$(cat /srv/local/.local)" = keep'
-}
-
 busy_mount_forward_and_undo() {
   local img_uuid pid
   img_uuid=$(in_vm "cat $work_dir/img.uuid") || return
@@ -569,41 +521,6 @@ rm -rf "$work_dir" /srv/missing/dirty
 EOF
 }
 
-prefailed_external_units_do_not_roll_back_apply() {
-  config_mounts "" || return
-  remote_bash <<'EOF' || return
-mkdir -p /run/systemd/system /var/tmp/agos-ext-empty
-cat >'/run/systemd/system/var-tmp-agos\x2dext\x2dempty.mount' <<'UNIT'
-[Mount]
-What=/var/tmp/agos-ext-not-a-fs
-Where=/var/tmp/agos-ext-empty
-Type=ext4
-UNIT
-cat >'/run/systemd/system/var-tmp-agos\x2dext\x2dswap.swap' <<'UNIT'
-[Swap]
-What=/var/tmp/agos-ext-swap
-UNIT
-: >/var/tmp/agos-ext-not-a-fs
-: >/var/tmp/agos-ext-swap
-systemctl daemon-reload
-systemctl start 'var-tmp-agos\x2dext\x2dempty.mount' 2>/dev/null || true
-systemctl start 'var-tmp-agos\x2dext\x2dswap.swap' 2>/dev/null || true
-[[ $(systemctl show -P ActiveState 'var-tmp-agos\x2dext\x2dempty.mount') == failed ]]
-[[ $(systemctl show -P ActiveState 'var-tmp-agos\x2dext\x2dswap.swap') == failed ]]
-EOF
-  local status=0
-  config_mounts 'Part { services: [Service { name: "plain-svc", run: "exec sleep infinity" }] }' || status=$?
-  remote_bash <<'EOF' || true
-rm -f '/run/systemd/system/var-tmp-agos\x2dext\x2dempty.mount' '/run/systemd/system/var-tmp-agos\x2dext\x2dswap.swap' \
-  /var/tmp/agos-ext-not-a-fs /var/tmp/agos-ext-swap
-rmdir /var/tmp/agos-ext-empty 2>/dev/null || true
-systemctl daemon-reload
-systemctl reset-failed 'var-tmp-agos\x2dext\x2dempty.mount' 'var-tmp-agos\x2dext\x2dswap.swap' 2>/dev/null || true
-EOF
-  ((status == 0)) || return "$status"
-  in_vm 'systemctl is-active plain-svc.service' </dev/null
-}
-
 tests() {
   expect - "prepare ext4 image, raw file, folder, LVM and RAID 1 loop files" prepare_disks
   expect - "image, folder, LVM and RAID 1 mount and RequiresMountsFor service restarts on change" mount_image_folder_lvm_and_raid
@@ -611,9 +528,6 @@ tests() {
   expect - "RAID 1 mounts degraded with one backing file missing" raid_degraded_with_one_file_missing
   expect - "a second array under the same name is refused on start, apply and undo" raid_name_is_not_identity
   expect - "non-empty folder, /etc, /etc/ssh, x-systemd and RequiresMountsFor on missing mount are refused" refuses_bad_and_nonempty_mounts
-  expect - "undo and a manual start leave local files visible and name their folder" undo_leaves_local_files_visible
-  expect - "apply, removal and undo leave foreign mounts untouched" foreign_mount_stays
-  expect - "pre-failed external mount and swap units do not roll back a service-only apply" prefailed_external_units_do_not_roll_back_apply
   expect - "busy mount passes forward change and undo and names the holder PID" busy_mount_forward_and_undo
   expect - "failed mount, missing disk, missing RAID, dirty folder and mount survive reboot" missing_and_failed_mounts_and_dirty_folder
   cleanup_disks

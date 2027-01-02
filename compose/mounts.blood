@@ -146,6 +146,16 @@ priv fn add_zram(base: str, swap: Vec<fleet.Swap>, mut files: Vec<fleet.File>) n
     }
 }
 
+priv fn assert_no_links(path: str) -> str {
+    let out = ""
+    let parent = ""
+    for part in path[1..].clone().split("/") {
+        parent.push("/$part")
+        out.push("AssertPathIsSymbolicLink=!$parent\n")
+    }
+    out
+}
+
 priv fn add_mounts_and_swap(mut t: Tree, machine: fleet.Machine, m: fleet.Machine) {
     let tracked: Vec<str> = []
     let raid_services: Set<str> = Set.new()
@@ -163,12 +173,12 @@ priv fn add_mounts_and_swap(mut t: Tree, machine: fleet.Machine, m: fleet.Machin
             let unit = "${systemd_escape_path(mount.to)}.mount"
             let target = mount_value(mount.to)
             let out = "[Unit]\nDescription=Mount $target\n"
-            let parent = ""
-            for part in target[1..].clone().split("/") {
-                parent.push("/$part")
-                out.push("AssertPathIsSymbolicLink=!$parent\n")
+            out.push(assert_no_links(target))
+            if bind {
+                let source = mount_value(what)
+                out.push(assert_no_links(source))
+                out.push("AssertPathIsDirectory=$source\n")
             }
-            if bind { out.push("AssertPathIsDirectory=${mount_value(what)}\n") }
             out.push("AssertDirectoryNotEmpty=!$target\n")
             // systemd ignores hidden and backup files in AssertDirectoryNotEmpty.
             for pattern in ["*", ".[!.]*", "..?*"] {

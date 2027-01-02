@@ -581,62 +581,53 @@ def block_matches(path, device):
     return stat.S_ISBLK(st.st_mode) and device == f"{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}"
 
 
-def same_mount(system, what, entry, mounted):
+def same_mount(system, mount, entry, mounted):
+    _, what, expected = mount
     device, root, kind, source = entry
-    if kind in ("nfs", "nfs4", "cifs", "smb3"):
-        return source == what
-    if what.startswith("//"):
+    if expected == "bind":
+        path = Path(what)
+        for parent in (path, *path.parents):
+            entries = mounted.get(str(parent))
+            if entries:
+                if len(entries) != 1:
+                    return False
+                dev, base, fs, src = entries[0]
+                return (device, kind, source) == (dev, fs, src) and Path(root) == Path(base) / path.relative_to(parent)
         return False
-    if not what.startswith("/"):
-        return root == "/" and source == what
+    if root != "/" or (expected and kind != expected):
+        return False
     if what.startswith("/dev/"):
-        if root != "/":
+        if not source.startswith("/dev/") or not block_matches(source, device):
             return False
         if what.startswith("/dev/md/"):
-            expected = raid_uuid(system, what[8:])
-            if expected is not None:
-                if not expected:
-                    return False
-                dev = what if block_matches(what, device) else (
-                    source if source.startswith("/dev/") and block_matches(source, device) else None
-                )
-                return bool(dev) and device_matches_raid(system, dev, expected)
+            uuid = raid_uuid(system, what[8:])
+            if uuid is not None:
+                return device_matches_raid(system, source, uuid)
         return block_matches(what, device)
-    # A bind has the device and root of its source. No need to enter either folder.
-    path = Path(what)
-    for parent in (path, *path.parents):
-        sources = mounted.get(str(parent))
-        if not sources:
-            continue
-        if len(sources) == 1:
-            dev, base, _, _ = sources[0]
-            if dev == device and Path(base) / path.relative_to(parent) == Path(root):
-                return True
-        break
-    # A filesystem image mounted by mount(8) gets a dynamically allocated loop device.
-    return root == "/" and lines(Path(f"/sys/dev/block/{device}/loop/backing_file")) == [what]
+    # An image gets a dynamic loop device. Compare the backing file, never a loop number alone.
+    if what.startswith("/") and not what.startswith("//"):
+        return (source.startswith("/dev/loop") and block_matches(source, device)
+                and lines(Path(f"/sys/dev/block/{device}/loop/backing_file")) == [what])
+    return source == what
 
 
 def check_owner(where, sources, mounted):
     entries = mounted.get(where)
-    if entries and (len(entries) != 1 or not any(same_mount(system, what, entries[0], mounted) for system, what in sources)):
+    if entries and (len(entries) != 1 or not any(same_mount(system, mount, entries[0], mounted) for system, mount in sources)):
         raise ValueError(f"mount target {where} is in use by another filesystem")
 
 
 def mount_units(system):
     result = {}
-    units_dir = system / "units"
-    if not units_dir.is_dir():
-        return result
-    for path in sorted(units_dir.glob("*.mount")):
-        where, what = "", ""
-        for line in lines(path):
-            if line.startswith("Where="):
-                where = line[6:].replace("%%", "%")
-            elif line.startswith("What="):
-                what = line[5:].replace("%%", "%")
-        if where:
-            result[path.name] = (where, what)
+    for path in (system / "units").glob("*.mount"):
+        fields = dict(line.replace("%%", "%").split("=", 1) for line in lines(path) if "=" in line)
+        kind = fields.get("Type", "")
+        options = fields.get("Options", "").split(",")
+        if "bind" in options or "rbind" in options:
+            kind = "bind"
+        elif kind == "nfs" and any(opt.startswith(("vers=4", "nfsvers=4")) for opt in options):
+            kind = "nfs4"
+        result[path.name] = (fields["Where"], fields["What"], kind)
     return result
 
 
@@ -652,47 +643,21 @@ def is_network_fs(kind):
             or kind.startswith(("nfs", "cifs", "smb", "fuse.sshfs")))
 
 
-def below_network_mount(where, mounted):
-    net = {target for target, entries in mounted.items()
-           if any(is_network_fs(kind) for _, _, kind, _ in entries)}
-    if not net:
-        return None
-    for parent in Path(where).parents:
-        if str(parent) in net:
-            return str(parent)
-    parts = [p for p in where.split("/") if p]
-    cur = "/"
-    hops = 0
-    while parts:
-        if cur in net:
-            return cur
-        part = parts.pop(0)
-        if part == ".":
-            continue
-        if part == "..":
-            cur = os.path.dirname(cur)
-            continue
-        nxt = "/" + part if cur == "/" else f"{cur}/{part}"
-        if nxt in net:
-            return nxt if parts else None
-        try:
-            st = os.lstat(nxt)
-        except OSError:
-            return None
-        if stat.S_ISLNK(st.st_mode):
-            hops += 1
-            if hops > 40:
-                return None
-            try:
-                target = os.readlink(nxt)
-            except OSError:
-                return None
-            resolved = target if target.startswith("/") else f"{cur}/{target}"
-            parts = [p for p in resolved.split("/") if p] + parts
-            cur = "/"
-            continue
-        cur = nxt
+def unsafe_path(name, mounted):
+    path = Path(name)
+    if not path.is_absolute() or ".." in path.parts:
+        return f"ambiguous path {name}"
+    for parent in (*reversed(path.parents), path):
+        if any(is_network_fs(fs) for _, _, fs, _ in mounted.get(str(parent), ())):
+            return f"network mount {parent}"
+        if parent.is_symlink():
+            return f"symlink {parent}"
     return None
+
+
+def unsafe_mount(mount, mounted):
+    where, what, kind = mount
+    return unsafe_path(where, mounted) or (kind == "bind" and unsafe_path(what, mounted))
 
 
 def occupied(where):
@@ -721,21 +686,22 @@ def mounts():
     new_mounts = mount_units(new)
     previous = {}
     for system in old:
-        for where, what in mount_units(system).values():
-            previous.setdefault(where, []).append((system, what))
+        for mount in mount_units(system).values():
+            previous.setdefault(mount[0], []).append((system, mount))
     if not new_mounts and not previous:
         return
     mounted = mountinfo_targets()
-    for where in previous.keys() | {target for target, _ in new_mounts.values()}:
+    for where in previous.keys() | {mount[0] for mount in new_mounts.values()}:
         check_owner(where, previous.get(where, ()), mounted)
-    for where, _ in new_mounts.values():
+    for mount in new_mounts.values():
+        where = mount[0]
         if where in mounted:
             continue
-        parent = below_network_mount(where, mounted)
+        parent = unsafe_mount(mount, mounted)
         if parent:
             if not back and where not in previous:
-                raise ValueError(f"mount target {where} is below network mount {parent}")
-            say(f"{where} is below network mount {parent}")
+                raise ValueError(f"mount target {where} uses {parent}")
+            say(f"{where} uses {parent}")
             continue
         if occupied(where):
             if not back and where not in previous:
@@ -881,7 +847,7 @@ def mounts_switch():
         for unit in stop_mounts:
             where = old_mounts[unit][0]
             if where in mounted:
-                sources = [(system, m[unit][1]) for system, m in zip(old, histories)
+                sources = [(system, m[unit]) for system, m in zip(old, histories)
                            if unit in m and m[unit][0] == where]
                 check_owner(where, sources, mounted)
                 active_stop.append(unit)
@@ -932,12 +898,13 @@ def mounts_switch():
     if start_mounts:
         mounted = mountinfo_targets()
         for unit in start_mounts.copy():
-            where, what = new_mounts[unit]
-            check_owner(where, [(new, what)], mounted)
+            mount = new_mounts[unit]
+            where = mount[0]
+            check_owner(where, [(new, mount)], mounted)
             if where not in mounted:
-                parent = below_network_mount(where, mounted)
+                parent = unsafe_mount(mount, mounted)
                 if parent:
-                    say(f"not mounting {where} below network mount {parent}")
+                    say(f"not mounting {where} through {parent}")
                     start_mounts.remove(unit)
                     mounts_busy = True
                     continue

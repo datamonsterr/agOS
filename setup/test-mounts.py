@@ -42,10 +42,11 @@ class MountSafety(LiveTest):
         ok = subprocess.CompletedProcess([], 0, "", "")
         self.commands = self.enterContext(patch("subprocess.run", return_value=ok))
 
-    def define(self, system, source=None):
+    def define(self, system, source=None, kind=""):
+        opts = f"Type={kind}\nOptions=nofail" if kind else "Options=bind,nofail"
         (system / "agos/mounts").write_text(self.unit + "\n")
         (system / "units" / self.unit).write_text(
-            f"[Mount]\nWhere={self.target}\nWhat={source or self.source}\nOptions=bind,nofail\n"
+            f"[Mount]\nWhere={self.target}\nWhat={source or self.source}\n{opts}\n"
         )
 
     def mounted(self, entries):
@@ -79,7 +80,7 @@ class MountSafety(LiveTest):
         self.commands.assert_not_called()
 
     def test_stacked_mounts_have_no_unambiguous_owner(self):
-        self.define(self.live.old[0], "192.0.2.2:/")
+        self.define(self.live.old[0], "192.0.2.2:/", "nfs4")
         self.mounted([(self.target, "", "nfs4", server) for server in ("192.0.2.3:/", "192.0.2.2:/")])
         self.live.checking = True
         with self.assertRaisesRegex(ValueError, str(self.target)):
@@ -96,15 +97,45 @@ class MountSafety(LiveTest):
             self.live.mounts()
 
     def test_network_source_must_match_without_entering_the_share(self):
-        self.define(self.live.old[0], "192.0.2.2:/")
+        self.define(self.live.old[0], "192.0.2.2:/", "nfs4")
         self.mounted([(self.target, "", "nfs4", "192.0.2.2:/")])
         self.live.checking = True
         with patch("os.scandir", wraps=os.scandir) as scan:
             self.live.mounts()
             self.assertNotIn(str(self.target), str(scan.call_args_list))
-        self.define(self.live.old[0], "192.0.2.3:/")
+        self.define(self.live.old[0], "192.0.2.3:/", "nfs4")
         with self.assertRaisesRegex(ValueError, str(self.target)):
             self.live.mounts()
+
+    def test_same_export_subtree_and_wrong_type_are_foreign(self):
+        self.define(self.live.new, "192.0.2.2:/", "nfs4")
+        self.live.new, self.live.old = self.live.old[0], [self.live.new]
+        for root, kind in (("subtree", "nfs4"), ("", "cifs")):
+            self.mounted([(self.target, root, kind, "192.0.2.2:/")])
+            for self.live.back in (False, True):
+                for action in (self.live.mounts, self.live.mounts_switch):
+                    with self.subTest(root=root, kind=kind, undo=self.live.back, action=action.__name__), \
+                         self.assertRaisesRegex(ValueError, str(self.target)):
+                        action()
+        self.commands.assert_not_called()
+
+    def test_bind_source_cannot_have_a_symlink_component(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.source)
+        (self.source / "sub").mkdir()
+        for source in (alias, alias / "sub"):
+            self.define(self.live.new, source)
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, str(alias)):
+                self.live.mounts()
+        self.commands.assert_not_called()
+
+    def test_bind_must_match_both_source_and_type(self):
+        self.define(self.live.old[0])
+        for kind, source in (("ext4", "/dev/vdc"), ("xfs", "/dev/vdb")):
+            self.mounted([(self.root, "base", "ext4", "/dev/vdb"),
+                          (self.target, "base/source", kind, source)])
+            with self.subTest(kind=kind, source=source), self.assertRaisesRegex(ValueError, str(self.target)):
+                self.live.mounts()
 
     def test_undo_to_an_older_unit_leaves_even_hidden_files_alone(self):
         sentinel = self.target / ".keep"
@@ -117,8 +148,8 @@ class MountSafety(LiveTest):
         self.assertEqual(sentinel.read_text(), "visible")
 
     def test_virtual_mount_matches_its_own_source(self):
-        self.define(self.live.old[0], "tmpfs")
-        self.define(self.live.new, "tmpfs")
+        self.define(self.live.old[0], "tmpfs", "tmpfs")
+        self.define(self.live.new, "tmpfs", "tmpfs")
         self.mounted([(self.target, "", "tmpfs", "tmpfs")])
         self.live.checking = True
         self.live.mounts()
@@ -185,6 +216,12 @@ class MountSafety(LiveTest):
              patch("os.scandir", side_effect=forbid(os.scandir)), \
              patch("os.stat", side_effect=forbid(os.stat)), \
              patch("os.lstat", side_effect=forbid(os.lstat)):
+            for source in (net, net / "child", net_bind / "child", alias / "child"):
+                self.define(self.live.new, source)
+                with self.subTest(source=source), self.assertRaisesRegex(ValueError, "network mount|symlink"):
+                    self.live.mounts()
+            self.commands.assert_not_called()
+
             for child in (net / "child", alias / "child", net_bind / "child"):
                 with self.subTest(child=child.name, parent=child.parent.name):
                     (self.live.old[0] / "agos/mounts").unlink(missing_ok=True)
@@ -195,7 +232,7 @@ class MountSafety(LiveTest):
                     )
                     self.live.checking = True
                     self.live.back = False
-                    with self.assertRaisesRegex(ValueError, "network mount"):
+                    with self.assertRaisesRegex(ValueError, "symlink" if child.parent == alias else "network mount"):
                         self.live.mounts()
 
                     # An already-configured child during a service-only apply or undo must not probe or fail.

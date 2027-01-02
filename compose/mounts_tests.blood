@@ -113,6 +113,7 @@ test "mount path with dash is escaped in unit name, wants link and agos/mounts (
         let tp = tree(BASE, pct, mounts_index(), [], Map.new())?
         let punit = text_of(tp, "units/srv-100\\x25data.mount")?
         assert punit.contains("What=/srv/src%%dir\n")
+        assert punit.contains("AssertPathIsSymbolicLink=!/srv/src%%dir\n")
         assert punit.contains("Where=/srv/100%%data\n")
         assert punit.contains("AssertDirectoryNotEmpty=!/srv/100%%data\n")
         assert options_of(punit) == ["bind", "comment=50%%", "nofail"]

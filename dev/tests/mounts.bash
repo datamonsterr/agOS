@@ -50,3 +50,10 @@ wait_mount() {
 }
 EOF
 }
+
+refuses_replacement() { # TARGET PREVIOUS-SYSTEM
+  if config_mounts "" >"$state/foreign" 2>&1; then echo "removed a foreign mount"; return 1; fi
+  grep -Fq "$1" "$state/foreign" || return
+  if in_vm 'sudo agos undo' </dev/null >"$state/foreign" 2>&1; then echo "undid a foreign mount"; return 1; fi
+  grep -Fq "$1" "$state/foreign" && [[ $(in_vm readlink /run/current-system) == "$2" ]] || return 1
+}
