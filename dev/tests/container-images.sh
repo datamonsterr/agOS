@@ -191,6 +191,31 @@ PYTHON
   [[ $(in_vm readlink /run/current-system) == "$before" ]]
 }
 
+check_sync_after_pull() {
+  local first=$CTR_REG/test/app@$DIGEST_V1 second=$CTR_REG/test/app@$DIGEST_V2
+  local missing=$CTR_REG/test/missing@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  write_ctr_config "Part { images: [\"$first\", \"$second\", \"$missing\"] }" || return
+  tar -C "$try" -c config | in_vm 'mkdir agos-sync && tar -C agos-sync -xm && agos-evaluate --with-source agos-sync/config >sync.json' || return
+  in_vm "sudo bash -se -- $first $second" <<'SH'
+gate=$(mktemp -d)
+trap 'rm -rf "$gate"' EXIT
+cat >"$gate/watch" <<'BASH'
+sync() {
+  command sync "$@" || return
+  if [[ $* == "-f /var/lib/agos/containers" ]]; then
+    podman --root "$2" image exists "$first" || return
+    if podman --root "$2" image exists "$second"; then echo both; else echo first; fi >>"$gate/log"
+  fi
+}
+BASH
+rc=0
+BASH_ENV=$gate/watch gate=$gate first=$1 second=$2 agos-apply --evaluated <sync.json || rc=$?
+[[ $rc == 3 ]]
+podman --root /var/lib/agos/containers image exists "$2"
+[[ -f $gate/log && $(<"$gate/log") == $'first\nboth' ]] || { echo "each image must be synced before the next pull"; exit 1; }
+SH
+}
+
 check_container_state() {
   local dir=/var/lib/ctr-state metadata marker
   in_vm "sudo install -d -o 999 -g 999 -m 0700 $dir" || return
@@ -213,5 +238,6 @@ tests() {
   expect - "missing local image ID is refused before switching" check_missing_local_id_refused
   expect - "missing image exits 3, a silent registry leaves the lock free and Ctrl-C stops the pull" check_missing_and_silent_registry
   expect - "concurrent pulls keep their own layers and clean up after timeout and SIGKILL" check_interrupted_pulls
+  expect - "each downloaded image is synced even if a later pull fails" check_sync_after_pull
   expect - "a non-root image can write /var/lib/NAME before and after restart with unchanged owner and mode" check_container_state
 }

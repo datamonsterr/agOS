@@ -173,7 +173,7 @@ image_digest() {
   "${lookup[@]}" manifest inspect localhost/lookup </dev/null | jq -er '.manifests[0].digest'
 }
 get_images() (
-  local image digest name status old tmp='' limit
+  local image digest name status old tmp='' limit synced=''
   local store=/var/lib/agos/containers pulls=/var/lib/agos/image-pulls
   local podman=("$from/sw/bin/podman" --root "$store" --runroot /run/agos-containers --tmpdir /run/agos-containers/libpod)
   # A killed apply can leave a partial layer. Its lock in /run goes away on exit or reboot.
@@ -213,9 +213,11 @@ get_images() (
       echo "agos apply: could not download $image$limit, nothing changed on $(</proc/sys/kernel/hostname)" >&2
       exit 3
     }
+    sync -f "$store"
+    synced=$image
   done
   # Another apply may have finished a pull just before it was killed. Sync local imports too.
-  sync -f "$store"
+  [[ $synced == "$image" ]] || sync -f "$store"
 )
 # Downloads what the machine does not have yet, and keeps it from a cleanup until the end.
 get_packages() {
