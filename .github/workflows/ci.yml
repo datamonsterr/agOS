@@ -53,7 +53,7 @@ jobs:
           case $PART in
             G2.see|G2.shot|G5.one|G5.ten|G6.rm|G6.ten)
               "$ruler/dev/eval" compare "$PART" ;;
-            controls|G3|worktree|G8)
+            controls|loss|G3|worktree|G8)
               tool=$(nix build --quiet --no-link --print-out-paths "path:$ruler#eval")/bin/eval
               AGOS_START_LIMIT=150 dev/vm >"$RUNNER_TEMP/start" 2>&1 || { echo "boot or initial check failed"; exit 1; }
               dev/vm ssh 'test -s /run/agos-guard/trial.json'
@@ -61,7 +61,51 @@ jobs:
                 controls) python3 -IS "$ruler/eval/test_left.py" host "$tool" ;;
                 G3) dev/vm ssh "$tool prepare G3 && $tool round G3 one && $tool round G3 three" ;;
                 worktree) dev/vm ssh "$tool prepare G6 && $tool round G6 worktree" ;;
-                G8) dev/vm ssh "$tool prepare G8" && dev/vm restart && dev/vm ssh "$tool round G8 ready" ;;
+                G8)
+                  # Match cut_power in dev/eval. Verify the bytes of the baseline across the restart.
+                  dev/vm ssh "$tool prepare G8 && sha256sum eval/trace/before >eval/before.sha && sync"
+                  dev/vm restart
+                  dev/vm ssh "sha256sum -c eval/before.sha && $tool round G8 ready" ;;
+                loss)
+                  # Separate from the unmodified worktree run. Give the real cleaner 20% more time to start.
+                  dev/vm ssh "$tool prepare G6"
+                  dev/vm ssh "python3 -IS - $tool" <<'PY'
+          import json, pathlib, shutil, subprocess, sys, time
+          tool = sys.argv[1]
+          def value(raw, metric):
+              rows = [json.loads(line) for line in raw.splitlines()]
+              only, = [r["samples"][0] for r in rows if r["metric"] == metric]
+              return only
+
+          def cleanup(seconds):
+              path = pathlib.Path.home() / "eval/gone"
+              with subprocess.Popen([tool, "round", "G6", "worktree"], stdout=subprocess.PIPE) as job:
+                  end = time.monotonic() + 30
+                  for present in (True, False):
+                      while path.exists() != present:
+                          assert job.poll() is None and time.monotonic() < end
+                          time.sleep(.01)
+                  time.sleep(seconds)
+                  subprocess.run(["systemctl", "--user", "start", "agos-box-clean"], check=True)
+                  out = job.communicate(timeout=20)[0]
+                  assert job.returncode == 0 and value(out, "left") == 0
+                  ms = value(out, "worktree")
+                  print("G6 worktree, start cleaner after", seconds, "s, recorded ms", ms, flush=True)
+                  return ms
+          normal, slower = cleanup(10), cleanup(12)
+          assert slower > normal
+          subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "--unit=eval-survivor",
+                          shutil.which("sleep"), "90"], check=True)
+          try:
+              for key in ("rm", "ten"):
+                  raw = subprocess.check_output([tool, "round", "G6", key], timeout=40)
+                  left = value(raw, "left")
+                  print("G6", key, "with one unrelated sleep, left", left, flush=True)
+                  assert left == 1 and b"process sleep" in raw
+          finally:
+              subprocess.run(["systemctl", "--user", "stop", "eval-survivor"], check=True)
+          PY
+                  ;;
               esac ;;
             *) exit 2 ;;
           esac
