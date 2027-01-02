@@ -18,6 +18,7 @@
 let
   lock = lib.importJSON ../boxes/ubuntu/lock.json;
   debsLock = ../boxes/ubuntu/debs.lock;
+  downloadScript = ../boxes/ubuntu/download.sh;
   packagesFile = ../boxes/ubuntu/packages;
   setupScript = ../boxes/ubuntu/setup.sh;
 
@@ -47,41 +48,7 @@ let
     outputHash = lock.debs.outputHash;
 
     buildCommand = ''
-      mkdir -p "$out"
-      snap_base="https://snapshot.ubuntu.com/ubuntu/${lock.snapshot}"
-
-      : > curl-archive.cfg
-      while read -r sha size path; do
-        mkdir -p "$out/$(dirname "$path")"
-        printf 'url = "https://archive.ubuntu.com/ubuntu/%s"\noutput = "%s/%s"\n' "$path" "$out" "$path" >> curl-archive.cfg
-      done < ${debsLock}
-
-      curl --parallel --parallel-max 16 --fail --location --retry 3 --silent --show-error --config curl-archive.cfg || true
-
-      : > curl-snapshot.cfg
-      missing=0
-      while read -r sha size path; do
-        f="$out/$path"
-        if [[ ! -s $f ]] || ! echo "$sha  $f" | sha256sum --check --quiet >/dev/null 2>&1; then
-          printf 'url = "%s/%s"\noutput = "%s/%s"\n' "$snap_base" "$path" "$out" "$path" >> curl-snapshot.cfg
-          missing=$((missing + 1))
-        fi
-      done < ${debsLock}
-
-      if ((missing > 0)); then
-        echo "Falling back to snapshot.ubuntu.com for $missing .deb file(s)"
-        curl --parallel --parallel-max 16 --fail --location --retry 3 --silent --show-error --config curl-snapshot.cfg
-      fi
-
-      while read -r sha size path; do
-        f="$out/$path"
-        actual_size=$(stat -c %s "$f")
-        if [[ $actual_size != "$size" ]]; then
-          echo "Size mismatch for $path: expected $size, got $actual_size" >&2
-          exit 1
-        fi
-        printf '%s  %s\n' "$sha" "$f"
-      done < ${debsLock} | sha256sum --check --quiet
+      bash ${downloadScript} ${debsLock} ${lock.snapshot} "$out"
     '';
   };
 in
@@ -152,11 +119,20 @@ vmTools.runInLinuxVM (
       # Ensure no staged files remain.
       rm -f /mnt/root/tmp/agos-packages /mnt/root/tmp/agos-setup.sh
 
-      # Pack into a compressed, deterministic EROFS image (fixed timestamp and UUID).
+      # Clamp mtimes of files created during this build to the snapshot timestamp
+      # for repeatability while preserving package mtimes (so Python .pyc headers match).
+      snap=${lock.snapshot}
+      snapshot_epoch=$(date -u -d "''${snap:0:4}-''${snap:4:2}-''${snap:6:2} ''${snap:9:2}:''${snap:11:2}:''${snap:13:2}" +%s)
+      find /mnt/root -xdev -newermt "@$snapshot_epoch" -exec touch -hcd "@$snapshot_epoch" {} +
+
+      # Pack into a compressed, deterministic EROFS image: keep per-file mtimes and
+      # fix only the filesystem build time and UUID.
       mkdir -p "$out"
       mkfs.erofs \
         -zzstd,level=9 \
-        -T 0 \
+        -T "$snapshot_epoch" \
+        --mkfs-time \
+        --preserve-mtime \
         -U 00000000-0000-4000-8000-000000002604 \
         --mount-point=/ \
         "$out/ubuntu.erofs" \

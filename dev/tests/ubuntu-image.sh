@@ -175,4 +175,54 @@ tests() {
     echo \"--    ubuntu.erofs size: \$size bytes (\$((size / 1024 / 1024)) MiB)\"
     ((size > 0 && size <= 600 * 1000 * 1000))
   "
+
+  expect - "Python .pyc headers match their .py source mtimes" in_vm "
+    set -euo pipefail
+    sudo chroot '$mnt' python3 - <<'PY'
+import glob, importlib.util, os, struct
+
+checked = 0
+mismatched = []
+for root in glob.glob('/usr/lib/python3*'):
+    if not os.path.isdir(root):
+        continue
+    for dirpath, _, filenames in os.walk(root):
+        if os.path.basename(dirpath) != '__pycache__':
+            continue
+        parent = os.path.dirname(dirpath)
+        for name in filenames:
+            if not name.endswith('.pyc'):
+                continue
+            parts = name.split('.')
+            if len(parts) < 3:
+                continue
+            py = os.path.join(parent, parts[0] + '.py')
+            if not os.path.isfile(py):
+                continue
+            pyc = os.path.join(dirpath, name)
+            with open(pyc, 'rb') as f:
+                header = f.read(16)
+            if len(header) < 16 or header[:4] != importlib.util.MAGIC_NUMBER:
+                continue
+            flags = struct.unpack('<I', header[4:8])[0]
+            if flags & 1:
+                continue
+            pyc_mtime = struct.unpack('<I', header[8:12])[0]
+            py_mtime = int(os.stat(py).st_mtime) & 0xFFFFFFFF
+            checked += 1
+            if pyc_mtime != py_mtime:
+                mismatched.append((py, py_mtime, pyc_mtime))
+            if checked >= 50 and not mismatched:
+                break
+        if checked >= 50 and not mismatched:
+            break
+
+if checked == 0:
+    raise SystemExit('no timestamp-based .pyc files found to verify')
+if mismatched:
+    sample = mismatched[:5]
+    raise SystemExit(f'.pyc mtime mismatch (e.g. {sample})')
+print(f'--    verified {checked} .pyc file(s)')
+PY
+  "
 }
