@@ -48,7 +48,7 @@ sudo systemd-run --quiet --unit="$unit" \
   /bin/sh "$state_dir/run.sh"
 
 ok=0
-for _ in $(seq 1 90); do
+for _ in $(seq 1 150); do
   if curl -fsS --max-time 1 "http://127.0.0.1:$fallback_port/cgi-bin/info" 2>/dev/null | grep -Fxq guest=ok; then
     ok=1
     break

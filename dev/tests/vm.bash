@@ -193,7 +193,7 @@ SH
 
 boot_box() { # PORT MEMORY_MB [UNIT]
   local port=$1 mem=$2 unit=${3:-vm-box.service}
-  local boot_timeout=60
+  local boot_timeout=75
   [[ $accel == tcg ]] && boot_timeout=120
   local body
   body=$(wait_guest_info "$port" "$boot_timeout" "$unit") || return 1

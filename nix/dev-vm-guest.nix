@@ -71,6 +71,7 @@ let
       "nls_cp437"
       "nls_iso8859-1"
       "efivarfs"
+      "af_packet"
     ];
     kernel = modulesTree;
     firmware = pkgs.runCommand "agos-no-firmware" { } "mkdir -p $out/lib/firmware";
@@ -142,7 +143,7 @@ let
         mount -t devtmpfs devtmpfs /dev
         mkdir -p /run /tmp /mnt
 
-        for mod in virtio_pci virtio_blk virtio_net button evdev fat vfat nls_cp437 nls_iso8859-1 efivarfs; do
+        for mod in virtio_pci virtio_blk virtio_net button evdev fat vfat nls_cp437 nls_iso8859-1 efivarfs af_packet; do
           modprobe "$mod" 2>/dev/null || true
         done
         if [ ! -b /dev/vda1 ]; then
@@ -156,10 +157,10 @@ let
           done
         fi
 
-        # Detect UEFI and persist a custom NV EFI variable (efivarfs requires one write() syscall).
+        # Detect UEFI and persist a custom NV EFI variable (vendor GUID, single write() syscall).
         UEFI=no
         EFIVAR=missing
-        VAR_PATH=/sys/firmware/efi/efivars/AgosVmTest-8be4df61-93ca-11d2-aa0d-00e098032b8c
+        VAR_PATH=/sys/firmware/efi/efivars/AgosVmTest-c4a7f2b0-9e1d-4c8b-8a3f-1b2c3d4e5f6a
         BOOT_ID=$(cat /proc/sys/kernel/random/boot_id)
         if [ -d /sys/firmware/efi ]; then
           UEFI=yes
@@ -208,9 +209,11 @@ let
         for net in /sys/class/net/*; do
           iface=$(basename "$net")
           [ "$iface" = "lo" ] && continue
-          ifconfig "$iface" up 2>/dev/null || true
-          udhcpc -n -q -t 3 -T 1 -i "$iface" -s /bin/udhcpc.sh 2>/dev/null || true
+          ifconfig "$iface" up 2>&1 || true
+          udhcpc -n -q -t 5 -T 1 -i "$iface" -s /bin/udhcpc.sh 2>&1 || echo "UDHCPC_ERR $iface"
         done
+        echo "GUEST_NET=$(ifconfig 2>&1 | tr '\n' ' ')"
+        echo "GUEST_ROUTE=$(route -n 2>&1 | tr '\n' ' ')"
 
         # Listen on both 18121 and 18122 so port-change switch tests work with one guest image.
         httpd -f -p 18121 -h /www 2>&1 &
