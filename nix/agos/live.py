@@ -656,8 +656,12 @@ def unsafe_path(name, mounted):
 
 
 def unsafe_mount(mount, mounted):
-    where, what, kind = mount
-    return unsafe_path(where, mounted) or (kind == "bind" and unsafe_path(what, mounted))
+    where, what, _ = mount
+    if what.startswith("/") and not what.startswith(("//", "/dev/")):
+        reason = unsafe_path(what, mounted)
+        if reason:
+            return reason
+    return where not in mounted and unsafe_path(where, mounted)
 
 
 def occupied(where):
@@ -695,15 +699,13 @@ def mounts():
         check_owner(where, previous.get(where, ()), mounted)
     for mount in new_mounts.values():
         where = mount[0]
-        if where in mounted:
-            continue
         parent = unsafe_mount(mount, mounted)
         if parent:
-            if not back and where not in previous:
+            if not back and not any(mount == m for _, m in previous.get(where, ())):
                 raise ValueError(f"mount target {where} uses {parent}")
             say(f"{where} uses {parent}")
             continue
-        if occupied(where):
+        if where not in mounted and occupied(where):
             if not back and where not in previous:
                 raise ValueError(f"mount target {where} is not empty or is not a directory")
             say(f"{where} is not mounted and has files in it")

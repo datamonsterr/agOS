@@ -191,6 +191,16 @@ class MountSafety(LiveTest):
             self.live.mounts_switch()
             self.assertIn("stop", str(self.commands.call_args_list))
 
+    def test_a_local_source_is_checked_even_when_replacing_an_active_mount(self):
+        net = self.root / "net"
+        self.define(self.live.old[0])
+        self.mounted([(net, "", "nfs4", "host:/"),
+                      (self.root, "", "ext4", "/dev/vdb"), (self.target, "source", "ext4", "/dev/vdb")])
+        self.define(self.live.new, net / "share")
+        with self.assertRaisesRegex(ValueError, "network mount"):
+            self.live.mounts()
+        self.commands.assert_not_called()
+
     def test_never_probes_below_a_network_mount_or_alias(self):
         net = self.root / "net"
         net.mkdir()

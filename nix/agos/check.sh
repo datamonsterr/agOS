@@ -192,7 +192,7 @@ service_runs() { # UNIT PORTS...
 # A server that the machine downloads itself runs long before it answers. It writes how it is in its folder.
 says_how_it_is() { # UNIT
   local state=/var/lib/${1%.service}/agos-state
-  [[ -e $state ]] || return 0
+  local_path "$state" && [[ -e $state ]] || return 0
   state=$(<"$state")
   echo "-- ${1%.service}: $state"
   [[ $state != failed* ]]
@@ -332,7 +332,7 @@ if [[ -s /run/current-system/agos/mounts ]]; then
     esac
   done < <(systemctl show -p Id,ActiveState,Where "${mount_units[@]}"; echo)
 fi
-if [[ ! -v AGOS_KNOWN_FAILED && -f /run/current-system/home/steps ]]; then
+if [[ ! -v AGOS_KNOWN_FAILED && -f /run/current-system/home/steps ]] && local_path ~agent/.local/state/agos/steps; then
   runuser -u agent -- timeout -k 1 10 /run/current-system/agos/run-steps ~agent/.local/state/agos/steps --check ||
     echo "Could not read the results of the home steps"
 fi

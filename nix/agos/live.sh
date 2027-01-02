@@ -169,7 +169,7 @@ user_units() { # SYSTEM BACK FROM...
       [[ -z ${seen[$unit]-} ]] || continue
       seen[$unit]=1
       personal=~agent/.config/systemd/user/$unit
-      if [[ -L $personal || -e $personal ]]; then
+      if ! local_path "$personal" || [[ -L $personal || -e $personal ]]; then
         known=
         for from in "$@"; do [[ ! -f $from/home/units/$unit ]] || known=1; done
         if [[ -z $known$back ]]; then
@@ -319,7 +319,8 @@ start_steps() {
     [[ ! -e /run/agos-steps ]] || rm -f /run/agos-steps
     return
   fi
-  if [[ -e ~agent/.config/systemd/user/agos-steps.service || -L ~agent/.config/systemd/user/agos-steps.service ]]; then return 0; fi
+  local personal=~agent/.config/systemd/user/agos-steps.service
+  if ! local_path "$personal" || [[ -L $personal || -e $personal ]]; then return 0; fi
   [[ -n $session_uid ]] || session_uid=$(id -u agent) || return 1
   while read -r name _; do names+=("$name"); done <"$new/home/steps"
   if user_ctl --no-block start agos-steps.service; then

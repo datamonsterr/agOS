@@ -160,8 +160,8 @@ switch() {
   # With "ssh: false" its file changes, but nothing may start it.
   [[ ! $new/units/sshd.service -ef /dev/null ]] || unset 'changes[sshd]'
   [[ -z ${changes[etc]-} ]] || etc=
-  if [[ -d $new/home/merge || -e ~agent/.local/state/agos/settings ]]; then home=1; fi
-  if [[ -d $new/home/shell/rc && ! -e ~agent/.bashrc && ! -L ~agent/.bashrc ]]; then home=1; fi
+  if [[ -d $new/home/merge ]] || { local_path ~agent/.local/state/agos/settings && [[ -e ~agent/.local/state/agos/settings ]]; }; then home=1; fi
+  if [[ -d $new/home/shell/rc ]] && local_path ~agent/.bashrc && [[ ! -L ~agent/.bashrc && ! -e ~agent/.bashrc ]]; then home=1; fi
   for from in "${systems[@]}"; do
     same_base "$from" "$new" || base=
     # A cut may have left links of any of these systems. Compare names, never the files in the user's home.
@@ -511,7 +511,7 @@ fi
 for unit in "$new"/units/*.wants/*.service; do
   unit=${unit##*/}
   state=/var/lib/${unit%.service}/agos-state
-  if [[ -e $state && $(<"$state") != running ]] && unchanged "$unit"; then known+=$'\n'$unit; fi
+  if local_path "$state" && [[ -e $state && $(<"$state") != running ]] && unchanged "$unit"; then known+=$'\n'$unit; fi
 done
 # systemd-analyze also reports warnings with a zero exit code.
 if [[ -n $verifier ]] && { ! wait "$verifier" || [[ -s $log ]]; }; then

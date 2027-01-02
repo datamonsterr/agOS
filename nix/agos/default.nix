@@ -73,7 +73,7 @@ rec {
       FOREIGN = foreign;
       SHELL_ROOT = busybox-sandbox-shell;
     };
-    text = builtins.readFile ./check.sh;
+    text = builtins.readFile ./local-path.bash + builtins.readFile ./check.sh;
   };
   apply = writeShellApplication {
     name = "agos-apply";
@@ -193,7 +193,8 @@ rec {
       SYSTEMD_SYSCTL = "${systemd}/lib/systemd/systemd-sysctl";
       UDEV_LIB = "${systemd}/lib/udev";
     };
-    text = builtins.readFile ./live.sh + builtins.readFile ./activate.sh;
+    text =
+      builtins.readFile ./local-path.bash + builtins.readFile ./live.sh + builtins.readFile ./activate.sh;
   };
   update = writeShellApplication {
     name = "agos-update";

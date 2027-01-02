@@ -93,6 +93,31 @@ test "mounts below a network mount are refused while sibling paths pass (U20)" {
     assert problems(sibling) == []
 }
 
+test "a network mount cannot hide service state (U20)" {
+    for path in ["/var/lib", "/var/lib/data", "/var/lib/private/data"] {
+        let m = mount_sample()
+        m.parts = [Part { mounts: [Mount { to: path.clone(), from: "//server/docs", kind: "cifs" }] }]
+        let found = problems(m)
+        assert found.len() == 1
+        assert explain(found[0]).contains(path) && explain(found[0]).contains("/srv/NAME")
+    }
+}
+
+test "a local source cannot point into a network mount in a later part (U20)" {
+    for source in ["/srv/net", "/srv/net/sub", "/srv/other/../net/sub"] {
+        let m = mount_sample()
+        m.parts = [
+            Part { mounts: [Mount { to: "/srv/bind", from: source.clone() }] },
+            Part { mounts: [Mount { to: "/srv/net", from: "192.0.2.2:/", kind: "nfs4" }] },
+        ]
+        let found = problems(m)
+        assert found.len() == 1
+        let msg = explain(found[0])
+        if source.contains("..") { assert msg.contains("/srv/bind") && msg.contains("..") }
+        else { assert msg.contains(source) }
+    }
+}
+
 test "malformed mount paths are refused (U20)" {
     let bad: Vec<str> = [
         "", "srv/data", "/srv/data/", "/srv//data", "/srv/./data", "/srv/../data",
