@@ -31,7 +31,26 @@ check_no_keys_or_logins() { # ROOT_DIR
   for f in "${allowed_key_docs[@]}"; do
     find_args+=(! -path "$root/$f")
   done
-  found=$(find "${find_args[@]}" -exec grep -lIE -e "$key_pat" -- {} + 2>/dev/null || true)
+  local list
+  list=$(mktemp)
+  if ! find "${find_args[@]}" -print0 >"$list"; then
+    echo "find failed while scanning $root for private keys"
+    rm -f "$list"
+    return 1
+  fi
+  if ! found=$(xargs -0 -r sh -c '
+    pat=$1
+    shift
+    grep -lIE -e "$pat" -- "$@"
+    rc=$?
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ] || exit 255
+    exit 0
+  ' _ "$key_pat" <"$list"); then
+    echo "grep failed while scanning $root for private keys"
+    rm -f "$list"
+    return 1
+  fi
+  rm -f "$list"
   if [[ -n $found ]]; then
     echo "Private key header found in:"
     printf '%s\n' "$found"
@@ -39,9 +58,9 @@ check_no_keys_or_logins() { # ROOT_DIR
   fi
 
   # Verify the 5 allowlisted doc/config files hold no real private key (header + base64 body) or age key.
-  for f in "${allowed_key_docs[@]}"; do
-    [[ -f $root/$f ]] || continue
-    if ! python3 - "$root/$f" "$pem_hdr" "$age_hdr" <<'PY'
+  # Avoid a here-document here: bash's declare -f can emit one inside an if condition in a form bash -c rejects.
+  local py_check
+  py_check='
 import re, sys
 
 path, pem_hdr, age_hdr = sys.argv[1:]
@@ -55,7 +74,7 @@ for m in pem_re.finditer(text):
     # Inspect up to 2048 bytes after the header for a real base64 body (multi-line or \n-escaped).
     tail = text[m.end():m.end() + 2048]
     # Split on real newlines or literal \n sequences (as in docs/JS strings).
-    chunks = re.split(r'(?:\\+n|\r?\n)', tail)
+    chunks = re.split(r"(?:\\+n|\r?\n)", tail)
     for chunk in chunks[1:]:
         s = chunk.strip()
         if not s:
@@ -63,28 +82,36 @@ for m in pem_re.finditer(text):
         if s.startswith("-----" + "END "):
             break
         # Reject placeholder runs like "XXXX"; require a substantial base64-like body chunk.
-        if re.fullmatch(r'[A-Za-z0-9+/=]{24,}', s) and not re.fullmatch(r'[Xx]+', s):
+        if re.fullmatch(r"[A-Za-z0-9+/=]{24,}", s) and not re.fullmatch(r"[Xx]+", s):
             print(f"Real private key body found in {path}")
             raise SystemExit(1)
-PY
-    then
+'
+  for f in "${allowed_key_docs[@]}"; do
+    [[ -f $root/$f ]] || continue
+    if ! python3 -c "$py_check" "$root/$f" "$pem_hdr" "$age_hdr"; then
       bad=1
     fi
   done
 
   # SSH host keys and *_key files outside /usr/share and package test data.
-  found=$(find "$root" -xdev -name 'ssh_host_*' 2>/dev/null || true)
+  if ! found=$(find "$root" -xdev -name 'ssh_host_*'); then
+    echo "find failed while scanning $root for ssh_host_* files"
+    return 1
+  fi
   if [[ -n $found ]]; then
     echo "SSH host keys found:"
     printf '%s\n' "$found"
     bad=1
   fi
-  found=$(find "$root" -xdev -type f -name '*_key' \
+  if ! found=$(find "$root" -xdev -type f -name '*_key' \
     ! -path "$root/usr/share/*" \
     ! -path '*/tests/*' \
     ! -path '*/test/*' \
     ! -path '*/testdata/*' \
-    ! -path '*/test-data/*' 2>/dev/null || true)
+    ! -path '*/test-data/*'); then
+    echo "find failed while scanning $root for *_key files"
+    return 1
+  fi
   if [[ -n $found ]]; then
     echo "Files ending in _key found:"
     printf '%s\n' "$found"
@@ -98,9 +125,11 @@ PY
     echo "Non-empty or non-regular npm .npmrc: $npm_rc"
     bad=1
   fi
-  found=$(find "$root" -xdev \
-    \( -name '.netrc' -o \( -name '.npmrc' ! -path "$npm_rc" \) -o -name '.docker' -o -path '*/gh/hosts.yml' -o -name '.git-credentials' -o -name '.pypirc' \) \
-    2>/dev/null || true)
+  if ! found=$(find "$root" -xdev \
+    \( -name '.netrc' -o \( -name '.npmrc' ! -path "$npm_rc" \) -o -name '.docker' -o -path '*/gh/hosts.yml' -o -name '.git-credentials' -o -name '.pypirc' \)); then
+    echo "find failed while scanning $root for credential files"
+    return 1
+  fi
   if [[ -n $found ]]; then
     echo "Login/credential files found:"
     printf '%s\n' "$found"
@@ -108,22 +137,32 @@ PY
   fi
 
   # /root may hold only Ubuntu's default .bashrc and .profile skeletons (still scanned for keys above).
-  found=$(find "$root/root" -mindepth 1 \
+  if [[ ! -d $root/root ]]; then
+    echo "Missing $root/root"
+    bad=1
+  elif ! found=$(find "$root/root" -mindepth 1 \
     ! -path "$root/root/.bashrc" \
-    ! -path "$root/root/.profile" 2>/dev/null || true)
-  if [[ -n $found ]]; then
+    ! -path "$root/root/.profile"); then
+    echo "find failed under $root/root"
+    return 1
+  elif [[ -n $found ]]; then
     echo "Unexpected entries under /root:"
     printf '%s\n' "$found"
     bad=1
   fi
-  found=$(find "$root/home/box" -mindepth 1 \
+  if [[ ! -d $root/home/box ]]; then
+    echo "Missing $root/home/box"
+    bad=1
+  elif ! found=$(find "$root/home/box" -mindepth 1 \
     ! -path "$root/home/box/.cache" \
     ! -path "$root/home/box/.config" \
     ! -path "$root/home/box/.local" \
     ! -path "$root/home/box/.local/bin" \
     ! -path "$root/home/box/.local/share" \
-    ! -path "$root/home/box/.local/state" 2>/dev/null || true)
-  if [[ -n $found ]]; then
+    ! -path "$root/home/box/.local/state"); then
+    echo "find failed under $root/home/box"
+    return 1
+  elif [[ -n $found ]]; then
     echo "Unexpected entries under /home/box:"
     printf '%s\n' "$found"
     bad=1
@@ -136,8 +175,13 @@ PY
   fi
 
   # No password hash in /etc/shadow.
-  found=$(awk -F: '$2 ~ /^\$/ { print $1 }' "$root/etc/shadow" 2>/dev/null || true)
-  if [[ -n $found ]]; then
+  if [[ ! -r $root/etc/shadow ]]; then
+    echo "Missing or unreadable $root/etc/shadow"
+    bad=1
+  elif ! found=$(awk -F: '$2 ~ /^\$/ { print $1 }' "$root/etc/shadow"); then
+    echo "awk failed reading $root/etc/shadow"
+    return 1
+  elif [[ -n $found ]]; then
     echo "Password hash in /etc/shadow for: $found"
     bad=1
   fi
@@ -147,8 +191,8 @@ PY
 
 # Reusable check: fails if snapd, Chrome, or Claude are installed — or if dpkg cannot be queried.
 check_no_unwanted_packages() { # ROOT_DIR
-  local root=$1 installed bad=0 prog
-  local chroot_env=(/usr/bin/env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin)
+  local root=$1 installed bad=0 prog out rc
+  local chroot_env=(/usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8)
 
   installed=$(chroot "$root" "${chroot_env[@]}" /usr/bin/dpkg-query -W -f='${Package}\t${Status}\n') || {
     echo "dpkg-query failed inside $root"
@@ -169,8 +213,13 @@ check_no_unwanted_packages() { # ROOT_DIR
     return 1
   }
   for prog in snap google-chrome google-chrome-stable claude; do
-    if chroot "$root" "${chroot_env[@]}" /bin/bash -c 'command -v "$1"' _ "$prog" >/dev/null 2>&1; then
-      echo "Unwanted program found in PATH: $prog"
+    rc=0
+    out=$(chroot "$root" "${chroot_env[@]}" /bin/bash -c 'command -v "$1"' _ "$prog") || rc=$?
+    if ((rc == 0)); then
+      echo "Unwanted program found in PATH: $prog ($out)"
+      bad=1
+    elif ((rc != 1)); then
+      echo "Checking PATH for $prog failed (rc=$rc)"
       bad=1
     fi
   done
@@ -182,12 +231,104 @@ check_no_unwanted_packages() { # ROOT_DIR
   return "$bad"
 }
 
+# Reusable check: fails if /usr/bin/sudo (resolved through symlinks) is not setuid root 4755.
+check_sudo_setuid() { # ROOT_DIR
+  local root=$1 sudo_real mode
+  local chroot_env=(/usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8)
+
+  sudo_real=$(chroot "$root" "${chroot_env[@]}" /usr/bin/readlink -f /usr/bin/sudo) || {
+    echo "readlink failed for /usr/bin/sudo in $root"
+    return 1
+  }
+  [[ -n $sudo_real ]] || {
+    echo "Empty readlink target for /usr/bin/sudo in $root"
+    return 1
+  }
+  mode=$(chroot "$root" "${chroot_env[@]}" /usr/bin/stat -c '%u:%g %a %F' "$sudo_real") || {
+    echo "stat failed for $sudo_real in $root"
+    return 1
+  }
+  if [[ $mode != '0:0 4755 regular file' ]]; then
+    echo "Unexpected sudo metadata for $sudo_real: $mode (expected 0:0 4755 regular file)"
+    return 1
+  fi
+}
+
+# Reusable self-test: plants 5 faults in temporary overlays over ROOT_DIR and verifies each guard catches its fault.
+check_planted_faults() { # ROOT_DIR
+  local lower=$1 base
+  base=$(mktemp -d /tmp/agos-guard-test.XXXXXX)
+  # shellcheck disable=SC2317
+  cleanup_guard_test() {
+    umount "$base/merged" 2>/dev/null || true
+    rm -rf "$base"
+  }
+  trap cleanup_guard_test RETURN
+  mkdir -p "$base/upper" "$base/work" "$base/merged"
+
+  with_overlay() {
+    umount "$base/merged" 2>/dev/null || true
+    rm -rf "$base/upper" "$base/work"
+    mkdir -p "$base/upper" "$base/work"
+    mount -t overlay overlay -o "lowerdir=$lower,upperdir=$base/upper,workdir=$base/work" "$base/merged"
+  }
+  must_fail() {
+    local label=$1 match=$2 out rc=0
+    shift 2
+    out=$("$@" 2>&1) || rc=$?
+    if ((rc == 0)); then
+      echo "guard did NOT fail for: $label"
+      return 1
+    fi
+    if ! grep -qF "$match" <<<"$out"; then
+      echo "guard failed for $label with unexpected output (rc=$rc): $out"
+      return 1
+    fi
+    printf -- '--    %s: caught (rc=%d): %s\n' "$label" "$rc" "$(printf '%s' "$out" | head -n 1)"
+  }
+
+  local pem_hdr="-----""BEGIN RSA PRIVATE KEY-----"
+  local pem_end="-----""END RSA PRIVATE KEY-----"
+  local fake_body="MIIEowIBAAKCAQEA0123456789abcdef0123456789abcdef"
+  local chroot_env=(/usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8)
+
+  # 1. Planted private key in a normal file.
+  with_overlay
+  printf '%s\n%s\n%s\n' "$pem_hdr" "$fake_body" "$pem_end" >"$base/merged/etc/agos-planted.pem"
+  must_fail "planted key (normal file)" "Private key header found" check_no_keys_or_logins "$base/merged"
+
+  # 2. Planted private key in one of the allowed files.
+  with_overlay
+  printf '\n%s\n%s\n%s\n' "$pem_hdr" "$fake_body" "$pem_end" >>"$base/merged/etc/ImageMagick-7/mime.xml"
+  must_fail "planted key (allowed file)" "Real private key body found" check_no_keys_or_logins "$base/merged"
+
+  # 3. Planted login file.
+  with_overlay
+  printf 'machine example.com login test password fake\n' >"$base/merged/home/box/.netrc"
+  must_fail "planted login (.netrc)" "Login/credential files found" check_no_keys_or_logins "$base/merged"
+
+  # 4. Planted unwanted program in PATH.
+  with_overlay
+  printf '#!/bin/sh\nexit 0\n' >"$base/merged/usr/local/bin/claude"
+  chmod 0755 "$base/merged/usr/local/bin/claude"
+  must_fail "planted unwanted program (claude)" "Unwanted program found in PATH: claude" check_no_unwanted_packages "$base/merged"
+
+  # 5. Wrong sudo mode (drop setuid bit).
+  with_overlay
+  local sudo_real
+  sudo_real=$(chroot "$base/merged" "${chroot_env[@]}" /usr/bin/readlink -f /usr/bin/sudo)
+  chmod 0755 "$base/merged$sudo_real"
+  must_fail "wrong sudo mode (0755)" "Unexpected sudo metadata" check_sudo_setuid "$base/merged"
+}
+
 tests() {
   local img_dir=${built[0]} img=${built[0]}/ubuntu.erofs mnt=/tmp/agos-ubuntu-test
-  local keys_fn unwanted_fn
+  local keys_fn unwanted_fn sudo_fn planted_fn
   keys_fn=$(declare -f check_no_keys_or_logins)
   unwanted_fn=$(declare -f check_no_unwanted_packages)
-  local chroot_cmd="/usr/bin/env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  sudo_fn=$(declare -f check_sudo_setuid)
+  planted_fn=$(declare -f check_planted_faults)
+  local chroot_cmd="/usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8"
 
   know "$img_dir" || return
 
@@ -224,25 +365,24 @@ tests() {
     sudo chroot '$mnt' $chroot_cmd /usr/bin/locale -a | grep -qiE '^c\\.utf-?8\$'
     grep -q 'archive.ubuntu.com' '$mnt/etc/apt/sources.list.d/ubuntu.sources'
     grep -q 'security.ubuntu.com' '$mnt/etc/apt/sources.list.d/ubuntu.sources'
-    ! grep -rq 'snapshot.ubuntu.com' '$mnt/etc/apt/'
+    rc=0; grep -rq 'snapshot.ubuntu.com' '$mnt/etc/apt/' || rc=\$?; ((rc == 1))
     grep -q 'APT::Install-Recommends \"false\";' '$mnt/etc/apt/apt.conf.d/99agos'
     grep -q 'Acquire::Retries \"3\";' '$mnt/etc/apt/apt.conf.d/99agos'
     grep -q 'DPkg::Lock::Timeout \"120\";' '$mnt/etc/apt/apt.conf.d/99agos'
     grep -q 'Keep-Downloaded-Packages \"true\";' '$mnt/etc/apt/apt.conf.d/99agos'
-    ! find '$mnt/var/lib/apt/lists' -type f | grep -q .
-    ! find '$mnt/var/cache/apt/archives' -name '*.deb' | grep -q .
+    [[ -z \$(find '$mnt/var/lib/apt/lists' -type f) ]]
+    [[ -z \$(find '$mnt/var/cache/apt/archives' -name '*.deb') ]]
   "
 
   expect - "sudo is setuid root" in_vm "
     set -euo pipefail
-    sudo_real=\$(sudo chroot '$mnt' $chroot_cmd /usr/bin/readlink -f /usr/bin/sudo)
-    [[ -n \$sudo_real ]]
-    [[ \$(sudo chroot '$mnt' $chroot_cmd /usr/bin/stat -c '%u:%g %a %F' \"\$sudo_real\") == '0:0 4755 regular file' ]]
+    $sudo_fn
+    sudo bash -c \"\$(declare -f check_sudo_setuid); check_sudo_setuid '$mnt'\"
   "
 
   expect - "agent user, home layout, and sudoers are configured without ubuntu user" in_vm "
     set -euo pipefail
-    ! grep -q '^ubuntu:' '$mnt/etc/passwd'
+    rc=0; grep -q '^ubuntu:' '$mnt/etc/passwd' || rc=\$?; ((rc == 1))
     grep -qx 'agent:x:1000:100::/home/box:/bin/bash' '$mnt/etc/passwd'
     grep -qx 'users:x:100:' '$mnt/etc/group'
     for d in '' /.cache /.config /.local /.local/bin /.local/share /.local/state; do
@@ -265,7 +405,16 @@ tests() {
     sudo bash -c \"\$(declare -f check_no_keys_or_logins); check_no_keys_or_logins '$mnt'\"
     ! test -e '$mnt/etc/resolv.conf' || [[ ! -s '$mnt/etc/resolv.conf' ]]
     ! test -e '$mnt/etc/hostname' || [[ ! -s '$mnt/etc/hostname' ]]
-    ! find '$mnt/var/log' -type f -size +0c | grep -q .
+    [[ -z \$(find '$mnt/var/log' -type f -size +0c) ]]
+  "
+
+  expect - "image guards catch planted faults" in_vm "
+    set -euo pipefail
+    $keys_fn
+    $unwanted_fn
+    $sudo_fn
+    $planted_fn
+    sudo bash -c \"\$(declare -f check_no_keys_or_logins check_no_unwanted_packages check_sudo_setuid check_planted_faults); check_planted_faults '$mnt'\"
   "
 
   expect - "ubuntu.erofs is 600 MB or less" in_vm "
