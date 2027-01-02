@@ -1,0 +1,56 @@
+namespace fleet
+
+test "U9 home.shell.env accepts quotes, hash, dollar, percent, backslash, newline and tilde" {
+    let m = sample()
+    m.home.shell.env = [
+        EnvVar { name: "EW_SPECIAL", value: "q \" $$HOME #comment 100% b\\c\nline2" },
+        EnvVar { name: "EW_TILDE", value: "~/sub/dir with space" },
+        EnvVar { name: "MY_VAR_2", value: "hello world" },
+        EnvVar { name: "_OK", value: "plain" },
+    ]
+    assert problems(m) == []
+
+    let cr = sample()
+    cr.home.shell.env = [EnvVar { name: "EW_CR", value: "a\rb" }]
+    let cr_found = problems(cr)
+    assert cr_found.len() == 1
+    assert explain(cr_found[0]).contains("EW_CR") && explain(cr_found[0]).contains("carriage return")
+}
+
+test "U9 home.shell.env refuses additional reserved names including LD_*, __*, AGOS_*, NIX_* and systemd-stripped names" {
+    let reserved: Vec<str> = [
+        "HOME", "USER", "LOGNAME", "SHELL", "IFS",
+        "LD_AUDIT", "LD_DEBUG",
+        "__AGOS_TEST", "__FOO",
+        "AGOS_LOCKED", "AGOS_TEST",
+        "NIX_CONFIG", "NIX_CONF_DIR", "NIX_USER_CONF_FILES",
+        "REMOTE_ADDR", "REMOTE_PORT", "LISTEN_PID", "LISTEN_FDS", "NOTIFY_SOCKET",
+        "WATCHDOG_PID", "CREDENTIALS_DIRECTORY", "INVOCATION_ID", "MAINPID", "STATE_DIRECTORY",
+        "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+    ]
+    for variable in reserved {
+        let m = sample()
+        m.home.shell.env = [EnvVar { name: variable.clone(), value: "x" }]
+        let found = problems(m)
+        assert found == [.ReservedEnvName { name: "box", variable: variable.clone() }]
+        let msg = explain(found[0])
+        assert msg.contains(variable)
+    }
+    let stripped_msg = explain(.ReservedEnvName { name: "box", variable: "REMOTE_ADDR" })
+    assert stripped_msg.contains("systemd")
+}
+
+test "U21 timezone uses the existing Machine.timezone field and refuses traversal" {
+    let m = sample()
+    assert m.timezone == "UTC"
+    m.timezone = "Europe/Berlin"
+    assert problems(m) == []
+
+    for bad in ["", "../UTC", "Europe/../UTC", "/Europe/Berlin", "Europe//Berlin", "Europe/Berlin\n"] {
+        let b = sample()
+        b.timezone = bad.clone()
+        let found = problems(b)
+        assert found.len() == 1
+        assert found[0] is .BadTimeZone { .. }
+    }
+}

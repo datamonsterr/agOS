@@ -94,11 +94,15 @@ SH
   put_key backup-badhk "RESTIC_PASSWORD=$bkp_pass"$'\n' || return
   put_key_file backup-badhk-ssh "$peer_dir/client_ed25519" || return
   check_backup_wrapper badhk "sftp:agent@$peer_ip:$peer_dir/repo-hk" "$bkp_pass" || return
-  if run_backup_unit badhk >/dev/null 2>&1; then
-    echo "backup-badhk succeeded with wrong host_key"
-    return 1
-  fi
-  unit_journal badhk | grep -iF 'host key verification failed' || { unit_journal badhk; return 1; }
+  # Each try must fail. restic can end before it prints what ssh said, so the reason is not in the journal of each.
+  for _ in 1 2 3; do
+    if run_backup_unit badhk >/dev/null 2>&1; then
+      echo "backup-badhk succeeded with wrong host_key"
+      return 1
+    fi
+    ! unit_journal badhk | grep -iF 'host key verification failed' || break
+  done
+  unit_journal badhk | grep -qiF 'host key verification failed' || { unit_journal badhk; return 1; }
   left=$(in_vm "sudo find $peer_dir/repo-hk -mindepth 1 -print") || return
   [[ -z $left ]] || { echo "wrong host_key wrote to peer repo: $left"; return 1; }
 }

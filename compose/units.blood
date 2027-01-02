@@ -2,7 +2,7 @@ namespace compose
 
 /// In "..." systemd gives a meaning to these characters. Only commands also expand "$".
 priv fn quoted(text: str) -> str {
-    let plain = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("%", "%%")
+    let plain = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("%", "%%")
     "\"$plain\""
 }
 
