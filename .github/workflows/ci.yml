@@ -58,14 +58,40 @@ jobs:
           case $PART in
             G2.see|G2.shot|G5.one|G5.ten|G6.rm|G6.ten)
               "$ruler/dev/eval" compare "$PART" ;;
-            controls|variants|loss|G3|worktree|G8)
+            controls|lists|loss|G3|worktree|G8)
               tool=$(nix build --quiet --no-link --print-out-paths "path:$ruler#eval")/bin/eval
               AGOS_START_LIMIT=150 dev/vm >"$RUNNER_TEMP/start" 2>&1 || { echo "boot or initial check failed"; exit 1; }
               dev/vm ssh 'test -s /run/agos-guard/trial.json'
               case $PART in
-                controls) python3 -IS "$ruler/eval/test_left.py" host "$tool" "$RUNNER_TEMP/rejected/eval" ;;
-                variants)
+                controls)
+                  python3 -IS - "$ruler/eval/test_left.py" host "$tool" "$RUNNER_TEMP/rejected/eval" <<'PY'
+          import runpy, subprocess, sys
+          sys.argv.pop(0)
+          try:
+              runpy.run_path(sys.argv[0], run_name="__main__")
+          except subprocess.CalledProcessError as e:
+              if e.stderr:
+                  sys.stderr.buffer.write(e.stderr[-1400:])
+              raise
+          PY
+                  ;;
+                lists)
                   dev/vm ssh "$tool prepare G6"
+                  # Time the same ps binary after sudo on both sides. No extra shell, no fork.
+                  cc -static -O2 -x c -o "$RUNNER_TEMP/ps-clock" - <<'C'
+          #include <stdio.h>
+          #include <time.h>
+          #include <unistd.h>
+          int main(int argc, char **argv) {
+              struct timespec now;
+              argv[0] = "ps";
+              if (clock_gettime(CLOCK_REALTIME, &now)) return 125;
+              if (dprintf(2, "ps start %ld.%09ld\n", now.tv_sec, now.tv_nsec) < 0) return 126;
+              execvp("ps", argv);
+              return 127;
+          }
+          C
+                  dev/vm ssh 'cat >eval/ps-clock && chmod +x eval/ps-clock' <"$RUNNER_TEMP/ps-clock"
                   dev/vm ssh 'cat >eval/old.blood' <eval/box.blood
                   for file in box.blood test_left.py processes.py; do
                     dev/vm ssh "cat >eval/$file" <"$ruler/eval/$file"
@@ -73,8 +99,7 @@ jobs:
                   dev/vm ssh 'cd eval/trace && python3 -IS -' <<'PY'
           import runpy, statistics, subprocess, time
           test = runpy.run_path("../test_left.py")
-          def command(kind, version):
-              old = version == "old"
+          def command(kind, old):
               cmd = test["script"](old=old, kind=kind, marks=True)
               # Same in both shells. Mark the command, excluding consumers of its output.
               timer = '''timed() {
@@ -91,38 +116,14 @@ jobs:
                 fi
                 echo "$label start''').replace('echo "$1 end', 'echo "$label end')
               shell = shell.replace('look() {', timer + 'look() {')
-              for tool in ["ps -eo", "lsns -nr", "ss -Hlntu"]:
+              # ps-clock emits the start immediately before exec. The end includes sudo returning.
+              ps_timer = timer.replace('timed()', 'timed_ps()').replace('echo "$1 start', 'echo "ps launch').replace('echo "$1 end', 'echo "ps end')
+              if "sudo ps -eo" in shell:
+                  shell = ps_timer + shell.replace("sudo ps -eo", "timed_ps sudo ../ps-clock -eo")
+              else:
+                  shell = shell.replace("look() {", ps_timer + "look() {").replace("ps -eo", "timed_ps ../ps-clock -eo")
+              for tool in ["lsns -nr", "ss -Hlntu"]:
                   shell = shell.replace(tool, "timed " + tool)
-              if version.endswith("-defer"):
-                  # Move the final filters after the scans, keeping the same grep and sort.
-                  shell = shell.replace("sudo bash -c", "{ output=$(sudo bash -c", 1)
-                  a, b = shell.rsplit(' | grep -vE ', 1)
-                  shell = a + r') || exit 1; printf "%s\n" "$output" | grep -vE ' + b + "; }"
-              if version != "old":
-                  shell = shell.replace('some agos-box | cut -d" " -f1-3 | sed "s/^/mount /"',
-                                        r'awk "/agos-box/ {print \"mount\", \$1, \$2, \$3}"')
-                  shell = shell.replace('some netns- | sed "s/^/network /"', r'awk "/netns-/ {print \"network\", \$0}"')
-              if version != "old":
-                  # Record the entire root process command, including sudo.
-                  wrap = timer.replace('echo "$1 ', 'echo "ps ')
-                  shell = shell.replace("sudo bash -c", wrap + " timed sudo ps -eo pid=,ppid=,uid=,comm= | sudo bash -c")
-                  a = shell.index("      rows=$(timed ps")
-                  b = shell.index("    } | {\n      mounts", a)
-                  read = '      mapfile -t rows || exit 1\n      printf "%s\\n" "$' + '{rows[@]}" | python3 -IS "$4" "$2"\n'
-                  if version.startswith("raw"):
-                      read = '      python3 -IS "$4" "$2"\n'
-                  shell = shell[:a] + read + shell[b:]
-                  shell = shell.replace('look cat /proc/[0-9]*/mounts | awk', 'look cat /proc/[0-9]*/mounts | LC_ALL=C awk')
-                  # The mount and container lists are sequential. Only launch file or port checks after lsns.
-                  if version.startswith(("end", "raw", "late", "full")):
-                      shell = shell.replace('    look ls /run/user', '  }\n  ports() {\n    look ls /run/user')
-                      shell = shell.replace('{ list </dev/null; cat; }', 'list </dev/null\n      { ports </dev/null; cat; }')
-                  if version.startswith(("end", "full")):
-                      shell = shell.replace('{ ports </dev/null; cat; } | { files "$1" </dev/null && cat; }', 'ports </dev/null\n      files "$1" </dev/null && cat')
-                  if version.startswith("full"):
-                      shell = shell.replace(r'LC_ALL=C awk "/agos-box/ {print \"mount\", \$1, \$2, \$3}"',
-                                            'some agos-box | cut -d" " -f1-3 | sed "s/^/mount /"')
-                      shell = shell.replace(r'awk "/netns-/ {print \"network\", \$0}"', 'some netns- | sed "s/^/network /"')
               cmd[2] = shell
               return cmd
           def scan(cmd):
@@ -141,34 +142,24 @@ jobs:
                       assert key not in stamps
                       stamps[key] = round(1000 * (float(parts[2]) - start), 3)
               return stamps
-          errors = []
           for kind in ("all", "things"):
               keys = ["ps", "cat", "containers", "lsns", "netns", "ss"] + (["find"] if kind == "all" else [])
-              cols = [k + "-" + edge for k in keys for edge in ("start", "end")]
-              cols.append("total")
-              versions = ["old", "full", "end", "end-defer", "late", "late-defer", "raw", "pipe"]
-              commands = {name: command(kind, name) for name in versions}
+              cols = [k + "-" + edge for k in keys for edge in ("start", "end")] + ["total"]
+              commands = [command(kind, old) for old in (True, False)]
               pairs = []
               print("columns", kind, *cols, flush=True)
-              for i in range(32):
-                  offset = i % len(versions)
-                  order = versions[offset:] + versions[:offset]
-                  pair = {}
-                  for name in (order if i % 2 else order[::-1]):
-                      try:
-                          pair[name] = scan(commands[name])
-                      except subprocess.CalledProcessError:
-                          print("invalid", kind, i, name, flush=True)
-                          errors.append((kind, i, name))
+              for i in range(30):
+                  pair = {side: scan(commands[side]) for side in (i % 2, 1 - i % 2)}
                   assert all(set(row) == set(cols) for row in pair.values()), pair
                   pairs.append(pair)
-              for name in versions:
-                  if any(name not in p or "old" not in p for p in pairs):
-                      print("no complete set", kind, name, flush=True)
-                      continue
-                  print("median", kind, name, *(round(statistics.median(p[name][c] for p in pairs),2) for c in cols), flush=True)
-                  print("delta", kind, name, *(round(statistics.median(p[name][c] - p["old"][c] for p in pairs),2) for c in cols), flush=True)
-          assert not errors, errors
+                  for side in (0, 1):
+                      print("sample", kind, i, ("old", "new")[side], *(pair[side][c] for c in cols), flush=True)
+              print("ms: old median, new median, paired delta median and sorted deltas 10 and 21")
+              for c in cols:
+                  a, b = [[p[side][c] for p in pairs] for side in (0, 1)]
+                  delta = sorted(y - x for x, y in zip(a, b))
+                  print("paired", kind, c, *(round(v, 2) for v in
+                        (statistics.median(a), statistics.median(b), statistics.median(delta), delta[9], delta[20])), flush=True)
           PY
                   ;;
                 G3) dev/vm ssh "$tool prepare G3 && $tool round G3 one && $tool round G3 three" ;;
