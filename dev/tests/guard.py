@@ -2204,6 +2204,15 @@ def sshd_rsa_size_strict_modes_and_revoked():
         env={**os.environ, "SSHD": sshd, "LIVE_SECONDS": "10"}, capture_output=True, text=True,
     )
     check("live.py refuses RevokedKeys", res.returncode != 0 and "revokedkeys" in res.stderr.lower(), (res.returncode, res.stderr))
+    # Some OpenSSH builds omit revokedkeys from `sshd -T` when unset; live.py must still accept clean configs.
+    sshd_omit = case_dir / "sshd-omit-revoked"
+    sshd_omit.write_text(f"#!/bin/sh\nexec {shlex.quote(sshd)} \"$@\" | grep -vi '^revokedkeys none$'\n")
+    os.chmod(sshd_omit, 0o755)
+    res_omit = subprocess.run(
+        [sys.executable, "-IS", str(Path(__file__).parents[2] / "nix/agos/live.py"), "check", "sshd", str(live_ok)],
+        env={**os.environ, "SSHD": str(sshd_omit), "LIVE_SECONDS": "10"}, capture_output=True, text=True,
+    )
+    check("live.py accepts sshd -T output that omits revokedkeys when unset", res_omit.returncode == 0, (res_omit.returncode, res_omit.stderr))
 
 
 def peer_only_silent_is_network_fault():
