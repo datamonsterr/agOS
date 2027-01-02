@@ -15,7 +15,7 @@ if [[ ${1:-} == --evaluated ]]; then
   fleet=$(cat)
   intact=${2:-}
 else
-  fleet=$(agos-evaluate --with-source "${1:-.}")
+  fleet=$(AGOS_APPLY_MACHINE=$(</proc/sys/kernel/hostname) agos-evaluate --with-source "${1:-.}")
   # Folders, folder skills, plugins and archives need folders.py as the caller.
   if [[ $fleet =~ \"from\":\"[^\"] || $fleet =~ \"archive\":\{ ]]; then
     # An update has only the saved Blood sources and the paths this system keeps in the store.

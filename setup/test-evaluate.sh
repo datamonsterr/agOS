@@ -63,3 +63,22 @@ for file in machines.blood home/extra.blood; do
   jq -j --arg path "$file" '.source[] | select(.path == $path).text' "$work/out" | cmp - "$work/config/$file" || { echo "FAIL $file is not the same"; exit 1; }
 done
 echo "ok   the files of the config"
+
+# Only the machine being applied needs to import folders or archives.
+sed -i 's/pub fn machines()/priv fn original()/' "$machines"
+cat >>"$machines" <<'BLOOD'
+pub fn machines() -> Vec<Machine> {
+    let local = original()[0].clone()
+    let other = local.clone()
+    other.name = "other"
+    other.home.agents.plugins = [Plugin { name: "demo", archive: .Some(Archive { url: "https://example.com/demo.tar.gz", hash: "" }) }]
+    [local, other]
+}
+BLOOD
+AGOS_APPLY_MACHINE=vm bash nix/agos/evaluate.sh --with-source "$work/config" >"$work/out"
+jq -e '([.machines[].name] == ["vm"]) and (has("problems") | not)' "$work/out" >/dev/null || { echo "FAIL another machine triggers folder imports"; exit 1; }
+AGOS_APPLY_MACHINE=other bash nix/agos/evaluate.sh --with-source "$work/config" >"$work/out"
+jq -e '.machines[0].home.agents.plugins[0].archive.url == "https://example.com/demo.tar.gz"' "$work/out" >/dev/null
+bash nix/agos/evaluate.sh --with-source "$work/config" >"$work/out"
+jq -e '[.machines[].name] == ["vm", "other"]' "$work/out" >/dev/null
+echo "ok   only import folders for the selected machine"

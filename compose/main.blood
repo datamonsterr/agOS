@@ -31,8 +31,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         if config.problems.len() == 0 {
             for problem in invalid { std.sys.Stdio.eprintln(fleet.explain(problem)) }
         }
-        let joined = fleet.join_parts(all[at])
-        let (loaded_plugs, plug_errs) = load_plugins(joined, config.folders, config.archives)?
+        let (loaded_plugs, plug_errs) = load_plugins(all[at], config.folders, config.archives)?
         let wrong = problems(base, all[at], built_for, index, config.folders, config.archives, .Some((loaded_plugs.clone(), plug_errs)))?
         for problem in wrong { std.sys.Stdio.eprintln(explain(problem)) }
         if wrong.len() + config.problems.len() + invalid.len() > 0 { return 1 }
