@@ -1,3 +1,13 @@
+# Believe AGOS_LOCKED only when FD 9 really holds an exclusive flock on the lock file.
+has_activate_lock() { # LOCK_FILE
+  local lock=$1 fdinfo=''
+  if [[ -n ${AGOS_LOCKED:-} && /proc/self/fd/9 -ef $lock ]]; then
+    IFS= read -r -d '' fdinfo </proc/self/fdinfo/9 || true
+    [[ $fdinfo == *$'\nlock:'*FLOCK*WRITE* ]] && return 0
+  fi
+  return 1
+}
+
 # After a cut any of these systems can have left changes, including the last default.
 declare -A changes=()
 live_diff() { # NEW OLD...
@@ -59,7 +69,6 @@ live_folders() { # check|apply|back NEW OLD...
   for folder in modules sysctl tmpfiles udev dbus sshd; do
     [[ -z ${changes[$folder]-} ]] || steps+=("$folder")
   done
-  if [[ $mode != check && -n ${changes[env]-} ]]; then steps+=(env); fi
   ((${#steps[@]} == 0)) || python3 -IS "$LIVE_FILES" "$mode" "${steps[*]}" "$new" "$@"
 }
 

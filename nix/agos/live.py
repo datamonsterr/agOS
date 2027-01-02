@@ -403,26 +403,97 @@ def proc_env(pid):
     return values
 
 
+def run_advisory(*args):
+    try:
+        result = subprocess.run(
+            ["timeout", "--kill-after=1", "10", *args], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout
+
+
+def unescape_ansi_c(text):
+    out = []
+    i = 0
+    escapes = {
+        "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f",
+        "n": "\n", "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"',
+    }
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and i + 1 < len(text):
+            nxt = text[i + 1]
+            if nxt in escapes:
+                out.append(escapes[nxt])
+                i += 2
+                continue
+            if nxt == "x" and i + 3 < len(text):
+                try:
+                    out.append(chr(int(text[i + 2:i + 4], 16)))
+                    i += 4
+                    continue
+                except ValueError:
+                    pass
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def manager_environment():
+    output = run_advisory("systemctl", "show-environment")
+    if output is None:
+        return None
+    values = {}
+    for line in output.splitlines():
+        if "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        if value.startswith("$'") and value.endswith("'"):
+            value = unescape_ansi_c(value[2:-1])
+        values[key] = value
+    return values
+
+
 def env():
     if checking:
         return
-    run("systemctl", "daemon-reload")
-    wanted = global_env(new)
-    previous = [global_env(system) for system in old]
-    changed = {k for p in previous for k in wanted.keys() | p.keys() if wanted.get(k) != p.get(k)}
-    if not changed:
+    try:
+        wanted = global_env(new)
+        previous = [global_env(system) for system in old]
+    except (OSError, ValueError):
+        say("could not read environment configuration for running service check")
         return
-    output = run("systemctl", "show", "--type=service", "--state=running",
-                 "-p", "Id", "-p", "MainPID", "-p", "Environment", "*.service")
+    removed = {k for p in previous for k in p} - wanted.keys()
+    managed = wanted.keys() | removed
+    if not managed:
+        return
+    expected = dict(wanted)
+    if removed:
+        defaults = manager_environment()
+        if defaults is None:
+            say("could not read manager environment to check running services")
+            return
+        for k in removed:
+            if k in defaults:
+                expected[k] = defaults[k]
+    output = run_advisory("systemctl", "show", "--type=service", "--state=running",
+                          "-p", "Id", "-p", "MainPID", "-p", "Environment", "-p", "UnsetEnvironment", "*.service")
+    if output is None:
+        say("could not check running services for old environment values")
+        return
     stale = []
     unit, pid, own = "", 0, set()
     for line in [*output.splitlines(), ""]:
         if not line:
             if unit and pid > 0:
-                keys = changed - own
+                keys = managed - own
                 if keys:
                     current = proc_env(pid)
-                    if current is not None and any(current.get(k) != wanted.get(k) for k in keys):
+                    if current is not None and any(current.get(k) != expected.get(k) for k in keys):
                         stale.append(unit)
             unit, pid, own = "", 0, set()
             continue
@@ -432,7 +503,9 @@ def env():
         elif key == "MainPID":
             pid = int(value) if value.isdigit() else 0
         elif key == "Environment":
-            own = unit_env_keys(value)
+            own |= unit_env_keys(value)
+        elif key == "UnsetEnvironment":
+            own |= {tok.partition("=")[0] for tok in value.split() if tok}
     if stale:
         say(f"running services still have old environment values (restart to update): {' '.join(sorted(stale))}")
 
