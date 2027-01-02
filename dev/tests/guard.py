@@ -1716,10 +1716,111 @@ def status_shows_all_changes_and_unfinished_rollback():
     check("status after end says nothing is on trial and keeps reason", "nothing is on trial" in out and "The last time:" in out, out)
 
 
+def sticky_repair_and_restart_budget():
+    """Proposal A: durable restarted note via fsync(file)+fsync(dir), firewall-first <=10 s repair reusing its own look,
+    no second restore right after go(), bounded sync/reboot, and ours=False unchanged."""
+    # 1. Verify write() fsyncs the temp file before rename and the parent directory after rename.
+    m = Machine()
+    synced = []
+    real_fsync = os.fsync
+
+    def record_fsync(fd):
+        target = os.readlink(f"/proc/self/fd/{fd}")
+        synced.append((target, g.STATE.exists(), g.read(g.STATE)))
+
+    g.os.fsync = record_fsync
+    try:
+        real_write(g.STATE, json.dumps({"restarted": "boot-1"}))
+    finally:
+        g.os.fsync = real_fsync
+    check("write() fsyncs temp file before rename and dir after rename",
+          len(synced) == 2 and synced[0][0].endswith("trial.json.new") and not synced[0][1]
+          and synced[1][0] == str(g.STATE.parent) and "boot-1" in synced[1][2], synced)
+
+    # 2. Slow sticky machine refusal (ours=True): firewall runs in repair, no second restore right after go,
+    # repair <= 10 s, repair's look is reused before restart, sync<=2 s, reboot<=5 s.
+    for slow in (True, False):
+        m = Machine(refuses=[BAD], ours=True, sticky=True, slow=False)
+        m.until = m.now + 1000
+        trial_of(m, BAD)
+        m.slow = slow
+        commands, repair_span, looks_at_repair, looks_at_restart = [], [], [], []
+        real_run_m, real_repair, real_restart = m.run, g.repair, g.restart
+
+        def spy_run(*cmd, seconds=6, **more):
+            commands.append((m.now, cmd, seconds))
+            return real_run_m(*cmd, seconds=seconds, **more)
+
+        def spy_repair(*a):
+            start = m.now
+            b_looks = m.looks
+            res = real_repair(*a)
+            repair_span.append((start, m.now, m.now - start))
+            looks_at_repair.append((b_looks, m.looks))
+            return res
+
+        def spy_restart(trial):
+            looks_at_restart.append(m.looks)
+            return real_restart(trial)
+
+        g.run, g.repair, g.restart = spy_run, spy_repair, spy_restart
+        try:
+            end = m.watch(1000)
+        finally:
+            g.repair, g.restart = real_repair, real_restart
+        took = m.back_at - m.lost_at
+        check(f"{slow=}: sticky machine recovers with one restart", end == "over" and m.system() == GOOD and m.restarts == 1, (slow, end, m.system(), m.restarts))
+        check(f"{slow=}: repair ran at most 10 s", len(repair_span) == 1 and repair_span[0][2] <= 10.1, (slow, repair_span))
+        r_start, r_end, _ = repair_span[0]
+        during_repair = [cmd for at, cmd, _ in commands if r_start <= at < r_end]
+        check(f"{slow=}: firewall got its turn first in repair", any(cmd[:3] == ("systemctl", "restart", "firewall.service") for cmd in during_repair), (slow, during_repair))
+        check(f"{slow=}: no second restore() right after go()", not any(cmd[0] == "ip" or cmd[:2] == ("systemctl", "show") for cmd in during_repair), (slow, during_repair))
+        if slow:
+            check("slow=True: repair look reused (no extra look before restart)", looks_at_restart == [looks_at_repair[0][1]], (looks_at_repair, looks_at_restart))
+        sync_sec = next((sec for _, cmd, sec in commands if cmd[:2] == ("sync", "-f")), None)
+        reboot_sec = next((sec for _, cmd, sec in commands if cmd[:2] == ("systemctl", "reboot")), None)
+        check(f"{slow=}: sync<=2 s and reboot<=5 s", sync_sec is not None and sync_sec <= 2 and reboot_sec is not None and reboot_sec <= 5, (slow, sync_sec, reboot_sec))
+        print(f"     sticky ours=True {slow=}: back in {took:.1f} s (repair {repair_span[0][2]:.1f} s)")
+        check(f"{slow=}: sticky recovery within budget", took <= (115 if slow else 85), (slow, took))
+
+    # 3. When repair() itself fixes SSH (e.g. firewall rule removed), its own look ends the trial with no extra look.
+    m = Machine(refuses=[BAD], ours=True, sticky=True, slow=False)
+    trial_of(m, BAD)
+    real_fw = g.restore_firewall
+    looks_after_repair = []
+
+    def fix_on_fw(before, jumps=False):
+        if not jumps:
+            m.stuck = False
+        return real_fw(before, jumps=jumps)
+
+    real_repair = g.repair
+
+    def track_repair(*a):
+        res = real_repair(*a)
+        looks_after_repair.append(m.looks)
+        return res
+
+    g.restore_firewall, g.repair = fix_on_fw, track_repair
+    try:
+        end = m.watch(1000)
+    finally:
+        g.restore_firewall, g.repair = real_fw, real_repair
+    check("repair that fixes SSH ends trial using repair's own look", end == "over" and m.system() == GOOD and not m.restarts and looks_after_repair == [m.looks], (end, m.restarts, looks_after_repair, m.looks))
+
+    # 4. ours=False sticky stays unchanged (waits TRIAL=300 s before restarting).
+    m = Machine(refuses=[BAD], ours=False, sticky=True, slow=False)
+    trial_of(m, BAD)
+    end = m.watch(1000)
+    took = m.back_at - m.lost_at
+    print(f"     sticky ours=False slow=False: back in {took:.1f} s")
+    check("ours=False sticky still waits TRIAL before restarting", end == "over" and m.system() == GOOD and m.restarts == 1 and took >= g.TRIAL, (end, m.restarts, took))
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)

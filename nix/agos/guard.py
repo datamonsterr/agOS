@@ -816,7 +816,7 @@ def known_to_work(keys, used):
 # What ran before.
 def rules(table):
     """The policy and the lines of INPUT, and the names of all chains that somebody made."""
-    lines = run(table, "-w", "2", "-S").stdout.splitlines()
+    lines = run(table, "-w", "2", "-S", seconds=3).stdout.splitlines()
     return {"policy": next((l.split()[-1] for l in lines if l.startswith("-P INPUT ")), None),
             "lines": [l for l in lines if l.startswith("-A INPUT ")], "chains": [l.split()[1] for l in lines if l.startswith("-N ")]}
 
@@ -868,9 +868,10 @@ def restore(before, seconds=3):
 def restore_firewall(before, jumps=False):
     """The firewall of the old system makes its own rules again. Then the lines of INPUT that came or went since. A new
     jump to a chain can be from Tailscale or Docker, so it goes only as the last step, and only when its chain is new."""
+    changed = False
     if not jumps:
         say("making the firewall again")
-        run("systemctl", "restart", "firewall.service", seconds=10)
+        run("systemctl", "restart", "firewall.service", seconds=3)
     for table, old in before["input"].items():
         now = rules(table)
         if not old["policy"] or not now["policy"]:
@@ -880,14 +881,18 @@ def restore_firewall(before, jumps=False):
             target = words[words.index("-j") + 1] if "-j" in words else ""
             if line not in old["lines"] and (target not in now["chains"] or jumps and target not in old["chains"]):
                 say(f"{table}: taking away {line}")
-                run(table, "-w", "2", "-D", *words[1:])
+                run(table, "-w", "2", "-D", *words[1:], seconds=3)
+                changed = True
         if jumps:
             continue
         for line in old["lines"]:
             if line not in now["lines"]:
-                run(table, "-w", "2", *shlex.split(line))
+                run(table, "-w", "2", *shlex.split(line), seconds=3)
+                changed = True
         if old["policy"] != now["policy"]:
-            run(table, "-w", "2", "-P", "INPUT", old["policy"])
+            run(table, "-w", "2", "-P", "INPUT", old["policy"], seconds=3)
+            changed = True
+    return changed
 
 
 # The steps of a trial.
@@ -1123,12 +1128,19 @@ def explain(trial):
         write(FAILED_RELEASE, version + "\n", 0o644)
 
 
-def repair(before, ways):
+def repair(before, ways, fresh=False):
     say("the old system is live, and still nobody can log in. Repairing")
-    restore(before, 10)
-    restore_firewall(before)
-    if judge(ways, look(ways))[1] == "machine":
-        restore_firewall(before, jumps=True)
+    with within(4):
+        restore_firewall(before)
+    if not fresh:
+        with within(3):
+            restore(before, 3)
+    after = look(ways)
+    if not after["measured"]:
+        return None
+    if judge(ways, after)[1] == "machine" and restore_firewall(before, jumps=True):
+        return None
+    return after
 
 
 def restart(trial):
@@ -1141,9 +1153,10 @@ def restart(trial):
         say("still nobody can log in. No restart, because the disk does not take the note that there was one")
         return False
     say("still nobody can log in, so this machine restarts")
-    run("sync", "-f", str(STATE))
+    # write() already synced STATE and its folder; keep sync bounded.
+    run("sync", "-f", str(STATE), seconds=2)
     # Without waiting for the services: one of them can be the reason.
-    run("systemctl", "reboot", "--force", seconds=10)
+    run("systemctl", "reboot", "--force", seconds=5)
     heartbeat()
     time.sleep(10)
     SYSRQ.write_text("b")
@@ -1194,7 +1207,7 @@ def watch():
         # "came": the last login with each key. "looks": how many since "seen" say that nobody can log in.
         cursor, came, looks, due, key_due = None, {}, 0, None, None
         seen = float(read(SEEN) or uptime())
-        whole, tried, told, repaired, went, since, lost = uptime(), 0, 0, 0, 0, None, False
+        whole, tried, told, repaired, went, since, lost, reused = uptime(), 0, 0, 0, 0, None, False, None
         while True:
             heartbeat()
             at, trial = uptime(), load()
@@ -1221,7 +1234,11 @@ def watch():
                     since, tried, told, repaired = trial["since"], 0, 0, 0
                     if home:
                         looks, due, key_due = 0, None, None
-                ways, new, cursor = one_look(trial, cursor, LOOK if home else min(LOOK, max(4, (due or seen + trial["network"]) - at)))
+                if reused and reused[0] == (since, now):
+                    ways, new, began = reused[1], [], reused[1].get("at", at)
+                else:
+                    ways, new, cursor = one_look(trial, cursor, LOOK if home else min(LOOK, max(4, (due or seen + trial["network"]) - at)))
+                reused = None
                 heartbeat()
                 for when, key, _ in new:
                     if when > CURRENT.lstat().st_mtime >= came.get(key, 0):
@@ -1295,9 +1312,11 @@ def watch():
                     # Nothing is left but to try the other two again.
                     tried = repaired = 0
                 elif step == "repair":
-                    with within(40):
-                        repair(trial["before"], trial["ways"])
+                    with within(10):
+                        checked = repair(trial["before"], trial["ways"], went > repaired)
                     repaired = uptime()
+                    if isinstance(checked, dict) and checked.get("measured"):
+                        reused = ((since, switch_of(trial)), checked)
                 else:
                     tried = uptime()
                     go(step, trial, file, wrong or "the switch to it was cut off", seen + OURS_END if fault == "machine" else 0, lost)
