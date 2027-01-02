@@ -20,7 +20,13 @@ EOF
   sed -i '0,/open_ports: .*/s//open_ports: [], parts: my_parts()/' "$try/config/machines.blood"
 }
 
-apply_config() { write_config "$@" && apply "$try"; }
+apply_config() {
+  write_config "$@" || return 1
+  if ! apply "$try"; then
+    in_vm 'sudo journalctl -b --no-pager -n 40 -t sh -t rpc.nfsd -t rpc.mountd -t nfsdcld -t exportfs' 2>/dev/null || true
+    return 1
+  fi
+}
 
 shares_main() {
   cat <<'EOF'
@@ -325,6 +331,7 @@ check_blocked_ports() {
 py=\$(</run/agos-python3)
 nfs_bin=\$(</run/agos-nfs-bin)
 $discover_units
+require_share_units
 mnt=\$(mktemp -d /tmp/agos-mnt-deny.XXXXXX)
 cleanup() {
   nfs_umount "\$mnt"
@@ -398,6 +405,7 @@ check_above_and_beside() {
   out=$(remote_bash 2>&1 <<EOF
 nfs_bin=\$(</run/agos-nfs-bin)
 $discover_units
+require_share_units
 mnt=\$(mktemp -d /tmp/agos-mnt-escape.XXXXXX)
 trap 'nfs_umount "\$mnt"; rmdir "\$mnt" 2>/dev/null || true' EXIT
 secret=\$(</run/agos-tok-secret)
@@ -450,6 +458,7 @@ check_space_folder() {
   out=$(remote_bash 2>&1 <<EOF
 nfs_bin=\$(</run/agos-nfs-bin)
 $discover_units
+require_share_units
 mnt=\$(mktemp -d /tmp/agos-mnt-space.XXXXXX)
 trap 'nfs_umount "\$mnt"; rmdir "\$mnt" 2>/dev/null || true' EXIT
 nfs_mount ns2 "192.0.2.1:/srv/agos-share-space/my folder" "\$mnt"

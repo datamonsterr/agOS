@@ -84,7 +84,7 @@ pub fn build_shares(list: Vec<Share>) -> Part {
     }
     let cld = Service {
         name: "shares-cld"
-        run: "mkdir -p /var/lib/nfs/rpc_pipefs /var/lib/nfs/nfsdcld && (mountpoint -q /var/lib/nfs/rpc_pipefs || mount -t rpc_pipefs sunrpc /var/lib/nfs/rpc_pipefs) && exec nfsdcld -F -p /var/lib/nfs/rpc_pipefs -s /var/lib/nfs/nfsdcld"
+        run: "mkdir -p /var/lib/nfs/rpc_pipefs /var/lib/nfs/nfsdcld && (mountpoint -q /var/lib/nfs/rpc_pipefs || mount -t rpc_pipefs sunrpc /var/lib/nfs/rpc_pipefs) && exec nfsdcld -F -d -p /var/lib/nfs/rpc_pipefs -s /var/lib/nfs/nfsdcld"
         packages: ["nfs-utils"]
         user: .Root
         more: "[Service]\nRestartSec=0.5\n"
@@ -98,7 +98,7 @@ pub fn build_shares(list: Vec<Share>) -> Part {
     }
     let nfsd = Service {
         name: "shares-nfsd"
-        run: "modprobe nfsd && mkdir -p /var/lib/nfs && (mountpoint -q /proc/fs/nfsd || mount -t nfsd nfsd /proc/fs/nfsd) && exec rpc.nfsd -N 2 -N 3 -U -G 5 8"
+        run: "modprobe nfsd && mkdir -p /var/lib/nfs && (mountpoint -q /proc/fs/nfsd || mount -t nfsd nfsd /proc/fs/nfsd) && exec rpc.nfsd -d -N 3 -U -G 10 8"
         packages: ["nfs-utils"]
         user: .Root
         more: "[Unit]\nWants=shares-cld.service shares-mountd.service\nAfter=shares-cld.service shares-mountd.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\nExecStop=/run/current-system/tools/bin/rpc.nfsd 0\n"
