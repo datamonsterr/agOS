@@ -287,6 +287,106 @@ EOF
   [[ $apply_rc == 0 ]] && grep -qx agos-ports-fwd-ok <<<"$out"
 }
 
+check_bad_ipv4_leaves_both() {
+  local out
+  out=$(remote_bash 2>&1 <<'EOF'
+orig=$(readlink -f /run/current-system)
+bad=$(mktemp -d -p /run agos-ports4-bad.XXXXXX)
+chmod 755 "$bad"
+cleanup() {
+  if [[ $(readlink -f /run/current-system) != "$orig" ]]; then
+    ln -sfn "$orig" /run/current-system.new && mv -Tf /run/current-system.new /run/current-system || true
+    systemctl restart firewall.service || true
+  fi
+  rm -rf "$bad"
+}
+trap cleanup EXIT
+
+for entry in "$orig"/*; do
+  name=${entry##*/}
+  [[ $name == agos ]] || ln -s "$entry" "$bad/$name"
+done
+mkdir -p "$bad/agos"
+for entry in "$orig/agos"/*; do
+  name=${entry##*/}
+  [[ $name == ports || $name == ports4 || $name == ports6 || $name == live ]] || ln -s "$entry" "$bad/agos/$name"
+done
+
+cat >"$bad/agos/ports6" <<'R6'
+*filter
+:agos-ports - [0:0]
+:agos-forward - [0:0]
+-A agos-ports -p tcp --dport 8130 -j ACCEPT
+-A agos-forward -i podman+ -j RETURN
+-A agos-forward -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+-A agos-forward -p tcp -m conntrack --ctstate DNAT --ctorigdstport 8130 -j RETURN
+-A agos-forward -j DROP
+COMMIT
+R6
+
+v4_before=$(iptables -S agos-ports)
+v6_before=$(ip6tables -S agos-ports)
+v4_fwd_before=$(iptables -S agos-forward 2>/dev/null || echo missing)
+v6_fwd_before=$(ip6tables -S agos-forward 2>/dev/null || echo missing)
+errs=()
+miss() { errs+=("$1"); echo "MISS: $1"; }
+
+for kind in syntax kernel; do
+  if [[ $kind == syntax ]]; then
+    bad_rule='-A agos-ports -p tcp --dport 8130 --no-such-flag -j ACCEPT'
+  else
+    bad_rule='-A agos-ports -j agos-missing'
+  fi
+  cat >"$bad/agos/ports4" <<R4
+*filter
+:agos-ports - [0:0]
+:agos-forward - [0:0]
+-A agos-ports -p tcp --dport 8130 -j ACCEPT
+$bad_rule
+-A agos-forward -i podman+ -j RETURN
+-A agos-forward -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+-A agos-forward -j DROP
+COMMIT
+R4
+  hash=$(sha256sum "$bad/agos/ports4" "$bad/agos/ports6" | sha256sum | cut -d' ' -f1)
+  printf 'ports %s\n' "$hash" >"$bad/agos/live"
+
+  if [[ $kind == syntax ]]; then
+    if iptables-restore --test --noflush <"$bad/agos/ports4" >/dev/null 2>&1; then
+      miss "setup: syntax rule passed --test"
+    fi
+  else
+    iptables-restore --test --noflush <"$bad/agos/ports4" >/dev/null 2>&1 || miss "setup: kernel rule failed --test"
+  fi
+
+  # A rollback can restore the same target, but replacing the link gives it a new inode.
+  before=$(stat -c %i /run/current-system)
+  if agos-activate "$bad" >"$bad/log" 2>&1; then
+    miss "bad IPv4 ports4 ($kind) switch succeeded instead of failing"
+  elif [[ -s $bad/log ]] && grep -q 'iptables-restore' "$bad/log"; then
+    :
+  else
+    miss "bad IPv4 ports4 ($kind) did not report iptables-restore failure"
+  fi
+  [[ $(readlink -f /run/current-system) == "$orig" ]] || miss "current-system changed after bad $kind ports4"
+  if [[ $kind == syntax ]]; then
+    [[ $(stat -c %i /run/current-system) == "$before" ]] || miss "the switch began before testing ports4"
+  else
+    [[ $(stat -c %i /run/current-system) != "$before" ]] || miss "the kernel case did not reach the real switch"
+  fi
+  [[ $(iptables -S agos-ports) == "$v4_before" ]] || miss "IPv4 agos-ports changed after bad $kind ports4"
+  [[ $(ip6tables -S agos-ports) == "$v6_before" ]] || miss "IPv6 agos-ports changed after bad $kind ports4"
+  [[ $(iptables -S agos-forward 2>/dev/null || echo missing) == "$v4_fwd_before" ]] || miss "IPv4 agos-forward changed after bad $kind ports4"
+  [[ $(ip6tables -S agos-forward 2>/dev/null || echo missing) == "$v6_fwd_before" ]] || miss "IPv6 agos-forward changed after bad $kind ports4"
+done
+((${#errs[@]} == 0)) || exit 1
+echo agos-ports-bad-v4-ok
+EOF
+) || { echo "$out"; return 1; }
+  echo "$out"
+  grep -qx agos-ports-bad-v4-ok <<<"$out"
+}
+
 check_reload_one_jump() {
   local out
   out=$(remote_bash 2>&1 <<'EOF'
@@ -340,9 +440,10 @@ tests() {
   expect - "open to all, from address/CIDR, from interface, UDP, range and IPv6" check_rule_matrix
   expect - "Podman root and agent published ports (with from) open, unpublished blocked, 443 reachable" check_podman_ports
   expect - "TCP and UDP forwards keep other routes working and unpublished container ports closed" check_forward_services
-  # Without the forwards again, for the two checks below.
-  apply_config "$(main_parts)" ""
+  expect - "apply the port rules without the forwards" apply_config "$(main_parts)" ""
+  # Right before the reload, which notices a second jump that a refused list left in FORWARD.
+  expect - "wrong IPv4-only ports4 leaves both IPv4 and IPv6 lists unchanged" check_bad_ipv4_leaves_both
   expect - "firewall reload keeps one jump per rule and preserves earlier allow rules" check_reload_one_jump
   expect - "all port and Podman rules survive a restart" check_survives_restart
-  expect U5 "all checks of open ports, forwarding, reload and restart passed" expect_u5
+  expect U5 "all checks of open ports, forwarding, wrong lists, reload and restart passed" expect_u5
 }
