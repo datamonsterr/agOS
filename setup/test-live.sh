@@ -152,4 +152,51 @@ out_lang=$(PATH="$work/bin-eff:$PATH" python3 -IS nix/agos/live.py apply env "$w
 if [[ $out_lang == *vi-lang.service* && $out_lang != *base-lang.service* ]]; then echo "ok   effective:remove-lang-base-default"
 else echo "FAIL effective:remove-lang-base-default: out='$out_lang'"; failed=1; fi
 
+# 5. An excluded value (UnsetEnvironment=X=never) hides only that value, and a bare name hides the variable.
+env -i X=one sleep 60 & pid_x=$!; pids+=("$pid_x")
+mkdir -p "$work/bin-unset"
+cat >"$work/bin-unset/systemctl" <<SH
+#!/usr/bin/env bash
+[[ \$1 != show ]] || printf 'Id=%s.service\nMainPID=$pid_x\nUnsetEnvironment=%s\n\n' value X=never name X
+SH
+chmod +x "$work/bin-unset/systemctl"
+mk_env_sys x1 '{"X":"one"}'
+mk_env_sys x2 '{"X":"two"}'
+out=$(PATH="$work/bin-unset:$PATH" python3 -IS nix/agos/live.py apply env "$work/x2" "$work/x1" 2>&1) || true
+if [[ $out == *value.service* && $out != *name.service* ]]; then echo "ok   effective:unset-one-value"
+else echo "FAIL effective:unset-one-value: out='$out'"; failed=1; fi
+
+# 6. A cut of the switch during the check of the services leaves no lock behind and writes nothing later.
+mkdir -p "$work/bin-slow"
+printf '#!/usr/bin/env bash\ntouch "%s"\nsleep 2\nexit 1\n' "$work/asked" >"$work/bin-slow/systemctl"
+chmod +x "$work/bin-slow/systemctl"
+PATH="$work/bin-slow:$PATH" LIVE_FILES=nix/agos/live.py bash -c '
+  . nix/agos/live.sh
+  exec 9>"$1" {session_lock}>"$2"
+  flock 9; flock "$session_lock"
+  env_check_start apply "$3" "$4"
+  env_check_report
+' _ "$lockfile" "$otherfile" "$work/x2" "$work/x1" >"$work/cut.log" 2>&1 & switcher=$!
+for _ in {1..100}; do [[ ! -e $work/asked ]] || break; sleep 0.05; done
+kill -KILL "$switcher" 2>/dev/null || true
+wait "$switcher" 2>/dev/null || true
+if [[ -e $work/asked ]] && flock -n "$lockfile" true && flock -n "$otherfile" true && sleep 2.5 && [[ ! -s $work/cut.log ]]; then echo "ok   env-check:cut"
+else echo "FAIL env-check:cut: a lock is held, or the log has: $(<"$work/cut.log")"; failed=1; fi
+
+# 7. A frozen user manager refuses a changed variable before anything starts, also without user services.
+mkdir -p "$work/bin-frozen" "$work/f1/home/shell" "$work/f2/home/shell"
+echo A=1 >"$work/f1/home/shell/environment.conf"
+echo A=2 >"$work/f2/home/shell/environment.conf"
+printf '#!/bin/sh\necho 1000\n' >"$work/bin-frozen/id"
+printf '#!/bin/sh\nexit 0\n' >"$work/bin-frozen/systemctl"
+printf '#!/bin/sh\nexit 124\n' >"$work/bin-frozen/runuser"
+chmod +x "$work/bin-frozen"/*
+eval "$(sed -n '/^same_[a-z]*() {$/,/^}$/p' nix/agos/activate.sh)"
+status=0
+# shellcheck disable=SC2034 # prepare_session reads it
+changes=(["env"]=1)
+out=$(PATH="$work/bin-frozen:$PATH" prepare_session "$work/f2" '' "$work/f1" 2>&1) || status=$?
+if ((status != 0)) && [[ $out == *"user manager failed or gave no answer"* ]]; then echo "ok   session:frozen-without-units"
+else echo "FAIL session:frozen-without-units: status=$status out='$out'"; failed=1; fi
+
 exit "$failed"

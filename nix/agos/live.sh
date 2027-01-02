@@ -8,6 +8,22 @@ has_activate_lock() { # LOCK_FILE
   return 1
 }
 
+# Look for services with old variables while the switch goes on. A pipe keeps the warnings apart from the log,
+# and without the locks a switch that was cut leaves the next one free to start.
+env_check_start() { # apply|back NEW OLD...
+  exec {env_check}< <(
+    exec 9>&-
+    [[ -z ${session_lock:-} ]] || exec {session_lock}>&-
+    exec python3 -IS "$LIVE_FILES" "$1" env "${@:2}" 2>&1
+  )
+}
+env_check_report() {
+  local line
+  # No cat here: it would hold the locks as well.
+  while IFS= read -r -u "$env_check" line; do echo "$line"; done
+  exec {env_check}<&-
+}
+
 # After a cut any of these systems can have left changes, including the last default.
 declare -A changes=()
 live_diff() { # NEW OLD...
@@ -195,12 +211,13 @@ prepare_session() { # NEW BACK FROM...
   for from in "$new" "$@"; do
     [[ ! -d $from/home/units ]] || { has_units=1; break; }
   done
+  # Ask the manager now, also without units. Once machine services have started, a refusal is too late.
+  if ! if [[ -n $has_units ]]; then session_snapshot; else as_user 5 systemctl --user show -P Version >/dev/null; fi; then
+    echo "agos-session: user manager failed or gave no answer in five seconds"
+    [[ -z $session_reload$session_env ]]
+    return
+  fi
   if [[ -n $has_units ]]; then
-    if ! session_snapshot; then
-      echo "agos-session: user manager failed or gave no answer in five seconds"
-      [[ -z $session_reload$session_env ]]
-      return
-    fi
     user_units "$new" "$back" "$@" || return 1
     if ((${#session_verify[@]})); then
       if ! result=$(as_user 10 env SYSTEMD_UNIT_PATH="$new/home/units:$new/etc/systemd/user:" \

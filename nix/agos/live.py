@@ -380,14 +380,11 @@ def global_env(system):
     return {k: v for k, v in json.loads(path.read_text()).items() if k != "PATH"}
 
 
-def unit_env_keys(raw):
-    if not raw:
-        return set()
+def words(raw):
     try:
-        tokens = shlex.split(raw)
+        return shlex.split(raw)
     except ValueError:
-        tokens = raw.split()
-    return {tok.partition("=")[0] for tok in tokens if "=" in tok}
+        return raw.split()
 
 
 def proc_env(pid):
@@ -504,9 +501,11 @@ def env():
         elif key == "MainPID":
             pid = int(value) if value.isdigit() else 0
         elif key == "Environment":
-            own |= unit_env_keys(value)
+            own |= {tok.partition("=")[0] for tok in words(value) if "=" in tok}
         elif key == "UnsetEnvironment":
-            own |= {tok.partition("=")[0] for tok in value.split() if tok}
+            # NAME removes the variable. NAME=value removes only that value.
+            removals = [tok.partition("=") for tok in words(value)]
+            own |= {k for k, equals, v in removals if not equals or expected.get(k) == v}
     if stale:
         say(f"running services still have old environment values (restart to update): {' '.join(sorted(stale))}")
 

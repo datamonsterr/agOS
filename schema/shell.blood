@@ -60,7 +60,8 @@ priv fn systemd_stripped_env(name: str) -> bool {
 priv fn reserved_env(name: str) -> bool {
     match name {
         "PATH" | "HOME" | "USER" | "LOGNAME" | "SHELL" | "BASH_ENV" | "ENV" | "IFS"
-        | "NIX_CONFIG" | "NIX_CONF_DIR" | "NIX_USER_CONF_FILES" => true
+        | "NIX_CONFIG" | "NIX_CONF_DIR" | "NIX_USER_CONF_FILES"
+        | "XDG_RUNTIME_DIR" | "DBUS_SESSION_BUS_ADDRESS" => true
         _ => name.starts_with("LD_") || name.starts_with("__") || name.starts_with("AGOS_") || systemd_stripped_env(name)
     }
 }

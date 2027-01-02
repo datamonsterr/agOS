@@ -223,7 +223,7 @@ u9_refused_names() {
   local before var
   before=$(system) || return
   [[ -n $before ]] || return
-  for var in LD_PRELOAD HOME NIX_CONFIG NIX_CONF_DIR NIX_USER_CONF_FILES __AGOS_TEST AGOS_LOCKED REMOTE_ADDR; do
+  for var in LD_PRELOAD HOME NIX_CONFIG NIX_CONF_DIR NIX_USER_CONF_FILES __AGOS_TEST AGOS_LOCKED REMOTE_ADDR XDG_RUNTIME_DIR; do
     if config_ew "$(ew_part_blood)" "" "" "EnvVar { name: \"$var\", value: \"x\" }" >"$state/refused" 2>&1; then
       echo "$var should have been refused"
       return 1

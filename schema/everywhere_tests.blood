@@ -26,6 +26,7 @@ test "U9 home.shell.env refuses additional reserved names including LD_*, __*, A
         "NIX_CONFIG", "NIX_CONF_DIR", "NIX_USER_CONF_FILES",
         "REMOTE_ADDR", "REMOTE_PORT", "LISTEN_PID", "LISTEN_FDS", "NOTIFY_SOCKET",
         "WATCHDOG_PID", "CREDENTIALS_DIRECTORY", "INVOCATION_ID", "MAINPID", "STATE_DIRECTORY",
+        "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
     ]
     for variable in reserved {
         let m = sample()
