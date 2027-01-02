@@ -555,7 +555,7 @@ parts: [
         ]
     },
 ]
-swap: [.File { gb: 2 }, .Disk { from: "UUID=1111-2222", gb: 4 }, .Memory { gb: 1 }]
+swap: [.File { gb: 2 }, .Disk { from: "UUID=3333-4444", gb: 4 }, .Memory { gb: 1 }]
 ```
 
 - `from` accepts a device path, `UUID=...`, `LABEL=...`, an image file (with a real `kind`, such as `"ext4"`), a folder path (with `kind: "auto"`, mounted with `bind`), or a network share. `UUID=` and `LABEL=` (and `/dev/disk/by-uuid/` or `/dev/disk/by-label/`) accept letters, digits and `._-+:@`, with no spaces or backslashes.
