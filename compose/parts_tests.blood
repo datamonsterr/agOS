@@ -101,6 +101,15 @@ test "each field of Part leaves base settings alone and each base field of Machi
             }
         }
     }
+    let tz = base.clone()
+    tz.timezone = "Europe/Paris"
+    assert base_settings(tz, false) == base_vals
+    provide { std.sys.MemFs } {
+        store()?
+        for problem in problems(BASE, tz, base, index(), Map.new())? {
+            assert !(problem is .NeedsNewBase { .. })
+        }
+    }
 
     let other_fields: Vec<(str, fleet.Machine)> = []
     let n = base.clone()
@@ -115,9 +124,6 @@ test "each field of Part leaves base settings alone and each base field of Machi
     let sv = base.clone()
     sv.state_version = "26.05"
     other_fields.push(("state_version", sv))
-    let tz = base.clone()
-    tz.timezone = "Europe/Paris"
-    other_fields.push(("timezone", tz))
     let sk = base.clone()
     sk.ssh_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOnlyForThisTestOnlyForThisTestOnlyForThisTes test"]
     other_fields.push(("ssh_keys", sk))

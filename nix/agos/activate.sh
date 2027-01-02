@@ -12,8 +12,8 @@ log=/run/agos-activate.log
 home_errors=
 report_home() { [[ -z $home_errors ]] || echo "$home_errors" >&2 || true; }
 say() { echo "agos-activate: $*" 2>/dev/null || true; }
-# agos-apply has the lock already, in the same file number.
-[[ -n ${AGOS_LOCKED:-} ]] || { exec 9>/run/agos-activate.lock; flock 9; }
+# agos-apply has the lock already, in the same file number. Verify FD 9 actually holds it.
+has_activate_lock /run/agos-activate.lock || { exec 9>/run/agos-activate.lock; flock 9; }
 profile=/nix/var/nix/profiles/system
 old=$(realpath /run/current-system)
 default=$(realpath "$profile")
@@ -192,8 +192,8 @@ switch() {
   # The units and port rules do not need the new /etc links. Wait for all three before starting services.
   [[ -n $etc ]] || { write_etc 10 "$new/agos/setup-etc" "$new/etc" & jobs+=($!); }
   # A pending automatic restart can use the reloaded command immediately.
-  # When its home links change, wait for the linker before reloading.
-  [[ -n $units || -n $home ]] || { systemctl daemon-reload & jobs+=($!); }
+  # When home links or global env change, wait for setup-etc and the linker before reloading once.
+  [[ -n $units || -n $home || -n ${changes[env]-} ]] || { systemctl daemon-reload & jobs+=($!); }
   [[ -z ${changes[ports]-} ]] || agos-load-ports "$new/agos/ports" || failed=1
   for job in "${jobs[@]}"; do wait "$job" || failed=1; done
   # Both activations above and an older base can leave /etc/static on a single generation.
@@ -209,7 +209,10 @@ switch() {
     }
     report_home
     ((failed == 0)) || [[ -n $back ]] || return 1
-    [[ -n $units ]] || systemctl daemon-reload || failed=1
+  fi
+  # Reload once after /etc and home links are in place, before live steps or restarts start services.
+  if [[ ( -n $home && -z $units ) || -n ${changes[env]-} ]]; then
+    systemctl daemon-reload || failed=1
   fi
   # On the way back each step still has to run, even if a previous one failed.
   ((failed == 0)) || [[ -n $back ]] || return 1
@@ -308,6 +311,8 @@ switch() {
     [[ -z ${wanted[$unit]-} || -n ${restart[$unit]-} ]] || start+=("$unit")
   done
   ((${#start[@]} == 0)) || timeout 60 systemctl start "${start[@]}" || true
+  # Advisory check after all restarts finish; runs alongside the user manager update and never fails a switch or undo.
+  [[ -z ${changes[env]-} ]] || env_check_start "${back:-apply}" "$new" "${systems[@]}" "$default"
   # Restore the system first. The user manager may itself be what broke.
   if [[ -n $back ]]; then
     prepare_session "$new" back "${systems[@]}" "$default" || session_dirty=1
@@ -315,6 +320,7 @@ switch() {
   if ! switch_session "$new" "${systems[@]}" "$default"; then
     if [[ -n $back ]]; then session_dirty=1; else failed=1; fi
   fi
+  [[ -z ${changes[env]-} ]] || env_check_report
   ((failed == 0)) || return
   # An undo can succeed with a link in the way. The next switch still has work to do.
   [[ -n $home_errors$session_dirty ]] || echo "$new" >"$live"

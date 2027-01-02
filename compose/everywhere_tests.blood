@@ -1,0 +1,217 @@
+namespace compose
+
+const EW_BASE: str = "/nix/store/0000000000000000000000000000003b-ew-base"
+const EW_ETC: str = "/nix/store/0000000000000000000000000000003c-ew-etc/etc"
+const EW_LOCALES: str = "/nix/store/0000000000000000000000000000003f-glibc-locales"
+const EW_RG: str = "/nix/store/00000000000000000000000000000040-rg"
+
+priv fn ew_machine_with(
+    parts: Vec<fleet.Part>,
+    packages: Vec<str> = [],
+    timezone: str = "UTC",
+    env: Vec<fleet.EnvVar> = [],
+    path: Vec<str> = [],
+) -> fleet.Machine {
+    let h = fleet.empty_home()
+    h.shell.env = env.clone()
+    h.shell.path = path.clone()
+    fleet.Machine {
+        name: "box"
+        role: .Test
+        boot: .Uefi
+        state_version: "26.11"
+        timezone: timezone.clone()
+        ssh_keys: []
+        open_ports: []
+        packages: packages.clone()
+        home: h
+        watchdog_secs: 0
+        auto_update: false
+        agent_memory_percent: 80
+        parts: parts.clone()
+    }
+}
+
+priv fn ew_index() -> Index {
+    Index {
+        text: "glibcLocales\t$EW_LOCALES\t\nripgrep\t$EW_RG\trg\n"
+    }
+}
+
+priv fn ew_live_map(t: Tree) -> Map<str, str> fails { NotFound, std.Malformed } {
+    let out: Map<str, str> = Map.new()
+    if !t.leaves.contains("agos/live") { return out }
+    let text = text_of(t, "agos/live")?
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        let sp = trimmed.find(" ") catch { NotFound => continue }
+        out.insert(trimmed[..sp].clone(), trimmed[sp + 1..].trim())
+    }
+    out
+}
+
+priv fn ew_sudoers_text(t: Tree) -> str {
+    let out = ""
+    t.leaves.for_each { path, _ =>
+        if path.starts_with("files/sudoers.d/") {
+            out.push(text_of(t, path) ?? "")
+        }
+    }
+    out
+}
+
+priv fn ew_store() needs { std.sys.Fs } fails { std.sys.IoError } {
+    for dir in [
+        "$EW_BASE/bin",
+        "$EW_BASE/agos",
+        "$EW_ETC/sudoers.d",
+        "$EW_ETC/systemd/system.conf.d",
+        "$EW_ETC/zoneinfo/Europe",
+        "$EW_ETC/zoneinfo/Asia",
+        "$EW_LOCALES/lib/locale",
+        "$EW_RG/bin",
+    ] {
+        std.sys.Fs.make_dir_all(dir)?
+    }
+    std.sys.Fs.symlink(EW_ETC, "$EW_BASE/etc")?
+    std.sys.write_text("$EW_BASE/activate", "system=$EW_BASE\n")?
+    std.sys.write_text("$EW_BASE/init", "program")?
+    std.sys.write_text("$EW_BASE/agos/ports4", tcp_rules([22]))?
+    std.sys.write_text("$EW_BASE/agos/ports6", tcp_rules([22]))?
+    std.sys.write_text("$EW_ETC/zoneinfo/UTC", "TZif2fakeutc")?
+    std.sys.write_text("$EW_ETC/zoneinfo/Europe/Berlin", "TZif2fakeberlin")?
+    std.sys.write_text("$EW_ETC/zoneinfo/Asia/Tokyo", "TZif2faketokyo")?
+    std.sys.write_text("$EW_ETC/zoneinfo/NotAZone", "plain text\n")?
+    std.sys.write_text("$EW_LOCALES/lib/locale/locale-archive", "locales")?
+    std.sys.write_text("$EW_RG/bin/rg", "rg")?
+}
+
+test "U9 home.shell.env writes system.conf.d/50-agos-env.conf and sudoers.d env_keep, sorted for agos/live" {
+    provide { std.sys.MemFs } {
+        ew_store()?
+        let env1: Vec<fleet.EnvVar> = [
+            fleet.EnvVar { name: "EW_VAL", value: "q \" $$HOME #c 100% b\\c\nline2" },
+            fleet.EnvVar { name: "EW_TILDE", value: "~/sub/dir with space" },
+        ]
+        let m = ew_machine_with(
+            [fleet.Part { services: [fleet.Service { name: "svc", run: "true" }] }],
+            [],
+            "UTC",
+            env1,
+            ["~/only-in-shell"],
+        )
+        let t = tree(EW_BASE, m, ew_index(), [], Map.new())?
+
+        // Old files must NOT be written.
+        assert !t.leaves.contains("files/set-environment")
+        assert !t.leaves.contains("files/pam/environment")
+        t.leaves.for_each { path, _ =>
+            assert !path.starts_with("files/systemd/user.conf.d/")
+        }
+
+        // System drop-in uses quoted() (escaping CR and LF) and expands ~/ to the agent home, without home.shell.path.
+        let sys_dropin = text_of(t, "files/systemd/system.conf.d/50-agos-env.conf")?
+        assert sys_dropin.contains("DefaultEnvironment=")
+        assert sys_dropin.contains("EW_VAL=q \\\" $$HOME #c 100%% b\\\\c\\nline2")
+        assert sys_dropin.contains("EW_TILDE=/home/agent/sub/dir with space")
+        assert !sys_dropin.contains("only-in-shell")
+        let cr_conf = system_env_conf([fleet.EnvVar { name: "EW_CR", value: "a\rb" }])
+        assert cr_conf.contains("EW_CR=a\\rb") && !cr_conf.contains("\r")
+
+        // user@.service unsets managed names so systemd --user starts clean and lets 20-agos own removal.
+        let user_dropin = text_of(t, "units/user@.service.d/50-agos-env.conf")?
+        assert user_dropin.contains("[Service]\n")
+        assert user_dropin.contains("UnsetEnvironment=")
+        assert user_dropin.contains("EW_VAL") && user_dropin.contains("EW_TILDE")
+
+        // sudoers.d keeps names only, never values or PATH.
+        let sudoers = ew_sudoers_text(t)
+        assert sudoers.contains("Defaults env_keep +=")
+        assert sudoers.contains("EW_VAL") && sudoers.contains("EW_TILDE")
+        assert !sudoers.contains("line2") && !sudoers.contains("sub/dir") && !sudoers.contains("PATH")
+
+        let unit = text_of(t, "units/svc.service")?
+        assert !unit.contains("EW_VAL")
+
+        // One agos/live step; adding a plain package or reordering env keeps the same hash; changing a value changes it.
+        let l1 = ew_live_map(t)?
+        assert l1.len() == 1
+        let t_with_rg = tree(EW_BASE, ew_machine_with(
+            [fleet.Part { services: [fleet.Service { name: "svc", run: "true" }] }],
+            ["ripgrep"],
+            "UTC",
+            env1,
+            ["~/only-in-shell"],
+        ), ew_index(), [], Map.new())?
+        assert text_of(t_with_rg, "agos/live")? == text_of(t, "agos/live")?
+
+        let t_reordered = tree(EW_BASE, ew_machine_with(
+            [fleet.Part { services: [fleet.Service { name: "svc", run: "true" }] }],
+            [],
+            "UTC",
+            [
+                fleet.EnvVar { name: "EW_TILDE", value: "~/sub/dir with space" },
+                fleet.EnvVar { name: "EW_VAL", value: "q \" $$HOME #c 100% b\\c\nline2" },
+            ],
+            ["~/only-in-shell"],
+        ), ew_index(), [], Map.new())?
+        assert text_of(t_reordered, "agos/live")? == text_of(t, "agos/live")?
+
+        let t2 = tree(EW_BASE, ew_machine_with(
+            [fleet.Part { services: [fleet.Service { name: "svc", run: "true" }] }],
+            [],
+            "UTC",
+            [fleet.EnvVar { name: "EW_VAL", value: "changed" }],
+        ), ew_index(), [], Map.new())?
+        assert text_of(t2, "agos/live")? != text_of(t, "agos/live")?
+    }
+}
+
+test "U21 UTC writes no localtime override, non-UTC links directly, bad zone is refused, and non-base locale adds glibcLocales" {
+    provide { std.sys.MemFs } {
+        ew_store()?
+        let t_utc = tree(EW_BASE, ew_machine_with([], [], "UTC"), ew_index(), [], Map.new())?
+        assert !t_utc.leaves.contains("etc/localtime.mode")
+
+        let t_berlin = tree(EW_BASE, ew_machine_with([], [], "Europe/Berlin"), ew_index(), [], Map.new())?
+        assert leaf_of(t_berlin, "etc/localtime")? == .Link { to: "/etc/zoneinfo/Europe/Berlin" }
+        assert text_of(t_berlin, "etc/localtime.mode")?.trim() == "direct-symlink"
+
+        let not_tz = ew_machine_with([], [], "NotAZone")
+        let bad_problems = problems(EW_BASE, not_tz, ew_machine_with([]), ew_index(), Map.new())?
+        assert !bad_problems.is_empty()
+
+        for base_lang in ["en_US.UTF-8", "C.UTF-8", "POSIX"] {
+            let t_base = tree(EW_BASE, ew_machine_with([], [], "UTC", [fleet.EnvVar { name: "LANG", value: base_lang.clone() }]), ew_index(), [], Map.new())?
+            if t_base.leaves.contains("files/systemd/system.conf.d/50-agos-env.conf") {
+                assert !text_of(t_base, "files/systemd/system.conf.d/50-agos-env.conf")?.contains("LOCALE_ARCHIVE=")
+            }
+        }
+
+        // Arbitrary LC_* application variables must not pull in the 233 MB glibcLocales archive.
+        let m_custom_lc = ew_machine_with([], [], "UTC", [fleet.EnvVar { name: "LC_CUSTOM", value: "1" }])
+        assert !package_paths(m_custom_lc, ew_index()).contains(EW_LOCALES)
+        let t_custom_lc = tree(EW_BASE, m_custom_lc, ew_index(), [], Map.new())?
+        assert !text_of(t_custom_lc, "files/systemd/system.conf.d/50-agos-env.conf")?.contains("LOCALE_ARCHIVE=")
+
+        // Real glibc locale categories (e.g. LC_TIME) still pull glibcLocales.
+        let m_lc_time = ew_machine_with([], [], "UTC", [fleet.EnvVar { name: "LC_TIME", value: "vi_VN.UTF-8" }])
+        assert package_paths(m_lc_time, ew_index()).contains(EW_LOCALES)
+
+        let t_vi = tree(EW_BASE, ew_machine_with([], [], "UTC", [fleet.EnvVar { name: "LANG", value: "vi_VN.UTF-8" }]), ew_index(), [], Map.new())?
+        assert text_of(t_vi, "files/systemd/system.conf.d/50-agos-env.conf")?.contains("LOCALE_ARCHIVE=$EW_LOCALES/lib/locale/locale-archive")
+        assert ew_sudoers_text(t_vi).contains("LOCALE_ARCHIVE")
+        let vi_user_dropin = text_of(t_vi, "units/user@.service.d/50-agos-env.conf")?
+        assert vi_user_dropin.contains("LANG") && !vi_user_dropin.contains("LOCALE_ARCHIVE")
+
+        let t_override = tree(EW_BASE, ew_machine_with([], [], "UTC", [
+            fleet.EnvVar { name: "LANG", value: "vi_VN.UTF-8" },
+            fleet.EnvVar { name: "LOCALE_ARCHIVE", value: "/custom/locale-archive" },
+        ]), ew_index(), [], Map.new())?
+        let loc_dropin = text_of(t_override, "files/systemd/system.conf.d/50-agos-env.conf")?
+        assert loc_dropin.contains("LOCALE_ARCHIVE=/custom/locale-archive")
+        let loc_first = loc_dropin.find("LOCALE_ARCHIVE=")?
+        assert (loc_dropin.find_from("LOCALE_ARCHIVE=", loc_first + 1) catch { NotFound => 0 }) == 0
+    }
+}

@@ -41,6 +41,20 @@ pub fn status_page(port: u64) -> Part {
 
 Set `parts: [status_page(8080)]` on a machine. The machine's own settings come first, followed by the parts in order. Each package is kept once. Service names, file paths and port rules must be unique across all parts and the machine, including the files and ports of services. A conflict names both places, such as `machine` and `parts[0]`. Changes to parts go live with `agos apply`.
 
+## Time zone and language
+
+Set `timezone` on the machine to a name from `/etc/zoneinfo`, and set `LANG` or `LC_*` in `home.shell.env`. Both apply live without rebuilding the base.
+
+```blood
+// On the machine: timezone: "Europe/Berlin"
+let h = empty_home()
+h.shell.env = [EnvVar { name: "LANG", value: "vi_VN.UTF-8" }]
+```
+
+`timezone` defaults to `UTC`. Any other zone links `/etc/localtime` directly to `/etc/zoneinfo/ZONE`. Changing `timezone` updates `/etc/localtime` immediately, while running programs that cache the zone keep the old one until restarted. An explicit `TZ` variable overrides `/etc/localtime`.
+
+The base includes `en_US.UTF-8`, `C`, `C.UTF-8` and `POSIX`. When `LANG`, `LC_ALL`, or a standard `LC_*` locale category names another locale, `agos apply` adds `glibcLocales` and sets `LOCALE_ARCHIVE` unless you set `LOCALE_ARCHIVE` yourself. A box receives only the variable; without the locale archive inside the box, programs fall back to `C`.
+
 ## Backups
 
 Mount a separate disk at `/mnt/backups` and add this part for a daily encrypted copy.
@@ -281,12 +295,13 @@ Use `commands` for a function other programs can call. After apply or undo, even
 
 Alias and command names use ASCII letters, digits, `_`, `.`, `+` and `-`. Never start with `.` or `-`. Command names `agos` and `agos-*` are reserved. Within each list, use each name once.
 
-`env` sets literal values. A leading `~/` becomes `/home/agent/`. Use letters, digits and underscores for names, starting with an ASCII letter or underscore. Leave `PATH`, `BASH_ENV`, `ENV`, `LD_PRELOAD` and `LD_LIBRARY_PATH` to the system. `path` prepends folders in order. Start each with `/` or `~/` and omit colons.
+`env` sets literal values everywhere: login shells, SSH commands, `sudo` (kept from the caller), machine services, user services and new boxes. Everyone on the machine can read these values, so keep secrets out of `env`. Control characters other than tab and newline are refused. A leading `~/` becomes `/home/agent/`. For user services, personal `~/.config/environment.d/*.conf` files override `home.shell.env`, and a service's own `env` overrides both. Use letters, digits and underscores for names, starting with an ASCII letter or underscore. Leave `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `BASH_ENV`, `ENV`, `IFS`, `LD_*`, `__*`, `AGOS_*`, `NIX_CONFIG`, `NIX_CONF_DIR`, `NIX_USER_CONF_FILES`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, and systemd-owned service variables (`REMOTE_ADDR`, `LISTEN_PID`, `NOTIFY_SOCKET`, and similar names stripped by systemd) to the system. `path` prepends folders in order for shells, user services and boxes only (not `sudo` or machine services). Start each with `/` or `~/` and omit colons.
 
 | After apply or undo | When variables and the search path change |
 | --- | --- |
 | Login or SSH command | Next session or command |
-| User service | Next start. Restart the service to pick up changes now |
+| `sudo` command | Inherits retained variables from the calling shell; start a new session to refresh them |
+| Machine or user service | Next start. `agos apply` and `agos undo` restart nothing (including `user@1000.service`) and name running machine services that still hold old values. A service that overwrote its own environment, such as sshd, cannot be checked |
 | Running shell, agent or box | Keeps its environment. Start a new session, agent or box to get the changes |
 
 `projects` trusts every `.envrc` in the named folders and below. Choose folders whose code you trust. Start with `/` or `~/` and avoid `..`, the home folder and its parents. An empty list turns this off. Interactive shells load on entry and unload on exit. Elsewhere, review the file before running `direnv allow`. A project's `use flake` runs Nix through nix-direnv.
