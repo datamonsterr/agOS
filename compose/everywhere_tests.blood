@@ -251,6 +251,14 @@ test "hosts appends IPv4 and IPv6 after base and refuses base host names" {
         let base_conflict = ew_machine_with([fleet.Part { hosts: ["192.0.2.99 base-host.local"] }])
         let found = problems(EW_BASE, base_conflict, ew_machine_with([]), ew_index(), Map.new())?
         assert !found.is_empty()
+        let alias = ew_machine_with([fleet.Part { hosts: ["192.0.2.99 ok.test BASE-HOST.local"] }])
+        assert !problems(EW_BASE, alias, ew_machine_with([]), ew_index(), Map.new())?.is_empty()
+
+        let duplicate = ew_machine_with([
+            fleet.Part { hosts: ["192.0.2.99 ok.test"] },
+            fleet.Part { files: [fleet.File { path: "/etc/hosts", text: "" }] },
+        ])
+        assert !problems(EW_BASE, duplicate, ew_machine_with([]), ew_index(), Map.new())?.is_empty()
     }
 }
 

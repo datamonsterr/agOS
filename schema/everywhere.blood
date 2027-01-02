@@ -5,7 +5,7 @@ namespace fleet
 pub enum EverywhereInvalid {
     BadCertificate { name: str, reason: str }
     SecretInCertificate { name: str }
-    BadHostEntry { name: str, entry: str, reason: str }
+    BadHostEntry { name: str, reason: str }
 }
 
 pub fn EverywhereInvalid.explain(p: EverywhereInvalid) -> str {
@@ -14,11 +14,38 @@ pub fn EverywhereInvalid.explain(p: EverywhereInvalid) -> str {
             "machine \"$name\": certificate refused: $reason"
         .SecretInCertificate { name } =>
             "machine \"$name\": remove the private key from certificates. Everybody on the machine can read the store"
-        .BadHostEntry { name, entry, reason } =>
-            "machine \"$name\": hosts entry \"$entry\" refused: $reason"
+        .BadHostEntry { name, reason } =>
+            "machine \"$name\": hosts entry refused: $reason"
     }
 }
 
 pub fn EverywhereInvalid.to_invalid(p: EverywhereInvalid) -> Invalid {
     .Area { text: p.explain() }
+}
+
+pub fn host_key(name: str) -> str {
+    std.text.ascii_lower_str(std.text.strip_suffix(name, ".") ?? name.clone())
+}
+
+priv fn host_problem(machine: str, line: str) -> str {
+    if secret(line) { return "remove the private key or token" }
+    let words = std.text.split_whitespace(line)
+    if words.len() < 2 || !only_has(line, " .:-") || (try std.sys.IpAddr.parse(words[0])).is_err() {
+        return "use an IPv4 or IPv6 address and one or more names, separated by spaces"
+    }
+    for i in 1..words.len() {
+        let name = host_key(words[i])
+        if name == machine || name == "localhost" || name.ends_with(".localhost") {
+            return "leave localhost and the machine's own name to the system"
+        }
+        if name.len() > 253 || !name.split(".").all(is_host_name) { return "use a host name such as shop.test" }
+    }
+    ""
+}
+
+priv fn check_everywhere(name: str, part: Part, mut found: Vec<Invalid>) {
+    for line in part.hosts {
+        let reason = host_problem(name, line)
+        if reason != "" { found.push(EverywhereInvalid.BadHostEntry { name: name.clone(), reason }.to_invalid()) }
+    }
 }

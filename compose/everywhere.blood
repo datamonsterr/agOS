@@ -1,0 +1,32 @@
+namespace compose
+
+priv fn check_hosts(base: str, machine: fleet.Machine, mut found: Vec<Problem>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if !machine.parts.any({ p => !p.hosts.is_empty() }) { return }
+    let names: Set<str> = Set.new()
+    let hosts = std.sys.Fs.read_text("$base/etc/hosts")?
+    for line in hosts.lines() {
+        let words = std.text.split_whitespace(line.split("#")[0])
+        for i in 1..words.len() { let _ = names.insert(fleet.host_key(words[i])) }
+    }
+    for p in machine.parts {
+        for line in p.hosts {
+            let words = std.text.split_whitespace(line)
+            for i in 1..words.len() {
+                if names.contains(fleet.host_key(words[i])) {
+                    found.push(.HostOfBase { machine: machine.name.clone() })
+                    return
+                }
+            }
+        }
+    }
+}
+
+priv fn add_hosts(base: str, parts: Vec<fleet.Part>, mut files: Vec<fleet.File>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if !parts.any({ p => !p.hosts.is_empty() }) { return }
+    let text = std.sys.Fs.read_text("$base/etc/hosts")?
+    if !text.ends_with("\n") { text.push("\n") }
+    for p in parts {
+        for line in p.hosts { text.push("$line\n") }
+    }
+    files.push(fleet.File { path: "/etc/hosts", text })
+}

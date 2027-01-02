@@ -110,6 +110,8 @@ u21_zone_in_box() {
   [[ $box_tz == CET || $box_tz == CEST ]] || { echo "expected CET/CEST in box, got '$box_tz'"; return 1; }
 
   config_ew "" "" "Asia/Tokyo" || return
+  box_tz=$(in_vm 'agos box run --name tzbox -- date +%Z </dev/null' </dev/null 2>&1) || { echo "box date failed: $box_tz"; return 1; }
+  [[ $box_tz == CET || $box_tz == CEST ]] || { echo "running box lost Berlin, got '$box_tz'"; return 1; }
   box_tz=$(in_vm 'agos box rm --name tzbox >/dev/null 2>&1 || true; agos box run --name tzbox -- date +%Z </dev/null' </dev/null 2>&1) || { echo "box date failed: $box_tz"; return 1; }
   [[ $box_tz == JST ]] || { echo "expected JST in box, got '$box_tz'"; return 1; }
   ew_rm_box tzbox || return

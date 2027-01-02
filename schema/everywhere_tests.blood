@@ -118,6 +118,11 @@ test "hosts accepts valid IPv4 and IPv6 lines and refuses bad addresses, localho
         "192.0.2.10 localhost",
         "192.0.2.10 sub.localhost",
         "192.0.2.10 box",
+        "192.0.2.10 good.internal LOCALHOST",
+        "192.0.2.10 Box.",
+        "192.0.2.10 good.internal #comment",
+        "192.0.2.10 good.internal\rhidden",
+        "192.0.2.10 good.internal\talias",
         "192.0.2.10 good.internal bad\nline",
         "192.0.2.10 good.internal\\",
     ]
@@ -126,6 +131,10 @@ test "hosts accepts valid IPv4 and IPv6 lines and refuses bad addresses, localho
         assert found.len() == 1
         assert explain(found[0]).contains("hosts")
     }
+    let prefix = "sk-"
+    let pasted = "${prefix}abcdefghijklmnopqrstuv"
+    let found = problems(ew_machine([Part { hosts: ["192.0.2.10 $pasted"] }]))
+    assert found.len() == 1 && !explain(found[0]).contains(pasted)
 }
 
 test "U21 timezone uses the existing Machine.timezone field and refuses traversal" {

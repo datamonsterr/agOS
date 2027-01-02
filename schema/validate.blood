@@ -248,6 +248,7 @@ pub fn problems(machine: Machine) -> Vec<Invalid> {
     }
     let found: Vec<Invalid> = []
     for part in machine.parts {
+        check_everywhere(m.name, part, mut found)
         for text in part.refused { found.push(.Area { text: "machine \"${m.name}\": $text" }) }
         for image in part.images {
             if (try container_image(image)) is .Err(problem) {
