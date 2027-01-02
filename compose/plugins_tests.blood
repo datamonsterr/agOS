@@ -584,7 +584,7 @@ test "H16 plugin MCP skips invalid shell export keys and reserved CLAUDE_PLUGIN_
         std.sys.write_text("$PLUG_DIR/skills/s1/SKILL.md", "---\nname: s1\ndescription: S1\n---\nBody\n")?
         std.sys.write_text(
             "$PLUG_DIR/.mcp.json",
-            "{\"badkey\":{\"command\":\"/bin/m\",\"env\":{\"BAD-KEY\":\"$${TOK}\"}},\"resroot\":{\"command\":\"/bin/m\",\"env\":{\"CLAUDE_PLUGIN_ROOT\":\"/elsewhere\"}},\"good\":{\"command\":\"/bin/m\",\"env\":{\"API_KEY\":\"$${TOK}\"}}}",
+            "{\"emptykey\":{\"command\":\"/bin/m\",\"env\":{\"\":\"$${TOK}\",\"ALSO-BAD\":\"MARKER-$${TOK}\"}},\"badkey\":{\"command\":\"/bin/m\",\"env\":{\"BAD-KEY\":\"$${TOK}\"}},\"resroot\":{\"command\":\"/bin/m\",\"env\":{\"CLAUDE_PLUGIN_ROOT\":\"/elsewhere\"}},\"good\":{\"command\":\"/bin/m\",\"env\":{\"API_KEY\":\"$${TOK}\"}}}",
         )?
         let m = machine([])
         m.home.agents.plugins = [fleet.Plugin { name: "envchk", from: "p/envchk" }]
@@ -593,10 +593,13 @@ test "H16 plugin MCP skips invalid shell export keys and reserved CLAUDE_PLUGIN_
         let (loaded, errs) = load_plugins(m, folders, Map.new())?
         assert errs == []
         assert loaded[0].warnings.any { w => w.contains("badkey") && w.contains("BAD-KEY") }
+        assert loaded[0].warnings.any { w => w.contains("emptykey") && w.contains("Codex") }
+        assert !std.text.join(loaded[0].warnings, "\n").contains("MARKER")
         assert loaded[0].warnings.any { w => w.contains("resroot") && w.contains("CLAUDE_PLUGIN_ROOT") }
         let t = tree(BASE, m, index(), [], folders)?
         let cfg = text_of(t, "home/agents/codex/config.toml")?
         assert cfg.contains("[mcp_servers.good]") && !cfg.contains("[mcp_servers.badkey]") && !cfg.contains("[mcp_servers.resroot]")
+        assert !cfg.contains("emptykey") && !cfg.contains("MARKER")
         let oc = text_of(t, "home/agents/opencode/opencode.json")?
         assert oc.contains("\"good\"") && !oc.contains("\"resroot\"")
     }

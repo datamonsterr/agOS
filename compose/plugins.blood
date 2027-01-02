@@ -358,13 +358,13 @@ priv fn read_mcp_file(path: str, plugin_name: str, root: str, has_codex: bool, h
                 }
                 continue
             }
-            let bad_key = ""
+            let cx_ok = has_codex
             for (k, p) in env_entries {
-                if has_var(p) && !(single_var(p) is .Some(vn) && vn == k) && !is_env_ident(k) { bad_key = k.clone(); break }
-            }
-            let cx_ok = has_codex && bad_key.is_empty()
-            if has_codex && !bad_key.is_empty() {
-                res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" uses invalid shell variable name \"$bad_key\" and is skipped for Codex")
+                if cx_ok && has_var(p) && !is_env_ident(k) {
+                    res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" uses invalid shell variable name ${quote(k)} and is skipped for Codex")
+                    cx_ok = false
+                    break
+                }
             }
             if cx_ok || has_oc { for vn in vars { res.vars.push((sname.clone(), vn.clone())) } }
             if cx_ok { res.codex.push((sname.clone(), build_program_codex(root, cmd_parts, arg_parts, env_entries, vars))) }
