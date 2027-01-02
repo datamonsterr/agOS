@@ -1,8 +1,24 @@
 {
+  "agy": {
+    "version": "1.6.7",
+    "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/linux-x64/cli_linux_x64.tar.gz",
+    "hash": "sha256-W5d2FAAcy5RjdTuJBzx4rSo4yx8o9BFRL58XZOjX9Zc=",
+    "program": "agy",
+    "archive": "tar.gz",
+    "bin": "antigravity"
+  },
   "claude-code": {
     "version": "2.1.352",
     "url": "https://downloads.claude.ai/claude-code-releases/2.1.352/linux-x64/claude",
     "hash": "sha256-ySiPhNN3zlaRQjbrliJU4uUFp/xkfKdwhfoW53YdOOc=",
     "program": "claude"
+  },
+  "github-copilot-cli": {
+    "version": "1.0.129",
+    "url": "https://github.com/github/copilot-cli/releases/download/v1.0.129/copilot-linux-x64.tar.gz",
+    "hash": "sha256-tQWjImh2VD5fJKIP4AkWuA7OjTSaeOerbTfcs2i934c=",
+    "program": "copilot",
+    "archive": "tar.gz",
+    "bin": "copilot"
   }
 }

@@ -67,4 +67,13 @@ rm later.json
 printf '#!/bin/sh\nfor a; do case $a in of=*) exit 0;; esac; done\nexec %s "$@"\n' "$(command -v dd)" >bin/dd
 chmod +x bin/dd
 try "a stick that loses data" "other bytes" . sdx
+# dev/stick split produces reassemblable chunks with valid SHA256SUMS.
+AGOS_SPLIT_SIZE=4M dev/stick split >/dev/null
+(
+  cd .agos/stick-parts
+  cat agos-stick.iso.part-* >agos-stick.iso
+  sha256sum -c --quiet SHA256SUMS
+  cmp -s agos-stick.iso ../agos-stick.iso
+)
+echo "ok: split and reassemble"
 exit "$failed"

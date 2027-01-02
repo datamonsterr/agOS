@@ -24,7 +24,7 @@ sidebar: { order: 3 }
 | `nix/installed.nix` | What a machine from the installer has more than one of the fleet |
 | `nix/installer-hardware.nix` | Drivers of the stick and of the machines that it installs |
 | `nix/firmware.nix` | The firmware for the parts of a PC, for the same two |
-| `nix/server.sh`, `nix/tailscale.sh` | Download, check and run the servers of the installer |
+| `nix/server.sh`, `nix/maker-agents.sh`, `nix/tailscale.sh` | Download, verify and run the servers and first-boot maker coding agents (`claude`, `agy`, `copilot`) |
 | `installer/` | The list of tools to choose from, the config that it makes, and the installation on a disk |
 | `nix/agos/` | Activation, checks, command dispatch and updates |
 | `boxes/__main__.py` | Box command parsing and dispatch |

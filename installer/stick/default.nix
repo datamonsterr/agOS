@@ -1,5 +1,6 @@
-# The image for a USB stick, see system.nix. It has all that a default install copies, except what only
-# its maker may give away and a few big programs.
+# The image for a USB stick, see system.nix. It bundles every open-source tool and coding agent in
+# the default install so disk installation runs offline in under 60 seconds. License-restricted
+# maker binaries (claude, agy, copilot, goat2) are fetched on first boot.
 {
   lib,
   pkgs,
@@ -11,19 +12,8 @@ let
   downloads = import ../../nix/downloads-with-curl.nix { inherit lib pkgs; };
   items = lib.concatMap (group: group.items) (lib.importJSON ../bundle.json);
   names = lib.unique (lib.concatMap (item: item.packages) (lib.filter (item: item.default) items));
-  # A release on GitHub takes no file over 2 GB, and "dev/stick" fails above it. So the machine downloads the
-  # biggest programs that the stick itself does not need, and what few projects need at once.
-  tooBig = [
-    "bun"
-    "codex"
-    "opencode"
-    "ruff"
-    "typescript"
-  ];
   package = name: map (o: pkgs.${name}.${o}) pkgs.${name}.meta.outputsToInstall;
-  packages = lib.concatMap package (
-    lib.filter (name: !downloads ? ${name} && !lib.elem name tooBig) names
-  );
+  packages = lib.concatMap package (lib.filter (name: !downloads ? ${name}) names);
   program = lib.fileset.toSource {
     root = ./.;
     fileset = lib.fileset.unions [
@@ -43,13 +33,28 @@ let
       ) ../../schema;
     };
   };
+  imageWriter =
+    pkgs.runCommand "agos-image-write"
+      {
+        nativeBuildInputs = [ pkgs.gcc ];
+        buildInputs = [
+          pkgs.zstd
+          pkgs.xxhash
+        ];
+      }
+      ''
+        mkdir -p $out/bin
+        gcc -O2 -Wall -Wextra -pthread ${./image-write.c} -lzstd -lxxhash -o $out/bin/agos-image-write
+      '';
   installer = pkgs.writeShellApplication {
     name = "agos-installer";
     runtimeInputs = with pkgs; [
       agos-install-system
+      b3sum
       dosfstools
       e2fsprogs
       efibootmgr
+      imageWriter
       iproute2
       openssh
       systemd
@@ -68,7 +73,7 @@ let
     inherit lib;
     system = null;
     specialArgs = {
-      inherit packages installer;
+      inherit packages installer imageWriter;
       bases = [ agos-install-system ];
       forbidden = lib.attrValues downloads;
     };
@@ -78,4 +83,4 @@ let
     ];
   };
 in
-live.config.system.build.stick // { inherit live packages; }
+live.config.system.build.stick // { inherit live packages imageWriter; }

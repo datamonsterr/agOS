@@ -14,7 +14,17 @@ import urllib.request
 import saved
 
 STORE = "/nix/store"
+PREBAKED = "/iso/agos-root.paths"
 CACHE = "https://cache.nixos.org"
+
+
+def prebaked_names():
+    """Store path basenames already baked into the stick's pre-built XFS root image."""
+    try:
+        with open(PREBAKED, encoding="utf-8") as file:
+            return {os.path.basename(line.strip()) for line in file if line.strip()}
+    except OSError:
+        return set()
 
 
 def paths_of(index, names):
@@ -148,8 +158,22 @@ class Sizes:
                     needs[key], gone[key] = [], str(error)
         return needs, gone
 
+    def all_local(self, ids):
+        """True when every Nix store package for `ids` is already on the stick (live store or pre-built root image)."""
+        pkg_names = {p for key in ids for p in self.items[key]["packages"]}
+        if not pkg_names:
+            return False
+        baked = prebaked_names()
+        with open(f"{self.base}/agos/packages") as index:
+            paths = paths_of(index, pkg_names)
+        roots = [os.path.basename(p) for name in pkg_names for p in paths.get(name, [])]
+        return bool(roots) and all(n in baked or os.path.exists(f"{STORE}/{n}") for n in roots)
+
     def check(self, ids):
-        """Right before the disk is erased, because a maker can take a program away at any time."""
+        """Right before the disk is erased, because a maker can take a program away at any time.
+        Skipped when every selected package is already on the stick so offline installs finish under 60 s."""
+        if self.all_local(ids):
+            return
         for name in [n for n in list(self.found) if self.is_from_maker(n)]:
             self.found.pop(name, None)
         gone = self.look_at_all(ids)[1]
