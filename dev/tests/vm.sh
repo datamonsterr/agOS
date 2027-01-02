@@ -94,6 +94,8 @@ wait_server_callback() { # MATCH TIMEOUT_SECS
 }
 
 setup_vm_fixtures() {
+  # Register host-built guest image and qemu_kvm in the VM store DB so apply works offline.
+  know "${built[@]}" || return
   guest_dir=${built[0]}
   qemu_dir=${built[1]}
   [[ -s $guest_dir/guest.qcow2 && -s $guest_dir/guest-deaf.qcow2 ]] || {
@@ -208,7 +210,7 @@ refuse_pre_switch() { # LABEL PARTS_BLOOD PATTERN
 
 refuses_bad_vm_names_and_inputs() {
   refuse_pre_switch "shell semicolon in name" "vm(\"a;id\", \"$work_dir/box.qcow2\", 128, [])" "a;id|name" || return
-  refuse_pre_switch "command substitution in name" "vm(\"a\$\$(id)\", \"$work_dir/box.qcow2\", 128, [])" "name" || return
+  refuse_pre_switch "command substitution in name" "vm(\"a\$\$(id)\", \"$work_dir/box.qcow2\", 128, [])" 'a\$\(id\)' || return
   refuse_pre_switch "systemd specifier in name" "vm(\"a%i\", \"$work_dir/box.qcow2\", 128, [])" "a%i|name" || return
   refuse_pre_switch "space in name" "vm(\"a b\", \"$work_dir/box.qcow2\", 128, [])" "a b|name" || return
   refuse_pre_switch "relative disk path" "vm(\"box\", \"relative.qcow2\", 128, [])" "relative\\.qcow2|disk" || return
@@ -221,7 +223,7 @@ guest_boots_uefi_and_networks() {
   local body boot_timeout=30 base_kernel out
   [[ $accel == tcg ]] && boot_timeout=60
   body=$(wait_guest_info "$guest_port_a" "$boot_timeout") || {
-    in_vm 'sudo journalctl -b -u vm-box.service -n 30 --no-pager </dev/null' || true
+    in_vm 'sudo journalctl -b -u vm-box.service -n 30 --no-pager </dev/null; sudo tail -n 60 /var/lib/vm-box/*.log 2>/dev/null </dev/null || true' || true
     return 1
   }
   echo "$body"
