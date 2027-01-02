@@ -31,6 +31,9 @@ refuse "port 22" 's/open_ports: \[\]/open_ports: [22]/' 'machine "vm": port 22'
 # dev/check again, and the longest part of it.
 mkdir "$work/two"
 tar -C "$repo" -c --exclude=./.git --exclude=./.agos --exclude=./docs/node_modules --exclude=./docs/dist . | tar -C "$work/two" -x
+# The tests themselves run beside this one already. Here only the two broken things count, and that both are reported.
+for test in "$work"/two/setup/test-*.sh; do printf '#!/bin/sh\nexit 0\n' >"$test"; done
+for test in "$work"/two/installer/test_*.py; do : >"$test"; done
 echo '[]' >"$work/two/generated/fleet.json"
 echo 'exit $unquoted' >>"$work/two/setup/blood.sh"
 for _ in $(seq 70); do echo 'exit $unquoted' >>"$work/two/dev/why"; done

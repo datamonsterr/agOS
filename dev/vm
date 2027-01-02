@@ -104,7 +104,7 @@ login() { # FILE WITH THE HOST KEY, WHAT TO DO WITH ANOTHER KEY, COMMAND...
   shift 2
   ssh -F none -i "$state/key" -o IdentitiesOnly=yes -o IdentityAgent=none -p "${port:-$first_port}" -o BatchMode=yes -o ConnectTimeout="$ssh_wait" -o ServerAliveInterval=2 -o ServerAliveCountMax=10 \
     -o HostKeyAlias="$host_name" -o UserKnownHostsFile="$file" -o StrictHostKeyChecking="$other" -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no \
-    -o LogLevel=ERROR agent@127.0.0.1 "$@"
+    -o LogLevel="${ssh_says:-ERROR}" agent@127.0.0.1 "$@"
 }
 in_vm() {
   local pid since session new status=0
@@ -213,7 +213,7 @@ up() {
       ((file < 3 || file == 255)) || eval "exec $file>&-"
     done
     me=$BASHPID && since=$(began "$me") && echo "$me $since $port" >process || exit
-    TMPDIR=$state NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid ${extra_qemu:-}" QEMU_KERNEL_PARAMS="$params agos.vm=$state:" \
+    TMPDIR=$state NIX_DISK_IMAGE=$state/disk.qcow2 QEMU_OPTS="-pidfile $state/pid -qmp unix:$state/qmp,server=on,wait=off ${extra_qemu:-}" QEMU_KERNEL_PARAMS="$params agos.vm=$state:" \
       QEMU_NET_OPTS="hostfwd=tcp:127.0.0.1:$port-:22" exec setsid "${as[@]}" "$start"
   ) </dev/null >"$state/console.log" 2>&1 &
   if [[ -n ${4:-} ]]; then

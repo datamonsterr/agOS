@@ -286,13 +286,14 @@ pub fn tree(
     t
 }
 
-/// The same, ready for the store.
+/// The same, ready for the store. `others` are the machines that agos-guard asks whether they can log in here.
 pub fn system(
     base: str,
     m: fleet.Machine,
     index: Index,
     source: Vec<Source>,
     folders: Map<str, str>,
+    others: Vec<str> = [],
     archives: Map<str, str> = Map.new(),
     preloaded: Option<Vec<LoadedPlugin>> = .None,
 ) -> Ready needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
@@ -300,5 +301,7 @@ pub fn system(
     known.push(base.clone())
     known.append_cloned(folders.values())
     known.append_cloned(archives.values())
-    ready(tree(base, m, index, source, folders, archives, preloaded)?, "agos-${m.name}", known)
+    let t = tree(base, m, index, source, folders, archives, preloaded)?
+    if !others.is_empty() { t.put_text("agos/others", "${std.text.join(others, "\n")}\n") }
+    ready(t, "agos-${m.name}", known)
 }

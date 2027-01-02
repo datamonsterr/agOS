@@ -256,6 +256,13 @@
         };
         dev-release-key = dev.releaseKey;
         dev-lockout = (devVm { services.openssh.enable = lib.mkForce false; }).toplevel;
+        # A second key opens this one too, and then only that one.
+        dev-both-keys =
+          (devVm { users.users.agent.openssh.authorizedKeys.keys = [ dev.otherPublicKey ]; }).toplevel;
+        dev-new-key =
+          (devVm { users.users.agent.openssh.authorizedKeys.keys = lib.mkForce [ dev.otherPublicKey ]; })
+          .toplevel;
+        dev-other-key = dev.otherKey;
         # For dev/tests/backup.sh, so the VM runs backups without the internet.
         restic = pkgs.restic;
         # For dev/stick test. The same QEMU as for dev/vm.

@@ -49,7 +49,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
         for lp in loaded_plugs {
             for w in lp.warnings { std.sys.Stdio.eprintln("agos apply: warning: $w") }
         }
-        let new = system(base, all[at], index, config.source, config.folders, config.archives, .Some(loaded_plugs))?
+        let others: Vec<str> = []
+        if !config.others.is_empty() {
+            for name in config.others { if name != args[1] { others.push(name.clone()) } }
+        } else {
+            for m in all { if m.name != args[1] { others.push(m.name.clone()) } }
+        }
+        let new = system(base, all[at], index, config.source, config.folders, others, config.archives, .Some(loaded_plugs))?
         std.sys.Fs.write(args[2], std.bytes.Bytes.into_vec(move new.archive))?
         std.sys.Stdio.write_out("${new.path}\n")?
         0
@@ -71,6 +77,7 @@ priv struct Config {
     problems: Vec<str> = []
     folders: Map<str, str> = Map.new()
     archives: Map<str, str> = Map.new()
+    others: Vec<str> = []
 }
 
 priv struct Wrong { text: str }

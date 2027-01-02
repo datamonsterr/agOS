@@ -328,6 +328,34 @@ in
     };
   };
 
+  # After a restart in the trial of a change. Before it, agos-guard starts itself.
+  systemd.services.agos-guard = {
+    description = "Go back when nobody can log in";
+    wantedBy = [ "multi-user.target" ];
+    after = [
+      "network.target"
+      "sshd.service"
+    ];
+    unitConfig.ConditionPathExists = "/nix/var/agos-guard/trial.json";
+    unitConfig.StartLimitIntervalSec = 0;
+    # A switch must not stop who watches it.
+    restartIfChanged = false;
+    stopIfChanged = false;
+    serviceConfig = {
+      # That of the good system, because the one on trial can be broken.
+      ExecStart = "/nix/var/agos-guard/tools/agos-guard watch";
+      Type = "notify";
+      NotifyAccess = "main";
+      Restart = "on-failure";
+      RestartForceExitStatus = "SIGHUP SIGINT SIGTERM SIGPIPE";
+      RestartSec = 1;
+      WatchdogSec = 20;
+      OOMScoreAdjust = -900;
+    };
+  };
+  # The network that it logs in from has no DHCP.
+  networking.dhcpcd.denyInterfaces = [ "agos-guard" ];
+
   # How agents hear about boxes.
   environment.etc."claude-code/CLAUDE.md".source = ../boxes/for-agents.md;
   # Compose adds the profile's links next to the machine's own files.
@@ -358,6 +386,7 @@ in
     agos.helloScreen
     agos.apply
     agos.evaluate
+    agos.guard
     agos.home
     agos.mcp
     agos.undo
@@ -402,12 +431,14 @@ in
   services.openssh = {
     openFirewall = false;
     enable = true;
+    # Only root writes there. It has a key only during the trial of a change, see agos/guard.py.
+    authorizedKeysFiles = [ "/run/agos-guard/keys/%u" ];
     settings = {
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
       PermitRootLogin = "no";
       # agos-check tries logins that must fail. Without this, sshd blocks the machine itself after some.
-      PerSourcePenaltyExemptList = "127.0.0.1,::1";
+      PerSourcePenaltyExemptList = "127.0.0.1,::1,198.51.100.2,2001:db8:a905::2";
     };
   };
   users.mutableUsers = false;

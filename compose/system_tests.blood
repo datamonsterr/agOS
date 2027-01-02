@@ -151,7 +151,7 @@ test "the first package wins, and the insides of wrapped programs stay hidden" {
 test "the new system keeps the base and its packages in the store, and no others" {
     provide { std.sys.MemFs } {
         store()?
-        let new = system(BASE, machine(["ripgrep"]), index(), [], Map.new())?
+        let new = system(BASE, machine(["ripgrep"]), index(), [], Map.new(), [])?
         let all = std.text.from_utf8_lossy(new.archive.view_of())
         assert all.contains(BASE) && all.contains(RG) && !all.contains(FD)
         assert references(new.archive.view_of(), [BASE, RG, FD]) == [RG, BASE]
@@ -252,7 +252,7 @@ test "H15 each folder has one home link and stays in the store with its system" 
         assert leaf_of(t, "home/files/.config/themes/night")? == .Link { to: RG }
         assert text_of(t, "agos/home")? == ".config/rc\n.config/themes/night\n"
         assert text_of(t, "agos/folders")? == std.json.encode(folders)
-        let new = system(BASE, m, index(), [], folders)?
+        let new = system(BASE, m, index(), [], folders, [])?
         assert references(new.archive.view_of(), [BASE, RG, FD]) == [RG, BASE]
     }
 }

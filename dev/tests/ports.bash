@@ -27,7 +27,7 @@ Part { ports: [
   Port { number: 8090 },
   Port { number: 8092, from: "192.0.2.2" },
   Port { number: 8092, from: "2001:db8:1::2" },
-  Port { number: 8093, from: "198.51.100.0/24" },
+  Port { number: 8093, from: "203.0.113.0/24" },
   Port { number: 8093, from: "2001:db8:2::/64" },
   Port { number: 8094, from: "p1" },
   Port { number: 8095, udp: true },
@@ -174,14 +174,14 @@ ip -n ns2 -6 route add default via 2001:db8:1::1
 
 ip netns add ns3
 ip link add p2 type veth peer name n3 netns ns3
-ip addr add 198.51.100.1/24 dev p2
+ip addr add 203.0.113.1/24 dev p2
 ip addr add 2001:db8:2::1/64 dev p2 nodad
 ip link set p2 up
 ip -n ns3 link set lo up
-ip -n ns3 addr add 198.51.100.2/24 dev n3
+ip -n ns3 addr add 203.0.113.2/24 dev n3
 ip -n ns3 addr add 2001:db8:2::2/64 dev n3 nodad
 ip -n ns3 link set n3 up
-ip -n ns3 route add default via 198.51.100.1
+ip -n ns3 route add default via 203.0.113.1
 ip -n ns3 -6 route add default via 2001:db8:2::1
 
 py=$(readlink -f "$(command -v python3 || true)" || true)
@@ -209,7 +209,7 @@ for port in 443 8097 8098; do
     exit 1
   }
 done
-timeout 5 bash -c "until ip netns exec ns3 '$py' /run/agos-port-probe.py tcp-cli 198.51.100.2 443 '' WHO 0.5 >/dev/null 2>&1; do sleep 0.1; done" || {
+timeout 5 bash -c "until ip netns exec ns3 '$py' /run/agos-port-probe.py tcp-cli 203.0.113.2 443 '' WHO 0.5 >/dev/null 2>&1; do sleep 0.1; done" || {
   echo "ns3 listener on port 443 did not start:"
   journalctl -u agos-port-ns3 --no-pager -n 20 || true
   exit 1
@@ -267,7 +267,7 @@ echo "$pod_gw" >/run/agos-podman-gw
 net_cidr=$("$py" -c "import ipaddress, sys; print(ipaddress.ip_interface(sys.argv[1]).network)" "$pod_cidr")
 echo "$net_cidr" >/run/agos-podman-cidr
 ip -n ns2 route replace "$net_cidr" via 192.0.2.1
-ip -n ns3 route replace "$net_cidr" via 198.51.100.1
+ip -n ns3 route replace "$net_cidr" via 203.0.113.1
 
 for port in 8110 8114 8115; do
   timeout 10 bash -c "until '$py' /run/agos-port-probe.py tcp-cli 127.0.0.1 $port '' WHO 0.5 >/dev/null 2>&1; do sleep 0.1; done" || {

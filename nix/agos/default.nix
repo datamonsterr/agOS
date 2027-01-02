@@ -15,6 +15,7 @@
   gnutar,
   iproute2,
   iptables,
+  iputils,
   jq,
   kmod,
   nix,
@@ -80,6 +81,7 @@ rec {
     runtimeInputs = [
       activate
       evaluate
+      guard
       coreutils
       findutils
       gnused
@@ -114,6 +116,22 @@ rec {
     #!${lib.getExe python3} -IS
     RUNUSER = "${lib.getExe' util-linux "runuser"}"
     ${builtins.readFile ./home.py}
+  '';
+  guard = writeScriptBin "agos-guard" ''
+    #!${lib.getExe python3} -IS
+    import os
+    os.environ["PATH"] = "${
+      lib.makeBinPath [
+        coreutils
+        iproute2
+        iptables
+        iputils
+        openssh
+        systemd
+        util-linux
+      ]
+    }"
+    ${builtins.readFile ./guard.py}
   '';
   mcp = writeScriptBin "agos-mcp" ''
     #!${lib.getExe python3} -IS
@@ -178,6 +196,7 @@ rec {
       coreutils
       findutils
       gnugrep
+      guard
       kmod
       loadPorts
       nix

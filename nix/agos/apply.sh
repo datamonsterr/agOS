@@ -15,6 +15,13 @@ if [[ ${1:-} == --evaluated ]]; then
   fleet=$(cat)
   intact=${2:-}
 else
+  # Who can log in now? To ask takes as long as to read the config. During a trial, guard.py knows it already.
+  if [[ ! -e /run/agos-guard/trial.json ]]; then
+    sudo=() tool=/run/current-system/sw/bin/agos-guard
+    [[ $EUID == 0 ]] || sudo=(sudo -n)
+    [[ -x $tool ]] || tool=agos-guard
+    "${sudo[@]}" "$tool" look </dev/null >/dev/null 2>&1 &
+  fi
   fleet=$(AGOS_APPLY_MACHINE=$(</proc/sys/kernel/hostname) agos-evaluate --with-source "${1:-.}")
   # Folders, folder skills, plugins and archives need folders.py as the caller.
   if [[ $fleet =~ \"from\":\"[^\"] || $fleet =~ \"archive\":\{ ]]; then
@@ -46,6 +53,14 @@ fi
 work=$(mktemp -d -p /run agos-apply.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 
+# As in agos-activate: who waits lets agos-guard go first: nobody can log in then. It needs less than 2 minutes.
+take_lock() {
+  (umask 077; : >>/run/agos-activate.lock)
+  # Who can open it can also hold it.
+  chmod 600 /run/agos-activate.lock
+  exec 9<>/run/agos-activate.lock
+  until flock 9 && [[ -z $(find /run/agos-guard/first -mmin -2 2>/dev/null) ]]; do flock -u 9; sleep 0.2; done
+}
 compose() { "$from/agos/compose" "$from" "$(</proc/sys/kernel/hostname)" "$@" <<<"$fleet" || return 1; }
 show_nix() {
   local status=0
@@ -272,8 +287,7 @@ get_packages() {
 while true; do
   get_packages
   got=$from
-  exec 9>/run/agos-activate.lock
-  flock 9
+  take_lock
   now=$(realpath /run/current-system)
   from=${base:-$(readlink "$now/base" || echo "$now")}
   [[ $from != "$got" ]] || break

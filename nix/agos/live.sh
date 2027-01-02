@@ -64,6 +64,7 @@ write_etc() {
   ((status == 0)) && [[ $output != *'could not'* && $output != *'may fail'* ]]
 }
 
+# shellcheck disable=SC2154 # "what" and "limit" are from activate.sh
 live_folders() { # check|apply|back NEW OLD...
   local mode=$1 new=$2 folder from steps=()
   shift 2
@@ -83,9 +84,15 @@ live_folders() { # check|apply|back NEW OLD...
     done
   fi
   for folder in modules sysctl tmpfiles udev dbus sshd; do
-    [[ -z ${changes[$folder]-} ]] || steps+=("$folder")
+    # On the way back, sshd starts again with the other services, see activate.sh.
+    [[ -z ${changes[$folder]-} || $folder == sshd && ${what:-} == --back ]] || steps+=("$folder")
   done
-  ((${#steps[@]} == 0)) || python3 -IS "$LIVE_FILES" "$mode" "${steps[*]}" "$new" "$@"
+  # One command that hangs leaves time for the next step, also on the way back.
+  if ((${#steps[@]})); then
+    local run=()
+    [[ ${what:-} != --back ]] || run=(timeout "${limit:-8}")
+    LIVE_SECONDS=$((${limit:-60} < 40 ? ${limit:-60} / 4 : 10)) "${run[@]}" python3 -IS "$LIVE_FILES" "$mode" "${steps[*]}" "$new" "$@"
+  fi
 }
 
 # Commands in this manager need the agent's bus and runtime directory.

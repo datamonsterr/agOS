@@ -83,6 +83,7 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 | `agos-activate SYSTEM` | Test a system store path and make it the boot default on success |
 | `agos apply [FOLDER]` | Evaluate and switch the local machine. Use `--base SYSTEM` before the folder to replace the base. Exit 3 means a package download failed or a home file blocked the switch. Check the reported path and try again |
 | `agos undo` | Restore the previous system generation |
+| `agos guard` | Show which change is on trial, and why the last one went back. `agos guard accept` ends the trial. `agos guard skip` lets the next change go on without one, when the login cannot be tested |
 | `agos search WORD` | Search the local index by package or program name |
 | `agos evaluate [FOLDER]` | Print fleet JSON from a config directory (default current directory) |
 | `agos mcp` | Serve agOS system tools (`status`, `check`, `search`, `config_read`, `apply`, `undo`) over MCP stdio |

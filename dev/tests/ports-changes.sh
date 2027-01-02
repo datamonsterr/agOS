@@ -184,14 +184,14 @@ try_conn() { # UNIT HOST PORT
 # Opposite first: net-yes reaches ns2 (v4, v6) and ns3 (v4).
 try_conn net-yes 192.0.2.2 443 | grep -q '^t443:' || miss "net-yes could not reach 192.0.2.2:443"
 try_conn net-yes 2001:db8:1::2 443 | grep -q '^t443:' || miss "net-yes could not reach [2001:db8:1::2]:443"
-try_conn net-yes 198.51.100.2 443 | grep -q '^t443:' || miss "net-yes could not reach 198.51.100.2:443"
+try_conn net-yes 203.0.113.2 443 | grep -q '^t443:' || miss "net-yes could not reach 203.0.113.2:443"
 # IPAddressDeny=any blocks v4, v6, and ns3.
 if try_conn net-no 192.0.2.2 443 >/dev/null 2>&1; then miss "net-no reached 192.0.2.2:443"; fi
 if try_conn net-no 2001:db8:1::2 443 >/dev/null 2>&1; then miss "net-no reached [2001:db8:1::2]:443"; fi
-if try_conn net-no 198.51.100.2 443 >/dev/null 2>&1; then miss "net-no reached 198.51.100.2:443"; fi
+if try_conn net-no 203.0.113.2 443 >/dev/null 2>&1; then miss "net-no reached 203.0.113.2:443"; fi
 # IPAddressDeny=192.0.2.0/24 blocks ns2 but allows ns3.
 if try_conn net-sub 192.0.2.2 443 >/dev/null 2>&1; then miss "net-sub reached denied 192.0.2.2:443"; fi
-try_conn net-sub 198.51.100.2 443 | grep -q '^t443:' || miss "net-sub could not reach allowed 198.51.100.2:443"
+try_conn net-sub 203.0.113.2 443 | grep -q '^t443:' || miss "net-sub could not reach allowed 203.0.113.2:443"
 ((${#errs[@]} == 0)) || exit 1
 echo agos-ports-svc-deny-ok
 EOF

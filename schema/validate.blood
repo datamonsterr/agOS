@@ -72,6 +72,7 @@ priv fn service_problems(m: Machine, services: Vec<str>, paths: Vec<str>, mut fo
         let service = s.name.clone()
         // A user has at most 31 characters, and that of a service is "agos-NAME".
         if !s.is_user_slice() && (!is_host_name(s.name) || s.name.len() > 26) { found.push(.BadServiceName { name, service }) }
+        else if s.name == "agos" || s.name.starts_with("agos-") { found.push(.ServiceOfSystem { name, service }) }
         else if m.services.find_index({ o => o.name == s.name }) is .Some(j) && j != i {
             found.push(PartInvalid.DuplicateService { name, service, first: services[j].clone(), second: services[i].clone() }.to_invalid())
         }
@@ -299,6 +300,7 @@ pub fn explain(problem: Invalid) -> str {
         .BadSshKey { name, key } => "machine \"$name\": \"$key\" is not an SSH public key, such as the line in id_ed25519.pub"
         .BadPort { name, port } => "machine \"$name\": port $port must be 1 to 65535, except 22, which is set by ssh"
         .DuplicatePort { name, port } => "machine \"$name\": port $port is listed twice"
+        .ServiceOfSystem { name, service } => "machine \"$name\": service \"$service\": names with agos are for the system itself. Use another one"
         .BadServiceName { name, service } => "machine \"$name\": service \"$service\": use 1 to 26 of a-z, 0-9 and -, with no - at the start or end"
         .DuplicateService { name, service } => "machine \"$name\": two services have the name \"$service\""
         .NothingToRun { name, service } => "machine \"$name\": service \"$service\": run is empty"

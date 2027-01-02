@@ -109,6 +109,8 @@ check_access || failed=1
 
 # The valid rule before the broken one must not open a port either.
 write_ports "$open" '-A agos-ports -m owner --uid-owner no-such-user -j ACCEPT'
+# For agos-guard, this would be a switch that was cut off.
+agos-guard accept
 ln -sfn "$bad" /run/current-system.new && mv -Tf /run/current-system.new /run/current-system
 grep -q no-such-user /run/current-system/agos/ports4 || { echo "setup: broken rule missing from agos/ports4"; exit 1; }
 grep -q no-such-user /run/current-system/agos/ports6 || { echo "setup: broken rule missing from agos/ports6"; exit 1; }
