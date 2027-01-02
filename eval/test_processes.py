@@ -120,13 +120,14 @@ runpy.run_path(os.environ["SCANNER"], run_name="__main__")
             list(lines(ps, 99, "boot", set()))
 
     def test_exec(self):
-        # Two programs with the same kernel name. The echo from cat proves exec has completed.
+        # Set the name explicitly. Some executables change it themselves at startup.
         with tempfile.TemporaryDirectory() as folder:
             here = Path(folder)
             program = here / "stay"
             shutil.copy(shutil.which("bash"), program)
-            script = 'echo ready; read -r line; exec -a cat "$1"'
-            with subprocess.Popen([program, "-c", script, "bash", program],
+            script = 'echo ready; read -r line; exec "$1" -IS -c "$2"'
+            replacement = 'from pathlib import Path; Path("/proc/self/comm").write_text("stay"); print("now", flush=True); input()'
+            with subprocess.Popen([program, "-c", script, "bash", program, replacement],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
                 try:
                     def read(word):
@@ -135,10 +136,10 @@ runpy.run_path(os.environ["SCANNER"], run_name="__main__")
                         return code["task"](child.pid)._replace(uid=1000, parent=1)
                     first = read(b"ready\n")
                     # Replacing the file leaves the running image intact until exec.
-                    (here / "next").symlink_to(shutil.which("cat"))
+                    (here / "next").symlink_to(sys.executable)
                     (here / "next").replace(program)
                     self.assertEqual(code["task"](child.pid).image, first.image)
-                    child.stdin.write(b"go\nnow\n")
+                    child.stdin.write(b"go\n")
                     child.stdin.flush()
                     second = read(b"now\n")
                     self.assertEqual((first.name, first.start), (second.name, second.start))
