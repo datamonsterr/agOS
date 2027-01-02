@@ -32,7 +32,27 @@ echo first-copies-ok
 SH
 }
 
+unfinished_as_name() {
+  local part
+  make_ext4_mount /mnt/named 32 /run/named.img || return
+  part=$(backup_part unfinished '["/etc/hostname"]' /mnt/named daily "" "" "--keep-last 1")
+  config_backup "$part" || return
+  put_key backup-unfinished "RESTIC_PASSWORD=$bkp_pass"$'\n' || return
+  run_backup_unit unfinished || { unit_journal unfinished; return 1; }
+  in_vm 'sudo bash -se' <<'SH' | grep -Fx isolated
+set -euo pipefail
+repo=/etc/backup/unfinished
+"$repo" backup --quiet --tag other --tag unfinished /etc/hostname
+"$repo" backup --quiet --tag other --tag unfinished /etc/hostname
+systemctl start backup-unfinished.service
+"$repo" snapshots --json | jq -e 'map(.tags) | if length == 3 and all(.[]; index("unfinished"))
+  and (map(select(index("other"))) | length == 2) then true else error(tostring) end'
+echo isolated
+SH
+}
+
 tests() {
   know "${built[@]}" || return
   expect - "two simultaneous first copies leave one key and two snapshots in a healthy repository" two_first_copies
+  expect - "a backup named unfinished keeps its tag and leaves other partial copies alone" unfinished_as_name
 }

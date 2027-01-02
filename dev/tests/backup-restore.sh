@@ -46,8 +46,26 @@ new_target_with_same_name() {
   drop_ext4_mount /mnt/second /run/second.img || return
 }
 
+# --- special characters in password and folder path
+
+special_chars_in_password_and_folder() {
+  local part special_pass folder tok
+  special_pass="p a\$s'w\"ord-42"
+  folder="/srv/bkp sp'ace"
+  tok="special-ok-$((6 * 7))"
+  in_vm "sudo rm -rf \"$folder\" && sudo install -d -m 0755 \"$folder\" && printf '%s' '$tok' | sudo tee \"$folder/it.txt\" >/dev/null" || return
+  make_ext4_mount /mnt/agos-bkp-spec 32 /run/agos-bkp-spec.img || return
+  part=$(backup_part spec "[$(blood_str "$folder")]" "/mnt/agos-bkp-spec")
+  config_backup "$part" || return
+  put_key backup-spec "RESTIC_PASSWORD=$special_pass"$'\n' || return
+  run_backup_unit spec || { unit_journal spec; return 1; }
+  check_restored_file spec "$folder/it.txt" "$tok" || return
+  drop_ext4_mount /mnt/agos-bkp-spec /run/agos-bkp-spec.img || return
+}
+
 tests() {
   know "${built[@]}" || return
   expect - "a backup waits for a slow restore to release the repository" copy_during_restore
   expect - "a new disk gets a copy under the same name, then its disappearance is an error" new_target_with_same_name
+  expect - "a password with special characters and a folder with space and quote work" special_chars_in_password_and_folder
 }
