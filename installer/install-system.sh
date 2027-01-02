@@ -55,16 +55,44 @@ export TMPDIR=$work
 
 echo "step base"
 echo "progress 10 Copying agOS"
-nix copy --quiet --no-check-sigs --to "$root" "$base"
+# On a pre-built root image (Omarchy-style stick), base and default packages are already in $root's
+# store and registered in $root/nix/var/nix/db/db.sqlite. Check once in a batch to skip all copies.
+declare -A on_root=()
+if [[ -f $root/nix/var/nix/db/db.sqlite ]]; then
+  mapfile -t all_wanted < <(printf '%s\n' "$base"; printf '%s\n' "$packages" | grep . || true)
+  declare -A missing_root=()
+  while IFS= read -r inv; do
+    [[ -n $inv ]] || continue
+    missing_root["$inv"]=1
+  done < <(nix-store --store "$root" --check-validity --print-invalid "${all_wanted[@]}" 2>/dev/null || printf '%s\n' "${all_wanted[@]}")
+  for p in "${all_wanted[@]}"; do
+    [[ -z ${missing_root[$p]:-} && -e $root$p ]] && on_root["$p"]=1
+  done
+fi
+if [[ -z ${on_root[$base]:-} ]]; then
+  nix copy --quiet --no-check-sigs --to "$root" "$base"
+fi
 echo "step packages"
 echo "progress 45 Installing tools"
+declare -p on_root >/dev/null 2>&1 || declare -A on_root=()
 # Downloads from the maker, such as Claude Code, use the fixed hash in the base's recipe.
 mapfile -t paths <<<"$packages"
-copies=() recipes=()
+local_copies=() copies=() recipes=()
 for path in "${paths[@]}"; do
   [[ -n $path ]] || continue
-  if recipe=$(readlink -e "$base/agos/downloads/${path##*/}"); then recipes+=("$recipe"); else copies+=("$path"); fi
+  [[ -z ${on_root[$path]:-} ]] || continue
+  if recipe=$(readlink -e "$base/agos/downloads/${path##*/}"); then
+    recipes+=("$recipe")
+  elif [[ -e $path ]]; then
+    local_copies+=("$path")
+  else
+    copies+=("$path")
+  fi
 done
+# Paths already on the stick copy directly without any network lookup.
+if ((${#local_copies[@]} > 0)); then
+  nix copy --quiet --no-check-sigs --to "$root" "${local_copies[@]}"
+fi
 # As in nixos-install, the live store is a trusted source for paths it already has.
 realise() { [[ $# == 0 ]] || nix-store --store "$root" --extra-substituters 'auto?trusted=1' --realise "$@" >/dev/null; }
 # Not in one process: Nix runs a recipe in a fork of itself. What another thread has locked at that moment, for

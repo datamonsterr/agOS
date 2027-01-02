@@ -285,8 +285,8 @@ def pci_classes():
     return [read(f"{folder}/{d}/class") for d in os.listdir(folder)] if os.path.isdir(folder) else []
 
 
-def is_written(path, size, table=None, ends=256 * MIB, places=2000, length=64 << 10):
-    """Whether there is anything but zeros at the start, at the end, and at many places between. `table` is
+def is_written(path, size, table=None, ends=4 * MIB, places=128, length=64 << 10):
+    """Whether there is anything but zeros at the start, at the end, and at sampled places between. `table` is
     the kind of a list of partitions that has none in it: that list itself does not count. In doubt, there
     is something, so that a person gets a question."""
     skip_first, skip_last = {"gpt": (24 << 10, 24 << 10), "dos": (512, 0)}.get(table, (0, 0))
@@ -358,6 +358,6 @@ def scan(say=lambda text: None):
         disk["seq"] = read(f"/sys/block/{disk['name']}/diskseq")
         disk["card"] = read(f"/sys/block/{disk['name']}/device/type")
         if is_internal(disk) and not disk.get("children") and not disk.get("fstype"):
-            say(f"Reading {name(disk)}, {size_name(disk['size'])}, to see if it is empty. A slow disk can take a minute")
+            say(f"Reading {name(disk)}, {size_name(disk['size'])}, to see if it is empty")
             disk["written"] = is_written_now(disk)
     return disks

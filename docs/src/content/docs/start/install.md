@@ -22,6 +22,13 @@ dev/stick write /dev/sdX
 
 `lsblk` shows the name of your stick. The command shows what is on it and asks for the name again. It refuses every disk that is not on USB, and every disk that this computer uses. Without Nix here, `dev/remote HOST dev/stick` builds the image on another computer and brings it to `.agos/agos-stick.iso`.
 
+For GitHub Releases (2 GB per asset), `dev/stick split` creates `<2 GB` parts (`agos-stick.iso.part-*`) and `SHA256SUMS`. Reassemble and verify before flashing:
+
+```sh
+cat agos-stick.iso.part-* > agos-stick.iso
+sha256sum -c SHA256SUMS
+```
+
 On a Mac or Windows, write the image with a program such as balenaEtcher. It must write the image to the whole stick. A tool that starts image files from a stick, such as Ventoy, does not work.
 
 The stick then has a small drive with the name AGOS-STICK, which every system can open. Copy the public half of your SSH key to it, for example `id_ed25519.pub`, and the installer offers it.
@@ -32,26 +39,18 @@ Turn Secure Boot off in the firmware settings. Then start the computer from the 
 
 The installer first looks at the disks, and reads places on each one that looks empty. With a slow disk this takes a minute, and the page says so. A disk counts as empty when it has no partition, no file system, and nothing at its start, at its end and at 2,000 places between.
 
-## Answer the questions
+## Install in one screen
 
-Use the arrow keys, Space and Enter, or a mouse. There are six pages.
+The stick bundles a pre-built, sealed XFS root image (`agos-root.sfs`) containing the UEFI and BIOS base systems plus all default open-source coding agents, MCP servers, and CLI tools. During boot it verifies the image and warms it into RAM while you confirm the disk. At install time `agos-image-write` streams the zstd blocks across all CPU cores straight onto the disk, `xfs_growfs` expands the filesystem to fill the drive, and Blood `compose` writes your machine config and boot menu — finishing in under 60 seconds with no network required.
 
-1. **Is this computer ready?** It checks memory, network and clock. Without a cable, choose a Wi-Fi here.
-2. **Machine.** Its name and the time zone.
-3. **Disk.** Each internal disk, with what is on it. agOS uses the whole disk and cannot share it with another system. Only a single empty disk is chosen for you.
-4. **Software.** Start with **Recommended**, **Minimal** or **GOAT**, add your languages, and change single parts in the list. Most of the default choice is on the stick. The page counts what the machine still downloads.
-5. **Access.** Your SSH keys: from GitHub by user name, from the stick, or typed. A Tailscale key is optional. Compare the fingerprints with `ssh-keygen -lf KEY.pub`.
-6. **Erase and install.** Nothing on a disk changes before you press this button.
+There is one screen and no options to choose:
 
-![The page for the disk. The chosen one shows its partitions](../../../assets/install/disk.png)
+- **Defaults:** automatic hostname (`agos-1`, `agos-2`, …), automatic time zone (or `UTC` offline), and `auto_update: true`.
+- **Agents & control plane:** Codex, DeepSeek Harness (`dsh`), OpenCode, Gemini CLI, Pi, Qwen Code, Goose, Aider, plus GOAT 2, Claude Code, Antigravity (`agy`), and Copilot (fetched and SHA-256 verified from their makers in the background on first boot).
+- **MCP servers & best-practice profile:** `context7`, `agos` (`agos-mcp`), and `agos-box` wired into Claude Code, Codex, OpenCode, and GOAT 2, along with default agent instructions and Git settings.
+- **Access:** any `*.pub` file copied onto `AGOS-STICK` enables SSH automatically; without one, log in at the local console (passwordless autologin) or sign in to Tailscale. Wi-Fi can optionally be connected on the same screen if you want credentials carried over to first boot.
 
-![The page for the software, with the recommended choice](../../../assets/install/software.png)
-
-![The last page before the install, with the disk that it erases](../../../assets/install/summary.png)
-
-Nothing asks for a user, a password or partitions. The user is `agent`, and no password exists.
-
-![The last page after the install, with the command to log in](../../../assets/install/done.png)
+Select the internal disk and press Enter (on a single empty disk it is already selected). Nothing on a disk changes before you confirm **Erase and install**.
 
 When it is ready, pull the stick out, and the machine restarts. A machine with UEFI also restarts by itself after 30 seconds. Then [use the machine](/agOS/guides/installed-machine/).
 

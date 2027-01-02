@@ -1,4 +1,4 @@
-// The page "Software" without a browser: only what app.js needs of one is here.
+// Tests for the zero-option single-screen installer page without a browser.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -45,154 +45,117 @@ class Element {
 
 const document = new Element('document');
 
-/** The page at one of its steps, and what a person can do there. */
-function open(chosen = null, gone = {}, name = 'Software', disks = [], no_choice = { disks: [], removable: false }) {
+const disk = (path, content = null, more = {}) => ({
+  path, device: path, model: `Model ${path}`, serial: '', size: '500 GB', kind: 'SSD', content,
+  partitions: content ? [{ name: 'p1', size: '1 GB', holds: 'NTFS', label: 'Photos' }] : [],
+  refused: null, mark: `mark-${path}`, name: 'agos-1', ...more,
+});
+
+function open({ disks = [disk('a')], no_choice = { disks: [], removable: false }, network = { state: 'ok', addresses: ['192.0.2.15'] }, stick_keys = [], memory = { gb: 8, state: 'ok' } } = {}) {
   const body = new Element('body'), main = new Element('main');
   Object.assign(document, { children: [], listeners: {}, activeElement: body, body, createElement: tag => new Element(tag) });
   document.append(body);
   body.append(main, ...['rail', 'hint'].map(id => Object.assign(new Element('p'), { id })));
   main.id = 'main';
   document.getElementById = id => document.querySelector(`#${id}`);
-  const context = vm.createContext({ document, console, AbortSignal, performance, Element, setTimeout() {}, fetch: () => new Promise(() => {}), ResizeObserver: class { observe() {} } });
+  const calls = [];
+  const fetch = (url, options = {}) => {
+    if (!options.method) return new Promise(() => {});
+    calls.push({ url, body: options.body ? JSON.parse(options.body) : null });
+    return Promise.resolve({ ok: true, json: async () => ({}), text: async () => '' });
+  };
+  const context = vm.createContext({ document, console, AbortSignal, performance, Element, setTimeout() {}, fetch, ResizeObserver: class { observe() {} } });
   vm.runInContext(read('ui/app.js'), context);
-  const state = { screen: 'form', view: 'form', chosen, bundle, presets, disks, no_choice, raid: false, stick_keys: [], chosen_keys: [], name: 'agos-1', zone: 'UTC' };
+  const state = {
+    screen: 'form', view: 1, problem: null, bundle, presets, disks, no_choice, raid: false,
+    stick_keys, chosen_keys: [], name: 'agos-1', zone: 'Asia/Ho_Chi_Minh',
+    checks: { memory, firmware: 'uefi', network, clock: { time: '2027-01-02 00:00', corrected: false } },
+  };
   const run = code => vm.runInContext(code, context);
-  // The page asks for its state all the time, and each answer is a new one.
-  const answer = () => { context.answer = structuredClone(state); run('state = answer; shown?.node.update?.()'); };
-  answer();
-  context.gone = gone;
-  context.name = name;
-  run('sizes.gone = gone; step = STEPS.findIndex(s => s.name === name); show()');
+  const answer = () => { context.answer = structuredClone(state); run('state = answer; shown ? shown.node.update?.() : show()'); };
   answer();
   return {
-    chosen: () => [...run('form.bundle')].sort(),
-    start: () => main.querySelectorAll('input[name=start]').map((input, i) => input.checked && presets.start[i].id).filter(Boolean),
-    own: () => main.querySelector('.own').textContent,
+    calls,
     disk: () => run('form.disk'),
     now(change) { Object.assign(state, change); answer(); },
     text: selector => main.querySelectorAll(selector).map(node => node.textContent),
     title: () => main.querySelector('h1').textContent,
-    item: id => main.querySelector(`input[name=${id}]`),
     names: () => main.querySelectorAll('input').map(input => input.name),
+    go: () => document.getElementById('go'),
     press(...keys) {
       for (const key of keys) {
         const target = document.activeElement;
         for (const work of document.listeners.keydown) work({ key, target, preventDefault() {} });
-        // A browser does this by itself.
         if (key === 'Enter' && target.tag === 'button') target.click();
       }
     },
-    choose(id) { main.querySelectorAll('input[name=start]')[presets.start.findIndex(s => s.id === id)].click(); answer(); },
-    turn(id) { this.item(id).click(); answer(); },
   };
 }
-const items = id => [...presets.start.find(s => s.id === id).items].sort();
-const without = (list, ...ids) => list.filter(id => !ids.includes(id));
 
-test('at the first look, the recommended choice is on, and Enter goes on with it', async () => {
-  const page = open();
-  assert.equal(page.title(), 'Software');
-  assert.deepEqual(page.start(), ['recommended']);
-  assert.equal(document.activeElement.name, 'start');
-  assert.equal(document.activeElement.checked, true);
-  assert.deepEqual(page.chosen(), items('recommended'));
-  page.press('Enter');
-  assert.equal(page.title(), 'Who can reach it?');
-  assert.deepEqual(page.chosen(), items('recommended'));
-});
-
-test('each item is on the page once', () => {
-  const ids = bundle.flatMap(g => g.items).map(i => i.id);
-  assert.deepEqual(open().names(), [...presets.start.map(() => 'start'), ...ids]);
-});
-
-test('a start option stays when only languages differ from it', () => {
-  const page = open();
-  page.choose('goat');
-  assert.deepEqual([page.start(), page.chosen()], [['goat'], items('goat')]);
-  page.turn('rust');
-  assert.deepEqual([page.start(), page.chosen()], [['goat'], [...items('goat'), 'rust', 'c'].sort()]);
-  assert.equal(page.item('c').checked, true);
-  page.turn('rust');
-  assert.deepEqual([page.start(), page.chosen()], [['goat'], [...items('goat'), 'c'].sort()]);
-  assert.equal(page.own(), '');
-});
-
-test('another change makes it your own choice, until you choose a start option again', () => {
-  const page = open();
-  page.turn('orca');
-  assert.deepEqual([page.start(), page.own(), page.chosen()], [[], 'Your own choice', without(items('recommended'), 'orca')]);
-  page.choose('minimal');
-  assert.deepEqual([page.start(), page.own(), page.chosen()], [['minimal'], '', items('minimal')]);
-});
-
-test('Enter goes on with the choice of the stick, and does not replace it', () => {
-  const page = open(['ssh', 'aider']);
-  assert.deepEqual([page.start(), page.own()], [[], 'Your own choice']);
-  page.press('Enter');
-  if (page.title() === 'Software') document.activeElement.click();
-  assert.equal(page.title(), 'Who can reach it?');
-  assert.deepEqual(page.chosen(), ['aider', 'ssh']);
-});
-
-test('what its maker has taken away is off, and the start option stays', () => {
-  const page = open(null, { codex: 'gone' });
-  assert.deepEqual([page.start(), page.chosen()], [['recommended'], without(items('recommended'), 'codex')]);
-  assert.equal(page.item('codex').disabled, true);
-  page.choose('goat');
-  assert.deepEqual([page.start(), page.chosen()], [['goat'], without(items('goat'), 'codex')]);
-});
-
-test('the time zone of the network can come after the page, and never replaces a choice', () => {
-  const page = open(null, {}, 'Machine');
-  const zone = document.querySelector('select');
-  page.now({ zone: 'Asia/Tokyo' });
-  assert.equal(zone.value, 'Asia/Tokyo');
-  zone.value = 'Europe/Paris';
-  zone.fire('change');
-  page.now({ zone: 'Asia/Seoul' });
-  assert.equal(zone.value, 'Europe/Paris');
-});
-
-const disk = (path, content = null, more = {}) => ({ path, device: path, model: `Model ${path}`, serial: '', size: '500 GB', kind: 'SSD', content, partitions: content ? [{ name: 'p1', size: '1 GB', holds: 'NTFS', label: 'Photos' }] : [], refused: null, ...more });
-
-test('the only empty disk is chosen, and Enter goes on', () => {
+test('single empty disk is preselected on the one install screen, and Enter starts installing immediately', () => {
   for (const disks of [[disk('a')], [disk('a'), disk('b', null, { refused: 'Too small', too_small: true })]]) {
-    const page = open(null, {}, 'Disk', disks);
-    assert.equal(page.title(), 'Which disk?');
+    const page = open({ disks });
+    assert.equal(page.title(), 'Install agOS');
     assert.equal(page.disk(), 'a');
+    assert.equal(page.go().disabled, false);
+    assert.equal(document.activeElement.id, 'go');
+    const summary = page.text('dd').join(' ');
+    assert.ok(summary.includes('auto-updates on'), summary);
+    assert.ok(summary.includes('GOAT 2'), summary);
+    assert.ok(summary.includes('DeepSeek'), summary);
+    assert.ok(summary.includes('Context7'), summary);
+    assert.ok(summary.includes('Local console + Tailscale'), summary);
     page.press('Enter');
-    assert.equal(page.title(), 'Software');
+    assert.deepEqual(page.calls, [{ url: '/api/install', body: { disk: 'a', seen: disks.map(d => d.mark) } }]);
   }
 });
 
-test('with several disks, or with data on the only one, a person must choose', () => {
+test('stick SSH keys are auto-imported and shown in the summary', () => {
+  const page = open({ stick_keys: [{ file: 'me.pub', key: 'ssh-ed25519 AAAA' }] });
+  const summary = page.text('dd').join(' ');
+  assert.ok(summary.includes('SSH enabled (1 key from AGOS-STICK)'), summary);
+});
+
+test('offline install is allowed without waiting for internet', () => {
+  const page = open({ network: { state: 'none', addresses: [] } });
+  assert.equal(page.go().disabled, false);
+  page.press('Enter');
+  assert.equal(page.calls.length, 1);
+  assert.equal(page.calls[0].url, '/api/install');
+});
+
+test('with several disks, or with data on the only one, a person must choose before installing', () => {
   for (const disks of [[disk('a', 'Windows')], [disk('a'), disk('b')], [disk('a'), disk('b', 'Linux')]]) {
-    const page = open(null, {}, 'Disk', disks);
+    const page = open({ disks });
     assert.equal(page.disk(), null);
-    document.getElementById('go').click();
-    assert.equal(page.title(), 'Which disk?');
+    page.go().click();
+    assert.equal(page.calls.length, 0);
     page.press('Enter');
     assert.equal(page.disk(), 'a');
-    assert.equal(page.title(), 'Which disk?');
+    assert.equal(page.calls.length, 0);
     page.press('Enter');
-    assert.equal(page.title(), 'Software');
+    assert.equal(page.calls.length, 1);
+    assert.equal(page.calls[0].body.disk, 'a');
   }
 });
 
 test('a disk that cannot be used is there with its reason, and cannot be chosen', () => {
-  const page = open(null, {}, 'Disk', [disk('a', 'Linux'), disk('b', null, { refused: 'In use' })], { disks: [disk('c', null, { refused: 'Read-only' })], removable: true });
+  const page = open({
+    disks: [disk('a', 'Linux'), disk('b', null, { refused: 'In use' })],
+    no_choice: { disks: [disk('c', null, { refused: 'Read-only' })], removable: true },
+  });
   assert.equal(page.names().length, 1);
   const rows = page.text('.row').join();
   for (const text of ['In use.', 'Read-only.', 'Photos']) assert.ok(rows.includes(text), text);
   assert.ok(page.text('.help').join().includes('USB disks and cards are not shown'));
-  assert.deepEqual(open(null, {}, 'Disk', [disk('a')]).text('.help'), []);
+  assert.deepEqual(open({ disks: [disk('a')] }).text('.help'), []);
 });
 
-test('the arrows go around', () => {
-  const page = open();
+test('the arrows wrap around visible controls', () => {
+  const page = open({ disks: [disk('a'), disk('b')] });
+  assert.equal(document.activeElement.name, 'disk');
   page.press('ArrowUp');
-  assert.equal(document.activeElement.textContent, 'Continue');
+  assert.equal(document.activeElement.id, 'go');
   page.press('ArrowDown');
-  assert.equal(document.activeElement.name, 'start');
+  assert.equal(document.activeElement.name, 'disk');
 });

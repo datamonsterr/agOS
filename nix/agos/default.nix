@@ -115,6 +115,10 @@ rec {
     RUNUSER = "${lib.getExe' util-linux "runuser"}"
     ${builtins.readFile ./home.py}
   '';
+  mcp = writeScriptBin "agos-mcp" ''
+    #!${lib.getExe python3} -IS
+    ${builtins.readFile ./mcp.py}
+  '';
   undo = writeShellApplication {
     name = "agos-undo";
     runtimeInputs = [ activate ];
