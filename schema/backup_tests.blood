@@ -72,6 +72,7 @@ test "local backup builds a root timer service, restic in Part.packages, one key
     assert s.keys == ["backup-data"]
     assert s.run.contains("/etc/backup/data")
     assert s.run.contains("/run/current-system/tools/bin")
+    assert s.run.contains("flock -o /run/agos-backup.lock timeout -k 30 12h")
     assert s.on_fail.is_empty()
 
     let with_hook = backup("data", ["/var/lib/app"], "/mnt/backups", "daily", "", "", "--keep-daily 7", "cat >/run/data-fail")
@@ -84,6 +85,7 @@ test "local backup builds a root timer service, restic in Part.packages, one key
     assert f.text.contains("/mnt/backups")
     assert f.text.contains("/run/agos/keys/backup-data")
     assert f.text.contains("/run/current-system/tools/bin/restic")
+    assert f.text.contains("--retry-lock 1h")
     assert !f.text.contains("backup-data-ssh")
     assert !f.text.contains("\nsource ") && !f.text.contains("\n. ")
     assert !secret(f.text)
