@@ -76,7 +76,12 @@ pub fn container(
         else { run.push(" -v ${std.os.shell_quote(folder)}") }
     }
     if !keys.is_empty() { run.push(" -v /run/$name/secrets:/run/secrets:ro") }
-    for v in env { run.push(" -e ${v.name}") }
+    for v in env {
+        if v.name == "CONTAINER_HOST" || v.name == "CONTAINER_CONNECTION" ||
+            v.name == "CONTAINERS_CONF" || v.name == "CONTAINERS_STORAGE_CONF" {
+            refused.push(ContainerInvalid.PodmanEnv { name: v.name.clone() }.explain())
+        } else { run.push(" -e ${v.name}") }
+    }
     run.push(" ${std.os.shell_quote(reference)}$args")
     service.run = run
     service.more = more

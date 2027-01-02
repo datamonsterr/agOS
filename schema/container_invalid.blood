@@ -7,6 +7,7 @@ pub enum ContainerInvalid {
     NoRegistry { full: str }
     BadFolder { folder: str }
     DuplicateFolder { target: str }
+    PodmanEnv { name: str }
     BadCommand
     Secret
 }
@@ -20,6 +21,7 @@ pub fn ContainerInvalid.explain(c: ContainerInvalid) -> str {
             "container folder ${std.json.encode(folder)} must be \"/here:/there\" or \"/here:/there:ro\" with no \"..\", control characters or trailing \"\\\""
         .DuplicateFolder { target } =>
             "container folder target \"$target\" is mounted twice"
+        .PodmanEnv { name } => "leave $name out of the container environment. It configures Podman on the host"
         .BadCommand => "container command needs balanced quotes and no control characters or trailing backslash"
         .Secret => "remove the private key or token from the container settings. Use keys instead"
     }

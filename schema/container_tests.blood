@@ -120,6 +120,18 @@ test "container forwards ports to Service.ports, folders, env, command and keys 
     assert problems(ctr_machine([p])) == []
 }
 
+test "container refuses environment variables that configure podman on the host" {
+    for name in ["CONTAINER_HOST", "CONTAINER_CONNECTION", "CONTAINERS_CONF", "CONTAINERS_STORAGE_CONF"] {
+        let p = container("app", IMG_ID, [], [], [EnvVar { name: name.clone(), value: "private-value" }])
+        let found = problems(ctr_machine([p]))
+        assert found.len() == 1
+        let text = explain(found[0])
+        assert text.contains(name) && text.contains("Podman") && !text.contains("private-value")
+    }
+    let ok = container("app", IMG_ID, [], [], [EnvVar { name: "CONTAINER_HOSTNAME", value: "host" }])
+    assert problems(ctr_machine([ok])) == []
+}
+
 test "tag-only image passes schema so agos apply can refuse it with the current digest" {
     for img in ["localhost/app:v1", "docker.io/library/nginx:1.27", "registry:5000/app", "docker.io/library/busybox"] {
         let p = container("tagged", img)
