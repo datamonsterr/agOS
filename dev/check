@@ -87,6 +87,7 @@ if [[ $what != nix && $what != docs ]]; then
   start - installer-config python3 -B installer/test_config.py
   start - remote-install python3 -B installer/test_remote.py
   start - downloaded-server setup/test-server.sh
+  start - file-index setup/test-index.sh
   start - ports-load-when-they-change setup/test-live.sh
   start - coverage-tables setup/test-coverage.sh
   start S1.6 keep-only-faster-commits setup/test-try.sh
