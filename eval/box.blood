@@ -233,10 +233,14 @@ pub fn nothing_left() needs { std.sys.Env, std.sys.Process } fails { Broken } {
 
 /// The number of things that are left, right after the command that deletes a box has ended: what goes away
 /// in the background is still there for the next agent.
-priv fn count_left() -> Raw needs { std.sys.Env, std.sys.Process } fails { Broken } {
-    let things = left()?.lines()
+priv fn count_left() -> Raw needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Broken } {
+    let found = left()?
+    let things = found.lines()
     let r = raw("G6", "left", [things.len().to_f64()])
-    if things.len() > 0 { r.note = .Some("The first thing: ${things[0]}") }
+    if things.len() > 0 {
+        std.sys.Stdio.eprintln("G6 left:\n$found")
+        r.note = .Some("The first thing: ${things[0]}")
+    }
     r
 }
 
@@ -265,7 +269,7 @@ priv fn parts_of_rm(cwds: Vec<str>, name: str, start: f64, ms: Vec<f64>) -> Vec<
 }
 
 /// G6: throws away a box with a server and a browser that shows its page.
-pub fn throw_away() -> Vec<Raw> needs { std.sys.Env, std.sys.Process } fails { Broken } {
+pub fn throw_away() -> Vec<Raw> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Broken } {
     show(serve(app()?)?)?
     let start = since(0)
     let ms = timed("agos box rm", app()?)?
@@ -275,7 +279,7 @@ pub fn throw_away() -> Vec<Raw> needs { std.sys.Env, std.sys.Process } fails { B
 }
 
 /// Ten at once. Without browsers: ten of them need more memory than the VM has.
-pub fn throw_ten_away() -> Vec<Raw> needs { std.sys.Env, std.sys.Process } fails { Broken } {
+pub fn throw_ten_away() -> Vec<Raw> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Broken } {
     let all: Vec<std.sys.Command> = []
     for k in 0..10 { all.push(command("${me()?} serve ${worktree(k)?}", home()?)) }
     let _ = at_once(all)?
