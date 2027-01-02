@@ -301,6 +301,33 @@ rm -rf /srv/nonempty
 EOF
 }
 
+foreign_mount_stays() {
+  local before part="Part { mounts: [Mount { to: \"/srv/foreign\", from: \"$work_dir/src\" }] }"
+  before=$(in_vm readlink /run/current-system) || return
+  in_vm "sudo mkdir /srv/foreign && sudo mount --bind $work_dir/src2 /srv/foreign" || return
+  if config_mounts "$part" >"$state/foreign" 2>&1; then
+    echo "accepted an occupied mount target"
+    return 1
+  fi
+  grep -Fq /srv/foreign "$state/foreign" && [[ $(in_vm readlink /run/current-system) == "$before" ]] || return 1
+  in_vm 'test "$(cat /srv/foreign/token)" = bind2-42 && sudo umount /srv/foreign' || return
+  config_mounts "$part" || return
+  before=$(in_vm readlink /run/current-system) || return
+  remote_bash <<EOF || return
+$(wait_mount_snippet)
+wait_mount /srv/foreign
+[[ \$(</srv/foreign/token) == bind-42 ]]
+systemctl stop srv-foreign.mount
+mount --bind "$work_dir/src2" /srv/foreign
+EOF
+  if config_mounts "" >"$state/foreign" 2>&1; then echo "removed a foreign mount"; return 1; fi
+  grep -Fq /srv/foreign "$state/foreign" || return
+  if in_vm 'sudo agos undo' </dev/null >"$state/foreign" 2>&1; then echo "undid a foreign mount"; return 1; fi
+  grep -Fq /srv/foreign "$state/foreign" && [[ $(in_vm readlink /run/current-system) == "$before" ]] || return 1
+  in_vm 'test "$(cat /srv/foreign/token)" = bind2-42 && sudo umount /srv/foreign' || return
+  config_mounts ""
+}
+
 undo_leaves_local_files_visible() {
   config_mounts "Part { mounts: [Mount { to: \"/srv/local\", from: \"$work_dir/src\" }] }" || return
   remote_bash <<EOF || return
@@ -523,6 +550,7 @@ tests() {
   expect - "RAID 1 mounts degraded with one backing file missing" raid_degraded_with_one_file_missing
   expect - "non-empty folder, /etc, /etc/ssh, x-systemd and RequiresMountsFor on missing mount are refused" refuses_bad_and_nonempty_mounts
   expect - "undo and a manual start leave local files visible and name their folder" undo_leaves_local_files_visible
+  expect - "apply, removal and undo leave foreign mounts untouched" foreign_mount_stays
   expect - "busy mount passes forward change and undo and names the holder PID" busy_mount_forward_and_undo
   expect - "failed mount, missing disk, missing RAID, dirty folder and mount survive reboot" missing_and_failed_mounts_and_dirty_folder
   cleanup_disks

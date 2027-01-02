@@ -517,12 +517,50 @@ def unescape_mountinfo(path):
 
 
 def mountinfo_targets():
-    targets = set()
+    targets = {}
     for line in lines(Path("/proc/self/mountinfo")):
-        parts = line.split(" ")
-        if len(parts) >= 5:
-            targets.add(unescape_mountinfo(parts[4]))
+        before, after = line.split(" - ", 1)
+        device, root, where = before.split()[2:5]
+        kind, source = after.split()[:2]
+        targets.setdefault(unescape_mountinfo(where), []).append(
+            (device, unescape_mountinfo(root), kind, unescape_mountinfo(source)))
+    if not targets:
+        raise ValueError("cannot read the mounted filesystems")
     return targets
+
+
+def same_mount(what, entry, mounted):
+    device, root, kind, source = entry
+    if kind in ("nfs", "nfs4", "cifs", "smb3"):
+        return source == what
+    if not what.startswith("/") or what.startswith("//"):
+        return False
+    if what.startswith("/dev/"):
+        try:
+            st = os.stat(what)
+        except FileNotFoundError:
+            return False
+        return (stat.S_ISBLK(st.st_mode) and root == "/" and
+                device == f"{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}")
+    # A bind has the device and root of its source. No need to enter either folder.
+    path = Path(what)
+    for parent in (path, *path.parents):
+        sources = mounted.get(str(parent))
+        if not sources:
+            continue
+        if len(sources) == 1:
+            dev, base, _, _ = sources[0]
+            if dev == device and Path(base) / path.relative_to(parent) == Path(root):
+                return True
+        break
+    # A filesystem image mounted by mount(8) gets a dynamically allocated loop device.
+    return root == "/" and lines(Path(f"/sys/dev/block/{device}/loop/backing_file")) == [what]
+
+
+def check_owner(where, sources, mounted):
+    entries = mounted.get(where)
+    if entries and (len(entries) != 1 or not any(same_mount(what, entries[0], mounted) for what in sources)):
+        raise ValueError(f"mount target {where} is in use by another filesystem")
 
 
 def mount_units(system):
@@ -561,13 +599,18 @@ def occupied(where):
 
 def mounts():
     new_mounts = mount_units(new)
-    if not new_mounts:
+    previous = {}
+    for system in old:
+        for where, what in mount_units(system).values():
+            previous.setdefault(where, set()).add(what)
+    if not new_mounts and not previous:
         return
-    old_units = {unit for system in old for unit in mount_units(system)}
     mounted = mountinfo_targets()
-    for unit, (where, _) in sorted(new_mounts.items()):
+    for where in previous.keys() | {target for target, _ in new_mounts.values()}:
+        check_owner(where, previous.get(where, ()), mounted)
+    for where, _ in new_mounts.values():
         if where not in mounted and occupied(where):
-            if not back and unit not in old_units:
+            if not back and where not in previous:
                 raise ValueError(f"mount target {where} is not empty or is not a directory")
             say(f"{where} is not mounted and has files in it")
 
@@ -621,9 +664,8 @@ def mounts_switch():
     if checking:
         return
     new_mounts = mount_units(new)
-    old_mounts = {}
-    for system in old:
-        old_mounts.update(mount_units(system))
+    histories = [mount_units(system) for system in old]
+    old_mounts = {unit: mount for history in histories for unit, mount in history.items()}
     new_tracked = set(lines(new / "agos/mounts"))
     old_tracked = {unit for system in old for unit in lines(system / "agos/mounts")}
 
@@ -685,7 +727,10 @@ def mounts_switch():
         mounted = mountinfo_targets()
         active_stop = []
         for unit in stop_mounts:
-            if old_mounts[unit][0] in mounted:
+            where = old_mounts[unit][0]
+            if where in mounted:
+                sources = (m[unit][1] for m in histories if unit in m and m[unit][0] == where)
+                check_owner(where, sources, mounted)
                 active_stop.append(unit)
             else:
                 st = run_advisory("systemctl", "show", "-P", "ActiveState", unit)
@@ -735,7 +780,8 @@ def mounts_switch():
     if start_mounts:
         mounted = mountinfo_targets()
         for unit in start_mounts.copy():
-            where = new_mounts[unit][0]
+            where, what = new_mounts[unit]
+            check_owner(where, [what], mounted)
             if where not in mounted and occupied(where):
                 say(f"leaving local files visible at {where}")
                 start_mounts.remove(unit)

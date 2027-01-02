@@ -44,6 +44,64 @@ class MountSafety(LiveTest):
             f"[Mount]\nWhere={self.target}\nWhat={source or self.source}\nOptions=bind,nofail\n"
         )
 
+    def mounted(self, entries):
+        lines = self.live.lines
+
+        def read(path):
+            if str(path) != "/proc/self/mountinfo":
+                return lines(path)
+            return [f"49 5 8:1 /{root} {target} rw - {kind} {source} rw"
+                    for target, root, kind, source in entries]
+
+        self.enterContext(patch.object(self.live, "lines", side_effect=read))
+
+    def test_new_target_must_be_free_even_for_the_requested_source(self):
+        self.live.checking = True
+        self.mounted([(self.target, "source", "ext4", "/dev/vdb")])
+        with self.assertRaisesRegex(ValueError, str(self.target)):
+            self.live.mounts()
+        self.commands.assert_not_called()
+
+    def test_never_stop_a_replacement_mount_even_on_undo(self):
+        self.live.new, self.live.old = self.live.old[0], [self.live.new]
+        self.mounted([(self.target, "foreign", "ext4", "/dev/vdb")])
+        self.live.checking = True
+        with self.subTest(stage="check"), self.assertRaisesRegex(ValueError, str(self.target)):
+            self.live.mounts()
+        self.live.checking = False
+        for self.live.back in (False, True):
+            with self.subTest(back=self.live.back), self.assertRaisesRegex(ValueError, str(self.target)):
+                self.live.mounts_switch()
+        self.commands.assert_not_called()
+
+    def test_stacked_mounts_have_no_unambiguous_owner(self):
+        self.define(self.live.old[0], "192.0.2.2:/")
+        self.mounted([(self.target, "", "nfs4", server) for server in ("192.0.2.3:/", "192.0.2.2:/")])
+        self.live.checking = True
+        with self.assertRaisesRegex(ValueError, str(self.target)):
+            self.live.mounts()
+
+    def test_bind_source_is_relative_to_the_enclosing_mount_root(self):
+        self.define(self.live.old[0])
+        self.mounted([(self.root, "base", "ext4", "/dev/vdb"),
+                      (self.target, "base/source", "ext4", "/dev/vdb")])
+        self.live.checking = True
+        self.live.mounts()
+        self.define(self.live.old[0], self.root / "replacement")
+        with self.assertRaisesRegex(ValueError, str(self.target)):
+            self.live.mounts()
+
+    def test_network_source_must_match_without_entering_the_share(self):
+        self.define(self.live.old[0], "192.0.2.2:/")
+        self.mounted([(self.target, "", "nfs4", "192.0.2.2:/")])
+        self.live.checking = True
+        with patch("os.scandir", wraps=os.scandir) as scan:
+            self.live.mounts()
+            self.assertNotIn(str(self.target), str(scan.call_args_list))
+        self.define(self.live.old[0], "192.0.2.3:/")
+        with self.assertRaisesRegex(ValueError, str(self.target)):
+            self.live.mounts()
+
     def test_undo_to_an_older_unit_leaves_even_hidden_files_alone(self):
         sentinel = self.target / ".keep"
         sentinel.write_text("visible")
