@@ -13,6 +13,33 @@ unmounted_target_writes_nothing_on_root() {
   check_unmounted_disk_refused local /mnt/agos-bkp-disk || return
 }
 
+new_target_with_same_name() {
+  local disk part
+  in_vm "echo first | sudo tee /srv/record >/dev/null" || return
+  put_key backup-move "RESTIC_PASSWORD=$bkp_pass"$'\n' || return
+  for disk in first second; do
+    make_ext4_mount "/mnt/$disk" 32 "/run/$disk.img" || return
+    part=$(backup_part move '["/srv/record"]' "/mnt/$disk")
+    config_backup "$part" || return
+    run_backup_unit move || { unit_journal move; return 1; }
+    check_restored_file move /srv/record first || return
+  done
+  check_missing_repo_with_marker move /mnt/second || return
+  drop_ext4_mount /mnt/first /run/first.img || return
+  drop_ext4_mount /mnt/second /run/second.img || return
+}
+
+missing_target_folder() {
+  local part
+  make_ext4_mount /mnt/missing 32 /run/missing.img || return
+  part=$(backup_part missing '["/etc/hostname"]' /mnt/missing/repo)
+  config_backup "$part" || return
+  put_key backup-missing "RESTIC_PASSWORD=$bkp_pass"$'\n' || return
+  if run_backup_unit missing >/dev/null 2>&1; then echo "backup created a missing folder"; return 1; fi
+  unit_journal missing | grep -F '/mnt/missing/repo does not exist' || { unit_journal missing; return 1; }
+  drop_ext4_mount /mnt/missing /run/missing.img || return
+}
+
 # --- missing key waits, switch and undo never touch copies
 
 switch_undo_and_missing_key() {
@@ -77,6 +104,8 @@ restart_without_marker_keeps_repo() {
 tests() {
   know "${built[@]}" || return
   expect - "the disk of to is not mounted: an error, and nothing is written on /" unmounted_target_writes_nothing_on_root
+  expect - "a missing target folder on a mounted disk is reported by name" missing_target_folder
+  expect - "a new disk gets a copy under the same name, then its disappearance is an error" new_target_with_same_name
   expect - "a switch and undo never touch copies, and a missing key waits" switch_undo_and_missing_key
   expect - "a restart without the marker keeps the old repository, and a gone repo with the marker fails" restart_without_marker_keeps_repo
 }
