@@ -19,6 +19,7 @@ The trial is one file, and each write replaces all of it. It says what somebody 
 Whether "want" is live and the default is looked up each time. Who writes the trial has the lock of the switch."""
 import base64
 import contextlib
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -120,14 +121,25 @@ def read(path):
 
 
 def write(path, text, mode=0o600):
-    """On the disk, all of it or nothing."""
+    """All of it or nothing. In /run, keep both names between looks, with the spare where only root can read it."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    new = path.with_name(path.name + ".new")
+    runtime = RUN in path.parents
+    new = LOCKS / (path.name + ".spare") if runtime else path.with_name(path.name + ".new")
     with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w") as file:
+        if runtime:
+            os.fchmod(file.fileno(), mode)
         file.write(text)
         file.flush()
         os.fsync(file.fileno())
-    new.replace(path)
+    if runtime and path.exists():
+        # renameat2 with RENAME_EXCHANGE. Both paths are absolute.
+        if ctypes.CDLL(None, use_errno=True).renameat2(-100, os.fsencode(new), -100, os.fsencode(path), 2):
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), path)
+    else:
+        new.replace(path)
+        if runtime:
+            new.touch(mode=mode)
     folder = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(folder)
