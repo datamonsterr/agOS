@@ -60,7 +60,7 @@ pub fn test_home() -> Home {
                 archive: .Some(Archive { url: \"http://127.0.0.1:$srv_port/second-v1.tar.gz\", hash: \"$h2\" })
             },
         ]
-        codex: j(\"{\\\"model\\\":\\\"gpt-prof\\\",\\\"model_provider\\\":\\\"fake\\\",\\\"model_providers\\\":{\\\"fake\\\":{\\\"name\\\":\\\"fake\\\",\\\"base_url\\\":\\\"http://127.0.0.1:$model_port/v1\\\",\\\"wire_api\\\":\\\"responses\\\"}},\\\"hooks\\\":{\\\"SessionStart\\\":[{\\\"hooks\\\":[{\\\"type\\\":\\\"command\\\",\\\"command\\\":\\\"printf 'event=cfg-hook\\\\n' >>/tmp/agos-plugins/hook.log\\\"}]}]}}\")
+        codex: j(\"{\\\"model\\\":\\\"gpt-prof\\\",\\\"model_provider\\\":\\\"fake\\\",\\\"model_providers\\\":{\\\"fake\\\":{\\\"name\\\":\\\"fake\\\",\\\"base_url\\\":\\\"http://127.0.0.1:$model_port/v1\\\",\\\"wire_api\\\":\\\"responses\\\"}},\\\"hooks\\\":{\\\"SessionStart\\\":[{\\\"hooks\\\":[{\\\"type\\\":\\\"command\\\",\\\"command\\\":\\\"printf 'event=cfg-hook\\\\n' >>/tmp/agos-plugins/cfg-hook.log\\\"}]}]}}\")
         opencode: j(\"{\\\"model\\\":\\\"fake/prof-model\\\",\\\"providers\\\":{\\\"fake\\\":{\\\"name\\\":\\\"fake\\\",\\\"package\\\":\\\"aisdk:@ai-sdk/openai-compatible\\\",\\\"settings\\\":{\\\"baseURL\\\":\\\"http://127.0.0.1:$model_port/v1\\\",\\\"apiKey\\\":\\\"x\\\"},\\\"models\\\":{\\\"prof-model\\\":{\\\"name\\\":\\\"p\\\"}}}}}\")
     }
     h
@@ -130,7 +130,7 @@ PY
 
     # 2. Codex: starts despite http hook; config+plugin hooks both run; matcher filters PreToolUse;
     # all 6 events run; stdio+url MCP with TOKEN; skill, subagent, command work.
-    rm -rf /tmp/agos-agents/req/* /tmp/agos-agents/http.log /tmp/agos-plugins/mcp.log /tmp/agos-plugins/hook.log
+    rm -rf /tmp/agos-agents/req/* /tmp/agos-agents/http.log /tmp/agos-plugins/mcp.log /tmp/agos-plugins/hook.log /tmp/agos-plugins/cfg-hook.log
     codex mcp list --json </dev/null >/tmp/agos-plugins/cx-mcp.json
     jq -e 'any(.[]; .name == "plugmcp" and .enabled == true and .disabled_reason == null)' /tmp/agos-plugins/cx-mcp.json >/dev/null || {
       echo "codex missing plugmcp:"; cat /tmp/agos-plugins/cx-mcp.json; exit 1
@@ -156,7 +156,7 @@ PY
     cx_arg_root=$(sed -nE 's/.*arg_root=([^ ]+).*/\1/p' /tmp/agos-plugins/mcp.log | head -n 1)
     [[ $cx_arg_root == /nix/store/* && -x $cx_arg_root/hooks/run.sh ]] || { echo "codex mcp arg_root bad: $cx_arg_root"; cat /tmp/agos-plugins/mcp.log; exit 1; }
     grep -q 'bearer=ok' /tmp/agos-agents/http.log || { echo "codex url mcp missing bearer=ok:"; cat /tmp/agos-agents/http.log 2>/dev/null || true; exit 1; }
-    grep -qx 'event=cfg-hook' /tmp/agos-plugins/hook.log || { echo "codex config hook missing:"; cat /tmp/agos-plugins/hook.log; exit 1; }
+    grep -qx 'event=cfg-hook' /tmp/agos-plugins/cfg-hook.log || { echo "codex config hook missing:"; cat /tmp/agos-plugins/cfg-hook.log 2>/dev/null || true; exit 1; }
     for ev in SessionStart UserPromptSubmit PreToolUse-Bash PostToolUse Stop SessionEnd; do
       grep -qE "^event=$ev root=/nix/store/" /tmp/agos-plugins/hook.log || { echo "codex hook missing $ev:"; cat /tmp/agos-plugins/hook.log; exit 1; }
     done
@@ -165,11 +165,11 @@ PY
     fi
 
     # Interactive Codex in a PTY asks no hook review question and runs SessionStart hook.
-    rm -f /tmp/agos-plugins/hook.log
+    rm -f /tmp/agos-plugins/hook.log /tmp/agos-plugins/cfg-hook.log
     printf '[]\n' >/tmp/agos-agents/calls.json
     mkdir -p ~/.codex
     printf '[projects."/tmp/agos-plugins/proj"]\ntrust_level = "trusted"\n' >~/.codex/config.toml
-    env OPENAI_API_KEY=fake python3 /tmp/agos-agents/pty_check.py file /tmp/agos-plugins/proj 12 /tmp/agos-plugins/hook.log codex -c check_for_update_on_startup=false
+    env OPENAI_API_KEY=fake python3 /tmp/agos-agents/pty_check.py file /tmp/agos-plugins/proj 15 /tmp/agos-plugins/hook.log codex -c check_for_update_on_startup=false hello
     grep -q 'event=SessionStart ' /tmp/agos-plugins/hook.log || { echo "codex PTY did not run SessionStart hook"; exit 1; }
 
     rm -rf /tmp/agos-agents/req/*
