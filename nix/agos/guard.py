@@ -20,6 +20,7 @@ Whether "want" is live and the default is looked up each time. Who writes the tr
 import base64
 import contextlib
 import ctypes
+import datetime
 import fcntl
 import hashlib
 import json
@@ -404,6 +405,106 @@ def login(proc, address):
     return -1 if "entered" in done.stdout else 1 if "Permission denied (" in done.stderr else 0
 
 
+SAFE_KEY_OPTIONS = {
+    "agent-forwarding", "no-agent-forwarding", "port-forwarding", "no-port-forwarding",
+    "x11-forwarding", "no-x11-forwarding", "user-rc", "no-user-rc",
+    "no-touch-required", "verify-required",
+}
+VALUED_SAFE_KEY_OPTIONS = {"permitopen", "permitlisten", "environment", "tunnel"}
+
+
+def expiry_ok(value):
+    utc = value.endswith(("Z", "z"))
+    raw = value[:-1] if utc else value
+    fmt = {8: "%Y%m%d", 12: "%Y%m%d%H%M", 14: "%Y%m%d%H%M%S"}.get(len(raw))
+    if not fmt or not raw.isdigit():
+        return False
+    try:
+        when = datetime.datetime.strptime(raw, fmt)
+    except ValueError:
+        return False
+    if utc:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    return when.timestamp() > time.time()
+
+
+def key_options_ok(raw):
+    """Whether authorized_keys options still allow an interactive shell login. Fail closed on doubt."""
+    if not raw:
+        return True
+    parts, buf, quoted, escaped = [], [], False, False
+    for ch in raw:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+        elif ch == "\\" and quoted:
+            escaped = True
+        elif ch == '"':
+            quoted = not quoted
+            buf.append(ch)
+        elif ch == "," and not quoted:
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if quoted or escaped:
+        return False
+    parts.append("".join(buf))
+    restricted, has_pty = False, False
+    for part in parts:
+        if not part:
+            return False
+        name, sep, value = part.partition("=")
+        name = name.lower()
+        if sep and len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+            value = value[1:-1]
+        if name == "restrict" and not sep:
+            restricted = True
+        elif name == "pty" and not sep:
+            has_pty = True
+        elif name == "from" and sep:
+            if value != "*":
+                return False
+        elif name == "expiry-time" and sep:
+            if not expiry_ok(value):
+                return False
+        elif name in SAFE_KEY_OPTIONS and not sep:
+            continue
+        elif name in VALUED_SAFE_KEY_OPTIONS and sep:
+            continue
+        else:
+            return False
+    return not restricted or has_pty
+
+
+def parse_key_line(line):
+    line = line.strip()
+    if not line or line.startswith("#"):
+        return None
+    if re.match(r"^(?:ssh|ecdsa|sk)-\S+[ \t]", line):
+        opts, rest = "", line
+    else:
+        i, quoted, escaped = 0, False, False
+        while i < len(line):
+            ch = line[i]
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quoted:
+                escaped = True
+            elif ch == '"':
+                quoted = not quoted
+            elif ch in " \t" and not quoted:
+                break
+            i += 1
+        if quoted or escaped or i >= len(line):
+            return None
+        opts, rest = line[:i], line[i:].lstrip(" \t")
+    if not key_options_ok(opts):
+        return None
+    match = re.match(r"^((?:ssh|ecdsa|sk)-\S+)[ \t]+([A-Za-z0-9+/=]+)(?:[ \t]+(.*))?$", rest)
+    return (f"{match[1]} {match[2]}", (match[3] or "").strip()) if match else None
+
+
 def named_keys(system=""):
     """The keys that sshd takes for the agent, without ours, each with its comment. Or those that it will take in another system."""
     found = {}
@@ -415,7 +516,9 @@ def named_keys(system=""):
             elif RUN in path.parents or os.path.realpath(path).startswith("/nix/store/"):
                 # A home profile can link this file, but sshd refuses a file in a folder that a group can write, like the store.
                 continue
-            found.update(re.findall(r"(?m)^[^#\n]*?\b((?:ssh|ecdsa|sk)-\S+ [A-Za-z0-9+/=]+)[ \t]*(.*)$", read(path)))
+            for line in read(path).splitlines():
+                if parsed := parse_key_line(line):
+                    found[parsed[0]] = parsed[1]
     return found
 
 

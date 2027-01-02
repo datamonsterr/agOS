@@ -1438,10 +1438,55 @@ def accepted_trial_does_not_come_back():
     check("watcher becomes ready while switch holds lock", ready_seen)
 
 
+def restricted_keys_do_not_count():
+    """Keys whose authorized_keys options keep the agent from a shell must not count as working."""
+    m = Machine()
+    system = Path(root) / "restricted-system"
+    (system / "etc/ssh/authorized_keys.d").mkdir(parents=True, exist_ok=True)
+    (system / "etc/ssh/sshd_config").write_text("AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\n")
+    key = KEYS["old"]
+    cases = [
+        (f'restrict,command="/run/current-system/sw/bin/nix-daemon --stdio" {key} builder', False),
+        (f'command="echo hi" {key} forced', False),
+        (f'restrict {key} no-pty-implicit', False),
+        (f'no-pty {key} explicit-no-pty', False),
+        (f'from="192.0.2.1" {key} narrowed', False),
+        (f'expiry-time="20200101" {key} expired-local', False),
+        (f'expiry-time="202001010000Z" {key} expired-utc', False),
+        (f'expiry-time="notadate" {key} bad-expiry', False),
+        (f'cert-authority {key} ca', False),
+        (f'unknown-restriction {key} unknown', False),
+        (f'restrict,pty,command="nethack" {key} still-command', False),
+        (f'no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-user-rc {key} normal', True),
+        (f'restrict,pty {key} pty-allowed', True),
+        (f'from="*" {key} any-host', True),
+        (f'expiry-time="20990101Z" {key} future', True),
+    ]
+    for line, want in cases:
+        (system / "etc/ssh/authorized_keys.d/agent").write_text(line + "\n")
+        got = key in g.named_keys(str(system))
+        check(f"key option: {line.split()[0]}", got is want, (line, got))
+    # Full model sequence: replacing the only working key with the same key prefixed by restrict,command=... must roll back.
+    good_sys, bad_sys = m.folder / "good-sys", m.folder / "bad-sys"
+    for folder, auth in ((good_sys, f"{key} laptop\n"),
+                         (bad_sys, f'restrict,command="/run/current-system/sw/bin/nix-daemon --stdio" {key} builder\n')):
+        (folder / "etc/ssh/authorized_keys.d").mkdir(parents=True, exist_ok=True)
+        (folder / "etc/ssh/sshd_config").write_text("AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\n")
+        (folder / "etc/ssh/authorized_keys.d/agent").write_text(auth)
+    m = Machine(current=str(good_sys), default=str(good_sys))
+    m.keys = {str(good_sys): sorted(g.named_keys(str(good_sys))), str(bad_sys): sorted(g.named_keys(str(bad_sys)))}
+    m.enter()
+    SAID.clear()
+    trial_of(m, str(bad_sys))
+    check("warned before switching to restricted key", any("within 45 seconds after this change" in s for s in SAID), SAID)
+    end = m.watch(1000)
+    check("restricted replacement rolls back", end == "over" and m.system() == str(good_sys) and m.activations >= 1, (end, m.system(), m.activations))
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
