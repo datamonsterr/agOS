@@ -141,7 +141,8 @@ unit=agos-login-runaway.service
 trap 'systemctl stop "$unit" 2>/dev/null || true; systemctl reset-failed "$unit" 2>/dev/null || true' EXIT
 systemd-run --quiet --unit="$unit" --slice=user.slice -p RuntimeMaxSec=60 -- tail /dev/zero
 echo started
-while systemctl is-active --quiet "$unit"; do sleep 0.05; done
+# A deactivating unit may not have an exit timestamp yet.
+while [[ $(systemctl show -P ActiveState "$unit") =~ ^(activating|active|deactivating)$ ]]; do sleep 0.05; done
 result=$(systemctl show -P Result "$unit")
 start=$(systemctl show -P ExecMainStartTimestampMonotonic "$unit")
 end=$(systemctl show -P ExecMainExitTimestampMonotonic "$unit")
