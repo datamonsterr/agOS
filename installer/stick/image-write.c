@@ -316,11 +316,13 @@ static int cmd_seal(const char *path) {
 
 static int g_src_fd = -1;
 static int g_dst_fd = -1;
+static int g_is_blk = 0;
 static struct sfs_info g_info;
 static uint8_t *g_zeros;
 static atomic_size_t g_next;
 static atomic_size_t g_done;
 static atomic_int g_failed;
+static atomic_int g_zeroout_ok;
 
 static void *worker(void *arg) {
     (void)arg;
@@ -379,6 +381,15 @@ static void *worker(void *arg) {
                 out = dbuf;
             }
         }
+        if (f->csize == 0 && g_is_blk && atomic_load(&g_zeroout_ok)) {
+            uint64_t range[2] = {f->dst, f->dsize};
+            if (ioctl(g_dst_fd, BLKZEROOUT, range) == 0) {
+                atomic_fetch_add(&g_done, 1);
+                continue;
+            }
+            if (errno == EOPNOTSUPP || errno == ENOTTY || errno == EINVAL)
+                atomic_store(&g_zeroout_ok, 0);
+        }
         int err = pwrite_all(g_dst_fd, out, f->dsize, f->dst);
         if (err < 0) {
             fprintf(stderr, "agos-image-write: write error at offset %llu: %s\n",
@@ -419,14 +430,14 @@ static int cmd_write(const char *img_path, const char *dst_path) {
 
     struct stat dst_st;
     if (stat(dst_path, &dst_st) < 0) die("cannot stat %s: %s", dst_path, strerror(errno));
-    int is_blk = S_ISBLK(dst_st.st_mode);
-    int flags = O_WRONLY | (is_blk ? O_DIRECT : 0);
+    g_is_blk = S_ISBLK(dst_st.st_mode);
+    int flags = O_WRONLY | (g_is_blk ? O_DIRECT : 0);
     g_dst_fd = open(dst_path, flags);
-    if (g_dst_fd < 0 && is_blk) g_dst_fd = open(dst_path, O_WRONLY);
+    if (g_dst_fd < 0 && g_is_blk) g_dst_fd = open(dst_path, O_WRONLY);
     if (g_dst_fd < 0) die("cannot open %s for writing: %s", dst_path, strerror(errno));
 
     uint64_t dst_size = 0;
-    if (is_blk) {
+    if (g_is_blk) {
         if (ioctl(g_dst_fd, BLKGETSIZE64, &dst_size) < 0)
             die("BLKGETSIZE64 failed on %s: %s", dst_path, strerror(errno));
     } else {
@@ -452,6 +463,7 @@ static int cmd_write(const char *img_path, const char *dst_path) {
     atomic_init(&g_next, 0);
     atomic_init(&g_done, 0);
     atomic_init(&g_failed, 0);
+    atomic_init(&g_zeroout_ok, 1);
 
     pthread_t tids[MAX_THREADS];
     for (unsigned t = 0; t < nthreads; t++) {

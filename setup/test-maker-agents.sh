@@ -26,13 +26,24 @@ tar -czf "$work/payloads/copilot.tar.gz" -C "$work/src" copilot
 sri() {
   python3 -c 'import base64, hashlib, sys; print("sha256-" + base64.b64encode(hashlib.sha256(open(sys.argv[1], "rb").read()).digest()).decode())' "$1"
 }
+nar_exec_sri() {
+  python3 -c '
+import base64, hashlib, struct, sys
+body = open(sys.argv[1], "rb").read()
+def ns(b): return struct.pack("<Q", len(b)) + b + b"\0" * ((-len(b)) & 7)
+h = hashlib.sha256()
+for t in (b"nix-archive-1", b"(", b"type", b"regular", b"executable", b"", b"contents"): h.update(ns(t))
+h.update(struct.pack("<Q", len(body)) + body + b"\0" * ((-len(body)) & 7) + ns(b")"))
+print("sha256-" + base64.b64encode(h.digest()).decode())
+' "$1"
+}
 
 cat >"$work/downloads.json" <<JSON
 {
   "claude-code": {
     "version": "1.0.0",
     "url": "https://example.invalid/claude",
-    "hash": "$(sri "$work/payloads/claude")",
+    "hash": "$(nar_exec_sri "$work/payloads/claude")",
     "program": "claude"
   },
   "agy": {

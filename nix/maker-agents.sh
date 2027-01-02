@@ -27,6 +27,40 @@ sri_to_hex() {
 }
 
 matches() { echo "$2  $1" | sha256sum --check --status 2>/dev/null; }
+# Single-file entries in nix/downloads.json (e.g. claude-code) store the Nix executable-file NAR
+# SHA-256 produced by `nix store prefetch-file --executable`. Frame the file identically and stream
+# it directly into sha256sum so verification uses O(1) memory and needs no extra tools.
+nar_exec_matches() {
+  local file=$1 hex=$2 size pad le="" n i actual
+  [[ -f $file ]] || return 1
+  size=$(stat -c %s "$file")
+  pad=$(((8 - (size % 8)) % 8))
+  n=$size
+  for ((i = 0; i < 8; i++)); do
+    printf -v le '%s\\x%02x' "$le" $((n & 255))
+    n=$((n >> 8))
+  done
+  actual=$(
+    {
+      printf '\x0d\0\0\0\0\0\0\0nix-archive-1\0\0\0'
+      printf '\x01\0\0\0\0\0\0\0(\0\0\0\0\0\0\0'
+      printf '\x04\0\0\0\0\0\0\0type\0\0\0\0'
+      printf '\x07\0\0\0\0\0\0\0regular\0'
+      printf '\x0a\0\0\0\0\0\0\0executable\0\0\0\0\0\0'
+      printf '\x00\0\0\0\0\0\0\0'
+      printf '\x08\0\0\0\0\0\0\0contents'
+      printf '%b' "$le"
+      cat "$file"
+      ((pad == 0)) || head -c "$pad" /dev/zero
+      printf '\x01\0\0\0\0\0\0\0)\0\0\0\0\0\0\0'
+    } | sha256sum | cut -d' ' -f1
+  )
+  [[ $actual == "$hex" ]]
+}
+payload_matches() {
+  local file=$1 hex=$2 archive=$3
+  matches "$file" "$hex" || { [[ -z $archive ]] && nar_exec_matches "$file" "$hex"; }
+}
 hashes() { (cd "$1" && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
 fetch() { curl --proto '=https' -fsSL --connect-timeout 15 --speed-limit 1 --speed-time 60 -C - -o "$1" "$2"; }
 
@@ -63,9 +97,9 @@ install_one() (
   fi
 
   local payload=$downloads/${name}-${version}.payload
-  if ! matches "$payload" "$hex"; then
+  if ! payload_matches "$payload" "$hex" "$archive"; then
     fetch "$payload" "$url"
-    if ! matches "$payload" "$hex"; then
+    if ! payload_matches "$payload" "$hex" "$archive"; then
       rm -f "$payload"
       echo "$name is not the file that agOS has checked" >&2
       exit 1
