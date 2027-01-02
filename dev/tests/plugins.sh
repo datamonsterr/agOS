@@ -462,14 +462,15 @@ pub fn test_home() -> Home {
     export PLUG_TOKEN=$1
     rm -f /tmp/agos-plugins/tricky.log /tmp/agos-plugins/mcp.log
     printf '[]\n' >/tmp/agos-agents/calls.json
-    # agos check must succeed with space-named MCP server in mcp-keys.
+    # agos check must succeed with space-named MCP server in mcp-keys and still check the second server.
     agos check >/tmp/agos-plugins/check-tricky.out 2>&1 || { cat /tmp/agos-plugins/check-tricky.out; exit 1; }
     grep -q 'my%20mcp needs PLUG_TOKEN' /tmp/agos-plugins/check-tricky.out || { cat /tmp/agos-plugins/check-tricky.out; exit 1; }
+    grep -q 'goodmcp needs PLUG_TOKEN' /tmp/agos-plugins/check-tricky.out || { cat /tmp/agos-plugins/check-tricky.out; exit 1; }
     timeout 45 codex exec --skip-git-repo-check 'hi' </dev/null >/tmp/agos-plugins/cx-tricky.out 2>&1 || { cat /tmp/agos-plugins/cx-tricky.out; exit 1; }
     grep -qE "^tricky_root=/nix/store/[^/]+/sub \\\$HOME 'q'$" /tmp/agos-plugins/tricky.log || {
       echo "tricky hook root wrong:"; cat /tmp/agos-plugins/tricky.log 2>/dev/null || true; exit 1
     }
-    grep -q 'tag=my-mcp token=arrived api=arrived pre=arrived arg_tok=arrived' /tmp/agos-plugins/mcp.log || {
+    grep -q 'tag=goodmcp token=arrived api=arrived pre=arrived arg_tok=arrived' /tmp/agos-plugins/mcp.log || {
       echo "tricky mcp log bad:"; cat /tmp/agos-plugins/mcp.log 2>/dev/null || true; exit 1
     }
     # Seed untouched manual user skill before removal test.

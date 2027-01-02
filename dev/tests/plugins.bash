@@ -284,7 +284,14 @@ JSON
 {
   "my mcp": {
     "command": "/tmp/agos-plugins/mcp.py",
-    "args": ["/tmp/agos-plugins/mcp.log", "my-mcp", "${CLAUDE_PLUGIN_ROOT}", "--tok=${PLUG_TOKEN}"],
+    "args": ["/tmp/agos-plugins/mcp.log", "my-mcp", "${CLAUDE_PLUGIN_ROOT}"],
+    "env": {
+      "PLUG_TOKEN": "${PLUG_TOKEN}"
+    }
+  },
+  "goodmcp": {
+    "command": "/tmp/agos-plugins/mcp.py",
+    "args": ["/tmp/agos-plugins/mcp.log", "goodmcp", "${CLAUDE_PLUGIN_ROOT}", "--tok=${PLUG_TOKEN}"],
     "env": {
       "PLUG_TOKEN": "${PLUG_TOKEN}",
       "API_KEY": "${PLUG_TOKEN}",
