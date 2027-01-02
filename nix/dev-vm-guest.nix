@@ -93,6 +93,7 @@ let
         cp ${busybox}/bin/busybox root/bin/busybox
         for cmd in sh awk basename cat chmod dd dmesg echo grep ifconfig insmod ip ls mkdir modprobe mount \
           printf route sleep sync tr udhcpc uname wget httpd blkid findfs cut head tail; do
+          root/bin/busybox --list | grep -Fxq "$cmd" || { echo "busybox missing applet: $cmd" >&2; exit 1; }
           ln -s busybox root/bin/$cmd
         done
         cp ${powerbtn} root/bin/powerbtn
@@ -214,12 +215,11 @@ let
         # Listen on both 18121 and 18122 so port-change switch tests work with one guest image.
         httpd -f -p 18121 -h /www 2>&1 &
         httpd -f -p 18122 -h /www 2>&1 &
-        sleep 0.2
-        echo "GUEST_SELF=$(wget -qO- -T 2 http://127.0.0.1:18121/cgi-bin/info 2>&1 | tr '\n' ' ' || echo err)"
         echo "GUEST_READY boot_id=$BOOT_ID uefi=$UEFI efivar=$EFIVAR ignore_power=$IGNORE_POWER"
 
         # Call the test server on QEMU's user-net host gateway (retry briefly).
         (
+          echo "GUEST_SELF=$(wget -qO- -T 2 http://127.0.0.1:18121/cgi-bin/info 2>&1 | tr '\n' ' ' || echo err)"
           MARKER=$(cat /mnt/persisted.txt 2>/dev/null || echo missing)
           HOST_GW=$(route -n 2>/dev/null | awk '$1 == "0.0.0.0" { print $2; exit }')
           for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
@@ -278,7 +278,7 @@ let
         title agOS tiny guest
         linux /kernel
         initrd /initrd
-        options console=ttyS0 quiet loglevel=3 panic=1 ${extraOpts}
+        options console=ttyS0 loglevel=4 panic=1 ${extraOpts}
         EOF
 
         truncate -s 64M esp.img
