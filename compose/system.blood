@@ -46,6 +46,7 @@ priv fn all_packages(m: fleet.Machine) -> Vec<str> {
     for s in m.home.services {
         for p in s.packages { if !fleet.secret(p) && !all.contains(p) { all.push(p.clone()) } }
     }
+    if needs_locales(m.home.shell) && !all.contains("glibcLocales") { all.push("glibcLocales") }
     all
 }
 
@@ -155,6 +156,11 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
     let t = Tree.new()
     let own = self_path("agos-${m.name}")
     let files = m.all_files()
+    let shell = effective_shell(m.home.shell, index)
+    if !shell.env.is_empty() {
+        files.push(fleet.File { path: "/etc/systemd/system.conf.d/50-agos-env.conf", text: system_env_conf(shell.env) })
+        files.push(fleet.File { path: "/etc/sudoers.d/50-agos-env", text: sudoers_env(shell.env) })
+    }
     let nix = nix_settings(machine)
     if !nix.is_empty() { files.push(fleet.File { path: "/etc/nix/agos.conf", text: nix }) }
     let installed = std.sys.Fs.exists("$base/agos/installed")?
@@ -172,7 +178,8 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
     agent_links(mut rules, m.home.agents, agents, folders)?
     copy_agents(mut files, mut rules, m.home.agents, agents, folders)?
     // setup-etc links the zone directly, so a new one needs a step, as the rules do.
-    if installed { rules.insert("localtime", "/etc/zoneinfo/${m.timezone}") }
+    let set_zone = installed || m.timezone != "UTC"
+    if set_zone { rules.insert("localtime", "/etc/zoneinfo/${m.timezone}") }
     let etc = if !files.is_empty() || !rules.is_empty() { std.sys.Fs.read_link("$base/etc")? } else { "" }
     let renames: Vec<(str, str)> = [(base.clone(), own.clone())]
     if etc != "" { renames.push((etc.clone(), "$own/etc")) }
@@ -182,7 +189,7 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
         let _ = t.leaves.remove("etc")
         copy(mut t, "etc", etc)?
         add_etc(mut t, own, files, rules)
-        if installed { t.put_text("etc/localtime.mode", "direct-symlink") }
+        if set_zone { t.put_text("etc/localtime.mode", "direct-symlink") }
     }
     // It also keeps the base in the store.
     t.put("base", .Link { to: base.clone() })
@@ -207,7 +214,7 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
     for file in source { t.put_text("agos/config/${file.path}", file.text) }
     if !folders.is_empty() { t.put_text("agos/folders", std.json.encode(folders)) }
     t.put_text("agos/tools", programs)
-    add_shell(mut t, m.home.shell)
+    add_shell(mut t, shell)
     add_agents(mut t, m.home.agents, agents, folders)
     add_services(mut t, base, m, m.services, index, false)?
     add_services(mut t, base, m, m.home.services, index, true)?
