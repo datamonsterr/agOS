@@ -36,7 +36,7 @@ dev/vm                # switch the VM of this worktree to your code and check it
 dev/vm test PART      # one file of dev/tests/, in a new VM. CI runs all
 dev/rules             # before a push: what is on GitHub stays public
 dev/why               # why is CI red? Every failure of the last run
-dev/merge             # into main, when ci is green. Never merge in another way
+dev/merge [NUMBER COMMIT]  # into main, when ci is green. Never merge otherwise
 ```
 
 ## Rules

@@ -61,17 +61,20 @@ cp nix/eval.nix "$dir/review/nix/"
 cp docs/goals/goals.json "$dir/review/docs/goals/"
 cat >"$dir/bin/gh" <<'END'
 #!/usr/bin/env bash
+# dev/merge works in a folder of its own, and the answers are here.
+cd "$(dirname "$0")/../review" || exit
 case "$*" in
   *--json\ comments*) cat comments ;;
-  *--json\ number* | pr\ ready*) ;;
+  *--json\ number*) branch=$(cat branch 2>/dev/null || git branch --show-current); echo "1 OPEN main false $branch $(git ls-remote origin "refs/heads/$branch" | cut -f1)" ;;
+  pr\ ready*) ;;
   pr\ merge*) touch merged ;;
-  *check-runs*) [[ ! -e later ]] || mv later comments; echo success ;;
+  *check-runs*) touch waited; [[ ! -e later ]] || mv later comments; echo success ;;
   *) echo "gh: not here: $*" >&2; exit 1 ;;
 esac
 END
 chmod +x "$dir/bin/gh"
 cd "$dir/review"
-printf '%s\n' .agos comments later merged >>.gitignore
+printf '%s\n' .agos branch comments later merged waited >>.gitignore
 printf '#!/bin/sh\n' >dev/vm
 chmod +x dev/vm
 git init -q -b main .
@@ -124,20 +127,25 @@ want yes "both calculate one fingerprint" test "$(dev/merge fingerprint HEAD)" =
 git switch -q -c fix-eval/liar
 printf '#!/bin/sh\necho %s\n' "$print" >dev/eval
 git commit -q -a -m "an eval that says it is the reviewed one"
-git push -q origin fix-eval/liar
 write_comments OWNER "$pass" >comments
-liar() { PATH=$dir/bin:$PATH dev/merge && [[ -e merged ]]; }
-want no "a changed dev/eval keeps an old review" liar
-rm -f merged
+merge() { rm -f merged waited; git push -q origin HEAD && PATH=$dir/bin:$PATH dev/merge && [[ -e merged ]]; }
+want no "a changed dev/eval keeps an old review" merge
+want no "and it waited for CI" test -e waited
 git switch -q fix-eval/G5
 
 # The whole way into main. The answers of GitHub can change while CI runs.
-merge() { rm -f merged; PATH=$dir/bin:$PATH dev/merge && [[ -e merged ]]; }
 write_comments OWNER "$pass" >comments
 want yes "a review passed it, and CI is green" merge
 write_comments OWNER "$pass" OWNER "$fail" >later
 want no "a review refused it while CI was running" merge
+want yes "and that was after CI" test -e waited
 want no "and it is not merged" test -e merged
+# The reviewed evals are checked out, and the commit that shall be merged has others.
+write_comments OWNER "$pass" >comments
+echo fix-eval/liar >branch
+other_one() { rm -f merged; PATH=$dir/bin:$PATH dev/merge 1 "$(git rev-parse fix-eval/liar)" && [[ -e merged ]]; }
+want no "the evals that are checked out were reviewed, and not the ones of the commit" other_one
+rm branch
 # main moves, and the rebase changes the commit but not the evals.
 git switch -q main
 git commit -q --allow-empty -m more
@@ -145,7 +153,7 @@ git push -q origin main
 git switch -q fix-eval/G5
 write_comments OWNER "$pass" >comments
 want yes "a rebase that leaves the evals alone keeps the review" merge
-want no "the reviewed commit is another one now" test "$(git rev-parse HEAD)" = "$sha"
+want no "the reviewed commit is another one now" test "$(git ls-remote origin refs/heads/fix-eval/G5 | cut -f1)" = "$sha"
 branch() { # NAME FILE
   git switch -q -c "$1" main
   mkdir -p "$(dirname "$2")"
@@ -158,7 +166,10 @@ want yes "a goal branch without a change of the evals" merge
 want yes "the rule alone says the same" dev/rules protected goal/plain
 branch goal/quoted eval/é.blood
 want no "Git quotes the name of an eval" dev/rules protected goal/quoted
+want yes "the rule looks at the commit that it is asked for" dev/rules protected goal/quoted goal/plain
+want no "and not at what is checked out" bash -c 'git switch -q goal/plain; dev/rules protected goal/quoted goal/quoted; r=$?; git switch -q goal/quoted; exit $r'
 want no "dev/merge looks for itself" merge
+want no "and it does not wait for CI first" test -e waited
 branch goal/line $'eval/a\nb'
 want no "a name with two lines" dev/rules protected goal/line
 branch fix-eval/both $'docs/goals/x\ny' && echo >>é.py && git add -A && git commit -q -m more

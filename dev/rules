@@ -3,7 +3,7 @@
 #   BASE=REF dev/rules    compares with another version than origin/main
 #   dev/rules results FILE        only the rule for results.jsonl: FILE has every line that it reads
 #   dev/rules evals BRANCH        only the rule for the evals, for the changed files that it reads, with a NUL after each
-#   dev/rules protected BRANCH    the same for what HEAD changes. dev/merge asks this once more
+#   dev/rules protected BRANCH [COMMIT]    the same for what this commit changes, or HEAD. dev/merge asks this once more
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit
 base=${BASE:-origin/main}
@@ -29,14 +29,14 @@ evals_alone() { # BRANCH
   fi
 }
 # A question to Git that has no answer is not a branch that changes nothing.
-protected() { # BRANCH
+protected() { # BRANCH [COMMIT]
   local files
   git rev-parse --verify --quiet "$base^{commit}" >/dev/null || { rule "There is no $base to compare with: git fetch origin main"; return; }
   # The pull request that brings the first evals has nothing to protect.
   git cat-file -e "$base:eval" 2>/dev/null || return 0
   files=$(mktemp)
   # A moved file counts at both places. With -z, Git does not quote a name such as "é".
-  if git diff -z --no-renames --name-only "$base...HEAD" >"$files"; then evals_alone "$1" <"$files"; else rule "Git does not say what this branch changes"; fi
+  if git diff -z --no-renames --name-only "$base...${2:-HEAD}" >"$files"; then evals_alone "$1" <"$files"; else rule "Git does not say what this branch changes"; fi
   rm "$files"
 }
 # The charts are true only when no result goes away. The order of the lines means nothing.
@@ -47,7 +47,7 @@ results_grow() { # FILE, and the old one as input
 }
 if [[ ${1:-} == results ]]; then results_grow "$2"; exit "$broken"; fi
 if [[ ${1:-} == evals ]]; then evals_alone "${2:-}"; exit "$broken"; fi
-if [[ ${1:-} == protected ]]; then protected "${2:-}"; exit "$broken"; fi
+if [[ ${1:-} == protected ]]; then protected "${2:-}" "${3:-}"; exit "$broken"; fi
 # dev/remote takes no Git along, and asks the history here before it goes. Only where there is no .git at all: one
 # without the base, or one that Git cannot read, is an error below.
 history=1
