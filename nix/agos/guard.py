@@ -964,15 +964,19 @@ def yes(level):
     return level is not None and level > 0
 
 
+def need(ways):
+    return 1 if ways.get("older") and not ways.get("knows") and ways.get("proven") else 2
+
+
 def works(ways):
     """Could somebody log in?"""
-    need = 1 if ways.get("older") and not ways.get("knows") and ways.get("proven") else 2
-    if ways["others"] or any(level is not None and level >= need for card in ways["cards"].values() for level in card["logins"].values()):
+    want = need(ways)
+    if ways["others"] or any(level is not None and level >= want for card in ways["cards"].values() for level in card["logins"].values()):
         return True
     measured = [level for card in ways["cards"].values()
                 if card["up"] and card["carrier"] and card["addresses"]
                 for level in card["logins"].values() if level is not None]
-    return not measured and ways["own"] is not None and ways["own"] >= need
+    return not measured and ways["own"] is not None and ways["own"] >= want
 
 
 def ssh_is_off(system):
@@ -992,8 +996,9 @@ def judge(before, now, working=(), entered=False):
     network = []
     # Somebody else has a key, and that is enough.
     key = [f"the SSH key of {name} does not open this machine any more" for name, can in others.items() if can == 1 and not entered]
+    before_need = need(before)
     enough = lambda level: 1 if now.get("older") and not now["knows"] else 2
-    had = {name: {f: level for f, level in card["logins"].items() if yes(level)} for name, card in before["cards"].items()}
+    had = {name: {f: level for f, level in card["logins"].items() if level is not None and level >= before_need} for name, card in before["cards"].items()}
     had = {name: logins for name, logins in had.items() if logins}
     if before.get("guessed") and any(yes(level) and level >= enough(2) for card in now["cards"].values() for level in card["logins"].values()):
         had = {}
@@ -1017,7 +1022,7 @@ def judge(before, now, working=(), entered=False):
         (network if lost else machine).append("the network card has no connection" if lost else "no network card is on")
     elif connected:
         machine.extend(f"{name} is off" for name in sorted(had) if name in now["cards"] and not now["cards"][name]["up"])
-    if yes(before["own"]) and now["own"] is not None and now["own"] < enough(before["own"]):
+    if before["own"] is not None and before["own"] >= before_need and now["own"] is not None and now["own"] < enough(before["own"]):
         machine.append("SSH does not let the agent in" if now["own"] else "SSH does not answer")
     if others and not works({**before, "others": {}}) and all(can is None for can in others.values()):
         network.append("no other machine answered")

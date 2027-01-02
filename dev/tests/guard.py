@@ -2442,6 +2442,26 @@ def silent_peer_uses_works_without_others():
     trial_of(m, BAD)
     end = m.watch(500)
     check("own=2 + card=0 + silent peer rolls back", end == "over" and m.system() == GOOD and m.activations == 1, (end, m.system(), m.activations))
+    # Level 1 before and level 1 now with silent sole peer: must be a network fault, never a machine fault or restart.
+    m1 = Machine(refuses=[BAD])
+    orig1 = m1.ways
+
+    def peer_with_level1(can):
+        w = orig1(can)
+        w["own"] = w["cards"]["eth0"]["logins"]["4"] = 1
+        w["others"] = {"b": (2 if can else None, [])}
+        return w
+
+    why1, fault1 = g.judge(peer_with_level1(True), peer_with_level1(False))
+    check("own=1 + card=1 + silent peer is network fault, not machine", fault1 == "network" and bool(why1), (fault1, why1))
+    m1.ways = peer_with_level1
+    m1.enter()
+    started1 = m1.now
+    trial_of(m1, BAD)
+    end1 = m1.watch(500)
+    check("own=1 + card=1 + silent peer uses network limit without restart",
+          end1 == "over" and m1.system() == GOOD and m1.restarts == 0 and m1.back_at is not None and m1.back_at - started1 >= g.NETWORK,
+          (end1, m1.system(), m1.restarts, m1.back_at and m1.back_at - started1))
 
 
 def agent_unreadable_key_file_does_not_count():
