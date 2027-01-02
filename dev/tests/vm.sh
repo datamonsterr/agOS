@@ -419,10 +419,10 @@ sudo systemctl stop "$unit" >/dev/null 2>&1 || true
 sudo systemctl reset-failed "$unit" >/dev/null 2>&1 || true
 state_dir=$(mktemp -d /var/tmp/agos-vm-nokvm.XXXXXX)
 
-# Rewrite only the disk path, forwarded port, and systemd %S/STATE_DIRECTORY to isolated scratch paths.
+# Rewrite only the disk path, host-side forwarded port, and systemd %S/STATE_DIRECTORY to isolated scratch paths.
 cmd=${raw_exec//"$work_dir/box.qcow2"/"$work_dir/fallback.qcow2"}
-cmd=${cmd//"$old_port"/"$fallback_port"}
-cmd=${cmd//"$((old_port - 1))"/"$fallback_port"}
+cmd=${cmd//127.0.0.1:$old_port-:/127.0.0.1:$fallback_port-:}
+cmd=${cmd//127.0.0.1:$((old_port - 1))-:/127.0.0.1:$fallback_port-:}
 cmd=${cmd//"%S/vm-box"/"$state_dir"}
 cmd=${cmd//'${STATE_DIRECTORY}'/"$state_dir"}
 cmd=${cmd//'$STATE_DIRECTORY'/"$state_dir"}

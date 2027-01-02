@@ -141,12 +141,21 @@ let
         mount -t devtmpfs devtmpfs /dev
         mkdir -p /run /tmp /mnt
 
-        for mod in virtio_pci virtio_blk virtio_net virtio_scsi e1000 e1000e ahci libahci ata_piix \
-          sd_mod nvme button evdev fat vfat nls_cp437 nls_iso8859-1 efivarfs; do
+        for mod in virtio_pci virtio_blk virtio_net button evdev fat vfat nls_cp437 nls_iso8859-1 efivarfs; do
           modprobe "$mod" 2>/dev/null || true
         done
+        if [ ! -b /dev/vda1 ]; then
+          for mod in ahci libahci ata_piix sd_mod virtio_scsi nvme; do
+            modprobe "$mod" 2>/dev/null || true
+          done
+        fi
+        if [ "$(ls /sys/class/net | grep -cv '^lo$')" = "0" ]; then
+          for mod in e1000 e1000e; do
+            modprobe "$mod" 2>/dev/null || true
+          done
+        fi
 
-        # Detect UEFI and persist a custom NV EFI variable.
+        # Detect UEFI and persist a custom NV EFI variable (efivarfs requires one write() syscall).
         UEFI=no
         EFIVAR=missing
         VAR_PATH=/sys/firmware/efi/efivars/AgosVmTest-8be4df61-93ca-11d2-aa0d-00e098032b8c
@@ -157,10 +166,11 @@ let
           if [ -e "$VAR_PATH" ]; then
             EFIVAR=$(dd bs=1 skip=4 if="$VAR_PATH" 2>/dev/null || echo read-error)
           else
-            printf '\007\000\000\000efi-persisted-%s' "$BOOT_ID" > "$VAR_PATH" 2>/dev/null || true
-            if [ -e "$VAR_PATH" ]; then
-              EFIVAR=$(dd bs=1 skip=4 if="$VAR_PATH" 2>/dev/null || echo write-error)
+            printf '\007\000\000\000efi-persisted-%s' "$BOOT_ID" > /tmp/efivar.bin
+            if dd if=/tmp/efivar.bin of="$VAR_PATH" bs=4096 count=1 2>/tmp/efivar.err; then
+              EFIVAR=$(dd bs=1 skip=4 if="$VAR_PATH" 2>/dev/null || echo read-error)
             else
+              echo "EFIVAR_WRITE_ERR $(cat /tmp/efivar.err 2>/dev/null || true)"
               EFIVAR=write-failed
             fi
           fi
@@ -202,9 +212,10 @@ let
         done
 
         # Listen on both 18121 and 18122 so port-change switch tests work with one guest image.
-        httpd -f -p 18121 -h /www &
-        httpd -f -p 18122 -h /www &
-
+        httpd -f -p 18121 -h /www 2>&1 &
+        httpd -f -p 18122 -h /www 2>&1 &
+        sleep 0.2
+        echo "GUEST_SELF=$(wget -qO- -T 2 http://127.0.0.1:18121/cgi-bin/info 2>&1 | tr '\n' ' ' || echo err)"
         echo "GUEST_READY boot_id=$BOOT_ID uefi=$UEFI efivar=$EFIVAR ignore_power=$IGNORE_POWER"
 
         # Call the test server on QEMU's user-net host gateway (retry briefly).
@@ -267,7 +278,7 @@ let
         title agOS tiny guest
         linux /kernel
         initrd /initrd
-        options console=ttyS0 panic=1 ${extraOpts}
+        options console=ttyS0 quiet loglevel=3 panic=1 ${extraOpts}
         EOF
 
         truncate -s 64M esp.img
