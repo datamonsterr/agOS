@@ -76,7 +76,7 @@ pub fn build_shares(list: Vec<Share>) -> Part {
             if seen_to.insert(entry.clone()) {
                 ports.push(Port { number: 2049, from: entry.clone() })
             }
-            targets.push("$entry($mode,sync,no_subtree_check,all_squash,anonuid=1000,anongid=100,fsid=$fsid)")
+            targets.push("$entry($mode,sync,no_subtree_check,no_root_squash,no_all_squash,fsid=$fsid)")
         }
         if ok_folder && !targets.is_empty() {
             exports.push("${export_path(norm)} ${std.text.join(targets, " ")}\n")
@@ -94,6 +94,7 @@ pub fn build_shares(list: Vec<Share>) -> Part {
         run: "modprobe nfsd && mkdir -p /var/lib/nfs && (mountpoint -q /proc/fs/nfsd || mount -t nfsd nfsd /proc/fs/nfsd) && exec rpc.mountd -F -N 2 -N 3 -u -n -s /var/lib/nfs"
         packages: ["nfs-utils"]
         user: .Root
+        files: [File { path: "/etc/shares-mountd.list", text: exports.clone() }]
         more: "[Unit]\nWants=shares-cld.service\nAfter=shares-cld.service\n[Service]\nRestartSec=0.5\n"
     }
     let nfsd = Service {
@@ -114,6 +115,7 @@ pub fn build_shares(list: Vec<Share>) -> Part {
     Part {
         packages: ["nfs-utils"]
         services: [cld, mountd, nfsd, exp]
+        open_ports: [2049]
         ports
         refused
     }
