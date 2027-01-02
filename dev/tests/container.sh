@@ -48,7 +48,9 @@ check_container_memory_in_agos_slice() {
 }
 
 check_sigkill_recovery() {
-  ctr_check_sigkill_recovery ctr-app 127.0.0.1 "$CTR_PORT_OPEN" v1
+  ctr_check_sigkill_recovery ctr-app 127.0.0.1 "$CTR_PORT_OPEN" v1 || return
+  ctr_check_sigkill_recovery ctr-secret 127.0.0.1 "$CTR_PORT_SECRET" v1-nr || return
+  check_container_secret
 }
 
 check_existing_image_no_registry() {
@@ -164,7 +166,7 @@ tests() {
   expect - "reapplying the live config restores a missing image and its service" check_restore_missing_image
   expect - "container port is closed from outside unless opened in ports" check_container_ports
   expect - "container memory counts in agos.slice and not machine.slice" check_container_memory_in_agos_slice
-  expect - "SIGKILL of conmon and then the app restarts the container" check_sigkill_recovery
+  expect - "SIGKILL of conmon and then the app restarts containers with and without keys" check_sigkill_recovery
   expect - "existing image asks no registry" check_existing_image_no_registry
   expect - "second image leaves unchanged container PID alone and undo restores first without registry" check_second_image_keeps_unchanged_and_undo
   expect - "stopping a SIGTERM-ignoring container finishes under 20 s and removes it" check_stop_ignores_sigterm_and_remove
