@@ -117,14 +117,26 @@ priv fn add_mounts_and_swap(mut t: Tree, machine: fleet.Machine, m: fleet.Machin
             let what = resolve_mount_source(mount.from)
             let bind = is_bind_mount(mount, what)
             let unit = "${systemd_escape_path(mount.to)}.mount"
-            let out = "[Unit]\nDescription=Mount ${mount_value(mount.to)}\n"
+            let target = mount_value(mount.to)
+            let out = "[Unit]\nDescription=Mount $target\n"
+            let parent = ""
+            for part in target[1..].clone().split("/") {
+                parent.push("/$part")
+                out.push("ConditionPathIsSymbolicLink=!$parent\n")
+            }
+            if bind { out.push("ConditionPathIsDirectory=${mount_value(what)}\n") }
+            out.push("ConditionDirectoryNotEmpty=!$target\n")
+            // systemd ignores hidden and backup files in ConditionDirectoryNotEmpty.
+            for pattern in ["*", ".[!.]*", "..?*"] {
+                out.push("ConditionPathExistsGlob=!$target/$pattern\n")
+            }
             if what.starts_with("/dev/md/") {
                 let raid_unit = "raid-${what[8..]}.service"
                 if raid_services.contains(raid_unit) {
                     out.push("Wants=$raid_unit\nAfter=$raid_unit\n")
                 }
             }
-            out.push("[Mount]\nWhat=${mount_value(what)}\nWhere=${mount_value(mount.to)}\n")
+            out.push("[Mount]\nWhat=${mount_value(what)}\nWhere=$target\n")
             if !bind && mount.kind != "auto" { out.push("Type=${mount_value(mount.kind)}\n") }
             out.push("Options=${mount_options(mount, bind)}\nTimeoutSec=10\n")
             t.put_text("units/$unit", out)

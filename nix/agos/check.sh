@@ -317,18 +317,20 @@ done
 ((started == 0)) || { echo "FAIL -     some checks gave no result"; failed=1; }
 if [[ -s /run/current-system/agos/mounts ]]; then
   mapfile -t mount_units </run/current-system/agos/mounts
-  m_unit=
+  m_unit= m_state= m_where=
   while IFS='=' read -r k v; do
     case $k in
       Id) m_unit=$v ;;
-      ActiveState)
-        if [[ -n $m_unit && $v != active ]]; then
-          echo "      mount not active: $m_unit ($v)"
+      ActiveState) m_state=$v ;;
+      Where) m_where=$v ;;
+      '')
+        if [[ -n $m_unit && $m_state != active ]]; then
+          echo "      mount not active: $m_unit${m_where:+ $m_where} ($m_state)"
         fi
-        m_unit=
+        m_unit= m_state= m_where=
         ;;
     esac
-  done < <(systemctl show -p Id,ActiveState "${mount_units[@]}")
+  done < <(systemctl show -p Id,ActiveState,Where "${mount_units[@]}"; echo)
 fi
 if [[ ! -v AGOS_KNOWN_FAILED && -f /run/current-system/home/steps ]]; then
   runuser -u agent -- timeout -k 1 10 /run/current-system/agos/run-steps ~agent/.local/state/agos/steps --check ||

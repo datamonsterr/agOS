@@ -80,6 +80,7 @@ test "device mount creates unit with nofail, 10 s timeout, exact device drop-in 
         let unit = text_of(t, "units/srv-data.mount")?
         assert unit.contains("What=/dev/disk/by-uuid/1111-2222\n")
         assert unit.contains("Where=/srv/data\n")
+        assert unit.contains("ConditionDirectoryNotEmpty=!/srv/data\n")
         assert unit.contains("Type=ext4\n")
         assert options_of(unit) == ["noatime", "nofail"]
         assert unit.contains("TimeoutSec=10\n")
@@ -113,6 +114,7 @@ test "mount path with dash is escaped in unit name, wants link and agos/mounts (
         let punit = text_of(tp, "units/srv-100\\x25data.mount")?
         assert punit.contains("What=/srv/src%%dir\n")
         assert punit.contains("Where=/srv/100%%data\n")
+        assert punit.contains("ConditionDirectoryNotEmpty=!/srv/100%%data\n")
         assert options_of(punit) == ["bind", "comment=50%%", "nofail"]
     }
 }
@@ -144,6 +146,9 @@ test "folder mount adds Options=bind and no device drop-in (U20)" {
         let unit = text_of(t, "units/srv-dest.mount")?
         assert unit.contains("What=/srv/source\n")
         assert unit.contains("Where=/srv/dest\n")
+        assert unit.contains("ConditionDirectoryNotEmpty=!/srv/dest\n")
+        assert unit.contains("ConditionPathIsSymbolicLink=!/srv\n")
+        assert unit.contains("ConditionPathExistsGlob=!/srv/dest/.[!.]*\n")
         assert options_of(unit) == ["bind", "nofail", "ro"]
         assert unit.contains("TimeoutSec=10\n")
         assert find_leaf_matching(t, "units/", ".device.d/zz-agos.conf") is .None

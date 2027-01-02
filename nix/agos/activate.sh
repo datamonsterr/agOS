@@ -489,6 +489,9 @@ while read -r unit _ state _; do
 done < <(systemctl list-units --all --state=inactive,failed,activating --full --plain --no-legend)
 
 if [[ $what == --undo ]]; then
+  if [[ -n ${changes[mounts]-} ]]; then
+    python3 -IS "$LIVE_FILES" back mounts "$new" "${ran[@]}" || exit 1
+  fi
   if { [[ $new == "$default" ]] || keep "$new" --switch-generation "$before"; } >>"$log" 2>&1 && switch "$new" back >>"$log" 2>&1; then
     report_home
     say "back on $new"

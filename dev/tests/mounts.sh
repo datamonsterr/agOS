@@ -301,6 +301,27 @@ rm -rf /srv/nonempty
 EOF
 }
 
+undo_leaves_local_files_visible() {
+  config_mounts "Part { mounts: [Mount { to: \"/srv/local\", from: \"$work_dir/src\" }] }" || return
+  remote_bash <<EOF || return
+$(wait_mount_snippet)
+wait_mount /srv/local
+[[ \$(</srv/local/token) == bind-42 ]]
+EOF
+  config_mounts "" || return
+  remote_bash <<'EOF' || return
+! mountpoint -q /srv/local || exit 1
+echo keep >/srv/local/.local
+EOF
+  in_vm 'sudo agos undo' </dev/null >"$state/local-undo" 2>&1 || { cat "$state/local-undo"; return 1; }
+  grep -Fq /srv/local "$state/local-undo" || { cat "$state/local-undo"; return 1; }
+  in_vm 'sudo systemctl start srv-local.mount; ! mountpoint -q /srv/local && test "$(cat /srv/local/.local)" = keep' || return
+  in_vm 'sudo agos-check' >"$state/local-check" || return
+  grep -Fq /srv/local "$state/local-check" || { cat "$state/local-check"; return 1; }
+  config_mounts "" || return
+  in_vm 'test "$(cat /srv/local/.local)" = keep'
+}
+
 busy_mount_forward_and_undo() {
   local img_uuid pid
   img_uuid=$(in_vm "cat $work_dir/img.uuid") || return
@@ -423,6 +444,7 @@ EOF
     Part {
       mounts: [
         Mount { to: \"/srv/bind\", from: \"$work_dir/src\" },
+        Mount { to: \"/home/agent/agos/firstboot\", from: \"$work_dir/src\" },
         Mount { to: \"/srv/missing\", from: \"UUID=00000000-0000-0000-0000-00000000dead\", kind: \"ext4\" },
         Mount { to: \"/srv/missingraid\", from: \"/dev/md/missingraid\", kind: \"ext4\" },
       ],
@@ -435,6 +457,13 @@ EOF
     return 1
   }
 
+  # The installer populates the config tree after composing the units and before the first boot.
+  remote_bash <<EOF || return
+$(wait_mount_snippet)
+wait_mount /home/agent/agos/firstboot
+systemctl stop home-agent-agos-firstboot.mount
+echo keep >/home/agent/agos/firstboot/machines.blood
+EOF
   # Reboot with a real mount (/srv/bind) plus missing disk and missing RAID.
   halt
   up "$(<"$state/vm")" || return
@@ -445,6 +474,8 @@ got=\$(cat /srv/bind/token)
 if [[ \$got != bind-42 ]]; then echo "/srv/bind after reboot token=\$got want=bind-42"; exit 1; fi
 if mountpoint -q /srv/missing; then echo "/srv/missing unexpectedly mounted"; exit 1; fi
 if mountpoint -q /srv/missingraid; then echo "/srv/missingraid unexpectedly mounted"; exit 1; fi
+systemctl start home-agent-agos-firstboot.mount
+[[ \$(</home/agent/agos/firstboot/machines.blood) == keep ]]
 EOF
   in_vm 'sudo agos-check' </dev/null >"$state/check" 2>&1 || { cat "$state/check"; return 1; }
   if grep -q '^FAIL .*no_failed_service' "$state/check"; then
@@ -452,7 +483,7 @@ EOF
     cat "$state/check"
     return 1
   fi
-  for unit in srv-missing.mount srv-missingraid.mount "$raid_unit"; do
+  for unit in srv-missing.mount srv-missingraid.mount "$raid_unit" /home/agent/agos/firstboot; do
     grep -qF "$unit" "$state/check" || {
       echo "agos-check after reboot did not name $unit"
       cat "$state/check"
@@ -484,6 +515,7 @@ tests() {
   expect - "image file without a pre-attached loop device mounts" mount_image_file_without_loop
   expect - "RAID 1 mounts degraded with one backing file missing" raid_degraded_with_one_file_missing
   expect - "non-empty folder, /etc, /etc/ssh, x-systemd and RequiresMountsFor on missing mount are refused" refuses_bad_and_nonempty_mounts
+  expect - "undo and a manual start leave local files visible and name their folder" undo_leaves_local_files_visible
   expect - "busy mount passes forward change and undo and names the holder PID" busy_mount_forward_and_undo
   expect - "failed mount, missing disk, missing RAID, dirty folder and mount survive reboot" missing_and_failed_mounts_and_dirty_folder
   cleanup_disks

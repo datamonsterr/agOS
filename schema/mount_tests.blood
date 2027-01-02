@@ -70,6 +70,7 @@ test "malformed mount paths are refused (U20)" {
     let bad: Vec<str> = [
         "", "srv/data", "/srv/data/", "/srv//data", "/srv/./data", "/srv/../data",
         "/srv/data\n", "/srv/data\t", "/srv/data\r", mount_ctrl(0), "/srv/data\\",
+        "/srv/data ", "/srv/ab*cd", "/srv/file?", "/srv/[abc]", "/srv/dir\\part",
     ]
     for path in bad {
         let m = mount_sample()

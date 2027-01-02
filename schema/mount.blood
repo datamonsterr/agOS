@@ -76,7 +76,7 @@ pub enum MountInvalid {
 pub fn MountInvalid.explain(p: MountInvalid) -> str {
     match p {
         .BadMountPath { name, path } =>
-            "machine \"$name\": mount path \"$path\" must be absolute with no empty, \".\" or \"..\" parts, trailing \"/\", control character, or trailing \"\\\""
+            "machine \"$name\": use an absolute mount path without empty, \".\" or \"..\" parts, wildcards, backslashes, control characters or trailing spaces: \"$path\""
         .SystemMountPath { name, path } =>
             "machine \"$name\": mount path \"$path\" is a system folder and cannot be mounted over"
         .DuplicateMount { name, path, first, second } =>
@@ -103,7 +103,10 @@ pub fn MountInvalid.to_invalid(p: MountInvalid) -> Invalid {
 }
 
 priv fn is_mount_path(path: str) -> bool {
-    if !path.starts_with("/") || !no_controls(path) || path.ends_with("\\") { return false }
+    if !path.starts_with("/") || !no_controls(path) || path.ends_with(" ") { return false }
+    for mark in ["\\", "*", "?", "[", "]", "{", "}"] {
+        if path.contains(mark) { return false }
+    }
     if path == "/" { return true }
     if path.ends_with("/") { return false }
     for part in path[1..].clone().split("/") {

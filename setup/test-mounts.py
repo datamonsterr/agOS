@@ -27,6 +27,34 @@ class LiveTest(unittest.TestCase):
             (system / "units").mkdir()
 
 
+class MountSafety(LiveTest):
+    def setUp(self):
+        super().setUp()
+        self.target = self.root / "target"
+        self.target.mkdir()
+        self.source = self.root / "source"
+        self.source.mkdir()
+        self.unit = "srv-data.mount"
+        self.define(self.live.new)
+        self.commands = self.enterContext(patch("subprocess.run"))
+
+    def define(self, system, source=None):
+        (system / "agos/mounts").write_text(self.unit + "\n")
+        (system / "units" / self.unit).write_text(
+            f"[Mount]\nWhere={self.target}\nWhat={source or self.source}\nOptions=bind,nofail\n"
+        )
+
+    def test_undo_to_an_older_unit_leaves_even_hidden_files_alone(self):
+        sentinel = self.target / ".keep"
+        sentinel.write_text("visible")
+        self.live.back = True
+        with patch.object(self.live, "say") as say:
+            self.live.mounts_switch()
+        self.assertIn(str(self.target), str(say.call_args_list))
+        self.assertNotIn("start", str(self.commands.call_args_list))
+        self.assertEqual(sentinel.read_text(), "visible")
+
+
 class SwapSafety(LiveTest):
     def setUp(self):
         super().setUp()

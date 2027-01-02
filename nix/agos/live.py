@@ -549,26 +549,27 @@ def unit_text(system, unit):
         return None
 
 
+def occupied(where):
+    target = Path(where)
+    if not os.path.lexists(where):
+        return False
+    if target.is_symlink() or not target.is_dir():
+        return True
+    with os.scandir(where) as entries:
+        return any(entries)
+
+
 def mounts():
-    if not checking:
-        return
     new_mounts = mount_units(new)
     if not new_mounts:
         return
     old_units = {unit for system in old for unit in mount_units(system)}
     mounted = mountinfo_targets()
-    for unit, (where, what) in sorted(new_mounts.items()):
-        if where in mounted or not os.path.lexists(where):
-            continue
-        target = Path(where)
-        if target.is_dir() and not target.is_symlink():
-            if any(os.scandir(where)):
-                if unit not in old_units:
-                    raise ValueError(f"mount target {where} is not empty (contains files)")
-                say(f"{where} is not mounted and has files in it")
-        elif unit not in old_units:
-            if not (target.is_file() and os.path.isfile(what)):
-                raise ValueError(f"mount target {where} exists and is not a directory")
+    for unit, (where, _) in sorted(new_mounts.items()):
+        if where not in mounted and occupied(where):
+            if not back and unit not in old_units:
+                raise ValueError(f"mount target {where} is not empty or is not a directory")
+            say(f"{where} is not mounted and has files in it")
 
 
 def mount_holders(target):
@@ -730,6 +731,15 @@ def mounts_switch():
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
 
+    # A stop may expose local data, including when going back to a unit without guards.
+    if start_mounts:
+        mounted = mountinfo_targets()
+        for unit in start_mounts.copy():
+            where = new_mounts[unit][0]
+            if where not in mounted and occupied(where):
+                say(f"leaving local files visible at {where}")
+                start_mounts.remove(unit)
+                mounts_busy = True
     to_start = list(dict.fromkeys([*start_raid, *start_mounts, *restart_deps]))
     if to_start:
         subprocess.run(
