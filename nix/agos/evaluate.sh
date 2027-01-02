@@ -65,10 +65,12 @@ output() {
       if $with_source != "" and $target and any(.[]; .name == $target) then map(select(.name == $target)) else . end |
       map(.home as $i | (del(.home) | tojson | rtrimstr("}")) + ",\"home\":" + $homes[$i] + "}") |
       "[" + join(",") + "]";
+    ([.machines[].name] | if $ENV.AGOS_APPLY_MACHINE then map(select(. != $ENV.AGOS_APPLY_MACHINE)) else [] end) as $others |
     expand as $machines |
     if $with_source == "" then $machines
     else
       (if $problems == "" then {} else {problems: ($problems | rtrimstr("\n") | split("\n"))} end) +
+      (if ($others | length) == 0 then {} else {others: $others} end) +
       {source: ($ARGS.named | del(.problems, .with_source) | to_entries | map({path: .key, text: .value}))} |
       (tojson | rtrimstr("}")) + ",\"machines\":" + $machines + "}"
     end'

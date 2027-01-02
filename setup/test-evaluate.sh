@@ -76,7 +76,7 @@ pub fn machines() -> Vec<Machine> {
 }
 BLOOD
 AGOS_APPLY_MACHINE=vm bash nix/agos/evaluate.sh --with-source "$work/config" >"$work/out"
-jq -e '([.machines[].name] == ["vm"]) and (has("problems") | not)' "$work/out" >/dev/null || { echo "FAIL another machine triggers folder imports"; exit 1; }
+jq -e '([.machines[].name] == ["vm"]) and (.others == ["other"]) and (has("problems") | not)' "$work/out" >/dev/null || { echo "FAIL another machine triggers folder imports"; exit 1; }
 AGOS_APPLY_MACHINE=other bash nix/agos/evaluate.sh --with-source "$work/config" >"$work/out"
 jq -e '.machines[0].home.agents.plugins[0].archive.url == "https://example.com/demo.tar.gz"' "$work/out" >/dev/null
 bash nix/agos/evaluate.sh --with-source "$work/config" >"$work/out"
