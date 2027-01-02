@@ -95,22 +95,29 @@ priv fn backup_run(name: str, folders: Vec<str>, before: str, keep: str) -> str 
     if [ ! -e "$$made" ]; then (set -C; : >"$$made"); fi
 
     host=$$(cat /proc/sys/kernel/hostname)
-    # An incomplete snapshot must never displace a good one, even after a power cut.
-    pending=unfinished-$$INVOCATION_ID
-    copy() { "$$repo" backup --quiet --tag $name --tag "$$pending" -- $paths; }
+    # Keep incomplete copies in their own retention group, even after a power cut.
+    summary=$$(mktemp)
+    trap 'rm -f "$$summary"' EXIT
+    copy() { "$$repo" backup --quiet --json --tag $name --tag unfinished -- $paths >"$$summary"; }
     forget() { "$$repo" forget --prune --host "$$host" --tag $name --group-by host,tags $keep "$$@"; }
-    if log=$$(copy 2>&1); then
-      printf '%s\\n' "$$log"
-    else
-      status=$$?
-      printf '%s\\n' "$$log" >&2
-      case "$$status:$$log" in
-        1:*'no space left'*) forget --max-repack-size 0; copy ;;
-        *) exit "$$status" ;;
-      esac
+    status=0
+    log=$$(copy 2>&1) || status=$$?
+    if [ -n "$$log" ]; then printf '%s\\n' "$$log" >&2; fi
+    case "$$status:$$log" in
+      1:*'no space left'*)
+        forget --max-repack-size 0
+        status=0
+        copy || status=$$? ;;
+    esac
+    if [ "$$status" = 3 ]; then forget; fi
+    if [ "$$status" != 0 ]; then exit "$$status"; fi
+    if ! id=$$(jq -ers 'map(select(.message_type == "summary")) | select(length == 1) |
+         .[0].snapshot_id | strings | select(length == 64 and (test("[^0-9a-f]") | not))' "$$summary"); then
+      echo 'could not read the snapshot ID from restic' >&2
+      exit 1
     fi
     # restic tag can exit successfully even if it could not change a snapshot.
-    result=$$("$$repo" tag --json --host "$$host" --tag "$name,$$pending" --remove "$$pending")
+    result=$$("$$repo" tag --json --remove unfinished "$$id")
     if ! printf '%s\\n' "$$result" | jq -e 'select(.message_type == "summary") | .changed_snapshots == 1' >/dev/null; then
       echo 'could not mark the backup as complete' >&2
       exit 1
