@@ -184,6 +184,28 @@ test "backup retention cannot run a command or select snapshots of another host 
     }
 }
 
+test "backup retention needs a nonzero policy" {
+    for keep in ["--keep-last 0", "-d 00", "--keep-weekly=0", "--keep-within 0d", "--keep-within-daily=0y0m0d0h"] {
+        let p = backup("db", ["/srv/db"], "/mnt/backups", "daily", "", "", keep)
+        assert problems(backup_machine([p])) == [BackupInvalid.BadKeep { backup: "db" }.to_invalid("box")]
+    }
+    for keep in ["-l 1", "--keep-last=-1", "--keep-within 1y0m", "--keep-tag 0", "--keep-daily 0 --keep-weekly 2"] {
+        let p = backup("db", ["/srv/db"], "/mnt/backups", "daily", "", "", keep)
+        assert problems(backup_machine([p])) == []
+    }
+}
+
+test "a backup never copies its own local repository" {
+    for folder in ["/", "/mnt", "/mnt/", "/mnt/backups", "/mnt/other/.."] {
+        let p = backup("db", ["/srv", folder.clone()], "/mnt//./backups/")
+        assert p.files.is_empty() && p.services.is_empty()
+        let errors = problems(backup_machine([p]))
+        assert errors.len() == 1 && explain(errors[0]).contains("outside")
+    }
+    assert problems(backup_machine([backup("db", ["/mnt/db"], "/mnt/db-backups")])) == []
+    assert problems(backup_machine([backup("db", ["/"], "s3:https://backup.example/db")])) == []
+}
+
 test "backup reports every refusal with the name of the machine that uses the part" {
     let m = backup_machine([Part { refused: ["missing folder", "bad target"] }])
     m.name = "store"
