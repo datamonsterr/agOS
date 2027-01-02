@@ -1,0 +1,27 @@
+namespace fleet
+
+/// Reasons that a share definition is refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum ShareInvalid {
+    BadFolder { folder: str }
+    DuplicateFolder { folder: str }
+    EmptyTo { folder: str }
+    BadTo { folder: str, entry: str }
+}
+
+pub fn ShareInvalid.explain(s: ShareInvalid) -> str {
+    match s {
+        .BadFolder { folder } =>
+            "share \"$folder\": use an absolute folder path with no \"..\", \".\", empty part, quote, control character or trailing \"\\\""
+        .DuplicateFolder { folder } =>
+            "share \"$folder\" is listed twice"
+        .EmptyTo { folder } =>
+            "share \"$folder\": give at least one IP address or CIDR range in to"
+        .BadTo { folder, entry } =>
+            "share \"$folder\": \"$entry\" must be an IP address or CIDR range with no wildcard, control character or trailing \"\\\""
+    }
+}
+
+pub fn ShareInvalid.to_invalid(s: ShareInvalid, name: str) -> Invalid {
+    .Area { text: "machine \"$name\": ${s.explain()}" }
+}

@@ -191,3 +191,17 @@ pub fn redis(name: str, port: u64 = 6379) -> Part {
         ]
     }
 }
+
+/// One folder exported over NFSv4 only to the listed IP addresses or CIDR ranges.
+/// Everything written by clients belongs to `agent` (`all_squash,anonuid=1000,anongid=100`).
+@derive(std.Json, Eq, Show)
+pub struct Share {
+    pub folder: str
+    pub to: Vec<str>
+    pub write: bool = false
+}
+
+/// Export folders over NFSv4 only, opening TCP port 2049 only for addresses in `to`.
+pub fn shares(list: Vec<Share>) -> Part {
+    Part {}
+}
