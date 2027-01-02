@@ -2,6 +2,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -280,6 +281,50 @@ class MountSafety(LiveTest):
         self.assertFalse(self.live.mounts_busy)
         self.assertIn("stop", str(self.commands.call_args_list))
         self.assertIn("reset-failed", str(self.commands.call_args_list))
+
+    def test_prefailed_external_mount_and_swap_stay_known_without_restart(self):
+        repo = Path(__file__).resolve().parents[1]
+        activate = (repo / "nix/agos/activate.sh").read_text()
+        check = (repo / "nix/agos/check.sh").read_text()
+        loop = re.search(r"known=''.*?^done < <\(systemctl [^\n]+\)", activate, re.M | re.S)
+        no_failed = re.search(r"^no_failed_service\(\) \{.*?^\}", check, re.M | re.S)
+        self.assertIsNotNone(loop)
+        self.assertIsNotNone(no_failed)
+
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        ctl = bin_dir / "systemctl"
+        ctl.write_text(
+            "#!/usr/bin/env bash\n"
+            "if [[ $2 == --failed ]]; then\n"
+            "  printf 'external.mount loaded failed failed External\\n'\n"
+            "  printf 'external.swap loaded failed failed External swap\\n'\n"
+            "else\n"
+            "  printf 'external.mount loaded failed failed External\\n'\n"
+            "  printf 'external.swap loaded failed failed External swap\\n'\n"
+            "  printf 'srv-managed.mount loaded failed failed Managed\\n'\n"
+            "fi\n"
+        )
+        ctl.chmod(0o755)
+        no_storage = self.root / "plain"
+        (no_storage / "units").mkdir(parents=True)
+        (no_storage / "units/srv-managed.mount").write_text("[Mount]\nWhere=/srv/managed\n")
+        script = (
+            f'set -euo pipefail\n'
+            f'PATH="{bin_dir}:$PATH"\n'
+            f'declare -A changes=()\n'
+            f'new="{no_storage}"\n'
+            f'ran=("{no_storage}")\n'
+            f'same_text() {{ [[ -f $1/$3 && -f $2/$3 && $(<"$1/$3") == "$(<"$2/$3")" ]]; }}\n'
+            f'{loop[0]}\n'
+            f'printf "STOPPED=%s\\n" "${{stopped[*]}}"\n'
+            f'AGOS_KNOWN_FAILED=$known\n'
+            f'{no_failed[0]}\n'
+            f'no_failed_service\n'
+        )
+        res = self.real_run(["bash", "-c", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("STOPPED=\n", res.stdout)
 
 
 class RaidSafety(LiveTest):

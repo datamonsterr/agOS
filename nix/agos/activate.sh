@@ -479,8 +479,8 @@ unchanged() {
 }
 while read -r unit _ state _; do
   [[ $unit != sshd.service || -z ${changes[sshd]-} ]] || continue
-  [[ $unit != *.mount && $unit != *.swap ]] || continue
   if [[ -e $new/units/$unit ]]; then
+    [[ $unit != *.mount && $unit != *.swap ]] || continue
     unchanged "$unit" || continue
     [[ $state == activating ]] || stopped+=("$unit")
   elif [[ $state != failed ]]; then continue

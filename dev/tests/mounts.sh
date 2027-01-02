@@ -603,6 +603,41 @@ rm -rf "$work_dir" /srv/missing/dirty
 EOF
 }
 
+prefailed_external_units_do_not_roll_back_apply() {
+  config_mounts "" || return
+  remote_bash <<'EOF' || return
+mkdir -p /run/systemd/system /var/tmp/agos-ext-empty
+cat >'/run/systemd/system/var-tmp-agos\x2dext\x2dempty.mount' <<'UNIT'
+[Mount]
+What=/var/tmp/agos-ext-not-a-fs
+Where=/var/tmp/agos-ext-empty
+Type=ext4
+UNIT
+cat >'/run/systemd/system/var-tmp-agos\x2dext\x2dswap.swap' <<'UNIT'
+[Swap]
+What=/var/tmp/agos-ext-swap
+UNIT
+: >/var/tmp/agos-ext-not-a-fs
+: >/var/tmp/agos-ext-swap
+systemctl daemon-reload
+systemctl start 'var-tmp-agos\x2dext\x2dempty.mount' 2>/dev/null || true
+systemctl start 'var-tmp-agos\x2dext\x2dswap.swap' 2>/dev/null || true
+[[ $(systemctl show -P ActiveState 'var-tmp-agos\x2dext\x2dempty.mount') == failed ]]
+[[ $(systemctl show -P ActiveState 'var-tmp-agos\x2dext\x2dswap.swap') == failed ]]
+EOF
+  local status=0
+  config_mounts 'Part { services: [Service { name: "plain-svc", run: "exec sleep infinity" }] }' || status=$?
+  remote_bash <<'EOF' || true
+rm -f '/run/systemd/system/var-tmp-agos\x2dext\x2dempty.mount' '/run/systemd/system/var-tmp-agos\x2dext\x2dswap.swap' \
+  /var/tmp/agos-ext-not-a-fs /var/tmp/agos-ext-swap
+rmdir /var/tmp/agos-ext-empty 2>/dev/null || true
+systemctl daemon-reload
+systemctl reset-failed 'var-tmp-agos\x2dext\x2dempty.mount' 'var-tmp-agos\x2dext\x2dswap.swap' 2>/dev/null || true
+EOF
+  ((status == 0)) || return "$status"
+  in_vm 'systemctl is-active plain-svc.service' </dev/null
+}
+
 tests() {
   expect - "prepare ext4 image, raw file, folder, LVM and RAID 1 loop files" prepare_disks
   expect - "image, folder, LVM and RAID 1 mount and RequiresMountsFor service restarts on change" mount_image_folder_lvm_and_raid
@@ -612,6 +647,7 @@ tests() {
   expect - "non-empty folder, /etc, /etc/ssh, x-systemd and RequiresMountsFor on missing mount are refused" refuses_bad_and_nonempty_mounts
   expect - "undo and a manual start leave local files visible and name their folder" undo_leaves_local_files_visible
   expect - "apply, removal and undo leave foreign mounts untouched" foreign_mount_stays
+  expect - "pre-failed external mount and swap units do not roll back a service-only apply" prefailed_external_units_do_not_roll_back_apply
   expect - "busy mount passes forward change and undo and names the holder PID" busy_mount_forward_and_undo
   expect - "failed mount, missing disk, missing RAID, dirty folder and mount survive reboot" missing_and_failed_mounts_and_dirty_folder
   cleanup_disks
