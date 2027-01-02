@@ -47,12 +47,14 @@ trap 'rm -rf "$out"' EXIT
 /etc/backup/reading restore latest --limit-download 512 --target "$out" &
 reader=$!
 until compgen -G '/mnt/reading/locks/*' >/dev/null; do kill -0 "$reader"; sleep 0.05; done
-if ! systemctl start backup-reading.service; then
+rc=0
+systemctl start backup-reading.service || rc=$?
+wait "$reader"
+cmp /srv/book "$out/srv/book"
+if ((rc != 0)); then
   journalctl -b -u backup-reading.service -o cat --no-pager >&2
   exit 1
 fi
-wait "$reader"
-cmp /srv/book "$out/srv/book"
 /etc/backup/reading snapshots --json | jq -e 'map(.tags) == [["reading"],["reading"]]'
 echo restore-and-copy-ok
 SH
