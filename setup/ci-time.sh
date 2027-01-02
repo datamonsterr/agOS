@@ -44,10 +44,11 @@ trap 'rm "$answer"' EXIT
 # The list can be some seconds behind. Without the attempt, GitHub can still give the list of the one before. A job that
 # was not repeated is in the list of each attempt, with its own time. After a re-run, one answer took up to 17 s, and the
 # job has 2 minutes for everything.
+# GitHub answers 502 for a page of 100 jobs of a re-run, every time. A page of 50 works.
 for try in 1 2 3 4 5 6; do
   ((try == 1)) || sleep 5
   ((SECONDS < 50)) || break
-  ! timeout 30 gh api --paginate "repos/{owner}/{repo}/actions/runs/$1/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" >"$answer" ||
+  ! timeout 30 gh api --paginate "repos/{owner}/{repo}/actions/runs/$1/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=50" >"$answer" ||
     ! line <"$answer" || exit 0
 done
 exit 1
