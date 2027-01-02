@@ -1266,6 +1266,29 @@ def firewall():
     check("the last step takes away a jump to a new chain", "-D INPUT -j ts-input" in done and "-D INPUT -j old" not in done, done)
 
 
+def interrupted_publication():
+    """Cut each runtime write between filling and publishing its spare."""
+    Machine()
+    before = lambda: set(g.RUN.rglob("*"))
+    for path in (g.NONCE, g.RUN / "keys/agent", g.SEEN, g.COPY, g.WAYS):
+        real_write(path, "one")
+        names = before()
+
+        def cut(fd):
+            check("no new name during the write", names == before(), path.name)
+            raise Crash
+
+        sync, g.os.fsync = g.os.fsync, cut
+        try:
+            with contextlib.suppress(Crash):
+                real_write(path, "two")
+        finally:
+            g.os.fsync = sync
+        check("the previous value survived", g.read(path) == "one", path.name)
+        real_write(path, "three")
+        check("the next exchange works", g.read(path) == "three" and names == before(), path.name)
+
+
 def nothing_stays_when_it_ends():
     """The network of a look goes away after the look, also when the trial is over and the service ends at once."""
     work = Path(tempfile.mkdtemp())
@@ -1301,7 +1324,7 @@ g.together(look)
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, nothing_stays_when_it_ends)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, nothing_stays_when_it_ends)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
