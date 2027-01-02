@@ -169,7 +169,7 @@ PY
 # Keep it in the temporary folder, away from the images of any generation.
 image_digest() {
   local lookup=("$from/sw/bin/podman" --root "$work/store" --runroot "$work/run" --tmpdir "$work/tmp" --storage-driver vfs)
-  timeout -k 2 15 "${lookup[@]}" manifest create localhost/lookup "docker://$1" </dev/null >/dev/null || return
+  timeout --foreground -k 2 15 "${lookup[@]}" manifest create localhost/lookup "docker://$1" </dev/null >/dev/null || return
   "${lookup[@]}" manifest inspect localhost/lookup </dev/null | jq -er '.manifests[0].digest'
 }
 get_images() {
@@ -193,7 +193,7 @@ get_images() {
       echo "agos apply: container image $image is not in $store" >&2
       exit 1
     fi
-    timeout -k 5 300 "${podman[@]}" pull --retry 1 "$image" </dev/null >/dev/null || {
+    timeout --foreground -k 5 300 "${podman[@]}" pull --retry 1 "$image" </dev/null >/dev/null || {
       echo "agos apply: could not download $image, nothing changed on $(</proc/sys/kernel/hostname)" >&2
       exit 3
     }

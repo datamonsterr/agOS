@@ -101,40 +101,36 @@ check_missing_and_silent_registry() {
   ctr_clear_reg_log || return
   write_ctr_config "container(\"ctr-silent\", \"$CTR_SILENT/test/missing@$bad_digest\")" || return
   tar -C "$try" -c config | in_vm 'rm -rf agos-silent && mkdir agos-silent && tar -C agos-silent -xm' || return
-  out=$(remote_bash 2>&1 <<'EOF'
-runuser -l agent -c 'agos apply agos-silent/config </dev/null >/tmp/silent-apply.log 2>&1' &
-ap=$!
-deadline=$((SECONDS + 20))
-connected=0
-while ((SECONDS < deadline)); do
-  if grep -qx connect /run/agos-ctr-silent.log 2>/dev/null; then
-    connected=1
-    break
-  fi
-  if ! kill -0 "$ap" 2>/dev/null; then
-    break
-  fi
-  sleep 0.1
-done
-if ((connected == 1)); then
-  echo connected
-  if flock -n /run/agos-activate.lock true; then
-    echo lock-free
-  else
-    echo lock-held
-  fi
-else
-  echo not-connected
-fi
-kill -TERM "$ap" 2>/dev/null || true
-wait "$ap" 2>/dev/null || true
-cat /tmp/silent-apply.log | tail -n 10 || true
-rm -f /tmp/silent-apply.log
-EOF
-) || { echo "$out"; return 1; }
-  echo "$out"
-  grep -qx connected <<<"$out" || { echo "FAIL: agos apply never connected to silent registry"; return 1; }
-  grep -qx lock-free <<<"$out" || { echo "FAIL: silent registry held /run/agos-activate.lock"; return 1; }
+  # The owner runs agos as agent. Its sudo and the pull must both see the terminal interrupt.
+  in_vm 'python3 -' <<'PYTHON' || return
+import os, pathlib, pty, subprocess, time
+
+pid, fd = pty.fork()
+if not pid:
+    os.execlp("agos", "agos", "apply", "agos-silent/config")
+pull = r"[p]odman.* pull .*127.0.0.1:5001/test/missing@"
+try:
+    deadline = time.monotonic() + 20
+    while "connect" not in pathlib.Path("/run/agos-ctr-silent.log").read_text():
+        assert time.monotonic() < deadline and not os.waitpid(pid, os.WNOHANG)[0], "no registry connection"
+        time.sleep(0.05)
+    subprocess.run(["sudo", "flock", "-n", "/run/agos-activate.lock", "true"], check=True)
+    subprocess.run(["sudo", "pgrep", "-f", pull], check=True, stdout=subprocess.DEVNULL)
+    start = time.monotonic()
+    os.write(fd, b"\x03")
+    while True:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            assert status != 0, "Ctrl-C reported success"
+            break
+        assert time.monotonic() - start < 2, "agos apply still running 2 s after Ctrl-C"
+        time.sleep(0.02)
+    assert subprocess.run(["sudo", "pgrep", "-f", pull]).returncode == 1, "pull survived Ctrl-C"
+    print(f"--    Ctrl-C through sudo stopped apply and pull in {time.monotonic() - start:.2f} s")
+finally:
+    os.close(fd)
+    subprocess.run(["sudo", "pkill", "-f", pull])
+PYTHON
   [[ $(in_vm readlink /run/current-system) == "$before" ]] || {
     echo "FAIL: current-system changed after silent registry attempt"
     return 1
@@ -313,7 +309,7 @@ tests() {
   expect - "the reference example evaluates to three database services" check_container_example
   expect - "tag-only image is refused and prints current digest" check_tag_only_refused
   expect - "missing local image ID is refused before switching" check_missing_local_id_refused
-  expect - "missing image exits 3 and silent registry does not hold the activate lock" check_missing_and_silent_registry
+  expect - "missing image exits 3, a silent registry leaves the lock free and Ctrl-C stops the pull" check_missing_and_silent_registry
   expect - "apply pulls missing images and runs containers with env, PATH, quotes and local ID" check_container_runs_stack
   expect - "container reads and writes its folder and refuses writes to :ro folder" check_container_folders
   expect - "non-root container reads secret key from /run/secrets without leaking it" check_container_secret
