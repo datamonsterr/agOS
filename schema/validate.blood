@@ -240,6 +240,11 @@ pub fn problems(machine: Machine) -> Vec<Invalid> {
     let found: Vec<Invalid> = []
     for part in machine.parts {
         for text in part.refused { found.push(.Area { text: "machine \"${m.name}\": $text" }) }
+        for image in part.images {
+            if (try container_image(image)) is .Err(problem) {
+                found.push(.Area { text: "machine \"${m.name}\": ${problem.explain()}" })
+            }
+        }
     }
     if !is_host_name(m.name) { found.push(.BadName { name: m.name.clone() }) }
     if m.timezone == "" || !only_has(m.timezone, "/_+-") || m.timezone.split("/").contains("") {

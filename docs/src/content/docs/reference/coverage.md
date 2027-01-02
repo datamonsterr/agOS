@@ -73,7 +73,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U8 | load or block a kernel module, set its options, and add one that CI built, or firmware | 1,051 | ⬜ |
 | U9 | set an environment variable for every program, also for services and commands over SSH | 891 | ⬜ |
 | U10 | have a folder made with an owner and rights, and old files in it deleted | 812 | ✅ |
-| U11 | run a container image as a service | 317 | ⬜ |
+| U11 | run a container image as a service | 317 | ✅ |
 | U12 | start a virtual machine with KVM, UEFI and a network, and throw it away or have it back after a restart | 477 | ⬜ |
 | U13 | run and build programs for another processor, such as arm64, and start a file of another format, such as an AppImage | 401 | ⬜ |
 | U14 | add a package cache with its key, and set the limits of the Nix daemon | 1,176 | ✅ |

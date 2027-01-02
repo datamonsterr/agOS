@@ -1,0 +1,155 @@
+namespace compose
+
+const CTR_DIGEST_A: str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+const CTR_DIGEST_B: str = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+const CTR_PODMAN: str = "/run/current-system/sw/bin/podman"
+const CTR_STORE_FLAGS: str = "--root /var/lib/agos/containers --runroot /run/agos-containers --tmpdir /run/agos-containers/libpod"
+
+priv fn last_value(unit: str, prefix: str) -> Option<str> {
+    let found: Option<str> = .None
+    for raw in unit.lines() {
+        let line = raw.trim()
+        if line.starts_with(prefix) { found = .Some(line[prefix.len()..].clone()) }
+    }
+    found
+}
+
+test "root container unit uses host network, detached conmon, full podman path and writes agos/images" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.parts = [fleet.container(
+            "webapp",
+            "localhost/webapp@$CTR_DIGEST_A",
+            [],
+            ["/srv/data:/data", "/srv/cfg:/cfg:ro"],
+            [fleet.EnvVar { name: "GREETING", value: "hi 100%" }],
+            "serve --bind 0.0.0.0",
+        )]
+        let t = tree(BASE, m, index(), [], Map.new())?
+        let unit = text_of(t, "units/webapp.service")?
+        assert t.leaves.contains("units/multi-user.target.wants/webapp.service")
+        assert text_of(t, "agos/services")?.lines().filter { l => !l.is_empty() } == ["webapp.service"]
+        assert text_of(t, "agos/images")? == "localhost/webapp@$CTR_DIGEST_A\n"
+
+        assert unit.contains("Slice=agos.slice\n")
+        assert !unit.contains("\nUser=")
+        assert last_value(unit, "StateDirectory=") == .Some("")
+        assert last_value(unit, "WorkingDirectory=") == .Some("/")
+        assert last_value(unit, "Type=") == .Some("notify")
+        assert last_value(unit, "NotifyAccess=") == .Some("all")
+        assert last_value(unit, "Delegate=") == .Some("yes")
+        assert last_value(unit, "KillMode=") == .Some("mixed")
+        assert last_value(unit, "ExecStop=") == .Some("$CTR_PODMAN $CTR_STORE_FLAGS stop -i -t 10 webapp")
+        assert last_value(unit, "ExecStopPost=") == .Some("$CTR_PODMAN $CTR_STORE_FLAGS rm -f -i -v webapp")
+
+        let .Some(exec) = last_value(unit, "ExecStart=") else { assert false; return }
+        for token in [
+            CTR_PODMAN, CTR_STORE_FLAGS, "run", "-d", "--replace", "--rm", "--cgroups=split",
+            "--sdnotify=conmon", "--pull=never", "--network=host", "--log-driver=passthrough",
+            "localhost/webapp@$CTR_DIGEST_A", "/srv/data:/data", "/srv/cfg:/cfg:ro", "serve --bind 0.0.0.0",
+        ] {
+            assert exec.contains(token)
+        }
+        assert !exec.contains(" -p ") && !exec.contains("--publish")
+        assert exec.contains("-e GREETING") || exec.contains("--env GREETING") || exec.contains("--env=GREETING")
+        assert unit.contains("Environment=\"GREETING=hi 100%%\"")
+        // No ports and no new live step.
+        assert !t.leaves.contains("agos/live")
+        assert leaf_of(t, "agos/ports4")? == .Link { to: "$BASE/agos/ports4" }
+        assert leaf_of(t, "agos/ports6")? == .Link { to: "$BASE/agos/ports6" }
+    }
+}
+
+test "container ports go into agos/services, ports4, ports6 and agos/live without adding an unknown live step" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.parts = [fleet.container(
+            "api",
+            "localhost/api@$CTR_DIGEST_A",
+            [
+                fleet.Port { number: 8080 },
+                fleet.Port { number: 8443, from: "192.0.2.2" },
+                fleet.Port { number: 5353, udp: true },
+            ],
+        )]
+        let t = tree(BASE, m, index(), [], Map.new())?
+        assert text_of(t, "agos/services")?.lines().filter { l => !l.is_empty() } == ["api.service 8080 8443 5353/udp"]
+        let p4 = text_of(t, "agos/ports4")?
+        let p6 = text_of(t, "agos/ports6")?
+        assert p4.contains("-A agos-ports -p tcp --dport 8080 -j ACCEPT\n")
+        assert p4.contains("-A agos-ports -s 192.0.2.2 -p tcp --dport 8443 -j ACCEPT\n")
+        assert p4.contains("-A agos-ports -p udp --dport 5353 -j ACCEPT\n")
+        assert p6.contains("-A agos-ports -p tcp --dport 8080 -j ACCEPT\n")
+        assert p6.contains("-A agos-ports -p udp --dport 5353 -j ACCEPT\n")
+        assert !p6.contains("192.0.2.2")
+        let live = text_of(t, "agos/live")?
+        assert live.lines().filter { l => !l.is_empty() }.len() == 1 && live.starts_with("ports ")
+    }
+}
+
+test "changing one container image changes only that unit and updates agos/images" {
+    provide { std.sys.MemFs } {
+        store()?
+        let a = machine([])
+        a.parts = [
+            fleet.container("first", "localhost/first@$CTR_DIGEST_A"),
+            fleet.container("second", "localhost/second@$CTR_DIGEST_A"),
+        ]
+        let b = machine([])
+        b.parts = [
+            fleet.container("first", "localhost/first@$CTR_DIGEST_B"),
+            fleet.container("second", "localhost/second@$CTR_DIGEST_A"),
+        ]
+        let ta = tree(BASE, a, index(), [], Map.new())?
+        let tb = tree(BASE, b, index(), [], Map.new())?
+        assert text_of(ta, "units/first.service")? != text_of(tb, "units/first.service")?
+        assert text_of(ta, "units/second.service")? == text_of(tb, "units/second.service")?
+        assert text_of(ta, "agos/images")? == "localhost/first@$CTR_DIGEST_A\nlocalhost/second@$CTR_DIGEST_A\n"
+        assert text_of(tb, "agos/images")? == "localhost/first@$CTR_DIGEST_B\nlocalhost/second@$CTR_DIGEST_A\n"
+    }
+}
+
+test "container keys wire ConditionPathExists, LoadCredential, agos/keys and private /run/secrets mount" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        m.parts = [fleet.container(
+            "secretapp",
+            "localhost/secretapp@$CTR_DIGEST_A",
+            [],
+            [],
+            [],
+            "",
+            ["API_KEY"],
+        )]
+        let t = tree(BASE, m, index(), [], Map.new())?
+        let unit = text_of(t, "units/secretapp.service")?
+        assert unit.contains("ConditionPathExists=/run/agos/keys/API_KEY\n")
+        assert unit.contains("LoadCredential=API_KEY:/run/agos/keys/API_KEY\n")
+        assert last_value(unit, "RuntimeDirectory=") == .Some("secretapp")
+        assert last_value(unit, "RuntimeDirectoryMode=") == .Some("0700")
+        assert unit.contains("0755") && unit.contains("0444") && unit.contains("/secrets:/run/secrets:ro")
+        assert text_of(t, "agos/keys")? == "secretapp API_KEY\n"
+    }
+}
+
+test "machine without containers writes no agos/images" {
+    provide { std.sys.MemFs } {
+        store()?
+        let t = tree(BASE, machine([]), index(), [], Map.new())?
+        assert !t.leaves.contains("agos/images")
+    }
+}
+
+test "two services using the same image need only one download and one entry for undo" {
+    provide { std.sys.MemFs } {
+        store()?
+        let m = machine([])
+        let image = "localhost/app@$CTR_DIGEST_A"
+        m.parts = [fleet.container("first", image), fleet.container("second", image)]
+        let t = tree(BASE, m, index(), [], Map.new())?
+        assert text_of(t, "agos/images")? == "$image\n"
+    }
+}
