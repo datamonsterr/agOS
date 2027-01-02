@@ -27,6 +27,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import shlex
 import signal
 import socket
@@ -293,12 +294,19 @@ def installing():
 
 
 # Who can log in?
+def revoke():
+    # If even the helper is killed, only a forced echo from our addresses can remain until the next start, without its private key.
+    for path in (RUN / "keys/agent", NONCE):
+        with contextlib.suppress(FileNotFoundError):
+            os.truncate(path, 0)
+    # A previous trial can have used the tools of an older system.
+    for path in (RUN / "key", RUN / "key.pub"):
+        path.unlink(missing_ok=True)
+
+
 @contextlib.contextmanager
-def outside(targets):
-    """A network of its own on this machine, and a key that opens only from there, runs only "echo", and is in memory
-    until the end of this. A login from there goes through the firewall, as one from another machine does. Each address
-    of a card gets its packets through that card, as far as the firewall can tell. One program at a time has it.
-    Gives the reason when it could not be built."""
+def outside():
+    """The lock also covers revocation, even when a look is cut short before the first command."""
     with open(os.open(LOCKS / "outside", os.O_RDWR | os.O_CREAT, 0o600), "r+") as file:
         while True:
             try:
@@ -308,56 +316,89 @@ def outside(targets):
                 if allowed(1) <= 0:
                     raise TimeoutError("another test takes too long") from None
                 time.sleep(0.05)
+        revoke()
         try:
-            yield open_outside(targets)
+            yield file.fileno()
         finally:
-            for path in (RUN / "keys/agent", RUN / "key", RUN / "key.pub", NONCE):
-                path.unlink(missing_ok=True)
-            # Nobody waits for the rest. It keeps the lock until it is done. This process ends after it, and not before, or the
-            # network stays: a thread of a look is a daemon, and so is each one that it starts.
+            revoke()
+            # The cleanup keeps the lock and outlives the daemon thread that started it.
             threading.Thread(target=close, args=(os.dup(file.fileno()),), daemon=False).start()
 
 
-def open_outside(targets):
+# This child keeps the lock and an unnamed network. Its /tmp is private. EOF also comes after a SIGKILL of a
+# pretrial look, which has no service to restart it. Nobody else inherits the writing end of the pipe.
+HOLD = """
+import os, subprocess, sys
+subprocess.run(["mount", "-n", "-t", "tmpfs", "-o", "mode=0700,size=1m", "tmpfs", "/tmp"], check=True)
+os.write(1, b"+")
+os.read(0, 1)
+for path in sys.argv[1:]:
+    try:
+        os.truncate(path, 0)
+    except FileNotFoundError:
+        pass
+"""
+
+
+@contextlib.contextmanager
+def network(held):
+    command = ["unshare", "--mount", "--net", sys.executable, "-IS", "-c", HOLD, RUN / "keys/agent", NONCE]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=(held,)) as child:
+        try:
+            if not select.select([child.stdout], [], [], max(0, allowed(STEP)))[0] or child.stdout.read(1) != b"+":
+                child.kill()
+                raise OSError("could not make a private network and key folder")
+            yield Path("/proc") / str(child.pid)
+        finally:
+            child.stdin.close()
+            try:
+                child.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                child.kill()
+
+
+def open_outside(targets, proc):
+    """Packets for the address of a card go through that card, as far as the firewall can tell."""
     close()
     (RUN / "keys").mkdir(mode=0o755, exist_ok=True)
     write(NONCE, secrets.token_hex(16), 0o644)
+    inside = ["nsenter", f"--net={proc}/ns/net", "ip"]
     # A kernel without IPv6 needs only the first part.
-    for needed, command in ((True, ["netns", "add", SPACE]), (True, ["link", "add", SPACE, "type", "veth", "peer", "name", "out", "netns", SPACE]),
-                            (True, ["addr", "add", f"{HERE}/30", "dev", SPACE]), (True, ["link", "set", SPACE, "up"]),
-                            (True, ["-n", SPACE, "addr", "add", f"{THERE}/30", "dev", "out"]), (True, ["-n", SPACE, "link", "set", "out", "up"]),
-                            (True, ["-n", SPACE, "route", "add", "default", "via", HERE]),
-                            (False, ["addr", "add", f"{HERE6}/126", "dev", SPACE, "nodad"]), (False, ["-n", SPACE, "addr", "add", f"{THERE6}/126", "dev", "out", "nodad"]),
-                            (False, ["-n", SPACE, "-6", "route", "add", "default", "via", HERE6])):
-        done = run("ip", *command)
+    for needed, command in ((True, ["ip", "link", "add", SPACE, "type", "veth", "peer", "name", "out", "netns", proc.name]),
+                            (True, ["ip", "addr", "add", f"{HERE}/30", "dev", SPACE]), (True, ["ip", "link", "set", SPACE, "up"]),
+                            (True, [*inside, "addr", "add", f"{THERE}/30", "dev", "out"]), (True, [*inside, "link", "set", "out", "up"]),
+                            (True, [*inside, "route", "add", "default", "via", HERE]),
+                            (False, ["ip", "addr", "add", f"{HERE6}/126", "dev", SPACE, "nodad"]), (False, [*inside, "addr", "add", f"{THERE6}/126", "dev", "out", "nodad"]),
+                            (False, [*inside, "-6", "route", "add", "default", "via", HERE6])):
+        done = run(*command)
         if needed and done.returncode:
-            return f"ip {' '.join(command)}: {done.stderr.strip()}"
+            return f"{' '.join(command)}: {done.stderr.strip()}"
     run("tc", "qdisc", "add", "dev", SPACE, "clsact")
     for card, address in targets:
         run("tc", "filter", "add", "dev", SPACE, "ingress", "protocol", "ipv6" if ":" in address else "ip", "flower", "dst_ip", address, "ip_proto", "tcp",
             "action", "mirred", "ingress", "redirect", "dev", card)
-    done = run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", SPACE, "-f", str(RUN / "key"))
+    done = run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", SPACE, "-f", str(proc / "root/tmp/key"))
     if done.returncode:
         return f"ssh-keygen: {done.stderr.strip()}"
-    write(RUN / "keys/agent", f'restrict,from="{THERE},{THERE6}",command="echo {SPACE}" {read(RUN / "key.pub")}\n', 0o644)
+    write(RUN / "keys/agent", f'restrict,from="{THERE},{THERE6}",command="echo {SPACE}" {read(proc / "root/tmp/key.pub")}\n', 0o644)
     return ""
 
 
 def close(held=None):
-    (RUN / "key").unlink(missing_ok=True)
-    run("ip", "link", "del", SPACE, always=True)
-    run("ip", "netns", "del", SPACE, always=True)
+    run("ip", "link", "del", SPACE, always=held is not None)
+    if (Path("/run/netns") / SPACE).exists():
+        run("ip", "netns", "del", SPACE, always=held is not None)
     if held is not None:
         os.close(held)
 
 
-def login(address):
+def login(proc, address):
     """2: it lets us in. 1: it asks for a key. 0: it does not answer. -1: it lets us in, and then nothing works. None: not measured."""
-    done = run("ip", "netns", "exec", SPACE, "ssh", "-F", "none", "-i", str(RUN / "key"), "-o", "IdentitiesOnly=yes", *LOGIN, *STRANGER,
+    done = run("nsenter", f"--net={proc}/ns/net", "ssh", "-F", "none", "-i", str(proc / "root/tmp/key"), "-o", "IdentitiesOnly=yes", *LOGIN, *STRANGER,
                "-o", "PermitLocalCommand=yes", "-o", "LocalCommand=echo entered", f"agent@{address}", "true")
     if SPACE in done.stdout:
         return 2
-    if done.stderr == LATE or done.returncode == 127 or "network namespace" in done.stderr:
+    if done.stderr == LATE or done.returncode == 127 or "nsenter:" in done.stderr:
         return None
     return -1 if "entered" in done.stdout else 1 if "Permission denied (" in done.stderr else 0
 
@@ -463,8 +504,8 @@ def look(before=None):
     """Which ways in work now. With "before", only those that worked then. What could not be tested is None, and never a no:
     a test that fails says nothing about the login."""
     try:
-        with within(LOOK):
-            return look_now(before)
+        with within(LOOK), outside() as held:
+            return look_now(before, held)
     except Exception as error:
         return unmeasured(str(error) or repr(error))
 
@@ -473,7 +514,7 @@ def unmeasured(why):
     return {"measured": False, "why": why, "at": uptime(), "own": None, "cards": {}, "others": {}, "keys": []}
 
 
-def look_now(before):
+def look_now(before, held):
     now = {"at": uptime(), "boot": read(BOOT), "system": os.path.realpath(CURRENT), "cards": cards(), "others": {}, "routers": [], "keys": sorted(named_keys()), "own": None,
            # An older release does not know the folder of our key, and can only ask for one.
            "knows": str(RUN) in read("/etc/ssh/sshd_config")}
@@ -496,10 +537,11 @@ def look_now(before):
         if not before:
             now["keys"] = known_to_work(now["keys"], {key for _, key, _ in came}) or now["keys"]
 
-    with outside([(card, address) for card, _, address in targets]) as why:
+    with network(held) as proc:
+        why = open_outside([(card, address) for card, _, address in targets], proc)
         together(client, *(lambda r=r: router(*r) and now["routers"].append(r) for family in routes.values() for r in family if r[1]),
                  *(lambda n=n, k=k: now["others"].update({n: ask(n, ours, k)}) for n, k in others.items()),
-                 *([] if why else [lambda: now.update(own=login(HERE)), *(lambda c=c, f=f, a=a: now["cards"][c]["logins"].update({f: login(a)}) for c, f, a in targets)]))
+                 *([] if why else [lambda: now.update(own=login(proc, HERE)), *(lambda c=c, f=f, a=a: now["cards"][c]["logins"].update({f: login(proc, a)}) for c, f, a in targets)]))
         # Without its redirect, a login did not go through the card, and says nothing about it.
         redirected = run("tc", "filter", "show", "dev", SPACE, "ingress").stdout.split()
         for card, family, address in targets:
@@ -1091,6 +1133,11 @@ def main():
         os.execv("/run/wrappers/bin/sudo", ["sudo", "-n", *sys.argv])
     folders()
     what = sys.argv[1:]
+    if what and what[0] in ("watch", "look", "begin", "accept"):
+        # A restart without a trial, a skipped look and a cached baseline can all return without looking.
+        with lock(LOCKS / "outside", wait=False) as free:
+            if free:
+                revoke()
     if what == ["look"]:
         with lock(LOCKS / "look"):
             if not COPY.exists() and not installing():
@@ -1107,7 +1154,8 @@ def main():
             trial = load()
             if trial and not arrived(trial["want"], trial["menu"]):
                 sys.exit("agos-guard: the last switch is not complete. Run agos apply again")
-            end()
+            with within(LOOK + STEP), outside():
+                end()
     elif what == ["skip"]:
         write(SKIP, "")
     elif what == ["watch"]:

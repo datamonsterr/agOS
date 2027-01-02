@@ -78,6 +78,7 @@ class Machine:
         g.time, g.SYSRQ = self, Sysrq()
         g.write, g.nap = self.write, self.nap
         g.end_at = None
+        g.network = lambda held: contextlib.nullcontext(f / "proc/123")
         self.link(g.CURRENT, current)
         self.link(g.DEFAULT, default)
         g.BOOT.write_text("0")
@@ -882,7 +883,7 @@ def the_lock_is_number_9():
         def look(before=None):
             lookers.update(t for t in threading.enumerate() if t._target is not g.close)
             clean()
-            with g.outside([]):
+            with g.outside():
                 ways = m.look(before)
                 # The next number is 9, or a later one when somebody has it.
                 low = [os.dup(0)]
@@ -908,14 +909,10 @@ def the_lock_is_number_9():
             return m.run(*command, **more)
 
         lookers, before = set(), len(SAID)
-        real, g.open_outside = g.open_outside, lambda targets: ""
         g.look, g.run = look, run
-        try:
-            over = m.watch(400)
-            ended.set()
-            free = subprocess.run(["flock", "--nonblock", g.SWITCH_LOCK, "true"]).returncode == 0
-        finally:
-            g.open_outside = real
+        over = m.watch(400)
+        ended.set()
+        free = subprocess.run(["flock", "--nonblock", g.SWITCH_LOCK, "true"]).returncode == 0
         check(f"{early=}: it goes back, and the service does not end before", over == "over" and m.system() == GOOD and not [s for s in SAID[before:] if "ended" in s], (over, m.system(), SAID[before:]))
         check(f"agos-activate has the lock, {early=}", got == [os.getpid()], got)
         check("afterwards another program gets the lock", free)
@@ -1148,9 +1145,9 @@ def parts_of_a_look():
     ways = g.look()
     check("/run is full", not ways["measured"] and "no space" in ways["why"], ways)
     for said, error, status, want in ((g.SPACE, "", 0, 2), ("entered\n", "", 1, -1), ("", "agent@x: Permission denied (publickey).", 255, 1), ("", "Connection refused", 255, 0),
-                                      ("", "no answer", 124, 0), ("", g.LATE, 124, None), ("", "", 127, None), ("", 'Cannot open network namespace "agos-guard"', 1, None)):
+                                      ("", "no answer", 124, 0), ("", g.LATE, 124, None), ("", "", 127, None), ("", 'nsenter: cannot open network namespace', 1, None)):
         g.run = lambda *c, **k: subprocess.CompletedProcess(c, status, said, error)
-        check("a login", g.login("x") == want, (said, error, status, g.login("x")))
+        check("a login", g.login(g.RUN, "x") == want, (said, error, status, g.login(g.RUN, "x")))
 
 
 def system_outside_the_store():
@@ -1331,7 +1328,6 @@ g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
 g.RUN = g.LOCKS = Path(sys.argv[2])
 g.NONCE = g.RUN / "nonce"
-g.open_outside = lambda targets: ""
 def run(*command, **more):
     time.sleep(0.3)
     with open(g.RUN / "done", "a") as done:
@@ -1339,14 +1335,14 @@ def run(*command, **more):
     return subprocess.CompletedProcess(command, 0, "", "")
 g.run = run
 def look():
-    with g.outside([]):
+    with g.outside():
         pass
 g.together(look)
 """
     try:
         subprocess.run([sys.executable, "-c", script, g.__file__, str(work)], check=True, timeout=30)
         done = (work / "done").read_text() if (work / "done").exists() else ""
-        check("its network is gone", "ip netns del agos-guard" in done, done)
+        check("its network is gone", "ip link del agos-guard" in done, done)
     finally:
         shutil.rmtree(work)
 
