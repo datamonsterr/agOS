@@ -88,12 +88,88 @@ pub fn container(
     Part { services: [service], images: [reference], refused }
 }
 
+priv fn vm_shell_quote(text: str) -> str {
+    let q = text.replace("'", "'\"'\"'")
+    "'$q'"
+}
+
+priv fn vm_valid_disk(disk: str) -> bool {
+    disk.starts_with("/") && !disk.ends_with("\\") && no_controls(disk)
+}
+
 /// Run a virtual machine with qemu-kvm, UEFI firmware, writable variables and QEMU user networking.
 /// Ports are published on 127.0.0.1 unless a Port opens them.
 pub fn vm(name: str, disk: str, memory_mb: u64, ports: Vec<u64> = []) -> Part {
-    let _ = name
-    let _ = disk
-    let _ = memory_mb
-    let _ = ports
-    Part {}
+    let refused: Vec<str> = []
+    if !label(name, 23) {
+        refused.push(VmInvalid.BadVmName { name: name.clone() }.explain())
+    }
+    if !vm_valid_disk(disk) {
+        refused.push(VmInvalid.BadVmDisk { name: name.clone(), disk: disk.clone() }.explain())
+    }
+    if memory_mb == 0 {
+        refused.push(VmInvalid.BadVmMemory { name: name.clone(), memory_mb }.explain())
+    }
+    let seen: Set<u64> = Set.new()
+    for port in ports {
+        if port == 0 || port == 22 || port > 65535 {
+            refused.push(VmInvalid.BadVmPort { name: name.clone(), port }.explain())
+        } else if !seen.insert(port) {
+            refused.push(VmInvalid.DuplicateVmPort { name: name.clone(), port }.explain())
+        }
+    }
+    if !refused.is_empty() {
+        return Part { refused }
+    }
+    let fwd = ""
+    for port in ports {
+        fwd.push(",hostfwd=tcp:127.0.0.1:$port-:$port")
+    }
+    let qdisk = disk.replace(",", ",,")
+    let disk_arg = vm_shell_quote(disk)
+    let qdisk_arg = vm_shell_quote(qdisk)
+    let stop_py = "import os, socket, time\n"
+    stop_py.push("p = int(os.environ.get('MAINPID', '0'))\nif p <= 0:\n  raise SystemExit(0)\n")
+    stop_py.push("s = socket.socket(socket.AF_UNIX)\n")
+    stop_py.push("s.settimeout(2)\n")
+    stop_py.push("try:\n")
+    stop_py.push("  s.connect('qmp.sock')\n")
+    stop_py.push("  s.recv(4096)\n")
+    stop_py.push("  s.sendall(b'{\"execute\":\"qmp_capabilities\"}\\n')\n")
+    stop_py.push("  s.recv(4096)\n")
+    stop_py.push("  s.sendall(b'{\"execute\":\"system_powerdown\"}\\n')\n")
+    stop_py.push("  s.recv(4096)\n")
+    stop_py.push("  s.close()\n")
+    stop_py.push("except Exception:\n")
+    stop_py.push("  pass\n")
+    stop_py.push("for _ in range(60):\n")
+    stop_py.push("  try:\n")
+    stop_py.push("    os.kill(p, 0)\n")
+    stop_py.push("  except ProcessLookupError:\n")
+    stop_py.push("    break\n")
+    stop_py.push("  time.sleep(1)\n")
+    let run = "set -eu; "
+    run.push("qemu_bin=$$(command -v qemu-system-x86_64); ")
+    run.push("qemu_prefix=$$(dirname \"$$(dirname \"$$qemu_bin\")\"); ")
+    run.push("code=\"$$qemu_prefix/share/qemu/edk2-x86_64-code.fd\"; ")
+    run.push("vars_src=\"$$qemu_prefix/share/qemu/edk2-i386-vars.fd\"; ")
+    run.push("if [ ! -e vars.fd ]; then cp \"$$vars_src\" vars.fd.tmp && chmod 644 vars.fd.tmp && sync && mv -f vars.fd.tmp vars.fd; fi; ")
+    run.push("disk=$disk_arg; ")
+    run.push("if [ ! -e \"$$disk\" ]; then echo \"vm $name: disk $$disk is missing\" >&2; exit 1; fi; ")
+    run.push("fmt=raw; case \"$$disk\" in *.qcow2) fmt=qcow2 ;; esac; ")
+    run.push("if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then accel=kvm; else accel=tcg; fi; ")
+    run.push("rm -f qmp.sock; ")
+    run.push("printf %s ${vm_shell_quote(stop_py)} > stop.py; ")
+    run.push("exec qemu-system-x86_64 -name $name -machine q35,accel=$$accel -m $memory_mb -nographic -serial file:serial.log -monitor none -qmp unix:qmp.sock,server,nowait -drive if=pflash,format=raw,readonly=on,file=\"$$code\" -drive if=pflash,format=raw,file=vars.fd -drive file=$qdisk_arg,format=$$fmt,if=virtio -nic user,model=virtio-net-pci$fwd")
+    Part {
+        packages: ["qemu_kvm", "python3"]
+        services: [Service {
+            name: "vm-$name"
+            user: .Agent
+            when: .Always
+            packages: ["qemu_kvm", "python3"]
+            run
+            more: "[Service]\nExecStop=/bin/sh -c 'exec python3 stop.py'\nTimeoutStopSec=65\nKillMode=mixed\n"
+        }]
+    }
 }

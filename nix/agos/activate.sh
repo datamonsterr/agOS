@@ -177,7 +177,7 @@ switch() {
     while read -r unit state _; do [[ $state != loaded ]] || echo "$unit"; done)
   remember_stops "${loaded[@]}" || failed=1
   ((failed == 0)) || [[ -n $back ]] || return 1
-  ((${#loaded[@]} == 0)) || timeout 60 systemctl stop "${loaded[@]}" || failed=1
+  ((${#loaded[@]} == 0)) || timeout 90 systemctl stop "${loaded[@]}" || failed=1
   # A job that a timer started counts as failed when we stop it, and agos-check would refuse the new system.
   ((${#loaded[@]} == 0)) || systemctl reset-failed "${loaded[@]}" 2>/dev/null || true
   ((failed == 0)) || [[ -n $back ]] || return 1
