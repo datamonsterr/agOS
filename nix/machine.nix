@@ -440,7 +440,11 @@ in
   security.sudo.wheelNeedsPassword = false;
   # A test machine may have no key and no password.
   users.allowNoPasswordLogin = machine.role == "Test";
-  nix.extraOptions = "!include agos.conf";
+  # Append after the include so an owner's extra-platforms still leaves arm64 available.
+  nix.extraOptions = ''
+    !include agos.conf
+    extra-extra-platforms = aarch64-linux
+  '';
   nix.settings = {
     experimental-features = [
       "nix-command"
