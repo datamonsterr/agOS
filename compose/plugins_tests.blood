@@ -792,10 +792,9 @@ test "H16 unsafe plugin filenames are skipped before prepare and live file check
         std.sys.Fs.make_dir_all("$PLUG_DIR/agents")?
         std.sys.write_text("$PLUG_DIR/commands/keep.md", "Keep this")?
         let md = "---\ndescription: Notes\n---\nNotes\n"
-        for bad in ["release notes", "line\nbreak", "line\u{2028}break"] {
+        for (bad, name) in [("release notes", "release-notes"), ("line\nbreak", "line-break"), ("line\u{2028}break", "separator")] {
             std.sys.Fs.make_dir_all("$PLUG_DIR/skills/$bad")?
-            let text = if bad == "release notes" { "---\nname: release-notes\ndescription: Notes\n---\nNotes\n" } else { md.clone() }
-            std.sys.write_text("$PLUG_DIR/skills/$bad/SKILL.md", text)?
+            std.sys.write_text("$PLUG_DIR/skills/$bad/SKILL.md", "---\nname: $name\ndescription: Notes\n---\nNotes\n")?
         }
         for sub in ["commands", "agents"] {
             for bad in ["", ".", "..", "two words", "new\nline"] {

@@ -559,30 +559,30 @@ priv fn find_marketplace_children(root: str) -> Vec<str> needs { std.sys.Fs } fa
     found
 }
 
-priv fn read_part_text(root: str, path: str, plugin: str, target: str, mut warnings: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+priv fn read_part_text(root: str, path: str, plugin: fleet.Plugin, target: str, mut warnings: Vec<str>) -> Option<str> needs { std.sys.Fs } {
     match read_optional_text("$root/$path") {
         .Ok(text) => text
         .Err(why) => {
             if !target.is_empty() {
-                warnings.push("plugin \"$plugin\": cannot read ${quote(path)} for $target: $why")
+                warnings.push("plugin \"${plugin.name}\": cannot read ${quote(path)} for $target: $why")
             }
             .None
         }
     }
 }
 
-priv fn read_prompts_dir(root: str, sub: str, use_fm_name: bool, target: str, plugin_name: str, mut warnings: Vec<str>) -> Vec<PlugPrompt> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn read_prompts_dir(root: str, sub: str, use_fm_name: bool, target: str, plugin: fleet.Plugin, mut warnings: Vec<str>) -> Vec<PlugPrompt> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: Vec<PlugPrompt> = []
     if !is_dir("$root/$sub")? { return out }
     for e in std.sys.Fs.list("$root/$sub")? {
         if e.kind is .Dir && !e.name.starts_with(".") {
             if !target.is_empty() {
-                warnings.push("plugin \"$plugin_name\": nested folder \"$sub/${e.name}\" is not read for $target")
+                warnings.push("plugin \"${plugin.name}\": nested folder \"$sub/${e.name}\" is not read for $target")
             }
             continue
         }
         if !e.name.ends_with(".md") { continue }
-        let .Some(text) = read_part_text(root, "$sub/${e.name}", plugin_name, target, mut warnings) else { continue }
+        let .Some(text) = read_part_text(root, "$sub/${e.name}", plugin, target, mut warnings) else { continue }
         let stem = e.name[0..e.name.len() - 3].clone()
         let (_, fm_name, desc, body) = fleet.parse_frontmatter(replace_root(text, root))
         let pname = if use_fm_name && !fm_name.is_empty() { fm_name } else { stem.clone() }
@@ -592,12 +592,12 @@ priv fn read_prompts_dir(root: str, sub: str, use_fm_name: bool, target: str, pl
 }
 
 // Copied files have one whitespace-delimited record in agos/etc.
-priv fn part_name(plugin: str, target: str, kind: str, stem: str, mut warnings: Vec<str>) -> bool {
+priv fn part_name(plugin: fleet.Plugin, target: str, kind: str, stem: str, mut warnings: Vec<str>) -> bool {
     let ok = !stem.is_empty() && stem != "." && stem != ".." && !stem.ends_with("\\")
     for c in stem.chars() {
         if std.text.is_whitespace(c) || c < 32 || (c >= 127 && c <= 159) { ok = false; break }
     }
-    if !ok { warnings.push("plugin \"$plugin\": $kind ${quote(stem)} has an invalid filename and is skipped for $target") }
+    if !ok { warnings.push("plugin \"${plugin.name}\": $kind ${quote(stem)} has an invalid filename and is skipped for $target") }
     ok
 }
 
@@ -651,7 +651,7 @@ priv fn load_plugin(p: fleet.Plugin, root: str) -> (Option<LoadedPlugin>, Vec<st
         for e in std.sys.Fs.list("$root/skills")? {
             if e.name.starts_with(".") { continue }
             let sdir = "$root/skills/${e.name}"
-            let .Some(raw) = read_part_text(root, "skills/${e.name}/SKILL.md", p.name, target, mut warnings) else { continue }
+            let .Some(raw) = read_part_text(root, "skills/${e.name}/SKILL.md", p, target, mut warnings) else { continue }
             let text = replace_root(raw, root)
             let (has_fm, fm_name, fm_desc, _) = fleet.parse_frontmatter(text)
             let ok_fm = has_fm && !fm_desc.is_empty()
@@ -663,8 +663,8 @@ priv fn load_plugin(p: fleet.Plugin, root: str) -> (Option<LoadedPlugin>, Vec<st
         }
     }
 
-    let commands = read_prompts_dir(root, "commands", false, target, p.name, mut warnings)?
-    let subagents = read_prompts_dir(root, "agents", true, target, p.name, mut warnings)?
+    let commands = read_prompts_dir(root, "commands", false, target, p, mut warnings)?
+    let subagents = read_prompts_dir(root, "agents", true, target, p, mut warnings)?
 
     if !errs.is_empty() { return (.None, errs) }
     let has_any = !skills.is_empty() || !commands.is_empty() || !subagents.is_empty() ||
@@ -677,9 +677,9 @@ priv fn load_plugin(p: fleet.Plugin, root: str) -> (Option<LoadedPlugin>, Vec<st
         return (.None, errs)
     }
     if !target.is_empty() {
-        skills.retain { s => part_name(p.name, target, "skill", s.dir, mut warnings) }
-        commands.retain { c => part_name(p.name, target, "command", c.stem, mut warnings) }
-        subagents.retain { a => part_name(p.name, target, "subagent", a.stem, mut warnings) }
+        skills.retain { s => part_name(p, target, "skill", s.dir, mut warnings) }
+        commands.retain { c => part_name(p, target, "command", c.stem, mut warnings) }
+        subagents.retain { a => part_name(p, target, "subagent", a.stem, mut warnings) }
         for s in skills {
             if s.has_fm && is_dir(s.path)? {
                 let entries = std.sys.Fs.list(s.path)?
