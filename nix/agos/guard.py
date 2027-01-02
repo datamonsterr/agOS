@@ -1069,18 +1069,25 @@ def restore_firewall(before, jumps=False):
         now = rules(table)
         if not old["policy"] or not now["policy"]:
             continue
+        current = list(now["lines"])
         for line in now["lines"]:
             words = shlex.split(line)
             target = words[words.index("-j") + 1] if "-j" in words else ""
             if line not in old["lines"] and (target not in now["chains"] or jumps and target not in old["chains"]):
                 say(f"{table}: taking away {line}")
-                run(table, "-w", "2", "-D", *words[1:], seconds=3)
+                if run(table, "-w", "2", "-D", *words[1:], seconds=3).returncode == 0 and line in current:
+                    current.remove(line)
                 changed = True
         if jumps:
             continue
-        for line in old["lines"]:
-            if line not in now["lines"]:
-                run(table, "-w", "2", *shlex.split(line), seconds=3)
+        for i, line in enumerate(old["lines"]):
+            if line not in current:
+                words = shlex.split(line)
+                pos = current.index(old["lines"][i - 1]) + 1 if i and old["lines"][i - 1] in current else next(
+                    (current.index(r) for r in old["lines"][i + 1:] if r in current), len(current))
+                cmd = ("-I", "INPUT", str(pos + 1), *words[2:]) if pos < len(current) else tuple(words)
+                if run(table, "-w", "2", *cmd, seconds=3).returncode == 0:
+                    current.insert(pos, line)
                 changed = True
         if old["policy"] != now["policy"]:
             run(table, "-w", "2", "-P", "INPUT", old["policy"], seconds=3)

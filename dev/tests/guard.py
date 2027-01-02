@@ -8,6 +8,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import socket
 import subprocess
@@ -2292,10 +2293,85 @@ def initial_seen_matches_key_since():
     check("watcher restart + second apply still returns within 90 s", end == "over" and m.system() == GOOD and took <= 90, (end, m.system(), took))
 
 
+def firewall_restores_rule_order():
+    """restore_firewall() must put missing INPUT rules back at their original position, preserving order with surviving new jumps."""
+    Machine()
+    restrict = "-A INPUT -s 192.0.2.0/24 -p tcp --dport 8080 -j DROP"
+    nixos_fw = "-A INPUT -j nixos-fw"
+    udp = "-A INPUT -p udp -j ACCEPT"
+    bad_drop = '-A INPUT -p tcp -m comment --comment "a b" --dport 22 -j DROP'
+    ts = "-A INPUT -j ts-input"
+    docker = "-A INPUT -j DOCKER-USER"
+    old_jump = "-A INPUT -j old"
+
+    def simulate(before_lines, before_chains, start_lines, start_chains, jumps=False):
+        state = {"policy": "DROP", "lines": list(start_lines), "chains": list(start_chains)}
+        emitted = []
+
+        def run(*command, **more):
+            if command[0] == "systemctl":
+                return subprocess.CompletedProcess(command, 0, "", "")
+            if command[-1] == "-S":
+                if command[0] != "iptables":
+                    return subprocess.CompletedProcess(command, 0, "", "")
+                out = "\n".join([f"-P INPUT {state['policy']}", *(f"-N {c}" for c in state["chains"]), *state["lines"]])
+                return subprocess.CompletedProcess(command, 0, out, "")
+            args = list(command[3:])
+            emitted.append(args)
+            op = args[0]
+            if op == "-D":
+                match = next(i for i, line in enumerate(state["lines"]) if shlex.split(line)[1:] == args[1:])
+                state["lines"].pop(match)
+            elif op == "-I":
+                pos = int(args[2]) - 1
+                check("insert index within bounds", 0 <= pos <= len(state["lines"]), (pos, len(state["lines"]), args))
+                state["lines"].insert(pos, "-A INPUT " + shlex.join(args[3:]))
+            elif op == "-A":
+                state["lines"].append(shlex.join(args))
+            elif op == "-P":
+                state["policy"] = args[2]
+            else:
+                check("unexpected iptables op", False, args)
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        g.run = run
+        before = {"input": {"iptables": {"policy": "ACCEPT", "lines": list(before_lines), "chains": list(before_chains)},
+                            "ip6tables": {"policy": None, "lines": [], "chains": []}}}
+        changed = g.restore_firewall(before, jumps=jumps)
+        return state, emitted, changed
+
+    # Case 1: restriction before nixos-fw and udp after nixos-fw removed; bad rule + Tailscale + Docker jumps added.
+    state, emitted, changed = simulate(
+        [restrict, nixos_fw, udp], ["nixos-fw", "old"],
+        [ts, bad_drop, old_jump, nixos_fw, docker], ["nixos-fw", "old", "ts-input", "DOCKER-USER"],
+    )
+    rel = [line for line in state["lines"] if line in (restrict, nixos_fw, udp)]
+    check("restriction stays before nixos-fw and udp after", rel == [restrict, nixos_fw, udp], (state["lines"], emitted))
+    check("bad rule removed and new/old jumps kept", bad_drop not in state["lines"] and ts in state["lines"] and docker in state["lines"] and old_jump in state["lines"], state["lines"])
+    check("uses -I INPUT n to restore earlier rule", any(a[:2] == ["-I", "INPUT"] and a[2].isdigit() for a in emitted), emitted)
+    check("policy restored", state["policy"] == "ACCEPT" and changed, (state["policy"], changed))
+
+    # Case 2: jumps=True removes only new jumps (Tailscale, Docker) while keeping old jump and restored order.
+    state2, _, changed2 = simulate(
+        [restrict, nixos_fw, udp], ["nixos-fw", "old"],
+        state["lines"], ["nixos-fw", "old", "ts-input", "DOCKER-USER"], jumps=True,
+    )
+    check("jumps=True removes Tailscale and Docker jumps only", ts not in state2["lines"] and docker not in state2["lines"] and old_jump in state2["lines"] and changed2, state2["lines"])
+    check("order intact after jumps=True", [l for l in state2["lines"] if l in (restrict, nixos_fw, udp)] == [restrict, nixos_fw, udp], state2["lines"])
+
+    # Case 3: middle rule missing with a trailing Docker jump still lands between its neighbors.
+    mid = "-A INPUT -s 198.51.100.0/24 -j ACCEPT"
+    state3, _, _ = simulate(
+        [restrict, mid, nixos_fw], ["nixos-fw"],
+        [restrict, nixos_fw, docker], ["nixos-fw", "DOCKER-USER"],
+    )
+    check("middle rule inserted between neighbors", state3["lines"] == [restrict, mid, nixos_fw, docker], state3["lines"])
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
