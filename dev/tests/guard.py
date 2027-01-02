@@ -1443,7 +1443,7 @@ def accepted_trial_does_not_come_back():
 
 def restricted_keys_do_not_count():
     """Shell-removing options never count; from=/future expiry-time stay valid while unchanged and need a login when changed."""
-    m = Machine()
+    Machine()
     system = Path(root) / "restricted-system"
     (system / "etc/ssh/authorized_keys.d").mkdir(parents=True, exist_ok=True)
     (system / "etc/ssh/sshd_config").write_text("AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\n")
