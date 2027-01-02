@@ -13,8 +13,12 @@ def task(pid):
     directory = os.open(f"/proc/{pid}", os.O_RDONLY | os.O_DIRECTORY)
     try:
         def read(name):
-            with os.fdopen(os.open(name, os.O_RDONLY, dir_fd=directory), errors="replace") as f:
-                return f.read()
+            # Both stat and the Uid line of status fit in the first page.
+            fd = os.open(name, os.O_RDONLY, dir_fd=directory)
+            try:
+                return os.read(fd, 4096).decode(errors="replace")
+            finally:
+                os.close(fd)
 
         stat = read("stat")
         fields = stat[stat.rindex(")") + 2:].split()
@@ -64,6 +68,9 @@ def sessions(folder):
 
 def guard(ps, leaders, again):
     """Only a login from the guard's network, and only its worker and direct command."""
+    if not leaders:
+        return set()
+
     def same(pid):
         return pid in ps and ps[pid] == again.get(pid)
 
@@ -82,6 +89,15 @@ def guard(ps, leaders, again):
     return workers | {pid for pid, row in ps.items() if row.parent in workers and same(pid)}
 
 
+def ancestors(ps, me):
+    ours = set()
+    p = me
+    while p in ps and p > 1:
+        ours.add(p)
+        p = ps[p].parent
+    return ours
+
+
 def lines(ps, me, boot, exempt, before):
     if me not in ps or not boot:
         raise ValueError("no eval or boot in the trace")
@@ -91,11 +107,7 @@ def lines(ps, me, boot, exempt, before):
         if line.startswith("process "):
             label, key = line.rstrip("\n").split("\t")
             labels[key] = label
-    ours = set()
-    p = me
-    while p in ps and p > 1:
-        ours.add(p)
-        p = ps[p].parent
+    ours = ancestors(ps, me)
     for pid, row in ps.items():
         if row.uid < 1000 or pid in ours or pid in exempt:
             continue
@@ -108,19 +120,35 @@ def lines(ps, me, boot, exempt, before):
             yield labels.get(key, label) + "\t" + key
 
 
-def trace(me, kind, rest):
-    with open("/proc/sys/kernel/random/boot_id") as f:
-        boot = f.read().strip()
-    enabled = os.path.isdir("/run/agos-guard/locks")
-    ps = snapshot(int(p) for p in os.listdir("/proc") if p.isdecimal())
-    leaders = sessions("/run/systemd/sessions") if enabled else set()
-    # Freeze the evidence before the walk of the files. A missing second reading never erases the first.
+def evidence(ps, me):
+    ours = ancestors(ps, me)
+    if not any(p not in ours and row.uid >= 1000 and row.name == "sshd-session" for p, row in ps.items()):
+        return set(), {}
+    if not os.path.isdir("/run/agos-guard/locks"):
+        return set(), {}
+    leaders = sessions("/run/systemd/sessions")
+    if not leaders:
+        return set(), {}
     workers = {p for p, row in ps.items() if row.parent in leaders}
     again = snapshot(leaders | workers | {ps[p].parent for p in leaders if p in ps} |
                      {p for p, row in ps.items() if row.parent in workers})
-    import subprocess
-    subprocess.run(["bash", "-o", "pipefail", "-c", rest + '\nlist "$1"', "bash", kind],
-                   stdin=subprocess.DEVNULL, check=True)
+    return leaders, again
+
+
+def trace(me, kind, rest):
+    ps = snapshot(int(p) for p in os.listdir("/proc") if p.isdecimal())
+    # Start the other lists immediately. The login can end while find runs, so capture its evidence
+    # alongside the lists and decide afterwards. A missing second reading never erases the first.
+    args = ["bash", "-o", "pipefail", "-c", rest + '\nlist "$1" </dev/null', "bash", kind]
+    child = os.posix_spawnp("bash", args, os.environ)
+    try:
+        leaders, again = evidence(ps, me)
+    finally:
+        status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+    if status:
+        sys.exit(status if status > 0 else 128 - status)
+    with open("/proc/sys/kernel/random/boot_id") as f:
+        boot = f.read().strip()
     for line in lines(ps, me, boot, guard(ps, leaders, again), sys.stdin):
         print(line)
 

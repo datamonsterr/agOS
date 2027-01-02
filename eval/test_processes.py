@@ -1,8 +1,13 @@
 """Run with python3 -IS eval/test_processes.py. No VM or root needed."""
+import contextlib
+import io
+import os
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 
 code = runpy.run_path(str(Path(__file__).with_name("processes.py")))
@@ -16,6 +21,41 @@ tree = {2: sshd, 3: monitor, 4: worker, 5: command, 6: command._replace(parent=5
 
 
 class Processes(unittest.TestCase):
+    def test_no_login_work_in_front_of_the_other_lists(self):
+        trace = code["trace"]
+        me = 50
+        # The eval's SSH worker is not a candidate. Another login needs both readings.
+        login = {**tree, me: command}
+        for other in (False, True):
+            ps = {**login, 7: worker} if other else login
+            order = []
+            def capture(pids):
+                order.append("processes")
+                return ps
+
+            def record(name, result):
+                def call(*args):
+                    order.append(name)
+                    return result
+                return call
+
+            system = Mock(wraps=os)
+            system.path.isdir.return_value = True
+            system.posix_spawnp.side_effect = record("start lists", 88)
+            system.waitpid.side_effect = record("end lists", (88, 0))
+            with patch.dict(trace.__globals__, os=system, snapshot=capture, sessions=record("logind", {3}),
+                            guard=record("judge", set())), patch.object(sys, "stdin", io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                trace(me, "all", "list() { :; }")
+            expected = ["processes", "start lists"]
+            if other:
+                expected.extend(["logind", "processes"])
+            self.assertEqual(order, expected + ["end lists", "judge"])
+
+    def test_broken_list(self):
+        with self.assertRaises(SystemExit) as failed:
+            code["trace"](os.getpid(), "all", "list() { return 17; }")
+        self.assertEqual(failed.exception.code, 17)
+
     def test_guard(self):
         with tempfile.TemporaryDirectory() as folder:
             session = Path(folder) / "7"
