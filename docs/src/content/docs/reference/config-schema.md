@@ -158,6 +158,11 @@ Machine and service `packages` also accept a whole `/nix/store/HASH-NAME` output
 
 `agos apply` checks the proposed settings before downloading, then writes `/etc/nix/agos.conf` and restarts the active daemon. Running builds continue. Use `agos undo` to restore the previous settings. You can change build capacity and platforms, caches, builders, time and connection limits, free space thresholds, `keep-outputs`, `keep-derivations` and `log-lines`. The checks catch mistakes. A config can still run code as root.
 
+### arm64 and AppImages
+
+Run arm64 Linux programs directly, in a container or in a box. Nix accepts `system = "aarch64-linux"` even when you set `extra-platforms`. Emulation covers only arm64.
+Agent sessions and user services extract and run AppImages without FUSE. Run an AppImage that needs a desktop [in a box](/agOS/guides/boxes/#install-an-app).
+
 ### Remote builds
 
 1. On the build machine, add the requesting machine's `/etc/ssh/ssh_host_ed25519_key.pub` to `ssh_keys`. Prefix the line with `restrict,command="/run/current-system/sw/bin/nix-daemon --stdio" ` including the space. Never authorize the bare key.
