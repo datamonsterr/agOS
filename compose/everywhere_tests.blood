@@ -313,6 +313,13 @@ test "U21 UTC writes no localtime override, non-UTC links directly, bad zone is 
 test "U34 font packages write store paths in etc/fonts/conf.d and never /run/current-system" {
     provide { std.sys.MemFs } {
         ew_store()?
+        let plain = tree(EW_BASE, ew_machine_with([], ["ripgrep"]), ew_index(), [], Map.new())?
+        assert !plain.leaves.contains("files/fonts/conf.d/00-agos-fonts.conf")
+        let conflict = ew_machine_with([fleet.Part {
+            packages: ["fontpkg"]
+            files: [fleet.File { path: "/etc/fonts/conf.d/00-agos-fonts.conf", text: "" }]
+        }])
+        assert !problems(EW_BASE, conflict, ew_machine_with([]), ew_index(), Map.new())?.is_empty()
         let m = ew_machine_with([fleet.Part {
             packages: ["fontpkg"]
             files: [

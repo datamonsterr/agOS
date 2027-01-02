@@ -106,7 +106,7 @@ pub fn problems(
         }
     }
     check_hosts(base, machine, mut found)?
-    let generated: Vec<str> = []
+    let generated: Vec<str> = [FONT_DIRS]
     if machine.parts.any({ p => !p.hosts.is_empty() }) { generated.push("/etc/hosts") }
     check_base(base, m, built_for, folders, archives, plugins, generated, mut found)?
     for f in m.home.folders {
@@ -209,7 +209,7 @@ pub fn tree(
         // setup-etc copies the keys as root. sshd refuses a link through a writable directory.
         files.push(fleet.File { path: "/etc/ssh/authorized_keys.d/agent", text: keys, mode: "0444" })
     }
-    let rules = package_rules(m, index)?
+    let rules = package_rules(m, index, mut files)?
     for f in files { let _ = rules.remove(f.path[5..].clone()) }
     let agents = if m.home.agents == fleet.empty_agents() { [] } else {
         agent_leaves(m.home, std.sys.Fs.read_text("$base/home/agents/codex/config.toml")?, plugins)

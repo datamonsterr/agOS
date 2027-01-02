@@ -133,6 +133,7 @@ let
     inherit target;
     source = "${config.environment.etc.${target}.source}/*";
   };
+  fonts = config.environment.etc.fonts.source;
   setupEtcScript = ../core/nixos/modules/system/etc/setup-etc.pl;
   # NixOS deletes a link to a folder before it makes the new one. Here systemd reads its units at the same time.
   # Without /etc/systemd/system it loses D-Bus, and nobody can log in. Rename replaces such a link in one step.
@@ -170,6 +171,14 @@ in
   environment.etc."agos-rules" = entries "udev/rules.d";
   environment.etc."dbus-1".enable = false;
   environment.etc."agos-bus" = entries "dbus-1";
+  fonts.packages = [
+    pkgs.dejavu_fonts
+    pkgs.noto-fonts-color-emoji
+  ];
+  environment.etc.fonts.enable = false;
+  environment.etc."fonts/fonts.conf".source = "${fonts}/fonts.conf";
+  environment.etc."fonts/2.11".source = "${fonts}/2.11";
+  environment.etc."fonts/conf.d".source = "${fonts}/conf.d/*";
   services.dbus.packages = [
     "/run/current-system/tools"
     "/run/current-system"
