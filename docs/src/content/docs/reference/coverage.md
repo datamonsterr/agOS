@@ -75,7 +75,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U10 | have a folder made with an owner and rights, and old files in it deleted | 812 | ✅ |
 | U11 | run a container image as a service | 317 | ✅ |
 | U12 | start a virtual machine with KVM, UEFI and a network, and throw it away or have it back after a restart | 477 | ⬜ |
-| U13 | run and build programs for another processor, such as arm64, and start a file of another format, such as an AppImage | 401 | ⬜ |
+| U13 | run and build programs for another processor, such as arm64, and start a file of another format, such as an AppImage | 401 | ✅ |
 | U14 | add a package cache with its key, and set the limits of the Nix daemon | 1,176 | ✅ |
 | U15 | build on another machine | 212 | ✅ |
 | U16 | trust the certificate of a company or a test server, in every program | 191 | ⬜ |

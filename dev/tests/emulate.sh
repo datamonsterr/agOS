@@ -78,10 +78,10 @@ owner_platforms() {
 tests() {
   local bin=${built[0]}/bin
   know "${built[0]}" || return
-  expect - "arm64 runs on the machine, in containers of root and the agent, and in a box" arm64_runs
+  expect U13 "arm64 runs on the machine, in containers of root and the agent, and in a box" arm64_runs
   expect - "a setuid arm64 program keeps the agent's effective uid" arm64_setuid
-  expect - "Nix builds aarch64-linux with an arm64 builder" arm64_build base
-  expect - "an AppImage runs without FUSE only with extraction enabled" appimage_runs
+  expect U13 "Nix builds aarch64-linux with an arm64 builder" arm64_build base
+  expect U13 "an AppImage runs without FUSE only with extraction enabled" appimage_runs
   expect - "an agent user service starts the AppImage" appimage_service
   expect - "the owner's extra-platforms keeps arm64 and undo restores the defaults" owner_platforms
 }
