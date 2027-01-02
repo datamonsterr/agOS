@@ -171,8 +171,7 @@ def write(path, text, mode=0o600):
     runtime = RUN in path.parents
     new = LOCKS / (path.name + ".spare") if runtime else path.with_name(path.name + ".new")
     with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w") as file:
-        if runtime:
-            os.fchmod(file.fileno(), mode)
+        os.fchmod(file.fileno(), mode)
         file.write(text)
         file.flush()
         os.fsync(file.fileno())
@@ -204,7 +203,9 @@ def try_to(what, *args):
 
 def folders():
     """Only root may open a lock: who can open one can also hold it."""
-    RUN.mkdir(mode=0o755, exist_ok=True)
+    for folder in (RUN, RUN / "keys"):
+        folder.mkdir(mode=0o755, parents=True, exist_ok=True)
+        folder.chmod(0o755)
     for folder in (HOME, LOCKS):
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         folder.chmod(0o700)
@@ -874,6 +875,7 @@ def look_now(before, held):
 
     close()
     (RUN / "keys").mkdir(mode=0o755, exist_ok=True)
+    (RUN / "keys").chmod(0o755)
     write(NONCE, secrets.token_hex(16), 0o644)
     with contextlib.ExitStack() as keep:
         try:

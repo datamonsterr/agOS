@@ -2233,10 +2233,39 @@ def peer_only_silent_is_network_fault():
     check("peer-only loss uses network limit", m.back_at is not None and m.back_at - started >= g.NETWORK, (m.back_at, started))
 
 
+def umask_077_preserves_readable_runtime_paths():
+    """Under umask 077, RUN and RUN/keys must be 0755 (even if pre-existing 0700) and shared files 0644."""
+    Machine()
+    old_umask = os.umask(0o077)
+    try:
+        # Fresh directories created under umask 077.
+        shutil.rmtree(g.RUN)
+        g.folders()
+        check("fresh RUN is 0755 under umask 077", (g.RUN.stat().st_mode & 0o777) == 0o755, oct(g.RUN.stat().st_mode & 0o777))
+        check("fresh RUN/keys exists and is 0755 under umask 077", (g.RUN / "keys").is_dir() and ((g.RUN / "keys").stat().st_mode & 0o777) == 0o755,
+              oct((g.RUN / "keys").stat().st_mode & 0o777) if (g.RUN / "keys").exists() else "missing")
+        check("HOME and LOCKS stay 0700", (g.HOME.stat().st_mode & 0o777) == 0o700 and (g.LOCKS.stat().st_mode & 0o777) == 0o700,
+              (oct(g.HOME.stat().st_mode & 0o777), oct(g.LOCKS.stat().st_mode & 0o777)))
+        # Pre-existing 0700 directories must be repaired to 0755.
+        (g.RUN / "keys").mkdir(mode=0o700, exist_ok=True)
+        os.chmod(g.RUN / "keys", 0o700)
+        os.chmod(g.RUN, 0o700)
+        g.folders()
+        check("existing 0700 RUN repaired to 0755", (g.RUN.stat().st_mode & 0o777) == 0o755, oct(g.RUN.stat().st_mode & 0o777))
+        check("existing 0700 RUN/keys repaired to 0755", ((g.RUN / "keys").stat().st_mode & 0o777) == 0o755, oct((g.RUN / "keys").stat().st_mode & 0o777))
+        # Every file sshd or agent reads must be 0644 under umask 077.
+        for label, path in (("keys/agent", g.RUN / "keys/agent"), ("nonce", g.NONCE), ("first", g.FIRST), ("failed-release", g.FAILED_RELEASE)):
+            real_write(path, "x\n", 0o644)
+            mode = path.stat().st_mode & 0o777
+            check(f"{label} is 0644 under umask 077", mode == 0o644, oct(mode))
+    finally:
+        os.umask(old_umask)
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
