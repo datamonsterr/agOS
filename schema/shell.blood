@@ -33,6 +33,13 @@ priv fn check_name(mut found: Vec<Invalid>, mut seen: Set<str>, name: str, kind:
     true
 }
 
+priv fn bad_env_control(text: str) -> bool {
+    for c: u32 in text.chars() {
+        if (c < 32 && c != 9 && c != 10) || (c >= 127 && c <= 159) { return true }
+    }
+    false
+}
+
 priv fn systemd_stripped_env(name: str) -> bool {
     match name {
         "CACHE_DIRECTORY" | "CONFIGURATION_DIRECTORY" | "CREDENTIALS_DIRECTORY"
@@ -85,6 +92,9 @@ priv fn check_shell(mut found: Vec<Invalid>, name: str, s: Shell, packages: Vec<
     }
     for v in s.env {
         shell_text(mut found, name, "env", v.value)
+        if !v.value.contains("\u{0}") && !secret(v.value) && bad_env_control(v.value) {
+            found.push(.Area { text: "machine \"$name\": shell env \"${v.name}\" cannot contain control characters such as carriage return (\\r); only tab and newline are allowed" })
+        }
         if !check_name(mut found, mut seen, name, "env", v.name) { continue }
         if v.name.is_empty() || std.text.is_ascii_digit(v.name.byte(0)) || !only_has(v.name, "_") {
             found.push(.BadEnvName { name: name.clone(), variable: v.name.clone() })

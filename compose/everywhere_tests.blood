@@ -91,7 +91,7 @@ test "U9 home.shell.env writes system.conf.d/50-agos-env.conf and sudoers.d env_
     provide { std.sys.MemFs } {
         ew_store()?
         let env1: Vec<fleet.EnvVar> = [
-            fleet.EnvVar { name: "EW_VAL", value: "q \" $$HOME #c 100% b\\c\r\nline2" },
+            fleet.EnvVar { name: "EW_VAL", value: "q \" $$HOME #c 100% b\\c\nline2" },
             fleet.EnvVar { name: "EW_TILDE", value: "~/sub/dir with space" },
         ]
         let m = ew_machine_with(
@@ -113,10 +113,11 @@ test "U9 home.shell.env writes system.conf.d/50-agos-env.conf and sudoers.d env_
         // System drop-in uses quoted() (escaping CR and LF) and expands ~/ to the agent home, without home.shell.path.
         let sys_dropin = text_of(t, "files/systemd/system.conf.d/50-agos-env.conf")?
         assert sys_dropin.contains("DefaultEnvironment=")
-        assert sys_dropin.contains("EW_VAL=q \\\" $$HOME #c 100%% b\\\\c\\r\\nline2")
-        assert !sys_dropin.contains("\r")
+        assert sys_dropin.contains("EW_VAL=q \\\" $$HOME #c 100%% b\\\\c\\nline2")
         assert sys_dropin.contains("EW_TILDE=/home/agent/sub/dir with space")
         assert !sys_dropin.contains("only-in-shell")
+        let cr_conf = system_env_conf([fleet.EnvVar { name: "EW_CR", value: "a\rb" }])
+        assert cr_conf.contains("EW_CR=a\\rb") && !cr_conf.contains("\r")
 
         // user@.service unsets managed names so systemd --user starts clean and lets 20-agos own removal.
         let user_dropin = text_of(t, "units/user@.service.d/50-agos-env.conf")?
@@ -151,7 +152,7 @@ test "U9 home.shell.env writes system.conf.d/50-agos-env.conf and sudoers.d env_
             "UTC",
             [
                 fleet.EnvVar { name: "EW_TILDE", value: "~/sub/dir with space" },
-                fleet.EnvVar { name: "EW_VAL", value: "q \" $$HOME #c 100% b\\c\r\nline2" },
+                fleet.EnvVar { name: "EW_VAL", value: "q \" $$HOME #c 100% b\\c\nline2" },
             ],
             ["~/only-in-shell"],
         ), ew_index(), [], Map.new())?

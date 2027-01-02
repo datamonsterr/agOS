@@ -3,7 +3,7 @@
 # shellcheck source=dev/tests/everywhere.bash
 . dev/tests/everywhere.bash
 
-ew_special=$'q " $HOME #comment 100% b\\c\r\nline2'
+ew_special=$'q " $HOME #comment 100% b\\c\nline2'
 ew_special_json=$(jq -Rn --arg s "$ew_special" '$s')
 # shellcheck disable=SC2088
 ew_tilde='~/sub/dir with space'
@@ -101,7 +101,7 @@ ew_user_probe() { # EXPECT_ARGS...
 ew_proc_has_env() { # UNIT KEY=VALUE
   local unit=$1 want=$2 pid
   pid=$(ew_main_pid "$unit") || return 1
-  in_vm "sudo tr '\\0' '\\n' </proc/$pid/environ | grep -Fxq -- $(printf '%q' "$want")" </dev/null
+  in_vm "sudo cat /proc/$pid/environ | tr '\\0' '\\n' | grep -Fxq -- $(printf '%q' "$want")" </dev/null
 }
 
 ew_snapshot_pids() {
@@ -239,6 +239,15 @@ u9_refused_names() {
       return 1
     fi
   done
+  if config_ew "$(ew_part_blood)" "" "" 'EnvVar { name: "EW_CR", value: "a\rb" }' >"$state/refused" 2>&1; then
+    echo "carriage return value should have been refused"
+    return 1
+  fi
+  if ! grep -qiE 'carriage return|control' "$state/refused" || grep -q 'so this machine is back on' "$state/refused"; then
+    echo "unexpected refusal message for carriage return:"
+    cat "$state/refused"
+    return 1
+  fi
   [[ $(system) == "$before" ]] || { echo "system changed after refused env"; return 1; }
 }
 
@@ -335,7 +344,7 @@ SH
 
 u9_boot_remove_undo_and_overrides() {
   local uoverride_cmd uoverride_svc post_pid pid_now out
-  uoverride_cmd=$(blood_str "python3 -c 'import json, os; open(os.path.expanduser(\"~/.local/state/ew-uoverride.out\"), \"w\").write(\"EW_PLAIN=\" + json.dumps(os.environ.get(\"EW_PLAIN\")) + \"\\nEW_DONE\\n\")'")
+  uoverride_cmd=$(blood_str "python3 -c 'import json, os; p = os.path.expanduser(\"~/.local/state/ew-uoverride.out\"); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, \"w\").write(\"EW_PLAIN=\" + json.dumps(os.environ.get(\"EW_PLAIN\")) + \"\\nEW_DONE\\n\")'")
   uoverride_svc="Service { name: \"ew-uoverride\", when: .OnDemand, packages: [\"python3\"], env: [EnvVar { name: \"EW_PLAIN\", value: \"from-user-service\" }], run: $uoverride_cmd }"
 
   # Generation N-1 has no EW_PLAIN; generation N has EW_PLAIN=plain-42 + user service override.

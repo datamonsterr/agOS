@@ -85,7 +85,7 @@ cat >"$work/stub/record.py" <<'PY'
 import sys
 print("STEPS:" + sys.argv[2])
 PY
-changes=([sshd]=1 [env]=1)
+changes=(["sshd"]=1 ["env"]=1)
 steps_out=$(LIVE_FILES="$work/stub/record.py" live_folders apply "$work/open" "$work/closed" 2>&1) || true
 if [[ $steps_out == "STEPS:sshd" ]]; then echo "ok   order:live_folders-excludes-env"
 else echo "FAIL order:live_folders-excludes-env: got '$steps_out'"; failed=1; fi
