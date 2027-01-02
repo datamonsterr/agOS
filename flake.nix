@@ -208,6 +208,18 @@
         dev-system = dev.toplevel;
         # Only the three agent profile tests need OpenCode in their VM.
         dev-opencode = pkgs.opencode;
+        # Only dev/tests/emulate.sh needs the static qemu-aarch64 emulator and tiny arm64/AppImage probes.
+        dev-qemu-aarch64 =
+          pkgs.runCommand "dev-qemu-aarch64-static"
+            {
+              __structuredAttrs = true;
+              unsafeDiscardReferences.out = true;
+            }
+            ''
+              mkdir -p $out/bin
+              cp ${pkgs.pkgsStatic.qemu-user}/bin/qemu-aarch64 $out/bin/qemu-aarch64
+            '';
+        dev-emulate-bins = pkgs.callPackage ./nix/dev-emulate-bins.nix { };
         # dev/eval runs it in the VM.
         eval = pkgs.callPackage ./nix/eval.nix { };
         # For the tests of agos-activate: a good change, and one that locks you out.

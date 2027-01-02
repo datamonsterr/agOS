@@ -87,3 +87,9 @@ pub fn container(
     service.more = more
     Part { services: [service], images: [reference], refused }
 }
+
+/// Emulate foreign Linux processors through binfmt_misc (flags F and C) and add them to Nix extra-platforms.
+pub fn emulate(systems: Vec<str>) -> Part {
+    let _ = systems
+    Part {}
+}

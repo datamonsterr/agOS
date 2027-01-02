@@ -1,0 +1,79 @@
+namespace compose
+
+priv fn emulate_store() needs { std.sys.Fs } fails { std.sys.IoError } {
+    store()?
+    std.sys.Fs.make_dir_all("$ETC/nix")?
+    std.sys.write_text("$ETC/nix/nix.conf", "sandbox = true\nrequire-sigs = true\n!include agos.conf\n")?
+}
+
+priv fn emulate_live_names(t: Tree) -> Vec<str> fails { NotFound, std.Malformed } {
+    let names: Vec<str> = []
+    if !t.leaves.contains("agos/live") { return names }
+    for line in text_of(t, "agos/live")?.lines() {
+        let parts = line.split(" ")
+        if parts.len() >= 2 { names.push(parts[0].clone()) }
+    }
+    names
+}
+
+priv fn emulate_unit_text(t: Tree) -> Option<str> {
+    let found: Option<str> = .None
+    t.leaves.for_each { path, _ =>
+        if found is .None && path.starts_with("units/") && path.ends_with(".service") && path.contains("emulate") {
+            let text: Option<str> = try text_of(t, path)
+            found = text
+        }
+    }
+    found
+}
+
+test "compose places emulate service as root oneshot, adds extra-platforms, and adds no new live row" {
+    provide { std.sys.MemFs } {
+        emulate_store()?
+        let base = machine([])
+        let m = base.clone()
+        m.parts = [fleet.emulate(["aarch64-linux"])]
+        assert base_settings(m, false) == base_settings(base, false)
+
+        let t = tree(BASE, m, index(), [], Map.new())?
+        let .Some(unit) = emulate_unit_text(t) else { assert false; return }
+        assert unit.contains("Type=oneshot")
+        assert unit.contains("RemainAfterExit=yes")
+        assert unit.contains("ExecStop=")
+        assert !unit.contains("\nUser=agent\n")
+        assert !unit.contains("\nDynamicUser=yes\n")
+
+        assert t.leaves.contains("files/nix/agos.conf")
+        let nix_conf = text_of(t, "files/nix/agos.conf")?
+        assert nix_conf.contains("extra-platforms")
+        assert nix_conf.contains("aarch64-linux")
+
+        let live = emulate_live_names(t)?
+        assert live.contains("nix")
+        for name in live {
+            assert !name.contains("emulate")
+            assert !name.contains("binfmt")
+        }
+    }
+}
+
+test "compose refuses emulate on a base without !include agos.conf" {
+    provide { std.sys.MemFs } {
+        store()?
+        std.sys.Fs.make_dir_all("$ETC/nix")?
+        std.sys.write_text("$ETC/nix/nix.conf", "sandbox = true\nrequire-sigs = true\n")?
+        let m = machine([])
+        m.parts = [fleet.emulate(["aarch64-linux"])]
+        assert !problems(BASE, m, machine([]), index(), Map.new())?.is_empty()
+    }
+}
+
+test "compose does not conflict with base when emulate is absent" {
+    provide { std.sys.MemFs } {
+        emulate_store()?
+        let t = tree(BASE, machine([]), index(), [], Map.new())?
+        assert emulate_unit_text(t) is .None
+        assert !t.leaves.contains("files/nix/agos.conf")
+        assert !t.leaves.contains("agos/live")
+    }
+}
