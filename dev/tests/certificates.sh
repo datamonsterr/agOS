@@ -35,23 +35,18 @@ CNF
   rm -rf "$certs"
 
   remote_bash <<'SH'
-mkdir -p /tmp/ew-tls/repo.git/info /tmp/ew-tls/www
+mkdir -p /tmp/ew-tls/www
 printf 'TLS_OK_%d\n' "$((6 * 7))" >/tmp/ew-tls/www/ok
 
-git init --bare -q /tmp/ew-tls/repo.git
-git -C /tmp/ew-tls/repo.git config http.receivepack false
-git -C /tmp/ew-tls/repo.git update-server-info
+git init --bare -q /tmp/ew-tls/www/repo.git
+git -C /tmp/ew-tls/www/repo.git config http.receivepack false
+git -C /tmp/ew-tls/www/repo.git update-server-info
 
 cat >/tmp/ew-tls/server.py <<'PY'
 import http.server, os, ssl
 
-os.chdir("/tmp/ew-tls")
+os.chdir("/tmp/ew-tls/www")
 class H(http.server.SimpleHTTPRequestHandler):
-    def translate_path(self, path):
-        clean = path.split("?", 1)[0]
-        if clean == "/ok":
-            return "/tmp/ew-tls/www/ok"
-        return super().translate_path(clean)
     def log_message(self, *_):
         pass
 
@@ -270,17 +265,16 @@ u16_damaged_refused() {
   # Private key is refused without printing its body.
   key_pem=$(in_vm cat /tmp/ew-tls/ca.key </dev/null) || return
   key_body=$(sed -n '2p' <<<"$key_pem")
-  key_blood=$(blood_str "$key_pem")
+  key_blood=$(jq -Rs . <<<"$key_pem") || return
   if config_ew "Part { open_ports: [$tls_port], certificates: [$key_blood] }" >"$state/refused" 2>&1; then
     echo "private key in certificates should have been refused"
     return 1
   fi
   if ! grep -qi 'private key' "$state/refused" || grep -q 'so this machine is back on' "$state/refused"; then
-    echo "unexpected refusal for private key:"
-    cat "$state/refused"
+    echo "unexpected refusal for private key"
     return 1
   fi
-  if [[ -n $key_body ]] && grep -qF "$key_body" "$state/refused"; then
+  if [[ -n $key_body ]] && grep -qFf - "$state/refused" <<<"$key_body"; then
     echo "private key body was leaked in refusal message"
     return 1
   fi
@@ -369,10 +363,10 @@ if curl_out=$(curl -fsS --max-time 5 "https://127.0.0.1:$exp_port/" 2>&1); then
   exit 1
 fi
 printf '%s\n' "$curl_out"
-echo EXPIRED_REFUSED
+echo CURL_REFUSED
 SH
 ) || rc=$?
-  if ((rc != 0)) || grep -q "UNEXPECTED_TRUST" <<<"$out" || ! grep -Fxq "EXPIRED_REFUSED" <<<"$out"; then
+  if ((rc != 0)) || grep -q "UNEXPECTED_TRUST" <<<"$out" || ! grep -Fxq "CURL_REFUSED" <<<"$out"; then
     echo "expired certificate check failed (rc=$rc):"
     printf '%s\n' "$out"
     return 1
