@@ -38,7 +38,11 @@ def value(path):
         return b""
 
 def run(*args):
-    return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=True).stdout
+    done = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    if done.returncode:
+        err = done.stderr.decode(errors="replace").strip()
+        raise RuntimeError(f"{args[0]} exited {done.returncode}: {err}")
+    return done.stdout
 
 def files():
     def literal(name):
