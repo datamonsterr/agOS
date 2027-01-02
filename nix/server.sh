@@ -112,7 +112,7 @@ seed_goat2_mcp() {
   add_mcp context7 context7-mcp --stdio context7-mcp
   add_mcp box agos-box --stdio agos-box --arg mcp
   add_mcp agos agos-mcp --stdio agos-mcp
-  ((ok == 1)) && touch "$stamp" || true
+  if ((ok == 1)); then touch "$stamp"; fi
 }
 reason='' offline='' waiting=''
 while ! installed || [[ ! $link -ef $program ]]; do
