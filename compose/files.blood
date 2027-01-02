@@ -15,7 +15,7 @@ priv fn package_rules(m: fleet.Machine, index: Index, mut files: Vec<fleet.File>
                 if !is_dir(dir)? { continue }
                 for e in std.sys.Fs.list(dir)? {
                     let at = "udev/rules.d/${e.name}"
-                    if e.name.ends_with(".rules") && !e.name.starts_with(".") && !rules.contains(at) {
+                    if e.name.ends_with(".rules") && !e.name.starts_with(".") && e.name != "64-md-raid-assembly.rules" && !rules.contains(at) {
                         rules.insert(at, "$dir/${e.name}")
                     }
                 }

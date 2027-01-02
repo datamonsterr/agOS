@@ -1,0 +1,182 @@
+namespace compose
+
+const ZRAM_CONF: str = "/etc/systemd/zram-generator.conf"
+
+priv fn hex_nibble(n: u8) -> u8 {
+    if n < 10 { '0' + n } else { 'a' + (n - 10) }
+}
+
+/// Systemd unit path escaping, matching `systemd-escape --path`.
+priv fn systemd_escape_path(path: str) -> str {
+    let start: u64 = 0
+    let end = path.len()
+    while start < end && path.byte(start) == '/' { start += 1 }
+    while end > start && path.byte(end - 1) == '/' { end -= 1 }
+    if start == end { return "-" }
+    let out = std.bytes.Bytes.new()
+    for i in start..end {
+        let b = path.byte(i)
+        if b == '/' {
+            out.push_byte('-')
+        } else if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+            b == ':' || b == '_' || (b == '.' && i > start) {
+            out.push_byte(b)
+        } else {
+            out.push_byte('\\')
+            out.push_byte('x')
+            out.push_byte(hex_nibble(b >> 4))
+            out.push_byte(hex_nibble(b & 15))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn mount_value(text: str) -> str { text.replace("%", "%%") }
+
+priv fn resolve_mount_source(from: str) -> str {
+    if from.starts_with("UUID=") { return "/dev/disk/by-uuid/${from[5..]}" }
+    if from.starts_with("LABEL=") { return "/dev/disk/by-label/${from[6..]}" }
+    from.clone()
+}
+
+priv fn is_bind_mount(mount: fleet.Mount, what: str) -> bool {
+    mount.kind == "auto" && what.starts_with("/") && !what.starts_with("//") && !what.starts_with("/dev/")
+}
+
+priv fn mount_options(mount: fleet.Mount, bind: bool) -> str {
+    let opts: Vec<str> = []
+    if !mount.options.is_empty() {
+        for raw in mount.options.split(",") {
+            let opt = raw.trim()
+            if !opt.is_empty() { opts.push(opt.clone()) }
+        }
+    }
+    if bind && !opts.contains("bind") { opts.push("bind") }
+    if mount.kind == "nfs" && !opts.any({ o => o.starts_with("vers=") || o.starts_with("nfsvers=") }) {
+        opts.push("vers=4")
+    }
+    if !opts.contains("nofail") { opts.push("nofail") }
+    mount_value(std.text.join(opts, ","))
+}
+
+priv fn is_raid_service(s: fleet.Service) -> bool {
+    s.name.starts_with("raid-") && s.run.contains("mdadm --assemble --run /dev/md/")
+}
+
+priv fn check_mounts_packages(machine: fleet.Machine, pkgs: Vec<str>, mut found: Vec<Problem>) {
+    for part in machine.parts {
+        for mount in part.mounts {
+            let need = match mount.kind {
+                "nfs" | "nfs4" => "nfs-utils"
+                "cifs" | "smb3" => "cifs-utils"
+                _ => ""
+            }
+            if !need.is_empty() && !pkgs.contains(need) {
+                found.push(.MissingMountPackage {
+                    machine: machine.name.clone(), path: mount.to.clone(), kind: mount.kind.clone(), package: need
+                })
+            }
+        }
+    }
+}
+
+priv fn add_zram(base: str, swap: Vec<fleet.Swap>, mut files: Vec<fleet.File>) needs { std.sys.Fs } {
+    let size_gb: u64 = 0
+    for entry in swap {
+        if entry is .Memory { gb } { size_gb = gb }
+    }
+    if size_gb == 0 { return }
+    let current: Option<str> = try std.sys.Fs.read_text("$base$ZRAM_CONF")
+    let source = current ?? "[zram0]\n"
+    let out = ""
+    let replaced = false
+    for line in source.lines() {
+        if line.trim().starts_with("zram-size=") {
+            out.push("zram-size=${size_gb * 1024}\n")
+            replaced = true
+        } else {
+            out.push("$line\n")
+        }
+    }
+    if !replaced { out.push("zram-size=${size_gb * 1024}\n") }
+    files.push(fleet.File { path: ZRAM_CONF, text: out })
+}
+
+priv fn add_mounts_and_swap(mut t: Tree, machine: fleet.Machine, m: fleet.Machine) {
+    let tracked: Vec<str> = []
+    let raid_services: Set<str> = Set.new()
+    for s in m.services {
+        if is_raid_service(s) {
+            let unit = "${s.name}.service"
+            let _ = raid_services.insert(unit.clone())
+            tracked.push(unit)
+        }
+    }
+    for part in machine.parts {
+        for mount in part.mounts {
+            let what = resolve_mount_source(mount.from)
+            let bind = is_bind_mount(mount, what)
+            let unit = "${systemd_escape_path(mount.to)}.mount"
+            let out = "[Unit]\nDescription=Mount ${mount_value(mount.to)}\n"
+            if what.starts_with("/dev/md/") {
+                let raid_unit = "raid-${what[8..]}.service"
+                if raid_services.contains(raid_unit) {
+                    out.push("Wants=$raid_unit\nAfter=$raid_unit\n")
+                }
+            }
+            out.push("[Mount]\nWhat=${mount_value(what)}\nWhere=${mount_value(mount.to)}\n")
+            if !bind && mount.kind != "auto" { out.push("Type=${mount_value(mount.kind)}\n") }
+            out.push("Options=${mount_options(mount, bind)}\nTimeoutSec=10\n")
+            t.put_text("units/$unit", out)
+            t.put("units/multi-user.target.wants/$unit", .Link { to: "../$unit" })
+            tracked.push(unit)
+            if what.starts_with("/dev/") {
+                let dev = "${systemd_escape_path(what)}.device"
+                t.put_text("units/$dev.d/zz-agos.conf", "[Unit]\nJobRunningTimeoutSec=5s\n")
+            }
+        }
+    }
+    if !m.swap.is_empty() {
+        let total_gb: u64 = 1
+        let swap_lines: Vec<str> = []
+        for entry in m.swap {
+            match entry {
+                .File { gb } => {
+                    total_gb += gb
+                    let path = "/var/lib/agos/swap-${gb}g"
+                    let unit = "${systemd_escape_path(path)}.swap"
+                    let text = "[Unit]\nDescription=Swap file ($gb GB)\nWants=agos-swap-clean.service\nAfter=agos-swap-clean.service\n[Swap]\nWhat=$path\n"
+                    t.put_text("units/$unit", text)
+                    t.put("units/swap.target.wants/$unit", .Link { to: "../$unit" })
+                    swap_lines.push("file $path $gb $unit\n")
+                }
+                .Disk { from, gb } => {
+                    total_gb += gb
+                    let what = resolve_mount_source(from)
+                    let unit = "${systemd_escape_path(what)}.swap"
+                    let text = "[Unit]\nDescription=Swap disk ${mount_value(what)}\n[Swap]\nWhat=${mount_value(what)}\nOptions=nofail\n"
+                    t.put_text("units/$unit", text)
+                    t.put("units/swap.target.wants/$unit", .Link { to: "../$unit" })
+                    let dev = "${systemd_escape_path(what)}.device"
+                    t.put_text("units/$dev.d/zz-agos.conf", "[Unit]\nJobRunningTimeoutSec=5s\n")
+                    tracked.push(unit.clone())
+                    swap_lines.push("disk $what $unit\n")
+                }
+                .Memory { gb } => {
+                    total_gb += gb
+                    swap_lines.push("memory $gb\n")
+                }
+            }
+        }
+        for slice in ["user.slice", "machine.slice", "agos.slice"] {
+            t.put_text("units/$slice.d/zz-agos-swap.conf", "[Slice]\nMemorySwapMax=${total_gb}G\n")
+        }
+        t.put_text("units/nix-daemon.service.d/zz-agos-swap.conf", "[Service]\nMemorySwapMax=${total_gb}G\n")
+        swap_lines.sort()
+        t.put_text("agos/swap", std.text.join(swap_lines, ""))
+    }
+    if !tracked.is_empty() {
+        tracked.sort()
+        t.put_text("agos/mounts", "${std.text.join(tracked, "\n")}\n")
+    }
+}

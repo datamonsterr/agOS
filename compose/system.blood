@@ -19,6 +19,7 @@ pub enum Problem {
     BadFolder { machine: str, from: str }
     BadSkill { machine: str, skill: str }
     BadPlugin { machine: str, text: str }
+    MissingMountPackage { machine: str, path: str, kind: str, package: str }
 }
 
 pub fn explain(problem: Problem) -> str {
@@ -42,6 +43,7 @@ pub fn explain(problem: Problem) -> str {
         .BadFolder { machine, from } => "machine \"$machine\": folder from \"$from\": choose a readable file or folder under the config. Use only relative links that stay inside it. Fix any errors above and run agos apply again"
         .BadSkill { machine, skill } => "machine \"$machine\": skill \"$skill\": choose a folder under the config with a readable SKILL.md starting with name: $skill and a description in its frontmatter"
         .BadPlugin { machine, text } => "machine \"$machine\": $text"
+        .MissingMountPackage { machine, path, kind, package } => "machine \"$machine\": mount \"$path\" ($kind) needs \"$package\" in packages"
     }
 }
 
@@ -92,13 +94,15 @@ pub fn problems(
         .None => load_plugins(m, folders, archives)?
     }
     let found: Vec<Problem> = []
-    for name in all_packages(m) {
+    let pkgs = all_packages(m)
+    for name in pkgs {
         if name.starts_with("/") && !is_output_path(name) {
             found.push(.BadStorePath { machine: m.name.clone(), path: name.clone() })
         } else if index.find(name) is .None {
             found.push(.UnknownPackage { machine: m.name.clone(), name: name.clone(), closest: closest(index, name) })
         }
     }
+    check_mounts_packages(machine, pkgs, mut found)
     if !nix_settings(machine).is_empty() {
         let conf: Option<str> = try std.sys.Fs.read_text("$base/etc/nix/nix.conf")
         if !(conf is .Some(text) && text.lines().contains("!include agos.conf")) {
@@ -110,6 +114,7 @@ pub fn problems(
     generated.append_cloned(CA_POLICIES)
     if machine.parts.any({ p => !p.certificates.is_empty() }) { generated.append_cloned(CA_FILES) }
     if machine.parts.any({ p => !p.hosts.is_empty() }) { generated.push("/etc/hosts") }
+    if m.swap.any({ s => s is .Memory { .. } }) { generated.push(ZRAM_CONF.clone()) }
     check_base(base, m, built_for, folders, archives, plugins, generated, mut found)?
     for f in m.home.folders {
         // The schema already reported a pasted secret without printing it.
@@ -205,6 +210,7 @@ pub fn tree(
     }
     let nix = nix_settings(machine)
     if !nix.is_empty() { files.push(fleet.File { path: "/etc/nix/agos.conf", text: nix }) }
+    add_zram(base, m.swap, mut files)
     let installed = std.sys.Fs.exists("$base/agos/installed")?
     if installed {
         files.push(fleet.File { path: "/etc/hostname", text: "${m.name}\n" })
@@ -264,6 +270,7 @@ pub fn tree(
     add_services(mut t, base, m, m.services, index, false)?
     add_services(mut t, base, m, m.home.services, index, true)?
     add_ports(mut t, base, m, machine.parts)?
+    add_mounts_and_swap(mut t, machine, m)
     let pinned = images(machine)
     if !pinned.is_empty() { t.put_text("agos/images", "${std.text.join(pinned, "\n")}\n") }
     add_live(mut t, rules)
