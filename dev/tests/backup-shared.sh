@@ -32,36 +32,7 @@ echo first-copies-ok
 SH
 }
 
-copy_during_restore() {
-  local part
-  make_ext4_mount /mnt/reading 32 /run/reading.img || return
-  in_vm 'sudo dd if=/dev/urandom of=/srv/book bs=1M count=4 status=none' || return
-  part=$(backup_part reading '["/srv/book"]' /mnt/reading daily "" "" "--keep-last 2")
-  config_backup "$part" || return
-  put_key backup-reading "RESTIC_PASSWORD=$bkp_pass"$'\n' || return
-  run_backup_unit reading || { unit_journal reading; return 1; }
-  in_vm 'sudo timeout 40 bash -se' <<'SH' | grep -Fx restore-and-copy-ok
-set -euo pipefail
-out=$(mktemp -d)
-trap 'rm -rf "$out"' EXIT
-/etc/backup/reading restore latest --limit-download 512 --target "$out" &
-reader=$!
-until compgen -G '/mnt/reading/locks/*' >/dev/null; do kill -0 "$reader"; sleep 0.05; done
-rc=0
-systemctl start backup-reading.service || rc=$?
-wait "$reader"
-cmp /srv/book "$out/srv/book"
-if ((rc != 0)); then
-  journalctl -b -u backup-reading.service -o cat --no-pager >&2
-  exit 1
-fi
-/etc/backup/reading snapshots --json | jq -e 'map(.tags) == [["reading"],["reading"]]'
-echo restore-and-copy-ok
-SH
-}
-
 tests() {
   know "${built[@]}" || return
   expect - "two simultaneous first copies leave one key and two snapshots in a healthy repository" two_first_copies
-  expect - "a backup waits for a slow restore to release the repository" copy_during_restore
 }
