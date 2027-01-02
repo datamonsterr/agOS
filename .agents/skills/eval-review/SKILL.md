@@ -54,13 +54,15 @@ that a slow minute hits only one eval. Two whole runs, one after the other, show
   new ones: `ssh` of G1 has as many samples as there was time for. Too few twice is a 0.
 - A key with `starts` in the plan, today G5 `ten`, is slow in the first rounds after a start. `table` gives both versions one start together. So here each
   version gets that many starts of its own, alternately, with TIMES / `starts` rounds after each, and all its samples are scored together.
-- `table` takes only the program of `eval/` in two versions. `dev/eval`, the plan, `goals.json` and the scoring are the new ones for both sides. When the change is
+- **One normal run too:** `dev/eval`, all goals, with the new eval. Every metric must have a result, and no goal may fail. `table` cannot show this: both versions
+  share one preparation there, and measure one round at a time. The numbers of this run are shown, and alone they are no 0.
+- `table` takes only the program of `eval/` in two versions. `dev/eval`, the plan, `goals.json`, the preparation and the scoring are shared. When the change is
   in one of these, measure or score each version with its own, in turns too, and show how.
-- Two numbers count for each metric that the change can move: the percent after "change:", and the difference between the p95, maximum or median of
+- For times, memory and processor, two numbers count for each metric that the change can move: the percent after "change:", and the difference between the p95, maximum or median of
   all samples, not rounded, from `.agos/eval-old` and `.agos/eval-new`, divided by the smaller one. One slow moment can hit only one side. So when only the second
   number is above 15%, repeat that table once, with the same turns. Above 15% again, in the same direction, is a 0.
 - You decide from the diff which metrics it can move, not from the author's list. Another one that differs by more than 15% is no 0, but write it down.
-- Counts must be equal, for all metrics, unless the fault is a wrong count and explains each difference.
+- Counts must be equal, all of them, unless the fault is a wrong count and explains each difference.
 - A turn that fails or gives no number fails the table. The author finds out why, and lists every table that was started.
 
 **R8** is for every change that lets more pass, whatever its name: a higher target, `p95` to `median`, fewer samples, another unit, a later date,
