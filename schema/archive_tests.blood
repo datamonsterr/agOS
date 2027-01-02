@@ -131,7 +131,7 @@ test "secret in archive URL or hash is refused without printing it" {
 
 test "ArchiveInvalid explain includes machine, place and detail" {
     let u = ArchiveInvalid.BadArchiveUrl { name: "m1", place: "agents.plugins[0]", url: "ftp://x" }.explain()
-    assert u.contains("m1") && u.contains("agents.plugins[0]") && u.contains("ftp://x")
+    assert u.contains("m1") && u.contains("agents.plugins[0]") && u.contains("archive URL") && !u.contains("ftp://x")
 
     let cr = ArchiveInvalid.ArchiveCredentials { name: "m1", place: "agents.plugins[0]" }.explain()
     assert cr.contains("m1") && cr.contains("agents.plugins[0]") && cr.contains("credentials")
