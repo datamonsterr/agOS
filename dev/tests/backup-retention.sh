@@ -99,9 +99,34 @@ exit_three_counts_as_failed_and_keeps_copy() {
   drop_ext4_mount /mnt/agos-bkp-e3 /run/agos-bkp-e3.img || return
 }
 
+full_disk_with_nothing_to_forget() {
+  make_ext4_mount /mnt/space 60 /run/space.img || return
+  config_backup 'backup("space", ["/srv/space"], "/mnt/space")' || return
+  put_key backup-space "RESTIC_PASSWORD=$bkp_pass"$'\n' || return
+  in_vm 'sudo bash -se' <<'SH' || return
+set -euo pipefail
+mkdir /srv/space
+dd if=/dev/urandom of=/srv/space/data bs=1M count=1 status=none
+systemctl start backup-space.service
+good=$(/etc/backup/space snapshots --json | jq -er '.[0].id')
+dd if=/dev/urandom of=/srv/space/data bs=1M count=120 status=none
+if systemctl start backup-space.service; then echo "120 MiB fit on a 60 MiB disk"; exit 1; fi
+journalctl -b -u backup-space.service -o cat --no-pager | grep -F 'no space left'
+/etc/backup/space snapshots --json | jq -e --arg id "$good" 'map(.id) == [$id]'
+# The next copy fits only if restic reclaims data left without a snapshot.
+read -r blocks bytes < <(stat -f -c '%f %S' /mnt/space)
+((blocks * bytes < 35 * 1024 * 1024)) || { echo "too much space left to exercise recovery"; exit 1; }
+dd if=/dev/urandom of=/srv/space/data bs=1M count=35 status=none
+SH
+  run_backup_unit space || { unit_journal space; return 1; }
+  check_restored_dir space /srv/space || return
+  drop_ext4_mount /mnt/space /run/space.img || return
+}
+
 tests() {
   know "${built[@]}" || return
   expect - "when before fails nothing is copied" before_failure_copies_nothing
   expect - "snapshots of another host or tag stay untouched on forget --keep-last 1" two_hosts_and_tags_keep_copies
   expect - "exit 3 counts as failed and keeps the copy" exit_three_counts_as_failed_and_keeps_copy
+  expect - "a full disk recovers with default retention and no snapshot to forget" full_disk_with_nothing_to_forget
 }
