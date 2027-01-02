@@ -1132,7 +1132,7 @@ def begin(new, by):
         on_disk(trial)
         write(COPY, json.dumps(trial))
         if not old:
-            write(SEEN, str(uptime()))
+            write(SEEN, str(now))
         start_watcher()
     except Exception as error:
         if old:
