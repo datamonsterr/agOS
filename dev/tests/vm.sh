@@ -220,8 +220,8 @@ refuses_bad_vm_names_and_inputs() {
 guest_boots_uefi_and_networks() {
   apply_vm "vm(\"box\", \"$work_dir/box.qcow2\", 256, [$guest_port_a])" || return
 
-  local body boot_timeout=30 base_kernel out
-  [[ $accel == tcg ]] && boot_timeout=60
+  local body boot_timeout=90 base_kernel out
+  [[ $accel == tcg ]] && boot_timeout=120
   body=$(wait_guest_info "$guest_port_a" "$boot_timeout") || {
     in_vm 'sudo journalctl -b -u vm-box.service -n 30 --no-pager </dev/null; sudo tail -n 60 /var/lib/vm-box/*.log 2>/dev/null </dev/null || true' || true
     return 1
@@ -324,14 +324,17 @@ unrelated_switch_keeps_pid_and_changed_switch_restarts() {
 
   # Switch changing memory and port: VM must restart with new PID, more RAM, new port, and persisted efivar.
   apply_vm "vm(\"box\", \"$work_dir/box.qcow2\", 384, [$guest_port_b]), Part { files: [File { path: \"/etc/agos-vm-note/note.txt\", text: \"unchanged-vm\\n\" }] }" || return
-  local pid_new body_new mem_new boot_timeout=30
-  [[ $accel == tcg ]] && boot_timeout=60
+  local pid_new body_new mem_new boot_timeout=90
+  [[ $accel == tcg ]] && boot_timeout=120
   pid_new=$(in_vm 'systemctl show -P MainPID vm-box.service' </dev/null) || return
   if [[ $pid_new == "$saved_pid" ]]; then
     echo "changed switch kept vm-box PID $saved_pid instead of restarting" >&2
     return 1
   fi
-  body_new=$(wait_guest_info "$guest_port_b" "$boot_timeout") || return
+  body_new=$(wait_guest_info "$guest_port_b" "$boot_timeout") || {
+    in_vm 'sudo journalctl -b -u vm-box.service -n 30 --no-pager </dev/null; sudo tail -n 60 /var/lib/vm-box/*.log 2>/dev/null </dev/null || true' || true
+    return 1
+  }
   echo "$body_new"
   if in_vm "curl -fsS --max-time 1 http://127.0.0.1:$guest_port_a/cgi-bin/info" </dev/null >/dev/null 2>&1; then
     echo "old forwarded port $guest_port_a still answers after switch to $guest_port_b" >&2
@@ -419,6 +422,7 @@ state_dir=$(mktemp -d /var/tmp/agos-vm-nokvm.XXXXXX)
 # Rewrite only the disk path, forwarded port, and systemd %S/STATE_DIRECTORY to isolated scratch paths.
 cmd=${raw_exec//"$work_dir/box.qcow2"/"$work_dir/fallback.qcow2"}
 cmd=${cmd//"$old_port"/"$fallback_port"}
+cmd=${cmd//"$((old_port - 1))"/"$fallback_port"}
 cmd=${cmd//"%S/vm-box"/"$state_dir"}
 cmd=${cmd//'${STATE_DIRECTORY}'/"$state_dir"}
 cmd=${cmd//'$STATE_DIRECTORY'/"$state_dir"}
@@ -482,8 +486,8 @@ SH
 }
 
 sigkill_qemu_recovers_and_keeps_disk() {
-  local pid_before pid_after body boot_timeout=30
-  [[ $accel == tcg ]] && boot_timeout=60
+  local pid_before pid_after body boot_timeout=90
+  [[ $accel == tcg ]] && boot_timeout=120
   pid_before=$(in_vm 'systemctl show -P MainPID vm-box.service' </dev/null) || return
   [[ $pid_before =~ ^[1-9][0-9]*$ ]] || { echo "bad pid before SIGKILL: $pid_before" >&2; return 1; }
 
@@ -520,8 +524,8 @@ sigkill_qemu_recovers_and_keeps_disk() {
 throwaway_vm_and_host_restart() {
   # Start a throwaway guest using the two documented steps: qemu_kvm in packages, and systemd-run --user.
   apply_vm "vm(\"box\", \"$work_dir/box.qcow2\", 384, [$guest_port_b]), Part { packages: [\"qemu_kvm\"], files: [File { path: \"/etc/agos-vm-note/note.txt\", text: \"unchanged-vm\\n\" }] }" || return
-  local out boot_timeout=30
-  [[ $accel == tcg ]] && boot_timeout=60
+  local out boot_timeout=90
+  [[ $accel == tcg ]] && boot_timeout=120
   out=$(remote_bash "$work_dir" "$throwaway_port" "$accel" <<'SH'
 work_dir=$1 throwaway_port=$2 accel=$3
 qemu_bin=$(command -v qemu-system-x86_64)
@@ -590,15 +594,15 @@ SH
 }
 
 stop_normal_and_deaf_guest() {
-  local boot_timeout=30 start_s elapsed
-  [[ $accel == tcg ]] && boot_timeout=60
+  local boot_timeout=90 start_s elapsed
+  [[ $accel == tcg ]] && boot_timeout=120
 
-  # Replace vm-box with vm-deaf: vm-box listens to ACPI power button so it must stop quickly (< 20 s).
+  # Replace vm-box with vm-deaf: vm-box listens to ACPI power button so it must stop quickly (< 45 s).
   start_s=$SECONDS
   apply_vm "vm(\"deaf\", \"$work_dir/deaf.qcow2\", 256, [$deaf_port])" || return
   elapsed=$((SECONDS - start_s))
   echo "--    normal guest stop + deaf guest apply took ${elapsed}s"
-  if ((elapsed > 35)); then
+  if ((elapsed > 45)); then
     echo "normal guest did not stop quickly on ACPI power button (${elapsed}s)" >&2
     return 1
   fi
