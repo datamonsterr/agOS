@@ -91,9 +91,41 @@ SH
   drop_ext4_mount /mnt/agos-bkp-kill /run/agos-bkp-kill.img || return
 }
 
+unusable_snapshot_id() {
+  local part
+  make_ext4_mount /mnt/summary 32 /run/summary.img || return
+  part=$(backup_part summary '["/etc/hostname"]' /mnt/summary)
+  config_backup "$part" || return
+  put_key backup-summary "RESTIC_PASSWORD=$bkp_pass"$'\n' || return
+  in_vm 'sudo bash -se' <<'SH' | grep -Fx unfinished
+set -euo pipefail
+# Run the real backup but damage its summary on the way back to the service.
+mv /etc/backup/summary /run/real-backup
+cat >/etc/backup/summary <<'WRAPPER'
+#!/bin/sh
+set -eu
+if [ "$1" = backup ]; then
+  summary=$(/run/real-backup "$@")
+  printf '%s\n' "$summary" | jq -c -f /run/damage
+else
+  exec /run/real-backup "$@"
+fi
+WRAPPER
+chmod 755 /etc/backup/summary
+for filter in 'del(.snapshot_id)' '.snapshot_id = "latest"'; do
+  echo "$filter" >/run/damage
+  if systemctl start backup-summary.service; then echo "completed a backup without a valid ID" >&2; exit 1; fi
+  journalctl -b -u backup-summary.service -o cat --no-pager | grep -F 'snapshot ID'
+done
+/run/real-backup snapshots --json | jq -e 'length == 2 and all(.[]; .tags | index("unfinished"))'
+echo unfinished
+SH
+}
+
 tests() {
   setup_backup_peer || return
   expect - "a full destination recovers and keeps the newest good copy" full_destination_recovers
   expect - "a silent server ends the run after login and before connect" silent_server_timeouts
   expect - "SIGKILL in backup and in prune recovers on the next run" sigkill_in_backup_and_prune_recovers
+  expect - "a missing or invalid snapshot ID leaves the copy unfinished" unusable_snapshot_id
 }
