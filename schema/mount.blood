@@ -17,11 +17,45 @@ pub enum Swap {
     Memory { gb: u64 }
 }
 
+priv fn is_hex(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn is_mdadm_uuid(uuid: str) -> bool {
+    if uuid.len() != 35 { return false }
+    for i in 0..35 {
+        let b = uuid.byte(i)
+        if i == 8 || i == 17 || i == 26 {
+            if b != ':' { return false }
+        } else if !is_hex(b) {
+            return false
+        }
+    }
+    true
+}
+
 /// Assemble a RAID array before mounting `/dev/md/NAME`.
 pub fn raid(name: str, uuid: str) -> Part {
-    let _ = name
-    let _ = uuid
-    Part {}
+    if secret(name) || secret(uuid) {
+        return Part { refused: ["remove the private key or token from raid settings"] }
+    }
+    if !label(name, 21) {
+        return Part { refused: ["raid name must use 1 to 21 of a-z, 0-9 and -, with no - at the start or end"] }
+    }
+    if !is_mdadm_uuid(uuid) {
+        return Part { refused: ["raid \"$name\": UUID must be four groups of 8 hex digits separated by \":\""] }
+    }
+    Part {
+        packages: ["mdadm"]
+        services: [Service {
+            name: "raid-$name"
+            user: .Root
+            packages: ["mdadm"]
+            when: .OnDemand
+            run: "test -e /dev/md/$name || mdadm --assemble --run /dev/md/$name --uuid=$uuid"
+            more: "[Service]\nType=oneshot\nRemainAfterExit=yes\nStateDirectory=\nWorkingDirectory=/\n"
+        }]
+    }
 }
 
 /// Reasons that mount or swap settings are refused, kept in this area's own enum and text.
@@ -68,8 +102,118 @@ pub fn MountInvalid.to_invalid(p: MountInvalid) -> Invalid {
     .Area { text: p.explain() }
 }
 
+priv fn is_mount_path(path: str) -> bool {
+    if !path.starts_with("/") || !no_controls(path) || path.ends_with("\\") { return false }
+    if path == "/" { return true }
+    if path.ends_with("/") { return false }
+    for part in path[1..].clone().split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+priv fn is_system_mount_path(path: str) -> bool {
+    for exact in [
+        "/", "/nix", "/boot", "/etc", "/run", "/proc", "/sys", "/dev",
+        "/usr", "/bin", "/lib", "/lib64", "/root", "/tmp",
+        "/home", "/var", "/var/lib", "/var/log", "/home/agent",
+    ] {
+        if path == exact { return true }
+    }
+    for prefix in ["/nix", "/etc", "/run", "/proc", "/sys", "/dev", "/boot", "/usr"] {
+        if path.starts_with("$prefix/") { return true }
+    }
+    false
+}
+
+priv fn clean_id_suffix(s: str) -> bool {
+    !s.is_empty() && !s.contains("/") && s != "." && s != ".."
+}
+
+priv fn is_mount_source(from: str) -> bool {
+    if from.is_empty() || !no_controls(from) || from.ends_with("\\") { return false }
+    for prefix in ["UUID=", "LABEL="] {
+        if from.starts_with(prefix) { return clean_id_suffix(from[prefix.len()..].clone()) }
+    }
+    true
+}
+
+priv fn is_mount_kind(kind: str) -> bool {
+    !kind.is_empty() && no_controls(kind) && !kind.ends_with("\\") && only_has(kind, "._-+")
+}
+
+priv fn is_swap_disk(from: str) -> bool {
+    if from.is_empty() || !no_controls(from) || from.ends_with("\\") { return false }
+    for prefix in ["UUID=", "LABEL=", "/dev/disk/by-uuid/", "/dev/disk/by-label/"] {
+        if from.starts_with(prefix) { return clean_id_suffix(from[prefix.len()..].clone()) }
+    }
+    false
+}
+
 pub fn check_mounts(mut found: Vec<Invalid>, machine: Machine, places: Vec<str>) {
-    let _ = found
-    let _ = machine
-    let _ = places
+    let seen: Map<str, str> = Map.new()
+    let idx: u64 = 0
+    for p_idx in 0..machine.parts.len() {
+        for mount in machine.parts[p_idx].mounts {
+            let place = if idx < places.len() { places[idx].clone() } else { "parts[$p_idx]" }
+            idx += 1
+            if secret(mount.to) || secret(mount.from) || secret(mount.kind) || secret(mount.options) {
+                found.push(.Area { text: "machine \"${machine.name}\": remove the private key or token from mount settings" })
+                continue
+            }
+            if !is_mount_path(mount.to) {
+                found.push(MountInvalid.BadMountPath { name: machine.name.clone(), path: mount.to.clone() }.to_invalid())
+            } else if is_system_mount_path(mount.to) {
+                found.push(MountInvalid.SystemMountPath { name: machine.name.clone(), path: mount.to.clone() }.to_invalid())
+            } else if seen.lookup(mount.to) is .Some(first) {
+                found.push(MountInvalid.DuplicateMount { name: machine.name.clone(), path: mount.to.clone(), first, second: place }.to_invalid())
+            } else {
+                seen.insert(mount.to.clone(), place)
+            }
+            if !is_mount_source(mount.from) {
+                found.push(MountInvalid.BadMountSource { name: machine.name.clone(), path: mount.to.clone(), from: mount.from.clone() }.to_invalid())
+            }
+            if !is_mount_kind(mount.kind) {
+                found.push(MountInvalid.BadMountKind { name: machine.name.clone(), path: mount.to.clone(), kind: mount.kind.clone() }.to_invalid())
+            }
+            if !no_controls(mount.options) || mount.options.ends_with("\\") {
+                found.push(MountInvalid.BadMountOptions { name: machine.name.clone(), path: mount.to.clone(), options: mount.options.clone() }.to_invalid())
+            } else if !mount.options.is_empty() {
+                for raw in mount.options.split(",") {
+                    let opt = raw.trim()
+                    if opt.starts_with("x-systemd.") {
+                        found.push(MountInvalid.XSystemdOption { name: machine.name.clone(), path: mount.to.clone(), option: opt.clone() }.to_invalid())
+                        break
+                    }
+                }
+            }
+        }
+    }
+    let seen_file = false
+    let seen_disk = false
+    let seen_mem = false
+    for entry in machine.swap {
+        match entry {
+            .File { gb } => {
+                if seen_file { found.push(MountInvalid.DuplicateSwapKind { name: machine.name.clone(), kind: "File" }.to_invalid()) }
+                else { seen_file = true }
+                if gb == 0 { found.push(MountInvalid.BadSwapSize { name: machine.name.clone(), kind: "File", gb }.to_invalid()) }
+            }
+            .Disk { from, gb } => {
+                if seen_disk { found.push(MountInvalid.DuplicateSwapKind { name: machine.name.clone(), kind: "Disk" }.to_invalid()) }
+                else { seen_disk = true }
+                if gb == 0 { found.push(MountInvalid.BadSwapSize { name: machine.name.clone(), kind: "Disk", gb }.to_invalid()) }
+                if secret(from) {
+                    found.push(.Area { text: "machine \"${machine.name}\": remove the private key or token from swap settings" })
+                } else if !is_swap_disk(from) {
+                    found.push(MountInvalid.BadSwapDisk { name: machine.name.clone(), from: from.clone() }.to_invalid())
+                }
+            }
+            .Memory { gb } => {
+                if seen_mem { found.push(MountInvalid.DuplicateSwapKind { name: machine.name.clone(), kind: "Memory" }.to_invalid()) }
+                else { seen_mem = true }
+                if gb == 0 { found.push(MountInvalid.BadSwapSize { name: machine.name.clone(), kind: "Memory", gb }.to_invalid()) }
+            }
+        }
+    }
 }
