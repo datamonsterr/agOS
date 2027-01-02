@@ -1583,8 +1583,23 @@ def repair_is_not_taken_back():
     no_cards = {**orig_ways(True), "cards": {}, "own": 2, "others": {}}
     no_carrier = {**orig_ways(True), "cards": {"eth0": {"up": True, "carrier": False, "addresses": {"4": "a"}, "logins": {}}}, "own": 2, "others": {}}
     with_peer = {**orig_ways(True), "cards": {"eth0": {"up": True, "carrier": True, "addresses": {"4": "a"}, "logins": {"4": 0}}}, "own": 2, "others": {"second": []}}
+    unmeasured_card = {**orig_ways(True), "cards": {"eth0": {"up": True, "carrier": True, "addresses": {"4": "a"}, "logins": {"4": None}}}, "own": 2, "others": {}}
+    empty_logins = {**orig_ways(True), "cards": {"eth0": {"up": True, "carrier": True, "addresses": {"4": "a"}, "logins": {}}}, "own": 2, "others": {}}
+    unmeasured_own_off = {**unmeasured_card, "own": 0}
+    refused_shell = {**orig_ways(True), "cards": {"eth0": {"up": True, "carrier": True, "addresses": {"4": "a"}, "logins": {"4": -1}}}, "own": 2, "others": {}}
+    mixed_refused_unmeasured = {**orig_ways(True), "cards": {"eth0": {"up": True, "carrier": True, "addresses": {"4": "a"}, "logins": {"4": 0}}, "eth1": {"up": True, "carrier": True, "addresses": {"4": "b"}, "logins": {"4": None}}}, "own": 2, "others": {}}
     check("machine without connected cards still tests itself", g.works(no_cards) and g.works(no_carrier))
     check("peer access still counts", g.works(with_peer))
+    check("unmeasured connected card does not overrule own login", g.works(unmeasured_card) and g.works(empty_logins) and not g.works(unmeasured_own_off))
+    check("measured refusal overrules own login even with another unmeasured card", not g.works(refused_shell) and not g.works(mixed_refused_unmeasured))
+    # Full begin() flow: when all connected cards are unmeasured (None) and own == 2, begin() still starts a trial.
+    m2 = Machine(refuses=[BAD])
+    orig_ways2 = m2.ways
+    m2.ways = lambda can: {**orig_ways2(can), "cards": {"eth0": {"up": True, "carrier": True, "addresses": {"4": "a"}, "logins": {"4": None}}}} if m2.system() == GOOD else orig_ways2(can)
+    SAID.clear()
+    m2.until = m2.now + 1000
+    m2.begin(BAD)
+    check("unmeasured card still starts a trial with own=2", g.STATE.exists() and any("no login through eth0 can be tested" in s for s in SAID), (g.STATE.exists(), SAID[-3:]))
 
 
 def watcher_restarts_on_sigterm_and_pings_watchdog():

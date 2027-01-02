@@ -725,8 +725,10 @@ def works(ways):
     """Could somebody log in?"""
     if ways["others"] or any(yes(level) for card in ways["cards"].values() for level in card["logins"].values()):
         return True
-    connected = any(card["up"] and card["carrier"] and card["addresses"] for card in ways["cards"].values())
-    return not connected and yes(ways["own"])
+    measured = [level for card in ways["cards"].values()
+                if card["up"] and card["carrier"] and card["addresses"]
+                for level in card["logins"].values() if level is not None]
+    return not measured and yes(ways["own"])
 
 
 def ssh_is_off(system):
@@ -897,7 +899,7 @@ def begin(new, by):
             say("nobody can log in here now. So nobody can lose that, and this change does not go back by itself")
             return
         for name, card in ways["cards"].items():
-            if None in card["logins"].values():
+            if None in card["logins"].values() or (card["up"] and card["carrier"] and set(card["addresses"]) - set(card["logins"])):
                 say(f"no login through {name} can be tested. When a change closes SSH only there, it does not go back by itself")
         trial = {"good": current, "before": snapshot(), "ways": ways, "changes": [], "menu": next_start() == current}
     # Only what was made since the last good one.
