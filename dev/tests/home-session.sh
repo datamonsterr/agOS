@@ -6,9 +6,9 @@
 user_service_env_and_isolation() {
   local probe='Service {
         name: "session-probe"
-        run: "printf \"pwd=%s\\nh5=%s\\nuid=%s\\n\" \"$$(pwd)\" \"$$AGOS_H5_VAR\" \"$$(id -u)\" >~/.local/state/session-probe; busctl --user status >/dev/null && echo bus=ok >>~/.local/state/session-probe || echo bus=fail >>~/.local/state/session-probe; podman --remote info >/dev/null 2>&1 && echo podman=ok >>~/.local/state/session-probe || echo podman=fail >>~/.local/state/session-probe; sleep infinity"
+        run: "printf \"pwd=%s\\nh5=%s\\nuid=%s\\n\" \"$$(pwd)\" \"$$TEST_H5_VAR\" \"$$(id -u)\" >~/.local/state/session-probe; busctl --user status >/dev/null && echo bus=ok >>~/.local/state/session-probe || echo bus=fail >>~/.local/state/session-probe; podman --remote info >/dev/null 2>&1 && echo podman=ok >>~/.local/state/session-probe || echo podman=fail >>~/.local/state/session-probe; sleep infinity"
     }'
-  apply_session "$(user_svc_body 'EnvVar { name: "AGOS_H5_VAR", value: "from-h5" }' "$probe")" || return
+  apply_session "$(user_svc_body 'EnvVar { name: "TEST_H5_VAR", value: "from-h5" }' "$probe")" || return
   check_vm SESSION_ENV_OK '
     set -eu
     [[ -L /run/systemd/user && $(readlink /run/systemd/user) == /run/current-system/home/units ]] || { echo "/run/systemd/user is not a link to /run/current-system/home/units"; exit 1; }
@@ -51,7 +51,7 @@ user_services_sockets_timers_and_restart() {
   local tick='Service { name: "tick", run: "date +%s%N >>~/.local/state/tick-times", when: .At { calendar: "*:*:0/1" } }'
   local sock='Service { name: "sock-echo", packages: ["python3"], run: "python3 -c \"import socket; f=socket.socket(fileno=3); c,_=f.accept(); c.recv(1024); c.sendall(b'\''HTTP/1.0 200 OK'\'' + bytes([13,10,13,10]) + b'\''SOCK_OK'\'' + bytes([10])); c.close()\"", when: .OnConnect {}, more: "[Socket]\nListenStream=127.0.0.1:18091\n" }'
 
-  apply_session "$(user_svc_body 'EnvVar { name: "AGOS_H5_VAR", value: "v1" }' "$svc_a_one, $svc_b, $tick, $sock")" || return
+  apply_session "$(user_svc_body 'EnvVar { name: "TEST_H5_VAR", value: "v1" }' "$svc_a_one, $svc_b, $tick, $sock")" || return
   check_vm H10_INITIAL_OK '
     set -eu
     systemctl --user is-active svc-a.service svc-b.service tick.timer sock-echo.socket
@@ -67,7 +67,7 @@ user_services_sockets_timers_and_restart() {
   [[ $pids_before =~ ^[1-9][0-9]*\ [1-9][0-9]*$ ]] || { echo "invalid pids: [$pids_before]"; return 1; }
   reloads_before=$(reload_count) || return
 
-  apply_session "$(user_svc_body 'EnvVar { name: "AGOS_H5_VAR", value: "v1" }' "$svc_a_two, $svc_b, $tick, $sock")" || return
+  apply_session "$(user_svc_body 'EnvVar { name: "TEST_H5_VAR", value: "v1" }' "$svc_a_two, $svc_b, $tick, $sock")" || return
   pids_after=$(user_pids svc-a.service svc-b.service) || return
   reloads_after=$(reload_count) || return
   echo "pids before=$pids_before after-env=$pids_after reloads $reloads_before->$reloads_after"
@@ -82,7 +82,7 @@ user_services_sockets_timers_and_restart() {
 
   pids_before=$pids_after
   reloads_before=$reloads_after
-  apply_session "$(user_svc_body 'EnvVar { name: "AGOS_H5_VAR", value: "v2" }' "$svc_a_two, $svc_b, $tick, $sock")" || return
+  apply_session "$(user_svc_body 'EnvVar { name: "TEST_H5_VAR", value: "v2" }' "$svc_a_two, $svc_b, $tick, $sock")" || return
   pids_after=$(user_pids svc-a.service svc-b.service) || return
   reloads_after=$(reload_count) || return
   echo "pids before-h5=$pids_before after-h5=$pids_after reloads $reloads_before->$reloads_after"
@@ -92,12 +92,12 @@ user_services_sockets_timers_and_restart() {
   }
   check_vm H5_UPDATED '
     set -eu
-    [[ $(systemd-run --user --quiet --wait --collect --pipe printenv AGOS_H5_VAR) == v2 ]]
+    [[ $(systemd-run --user --quiet --wait --collect --pipe printenv TEST_H5_VAR) == v2 ]]
     echo H5_UPDATED
   ' || return
 
   reloads_before=$reloads_after
-  apply_session "$(user_svc_body 'EnvVar { name: "AGOS_H5_VAR", value: "v2" }' "$svc_a_two, $svc_b, $tick, $sock")" "" 'File { path: "/etc/agos-session-bump", text: "1\n" }' || return
+  apply_session "$(user_svc_body 'EnvVar { name: "TEST_H5_VAR", value: "v2" }' "$svc_a_two, $svc_b, $tick, $sock")" "" 'File { path: "/etc/agos-session-bump", text: "1\n" }' || return
   pids_after=$(user_pids svc-a.service svc-b.service) || return
   reloads_after=$(reload_count) || return
   [[ $pids_after == "$pids_before" && $reloads_after == "$reloads_before" ]] || {
@@ -108,14 +108,14 @@ user_services_sockets_timers_and_restart() {
   [[ $(user_pids svc-a.service svc-b.service) == "$pids_after" ]] || return
   check_vm H5_REMOVED '
     set -eu
-    systemd-run --user --quiet --wait --collect --pipe bash -c '\''[[ ! -v AGOS_H5_VAR ]]'\''
+    systemd-run --user --quiet --wait --collect --pipe bash -c '\''[[ ! -v TEST_H5_VAR ]]'\''
     echo H5_REMOVED
   '
 }
 
 agent_stop_journal_and_disable() {
   local svc='Service { name: "svc-a", run: "echo SVC_A_JOURNAL_LINE; sleep infinity", env: [EnvVar { name: "VER", value: "two" }] }'
-  apply_session "$(user_svc_body 'EnvVar { name: "AGOS_H5_VAR", value: "v2" }' "$svc")" || return
+  apply_session "$(user_svc_body 'EnvVar { name: "TEST_H5_VAR", value: "v2" }' "$svc")" || return
   check_vm AGENT_CTRL_OK '
     set -eu
     journalctl --user-unit svc-a.service --no-pager | grep -q SVC_A_JOURNAL_LINE || { echo "missing SVC_A_JOURNAL_LINE in journalctl --user-unit svc-a.service"; exit 1; }
@@ -124,7 +124,7 @@ agent_stop_journal_and_disable() {
     systemctl --user disable svc-a.service
     echo AGENT_CTRL_OK
   ' || return
-  apply_session "$(user_svc_body 'EnvVar { name: "AGOS_H5_VAR", value: "v2" }' "$svc")" "" 'File { path: "/etc/agos-session-bump", text: "2\n" }' || return
+  apply_session "$(user_svc_body 'EnvVar { name: "TEST_H5_VAR", value: "v2" }' "$svc")" "" 'File { path: "/etc/agos-session-bump", text: "2\n" }' || return
   check_vm RESTARTED_OK 'set -eu; systemctl --user is-active svc-a.service; echo RESTARTED_OK'
 }
 

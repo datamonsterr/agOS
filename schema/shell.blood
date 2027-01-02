@@ -33,6 +33,39 @@ priv fn check_name(mut found: Vec<Invalid>, mut seen: Set<str>, name: str, kind:
     true
 }
 
+priv fn bad_env_control(text: str) -> bool {
+    for c: u32 in text.chars() {
+        if (c < 32 && c != 9 && c != 10) || (c >= 127 && c <= 159) { return true }
+    }
+    false
+}
+
+priv fn systemd_stripped_env(name: str) -> bool {
+    match name {
+        "CACHE_DIRECTORY" | "CONFIGURATION_DIRECTORY" | "CREDENTIALS_DIRECTORY"
+        | "EXIT_CODE" | "EXIT_STATUS" | "INVOCATION_ID" | "JOURNAL_STREAM"
+        | "LISTEN_FDNAMES" | "LISTEN_FDS" | "LISTEN_PID" | "LISTEN_PIDFDID"
+        | "LOGS_DIRECTORY" | "LOG_NAMESPACE" | "MAINPID" | "MANAGERPID"
+        | "MEMORY_PRESSURE_WATCH" | "MEMORY_PRESSURE_WRITE"
+        | "MONITOR_EXIT_CODE" | "MONITOR_EXIT_STATUS" | "MONITOR_INVOCATION_ID"
+        | "MONITOR_SERVICE_RESULT" | "MONITOR_UNIT" | "NOTIFY_SOCKET" | "PIDFILE"
+        | "REMOTE_ADDR" | "REMOTE_PORT" | "RUNTIME_DIRECTORY" | "SERVICE_RESULT"
+        | "STATE_DIRECTORY" | "SYSTEMD_EXEC_PID" | "TRIGGER_PATH"
+        | "TRIGGER_TIMER_MONOTONIC_USEC" | "TRIGGER_TIMER_REALTIME_USEC"
+        | "TRIGGER_UNIT" | "WATCHDOG_PID" | "WATCHDOG_USEC" => true
+        _ => false
+    }
+}
+
+priv fn reserved_env(name: str) -> bool {
+    match name {
+        "PATH" | "HOME" | "USER" | "LOGNAME" | "SHELL" | "BASH_ENV" | "ENV" | "IFS"
+        | "NIX_CONFIG" | "NIX_CONF_DIR" | "NIX_USER_CONF_FILES"
+        | "XDG_RUNTIME_DIR" | "DBUS_SESSION_BUS_ADDRESS" => true
+        _ => name.starts_with("LD_") || name.starts_with("__") || name.starts_with("AGOS_") || systemd_stripped_env(name)
+    }
+}
+
 priv fn check_shell(mut found: Vec<Invalid>, name: str, s: Shell, packages: Vec<str>) {
     let seen: Set<str> = Set.new()
     for a in s.aliases {
@@ -60,10 +93,13 @@ priv fn check_shell(mut found: Vec<Invalid>, name: str, s: Shell, packages: Vec<
     }
     for v in s.env {
         shell_text(mut found, name, "env", v.value)
+        if !v.value.contains("\u{0}") && !secret(v.value) && bad_env_control(v.value) {
+            found.push(.Area { text: "machine \"$name\": shell env \"${v.name}\" cannot contain control characters such as carriage return (\\r); only tab and newline are allowed" })
+        }
         if !check_name(mut found, mut seen, name, "env", v.name) { continue }
         if v.name.is_empty() || std.text.is_ascii_digit(v.name.byte(0)) || !only_has(v.name, "_") {
             found.push(.BadEnvName { name: name.clone(), variable: v.name.clone() })
-        } else if v.name == "PATH" || v.name == "BASH_ENV" || v.name == "ENV" || v.name == "LD_PRELOAD" || v.name == "LD_LIBRARY_PATH" {
+        } else if reserved_env(v.name) {
             found.push(.ReservedEnvName { name: name.clone(), variable: v.name.clone() })
         }
     }

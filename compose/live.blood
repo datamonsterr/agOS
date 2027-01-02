@@ -9,6 +9,7 @@ priv fn live_folder(path: str, rules: Map<str, str>) -> str {
     if path.starts_with("files/dbus-1/system.d/") || path.starts_with("tools/share/dbus-1/") { return "dbus" }
     if path == "files/nix/agos.conf" { return "nix" }
     if path == "files/ssh/sshd_config" { return "sshd" }
+    if path == "files/systemd/system.conf.d/50-agos-env.conf" { return "env" }
     ""
 }
 

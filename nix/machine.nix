@@ -352,6 +352,7 @@ in
   };
 
   networking.hostName = machine.name;
+  time.timeZone = "UTC";
   system.stateVersion = machine.state_version;
   environment.systemPackages = [
     pkgs.blood
@@ -468,6 +469,10 @@ in
     wrapInterpreterInShell = false;
   };
   security.sudo.wheelNeedsPassword = false;
+  security.sudo.extraConfig = ''
+    Defaults secure_path="/run/wrappers/bin:/run/current-system/tools/bin:/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin"
+    @includedir /etc/sudoers.d
+  '';
   # A test machine may have no key and no password.
   users.allowNoPasswordLogin = machine.role == "Test";
   # Append after the include so an owner's extra-platforms still leaves arm64 available.

@@ -24,6 +24,66 @@ priv fn expand_home(value: str, home: str) -> str {
     if value.starts_with("~/") { "$home${value[1..]}" } else { value.clone() }
 }
 
+priv fn base_locale(value: str) -> bool {
+    let v = value.trim()
+    if v.is_empty() || v == "C" || v == "POSIX" { return true }
+    let low = std.text.ascii_lower_str(v)
+    low == "c.utf-8" || low == "c.utf8" || low == "en_us" || low == "en_us.utf-8" || low == "en_us.utf8"
+}
+
+priv fn is_locale_var(name: str) -> bool {
+    match name {
+        "LANG" | "LC_ALL" | "LC_CTYPE" | "LC_NUMERIC" | "LC_TIME" | "LC_COLLATE"
+        | "LC_MONETARY" | "LC_MESSAGES" | "LC_PAPER" | "LC_NAME" | "LC_ADDRESS"
+        | "LC_TELEPHONE" | "LC_MEASUREMENT" | "LC_IDENTIFICATION" => true
+        _ => false
+    }
+}
+
+priv fn needs_locales(s: fleet.Shell) -> bool {
+    if s.env.any({ v => v.name == "LOCALE_ARCHIVE" }) { return false }
+    s.env.any({ v => is_locale_var(v.name) && !base_locale(v.value) })
+}
+
+priv fn effective_shell(s: fleet.Shell, index: Index) -> fleet.Shell {
+    if !needs_locales(s) { return s.clone() }
+    let .Some(pkg) = index.find("glibcLocales") else { return s.clone() }
+    if pkg.paths.is_empty() { return s.clone() }
+    let out = s.clone()
+    out.env.push(fleet.EnvVar { name: "LOCALE_ARCHIVE", value: "${pkg.paths[0]}/lib/locale/locale-archive" })
+    out
+}
+
+priv fn system_env_conf(env: Vec<fleet.EnvVar>) -> str {
+    let sorted = env.clone()
+    sorted.sort_by { a, b => a.name.cmp(b.name) }
+    let text = "[Manager]\n"
+    for v in sorted {
+        let value = expand_home(v.value, "/home/agent")
+        text.push("DefaultEnvironment=${quoted("${v.name}=$value")}\n")
+    }
+    text
+}
+
+priv fn sudoers_env(env: Vec<fleet.EnvVar>) -> str {
+    let names = [v.name.clone() for v in env]
+    names.sort()
+    "Defaults env_keep += \"${std.text.join(names, " ")}\"\n"
+}
+
+/// Keep managed names out of user@.service's boot environment so the user generator owns removal.
+priv fn user_unset_env(env: Vec<fleet.EnvVar>) -> str {
+    let names: Vec<str> = []
+    for v in env {
+        // user@.service already sets its own base LOCALE_ARCHIVE and TZDIR.
+        if v.name == "LOCALE_ARCHIVE" || v.name == "TZDIR" { continue }
+        names.push(v.name.clone())
+    }
+    if names.is_empty() { return "" }
+    names.sort()
+    "[Service]\nUnsetEnvironment=${std.text.join(names, " ")}\n"
+}
+
 priv fn path_prefix(s: fleet.Shell) -> str {
     std.text.join([expand_home(path, "/home/agent") for path in s.path], ":")
 }

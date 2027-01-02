@@ -1,3 +1,29 @@
+# Believe AGOS_LOCKED only when FD 9 really holds an exclusive flock on the lock file.
+has_activate_lock() { # LOCK_FILE
+  local lock=$1 fdinfo=''
+  if [[ -n ${AGOS_LOCKED:-} && /proc/self/fd/9 -ef $lock ]]; then
+    IFS= read -r -d '' fdinfo </proc/self/fdinfo/9 || true
+    [[ $fdinfo == *$'\nlock:'*FLOCK*WRITE* ]] && return 0
+  fi
+  return 1
+}
+
+# Look for services with old variables while the switch goes on. A pipe keeps the warnings apart from the log,
+# and without the locks a switch that was cut leaves the next one free to start.
+env_check_start() { # apply|back NEW OLD...
+  exec {env_check}< <(
+    exec 9>&-
+    [[ -z ${session_lock:-} ]] || exec {session_lock}>&-
+    exec python3 -IS "$LIVE_FILES" "$1" env "${@:2}" 2>&1
+  )
+}
+env_check_report() {
+  local line
+  # No cat here: it would hold the locks as well.
+  while IFS= read -r -u "$env_check" line; do echo "$line"; done
+  exec {env_check}<&-
+}
+
 # After a cut any of these systems can have left changes, including the last default.
 declare -A changes=()
 live_diff() { # NEW OLD...
@@ -44,7 +70,7 @@ live_folders() { # check|apply|back NEW OLD...
   shift 2
   for folder in "${!changes[@]}"; do
     case $folder in
-      ports | session | etc | modules | sysctl | tmpfiles | udev | dbus | sshd | nix) ;;
+      ports | session | etc | modules | sysctl | tmpfiles | udev | dbus | sshd | nix | env) ;;
       *) echo "unknown live step $folder" >&2; return 1 ;;
     esac
   done
@@ -59,10 +85,14 @@ live_folders() { # check|apply|back NEW OLD...
   fi
   for folder in modules sysctl tmpfiles udev dbus sshd; do
     # On the way back, sshd starts again with the other services, see activate.sh.
-    [[ -z ${changes[$folder]-} || $folder == sshd && $what == --back ]] || steps+=("$folder")
+    [[ -z ${changes[$folder]-} || $folder == sshd && ${what:-} == --back ]] || steps+=("$folder")
   done
   # One command that hangs leaves time for the next step, also on the way back.
-  ((${#steps[@]} == 0)) || LIVE_SECONDS=$((limit < 40 ? limit / 4 : 10)) limited python3 -IS "$LIVE_FILES" "$mode" "${steps[*]}" "$new" "$@"
+  if ((${#steps[@]})); then
+    local run=()
+    [[ ${what:-} != --back ]] || run=(timeout "${limit:-8}")
+    LIVE_SECONDS=$((${limit:-60} < 40 ? ${limit:-60} / 4 : 10)) "${run[@]}" python3 -IS "$LIVE_FILES" "$mode" "${steps[*]}" "$new" "$@"
+  fi
 }
 
 # Commands in this manager need the agent's bus and runtime directory.
@@ -178,30 +208,37 @@ prepare_session() { # NEW BACK FROM...
   done
   [[ -n $session_reload$session_env || -d $new/home/units && -f $new/agos/live && $(<"$new/agos/live") == *"session "* ]] || return 0
   session_uid=$(id -u agent) || return 1
-  if [[ -n $session_reload$session_env ]]; then
+  if [[ -n $session_reload$session_env ]] && ! systemctl is-active --quiet "user@$session_uid.service"; then
     timeout -k 1 5 systemctl start "user@$session_uid.service" || {
       echo "agos-session: could not start the user manager"
       return 1
     }
   fi
-  if ! session_snapshot; then
+  local has_units=''
+  for from in "$new" "$@"; do
+    [[ ! -d $from/home/units ]] || { has_units=1; break; }
+  done
+  # Ask the manager now, also without units. Once machine services have started, a refusal is too late.
+  if ! if [[ -n $has_units ]]; then session_snapshot; else as_user 5 systemctl --user show -P Version >/dev/null; fi; then
     echo "agos-session: user manager failed or gave no answer in five seconds"
     [[ -z $session_reload$session_env ]]
     return
   fi
-  user_units "$new" "$back" "$@" || return 1
-  if ((${#session_verify[@]})); then
-    if ! result=$(as_user 10 env SYSTEMD_UNIT_PATH="$new/home/units:$new/etc/systemd/user:" \
-        systemd-analyze --user verify --man=no --recursive-errors=no "${session_verify[@]}" 2>&1) || [[ -n $result ]]; then
-      echo "agos-session: cannot load ${session_verify[*]}: $result"
-      return 1
+  if [[ -n $has_units ]]; then
+    user_units "$new" "$back" "$@" || return 1
+    if ((${#session_verify[@]})); then
+      if ! result=$(as_user 10 env SYSTEMD_UNIT_PATH="$new/home/units:$new/etc/systemd/user:" \
+          systemd-analyze --user verify --man=no --recursive-errors=no "${session_verify[@]}" 2>&1) || [[ -n $result ]]; then
+        echo "agos-session: cannot load ${session_verify[*]}: $result"
+        return 1
+      fi
     fi
-  fi
-  for from in "$new" "$@"; do user_hooks+=("$from/home/units"/agos-failed@*.service); done
-  if ((${#user_hooks[@]})) && [[ -z ${session_lock:-} ]]; then
-    if ! exec {session_lock}>/run/agos-session.lock || ! chmod 0644 /run/agos-session.lock || ! flock -x -w 1 "$session_lock"; then
-      echo "agos-session: could not lock /run/agos-session.lock"
-      return 1
+    for from in "$new" "$@"; do user_hooks+=("$from/home/units"/agos-failed@*.service); done
+    if ((${#user_hooks[@]})) && [[ -z ${session_lock:-} ]]; then
+      if ! exec {session_lock}>/run/agos-session.lock || ! chmod 0644 /run/agos-session.lock || ! flock -x -w 1 "$session_lock"; then
+        echo "agos-session: could not lock /run/agos-session.lock"
+        return 1
+      fi
     fi
   fi
   session_ready=1
