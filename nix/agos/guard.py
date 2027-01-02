@@ -1020,7 +1020,9 @@ def watch():
                     trial.update(boot=read(BOOT), since=uptime())
                     save(trial)
         elif trial:
-            try_to(write, COPY, json.dumps(trial))
+            with lock(SWITCH_LOCK, wait=False) as free:
+                if free and (trial := load()):
+                    try_to(write, COPY, json.dumps(trial))
         ready()
         # "came": the last login with each key. "looks": how many since "seen" say that nobody can log in.
         cursor, came, looks, due = None, {}, 0, None
@@ -1068,6 +1070,8 @@ def watch():
                     continue
                 if trial["since"] != since or switch_of(trial) != now:
                     continue
+                if free and not COPY.exists():
+                    try_to(write, COPY, json.dumps(trial))
                 working = known_to_work(ways["keys"], came)
                 entered = any(came[fingerprint(key)] > (trial["keyed"] or CURRENT.lstat().st_mtime) for key in working)
                 wrong, fault = (None, "") if ssh_is_off(trial["want"]) else judge(trial["ways"], ways, working, entered)

@@ -1389,10 +1389,59 @@ g.together(look)
         shutil.rmtree(work)
 
 
+def accepted_trial_does_not_come_back():
+    """A restarting watcher must not republish COPY after accept removed the trial and its tools."""
+    m = Machine(refuses=[OTHER])
+    trial_of(m, BAD)
+    # Simulate a watcher restart: accept runs between watch()'s initial load() and writing COPY.
+    accepted = False
+    real_load = g.load
+
+    def accept_after_first_load():
+        nonlocal accepted
+        trial = real_load()
+        if trial and not accepted:
+            accepted = True
+            with g.lock(g.SWITCH_LOCK):
+                g.end()
+        return trial
+
+    g.load = accept_after_first_load
+    try:
+        end = m.watch(100)
+    finally:
+        g.load = real_load
+    check("accept ended the trial cleanly", end == "over" and not g.STATE.exists() and not g.COPY.exists(), (end, g.STATE.exists(), g.COPY.exists()))
+    # The next apply must see no leftover trial, pin its tools, and roll back OTHER to BAD.
+    m.until = m.now + 1000
+    m.begin(OTHER)
+    m.switch(OTHER)
+    check("the new trial pinned its tools", (g.TOOLS / "agos-activate").is_symlink() and g.load()["good"] == BAD, (list(g.TOOLS.iterdir()), g.load()))
+    end = m.watch(1000)
+    check("the new trial rolls back", end == "over" and m.system() == BAD, (end, m.system()))
+    # Starting the watcher while SWITCH_LOCK is held (as in begin()) must not deadlock before ready().
+    m = Machine()
+    trial_of(m, BAD)
+    ready_seen = False
+    old_ready = g.ready
+    g.ready = lambda: nonlocal_ready()
+
+    def nonlocal_ready():
+        nonlocal ready_seen
+        ready_seen = True
+
+    try:
+        with g.lock(g.SWITCH_LOCK):
+            m.watch(1)
+    finally:
+        g.ready = old_ready
+    check("watcher becomes ready while switch holds lock", ready_seen)
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
