@@ -75,7 +75,7 @@ two_hosts_and_tags_keep_copies() {
 # --- exit 3 (missing source path) counts as failed, and the copy stays
 
 exit_three_counts_as_failed_and_keeps_copy() {
-  local part first
+  local part first i partials
   in_vm "sudo install -d -m 0755 /srv/bkp-e3 /srv/bkp-e3-missing && echo first | sudo tee /srv/bkp-e3/ok.txt >/dev/null" || return
   make_ext4_mount /mnt/agos-bkp-e3 32 /run/agos-bkp-e3.img || return
   part=$(backup_part e3 '["/srv/bkp-e3", "/srv/bkp-e3-missing"]' "/mnt/agos-bkp-e3" daily "" "" "--keep-last 2")
@@ -92,12 +92,25 @@ exit_three_counts_as_failed_and_keeps_copy() {
   check_repo_snapshots_count e3 2 || return
   check_restored_file e3 /srv/bkp-e3/ok.txt "present" || return
   check_failed_and_agos_check e3 || return
+  for i in 2 3 4; do
+    if run_backup_unit e3 >/dev/null 2>&1; then echo "incomplete copy $i succeeded"; return 1; fi
+    in_vm "systemctl show -P ExecMainStatus backup-e3.service | grep -qx 3" || { unit_journal e3; return 1; }
+  done
+  partials=$(in_vm 'sudo /etc/backup/e3 snapshots --json') || return
   # A partial copy must not take one of the two places reserved for finished copies.
   in_vm "sudo mkdir /srv/bkp-e3-missing && echo last | sudo tee /srv/bkp-e3/ok.txt >/dev/null" || return
   run_backup_unit e3 || { unit_journal e3; return 1; }
   check_restored_file e3 /srv/bkp-e3/ok.txt "last" || return
   in_vm "sudo /etc/backup/e3 snapshots --json | jq -r '.[].id' | grep -Fxq '$first'" || {
     echo "the incomplete copy displaced a good one under --keep-last 2"
+    return 1
+  }
+  jq -e 'length == 3 and (map(select(.tags | index("unfinished"))) | length == 2)' <<<"$partials" || {
+    echo "expected one good and two unfinished snapshots before recovery, got $(jq 'map(.tags)' <<<"$partials")"
+    return 1
+  }
+  in_vm "sudo /etc/backup/e3 snapshots --json | jq -e 'length == 4 and (map(select(.tags | index(\"unfinished\"))) | length == 2)'" || {
+    echo "expected two good and two unfinished snapshots after recovery"
     return 1
   }
   drop_ext4_mount /mnt/agos-bkp-e3 /run/agos-bkp-e3.img || return
