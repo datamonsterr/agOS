@@ -103,26 +103,26 @@ jobs:
                                         r'awk "/agos-box/ {print \"mount\", \$1, \$2, \$3}"')
                   shell = shell.replace('some netns- | sed "s/^/network /"', r'awk "/netns-/ {print \"network\", \$0}"')
               if version != "old":
-                  # Start the same root ps before setting up the walks.
-                  ps = "timed ps -eo pid=,ppid=,uid=,comm="
-                  shell = shell.replace(timer, "").replace("  for tool in ps", timer + "  " + ps + " | {\n  for tool in ps")
+                  # Record the entire root process command, including sudo.
+                  wrap = timer.replace('echo "$1 ', 'echo "ps ')
+                  shell = shell.replace("sudo bash -c", wrap + " timed sudo ps -eo pid=,ppid=,uid=,comm= | sudo bash -c")
                   a = shell.index("      rows=$(timed ps")
                   b = shell.index("    } | {\n      mounts", a)
                   read = '      mapfile -t rows || exit 1\n      printf "%s\\n" "$' + '{rows[@]}" | python3 -IS "$4" "$2"\n'
                   if version.startswith("raw"):
                       read = '      python3 -IS "$4" "$2"\n'
                   shell = shell[:a] + read + shell[b:]
-                  shell = shell.replace('  files "$1"\n', '  files "$1"\n  }\n')
                   shell = shell.replace('look cat /proc/[0-9]*/mounts | awk', 'look cat /proc/[0-9]*/mounts | LC_ALL=C awk')
                   # The mount and container lists are sequential. Only launch file or port checks after lsns.
-                  if version.startswith(("end", "raw", "late")):
+                  if version.startswith(("end", "raw", "late", "full")):
                       shell = shell.replace('    look ls /run/user', '  }\n  ports() {\n    look ls /run/user')
                       shell = shell.replace('{ list </dev/null; cat; }', 'list </dev/null\n      { ports </dev/null; cat; }')
-                  if version.startswith("end"):
+                  if version.startswith(("end", "full")):
                       shell = shell.replace('{ ports </dev/null; cat; } | { files "$1" </dev/null && cat; }', 'ports </dev/null\n      files "$1" </dev/null && cat')
-                  if version.startswith("split"):
-                      shell = shell.replace('    timed lsns -nr', '  }\n  networks() {\n    timed lsns -nr')
-                      shell = shell.replace('{ list </dev/null; cat; }', '{ list </dev/null; cat; } | { networks </dev/null; cat; }')
+                  if version.startswith("full"):
+                      shell = shell.replace(r'LC_ALL=C awk "/agos-box/ {print \"mount\", \$1, \$2, \$3}"',
+                                            'some agos-box | cut -d" " -f1-3 | sed "s/^/mount /"')
+                      shell = shell.replace(r'awk "/netns-/ {print \"network\", \$0}"', 'some netns- | sed "s/^/network /"')
               cmd[2] = shell
               return cmd
           def scan(cmd):
@@ -146,11 +146,11 @@ jobs:
               keys = ["ps", "cat", "containers", "lsns", "netns", "ss"] + (["find"] if kind == "all" else [])
               cols = [k + "-" + edge for k in keys for edge in ("start", "end")]
               cols.append("total")
-              versions = ["old", "split", "pipe", "late", "late-defer", "end", "end-defer", "raw", "raw-defer"]
+              versions = ["old", "full", "end", "end-defer", "late", "late-defer", "raw", "pipe"]
               commands = {name: command(kind, name) for name in versions}
               pairs = []
               print("columns", kind, *cols, flush=True)
-              for i in range(36):
+              for i in range(32):
                   offset = i % len(versions)
                   order = versions[offset:] + versions[:offset]
                   pair = {}
@@ -166,6 +166,7 @@ jobs:
                   if any(name not in p or "old" not in p for p in pairs):
                       print("no complete set", kind, name, flush=True)
                       continue
+                  print("median", kind, name, *(round(statistics.median(p[name][c] for p in pairs),2) for c in cols), flush=True)
                   print("delta", kind, name, *(round(statistics.median(p[name][c] - p["old"][c] for p in pairs),2) for c in cols), flush=True)
           assert not errors, errors
           PY
