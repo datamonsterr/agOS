@@ -149,10 +149,11 @@ vmTools.runInLinuxVM (
       # (faster than writing directly over virtiofs), then copy to $out.
       # Keep per-file mtimes and fix only the filesystem build time and UUID.
       mkdir -p "$out"
+      # -E48bit is three times faster; its format needs Linux 6.15, and agOS has 6.18.
       mkfs.erofs \
         -zzstd,level=3 \
         -C131072 \
-        -Efragments \
+        -E48bit,fragments \
         --workers=4 \
         -T "$snapshot_epoch" \
         --mkfs-time \
