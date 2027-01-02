@@ -1,0 +1,30 @@
+namespace fleet
+
+/// Reasons that a virtual machine definition is refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum VmInvalid {
+    BadVmName { name: str }
+    BadVmDisk { name: str, disk: str }
+    BadVmMemory { name: str, memory_mb: u64 }
+    BadVmPort { name: str, port: u64 }
+    DuplicateVmPort { name: str, port: u64 }
+}
+
+pub fn VmInvalid.explain(v: VmInvalid) -> str {
+    match v {
+        .BadVmName { name } =>
+            "vm \"$name\": use 1 to 23 of a-z, 0-9 and -, with no - at the start or end"
+        .BadVmDisk { name, disk } =>
+            "vm \"$name\": disk \"$disk\" must be an absolute path with no control character or trailing \"\\\""
+        .BadVmMemory { name, memory_mb } =>
+            "vm \"$name\": memory_mb $memory_mb must be at least 1"
+        .BadVmPort { name, port } =>
+            "vm \"$name\": port $port must be 1 to 65535, except 22"
+        .DuplicateVmPort { name, port } =>
+            "vm \"$name\": port $port is listed twice"
+    }
+}
+
+pub fn VmInvalid.to_invalid(v: VmInvalid) -> Invalid {
+    .Area { text: v.explain() }
+}
