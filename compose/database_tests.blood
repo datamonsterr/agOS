@@ -1,0 +1,91 @@
+namespace compose
+
+const PG_PKG: str = "/nix/store/00000000000000000000000000000018-postgresql-18"
+const REDIS_PKG: str = "/nix/store/00000000000000000000000000000019-redis"
+
+priv fn db_index() -> Index {
+    Index { text: "postgresql_18\t$PG_PKG\tpostgres\nredis\t$REDIS_PKG\tredis-server\n" }
+}
+
+priv fn db_store() needs { std.sys.Fs } fails { std.sys.IoError } {
+    store()?
+    for dir in ["$PG_PKG/bin", "$REDIS_PKG/bin", "$BASE/etc/agos"] {
+        std.sys.Fs.make_dir_all(dir)?
+    }
+    std.sys.write_text("$BASE/etc/agos/postgres", "#!/usr/bin/env bash\n")?
+    std.sys.write_text("$BASE/etc/agos/postgres-setup", "#!/usr/bin/env bash\n")?
+    std.sys.write_text("$BASE/etc/agos/redis", "#!/usr/bin/env bash\n")?
+}
+
+test "compose emits postgres-18, postgres-18-setup and redis units with no open ports or agos/live lines" {
+    provide { std.sys.MemFs } {
+        db_store()?
+        let base = machine([])
+        let base_vals = base_settings(base, false)
+        let m = base.clone()
+        m.parts = [fleet.postgres_18(["alpha", "my-app", "order"]), fleet.redis("cache", 6380)]
+
+        assert base_settings(m, false) == base_vals
+        assert problems(BASE, m, base, db_index(), Map.new())? == []
+
+        let t = tree(BASE, m, db_index(), [], Map.new())?
+        let pg_unit = text_of(t, "units/postgres-18.service")?
+        assert pg_unit.contains("User=agent\n")
+        assert pg_unit.contains("StateDirectory=postgres-18\n")
+        assert pg_unit.contains("Slice=agos.slice\n")
+        assert pg_unit.contains("RequiresMountsFor=/var/lib/postgres-18\n")
+        assert pg_unit.contains("Type=notify\n")
+        assert pg_unit.contains("TimeoutStartSec=infinity\n")
+        assert pg_unit.contains("RuntimeDirectory=postgresql\n")
+        assert pg_unit.contains("RuntimeDirectoryMode=0700\n")
+        assert pg_unit.contains("KillSignal=SIGINT\n")
+        assert pg_unit.contains("KillMode=mixed\n")
+        assert pg_unit.contains("TimeoutStopSec=120\n")
+        assert pg_unit.contains("X-Script=")
+
+        let setup_unit = text_of(t, "units/postgres-18-setup.service")?
+        assert setup_unit.contains("User=agent\n")
+        assert setup_unit.contains("After=postgres-18.service\n")
+        assert setup_unit.contains("Requires=postgres-18.service\n")
+        assert setup_unit.contains("PartOf=postgres-18.service\n")
+        assert setup_unit.contains("Type=oneshot\n")
+        assert setup_unit.contains("RemainAfterExit=yes\n")
+        assert setup_unit.contains("Restart=no\n")
+        assert setup_unit.contains("X-Script=")
+
+        let redis_unit = text_of(t, "units/redis-cache.service")?
+        assert redis_unit.contains("User=agent\n")
+        assert redis_unit.contains("StateDirectory=redis-cache\n")
+        assert redis_unit.contains("Slice=agos.slice\n")
+        assert redis_unit.contains("RequiresMountsFor=/var/lib/redis-cache\n")
+        assert redis_unit.contains("Type=notify\n")
+        assert redis_unit.contains("X-Script=")
+
+        assert t.leaves.contains("units/multi-user.target.wants/postgres-18.service")
+        assert t.leaves.contains("units/multi-user.target.wants/postgres-18-setup.service")
+        assert t.leaves.contains("units/multi-user.target.wants/redis-cache.service")
+
+        let services = text_of(t, "agos/services")?
+        assert services == "postgres-18.service 5432\npostgres-18-setup.service\nredis-cache.service 6380\n"
+        let tools = text_of(t, "agos/tools")?
+        assert tools.contains("postgres\n") && tools.contains("redis-server\n")
+        assert !t.leaves.contains("agos/live")
+        assert t.leaves.get("agos/ports4")? == .Link { to: "$BASE/agos/ports4" }
+        assert t.leaves.get("agos/ports6")? == .Link { to: "$BASE/agos/ports6" }
+    }
+}
+
+test "compose keeps units/postgres-18.service byte-for-byte identical when adding a database" {
+    provide { std.sys.MemFs } {
+        db_store()?
+        let m1 = machine([])
+        m1.parts = [fleet.postgres_18(["alpha", "my-app"])]
+        let m2 = machine([])
+        m2.parts = [fleet.postgres_18(["alpha", "my-app", "beta"])]
+
+        let t1 = tree(BASE, m1, db_index(), [], Map.new())?
+        let t2 = tree(BASE, m2, db_index(), [], Map.new())?
+        assert text_of(t1, "units/postgres-18.service")? == text_of(t2, "units/postgres-18.service")?
+        assert text_of(t1, "units/postgres-18-setup.service")? != text_of(t2, "units/postgres-18-setup.service")?
+    }
+}

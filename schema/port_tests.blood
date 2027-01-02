@@ -23,9 +23,9 @@ test "Port defaults and older JSON without ports decode cleanly" {
     assert std.json.decode<Port>(std.json.encode(full))? == full
 
     let s = Service { name: "app", run: "true" }
-    assert s.ports == []
-    let old_s = std.json.encode(s).replace(",\"ports\":[]", "")
-    assert !old_s.contains("\"ports\"")
+    assert s.ports == [] && s.listens == []
+    let old_s = std.json.encode(s).replace(",\"ports\":[]", "").replace(",\"listens\":[]", "")
+    assert !old_s.contains("\"ports\"") && !old_s.contains("\"listens\"")
     assert std.json.decode<Service>(old_s)? == s
 
     let part = Part {}
@@ -46,6 +46,8 @@ test "PortInvalid reasons explain the machine and offending values" {
         (.DuplicatePortRule { name: "box", port: 5000, to: 5010, udp: true, from: "tailscale0", first: "parts[0]", second: "app" }, ["\"box\"", "udp", "5000-5010", "tailscale0", "parts[0]", "app"]),
         (.ConnectPortNotSingleTcp { name: "box", service: "fwd", port: 8080, to: 0, udp: true }, ["\"box\"", "\"fwd\"", "udp", "8080"]),
         (.ConnectPortNotSingleTcp { name: "box", service: "fwd", port: 8080, to: 8082, udp: false }, ["\"box\"", "\"fwd\"", "tcp", "8080-8082"]),
+        (.DuplicateListenPort { name: "box", service: "db", port: 5432 }, ["\"box\"", "\"db\"", "5432"]),
+        (.SharedServicePort { name: "box", port: 6379, first: "redis-a", second: "redis-b" }, ["\"box\"", "6379", "\"redis-a\"", "\"redis-b\""]),
     ]
     for (reason, tokens) in cases {
         let msg = reason.explain()

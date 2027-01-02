@@ -100,6 +100,20 @@ sudo /etc/backup/data restore latest --include /var/lib/app/notes.txt --target "
 
 Check the restored file count because restic can report success with zero files when the path is absent. The file is at `$out/var/lib/app/notes.txt`. For a shared repository or after an incomplete copy, run `sudo /etc/backup/data snapshots` and replace `latest` with the snapshot ID you want.
 
+## Databases
+
+Add `postgres_18(databases)` and `redis(name, port)` to `parts` (from `schema/ready.blood`). Both run as `agent` on `127.0.0.1` only, keep their firewall ports closed, and put `psql` and `redis-cli` on `PATH`.
+
+```blood
+parts: [postgres_18(["alpha", "my-app", "order"]), redis("cache", 6380)]
+```
+
+`postgres_18` runs one server on port `5432` (data in `/var/lib/postgres-18/data`, builtin `C.UTF-8` locale, socket in `/run/postgresql` mode `0700` owned by `agent`) and a `postgres-18-setup` unit that creates each missing user (`CREATEDB`) and database. Passwords live in `/var/lib/postgres-18/passwords/NAME` and connection URLs for application libraries in `/var/lib/postgres-18/urls/NAME` (mode `0600`, owned by `agent`). From the shell, connect over the Unix socket with no password (`psql -d alpha`, and `SET ROLE alpha` when creating tables for `alpha`). Names use 1–63 of `a-z`, `0-9`, `_` and `-`, cannot start with `-`, and exclude `postgres`, `template0`, `template1`, `agent`, `public`, `none` and `pg_*`. Adding a name runs only `postgres-18-setup` without restarting PostgreSQL; an empty list keeps the server running without creating new databases.
+
+`redis(name, port)` runs an isolated `redis-NAME` service with `appendonly yes` (Redis's default `appendfsync everysec`, so up to a second of writes can be lost on a sudden kill unless a client uses `WAITAOF`) and `save ""` in `/var/lib/redis-NAME`, with a password file at `/var/lib/redis-NAME/password` and a connection URL for application libraries at `/var/lib/redis-NAME/url`. From the shell, pass the password via `REDISCLI_AUTH` (`REDISCLI_AUTH=$(cat /var/lib/redis-cache/password) redis-cli -h 127.0.0.1 -p 6380`) or stdin, never `-u` or `-a`. `port` defaults to `6379` and must be `1024`–`65535`; two services cannot share a single TCP port (firewall port ranges are not checked for overlap).
+
+Data, passwords and URLs stay on disk after removing a database or running `agos undo`, and come back when the service returns. A PostgreSQL minor-version update restarts the server once and drops open connections, so clients must reconnect. Boxes have their own network namespace and do not see `/var/lib`, so they cannot reach host databases directly. To tune memory, run `ALTER SYSTEM SET shared_buffers` in PostgreSQL or `CONFIG SET maxmemory` in Redis (lost on restart). For MySQL, MongoDB or InfluxDB, see [Containers](#containers).
+
 ## Containers
 
 Add `container(name, image, ports, folders, env, command, keys)` to `parts`. Only `name` and `image` are required. Include the registry in `NAME@sha256:…` or use the full ID of an image in `/var/lib/agos/containers`. With a tag alone, `agos apply` stops and suggests the current digest.
@@ -432,6 +446,7 @@ Only public archives are supported: there are no keys for private repositories. 
 | `user` | `.Agent` by default, `.Root`, `.Own` for a private user, or `.Named { name: "alice" }` for an existing account |
 | `open_ports` | TCP ports open to every network |
 | `ports` | [Port rules](#ports). For both lists, `agos-check` checks each single TCP or UDP listener for `.Always` and the socket unit for `.OnConnect`. Ranges need no listener |
+| `listens` | Closed TCP ports (`1`–`65535`) used by this service. Checked by `agos-check` for `.Always`; no two services may claim the same TCP port across `listens`, `open_ports` and single TCP `ports` |
 | `files` | Files in `/etc` for this service. Changing one restarts the service if it is running |
 | `env` | A list of `EnvVar { name: "LANG", value: "C" }`. Each name occurs once. Values keep spaces, quotes, dollar signs and line breaks. Other control characters are refused |
 | `keys` | Names of files under `/run/agos/keys`. The service waits until all are present |

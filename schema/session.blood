@@ -41,7 +41,8 @@ priv fn check_home_services(mut found: Vec<Invalid>, name: str, services: Vec<Se
         }
         for (field, bad) in [
             ("user", !(s.user is .Agent)), ("open_ports", !s.open_ports.is_empty()), ("ports", !s.ports.is_empty()),
-            ("keys", !s.keys.is_empty()), ("files", !s.files.is_empty()), ("run", s.run.trim().is_empty()),
+            ("listens", !s.listens.is_empty()), ("keys", !s.keys.is_empty()), ("files", !s.files.is_empty()),
+            ("run", s.run.trim().is_empty()),
         ] {
             if bad { found.push(SessionInvalid.MachineService { name: name.clone(), service: service.clone(), field: field.clone() }.to_invalid()) }
         }

@@ -22,6 +22,8 @@ pub struct Service {
     pub open_ports: Vec<u64> = []
     /// Open ports with optional range, UDP protocol and source interface, address or CIDR.
     pub ports: Vec<Port> = []
+    /// TCP ports that this service listens on without opening them in the firewall.
+    pub listens: Vec<u64> = []
     /// Its settings. A change in one of them starts the service again.
     pub files: Vec<File> = []
     /// Environment variables, name and value byte for byte, also a line break.
@@ -57,8 +59,8 @@ pub fn Service.is_user_slice(s: Service) -> bool {
 
 pub fn Service.is_drop_in(s: Service) -> bool {
     s.run.is_empty() && s.when is .Always && s.user is .Agent && s.packages.is_empty() &&
-        s.open_ports.is_empty() && s.ports.is_empty() && s.on_fail.is_empty() && s.keys.is_empty() &&
-        (!s.env.is_empty() || !s.files.is_empty() || !s.more.trim().is_empty())
+        s.open_ports.is_empty() && s.ports.is_empty() && s.listens.is_empty() && s.on_fail.is_empty() &&
+        s.keys.is_empty() && (!s.env.is_empty() || !s.files.is_empty() || !s.more.trim().is_empty())
 }
 
 pub fn Service.forwards(s: Service) -> bool {

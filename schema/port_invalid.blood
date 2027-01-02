@@ -9,6 +9,8 @@ pub enum PortInvalid {
     BadPortFrom { name: str, from: str }
     DuplicatePortRule { name: str, port: u64, to: u64, udp: bool, from: str, first: str, second: str }
     ConnectPortNotSingleTcp { name: str, service: str, port: u64, to: u64, udp: bool }
+    DuplicateListenPort { name: str, service: str, port: u64 }
+    SharedServicePort { name: str, port: u64, first: str, second: str }
 }
 
 pub fn PortInvalid.explain(p: PortInvalid) -> str {
@@ -37,6 +39,10 @@ pub fn PortInvalid.explain(p: PortInvalid) -> str {
             let range = if to == 0 || to == port { "$port" } else { "$port-$to" }
             "machine \"$name\": service \"$service\": OnConnect accepts only single TCP ports, not $proto port $range"
         }
+        .DuplicateListenPort { name, service, port } =>
+            "machine \"$name\": service \"$service\": listen port $port is listed twice"
+        .SharedServicePort { name, port, first, second } =>
+            "machine \"$name\": TCP port $port is used by both service \"$first\" and service \"$second\""
     }
 }
 
