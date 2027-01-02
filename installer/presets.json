@@ -1,11 +1,9 @@
 {
   "start": [
-    {"id": "recommended", "title": "Recommended", "why": "GOAT 2, T3 Code, Orca, three agents and all their tools.",
-      "items": ["nodejs", "python", "c", "ssh", "tailscale", "goat2", "t3code", "orca", "claude-code", "codex", "opencode", "git", "gh", "bun", "chromium", "containers", "shell", "media"]},
+    {"id": "recommended", "title": "Default", "why": "All coding agents, GOAT 2, MCP servers, and agent CLI tools.",
+      "items": ["nodejs", "python", "c", "ssh", "tailscale", "goat2", "maker-agents", "codex", "opencode", "deepseek-harness", "gemini-cli", "pi", "qwen-code", "goose", "aider", "mcp", "git", "gh", "bun", "chromium", "containers", "shell", "media"]},
     {"id": "minimal", "title": "Minimal", "why": "SSH, Git, and the search and shell tools.",
-      "items": ["ssh", "git", "shell"]},
-    {"id": "goat", "title": "GOAT", "why": "GOAT 2, Claude Code, Codex, Tailscale and Chromium.",
-      "items": ["nodejs", "ssh", "tailscale", "goat2", "claude-code", "codex", "git", "gh", "chromium", "shell"]}
+      "items": ["ssh", "git", "shell"]}
   ],
   "languages": {"nodejs": [], "python": [], "rust": ["c"], "go": [], "c": []}
 }

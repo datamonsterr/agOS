@@ -37,7 +37,7 @@ priv fn valid_source(p: Port) -> bool {
     p.from.len() <= 15 && !p.from.starts_with("-") && only_has(p.from, "_.-")
 }
 
-priv fn check_port(name: str, p: Port, owner: str, mut seen: Map<Port, str>, mut found: Vec<Invalid>) {
+priv fn check_port(name: str, p: Port, owner: str, mut seen: Map<Port, str>, mut dup_tcp: Set<u64>, mut found: Vec<Invalid>) {
     if p.number == 0 || p.number > 65535 || p.to > 65535 {
         let port = if p.to > 65535 { p.to } else { p.number }
         found.push(PortInvalid.BadPortNumber { name: name.clone(), port }.to_invalid())
@@ -51,6 +51,7 @@ priv fn check_port(name: str, p: Port, owner: str, mut seen: Map<Port, str>, mut
         let key = p.clone()
         if !p.is_range() { key.to = 0 }
         if seen.lookup(key) is .Some(first) {
+            if !p.udp && !p.is_range() { let _ = dup_tcp.insert(p.number) }
             found.push(PortInvalid.DuplicatePortRule {
                 name: name.clone(), port: p.number, to: key.to, udp: p.udp, from: p.from.clone(), first, second: owner.clone()
             }.to_invalid())
@@ -60,6 +61,7 @@ priv fn check_port(name: str, p: Port, owner: str, mut seen: Map<Port, str>, mut
 
 priv fn check_ports(machine: Machine, m: Machine, services: Vec<str>, mut found: Vec<Invalid>) {
     let seen: Map<Port, str> = Map.new()
+    let dup_tcp: Set<u64> = Set.new()
     let owners = places(machine, machine.open_ports.len()) { p => p.open_ports.len() }
     for i in 0..m.services.len() {
         owners.append_move(Vec.filled(m.services[i].open_ports.len(), services[i].clone()))
@@ -71,20 +73,50 @@ priv fn check_ports(machine: Machine, m: Machine, services: Vec<str>, mut found:
         let key = Port { number: port }
         if port == 0 || port == 22 || port > 65535 { found.push(.BadPort { name: m.name.clone(), port }) }
         if seen.lookup(key) is .Some(first) {
+            let _ = dup_tcp.insert(port)
             found.push(PartInvalid.DuplicatePort { name: m.name.clone(), port, first, second: owners[i].clone() }.to_invalid())
         } else { seen.insert(key, owners[i].clone()) }
     }
     for i in 0..machine.parts.len() {
-        for p in machine.parts[i].ports { check_port(m.name, p, "parts[$i]", mut seen, mut found) }
+        for p in machine.parts[i].ports { check_port(m.name, p, "parts[$i]", mut seen, mut dup_tcp, mut found) }
     }
+    let service_tcp: Map<u64, str> = Map.new()
     for i in 0..m.services.len() {
         let s = m.services[i]
+        let own_tcp: Set<u64> = Set.new()
+        let own_listens: Set<u64> = Set.new()
+        for port in s.open_ports {
+            if port >= 1 && port <= 65535 { let _ = own_tcp.insert(port) }
+        }
+        for port in s.listens {
+            if port == 0 || port > 65535 {
+                found.push(PortInvalid.BadPortNumber { name: m.name.clone(), port }.to_invalid())
+            } else if !own_listens.insert(port) {
+                found.push(PortInvalid.DuplicateListenPort { name: m.name.clone(), service: s.name.clone(), port }.to_invalid())
+            } else {
+                let _ = own_tcp.insert(port)
+            }
+        }
         for p in s.ports {
-            check_port(m.name, p, "${services[i]} service ${s.name}", mut seen, mut found)
+            check_port(m.name, p, "${services[i]} service ${s.name}", mut seen, mut dup_tcp, mut found)
             if s.when is .OnConnect { .. } && (p.udp || p.is_range()) {
                 found.push(PortInvalid.ConnectPortNotSingleTcp {
                     name: m.name.clone(), service: s.name.clone(), port: p.number, to: p.to, udp: p.udp
                 }.to_invalid())
+            }
+            if !p.udp && !p.is_range() && p.number >= 1 && p.number <= 65535 {
+                let _ = own_tcp.insert(p.number)
+            }
+        }
+        for port in own_tcp.items_view() {
+            if service_tcp.lookup(port) is .Some(first) {
+                if first != s.name && !dup_tcp.contains(port) {
+                    found.push(PortInvalid.SharedServicePort {
+                        name: m.name.clone(), port, first, second: s.name.clone()
+                    }.to_invalid())
+                }
+            } else {
+                service_tcp.insert(port, s.name.clone())
             }
         }
     }

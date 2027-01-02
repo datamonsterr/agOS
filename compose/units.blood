@@ -150,9 +150,16 @@ priv fn service_path(mut t: Tree, s: fleet.Service, index: Index, home: bool) ->
 /// A release can change only the script of ours behind a name that stays the same. That is another unit too.
 priv fn scripts_mark(base: str, run: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let out = ""
+    let lib_hashed = false
     for word in run.split(" ") {
         if !word.starts_with("/etc/agos/") || !std.sys.Fs.exists("$base$word")? { continue }
-        out.push("X-Script=${nix_hash(std.sys.Fs.read("$base$word")?)}\n")
+        let bytes = std.sys.Fs.read("$base$word")?
+        out.push("X-Script=${nix_hash(bytes)}\n")
+        if !lib_hashed && std.bytes.find(bytes, 0, bytes.len(), "db-lib.sh") < bytes.len() &&
+            std.sys.Fs.exists("$base/etc/agos/db-lib.sh")? {
+            out.push("X-Script=${nix_hash(std.sys.Fs.read("$base/etc/agos/db-lib.sh")?)}\n")
+            lib_hashed = true
+        }
     }
     out
 }
@@ -194,7 +201,14 @@ priv fn add_services(mut t: Tree, base: str, m: fleet.Machine, services: Vec<fle
         t.put("$dir/$target.target.wants/$unit", .Link { to: "../$unit" })
         if home { continue }
         list.push(unit)
-        if s.when is .Always { for port in listeners(s) { list.push(" $port") } }
+        if s.when is .Always {
+            let ports = listeners(s)
+            for n in s.listens {
+                let port = "$n"
+                if !ports.contains(port) { ports.push(port) }
+            }
+            for port in ports { list.push(" $port") }
+        }
         list.push("\n")
     }
     if home { return }

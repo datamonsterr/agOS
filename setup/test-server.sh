@@ -119,3 +119,29 @@ wait "$pid" || true
 want "a damaged file is found" "failed: a file of t3 is damaged*"
 start
 want "it is downloaded again, and runs" running
+pkill -P "$pid" 2>/dev/null || true; kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; pid=
+
+# Verify goat2 MCP seeding registers context7, box, and agos once and creates mcp-seeded-v1.
+gwork=$work/goat2-mcp
+mkdir -p "$gwork/bin" "$gwork/folder" "$gwork/state"
+for b in context7-mcp agos-box agos-mcp; do
+  printf '#!/bin/sh\nexit 0\n' >"$gwork/bin/$b"
+  chmod 755 "$gwork/bin/$b"
+done
+cat >"$gwork/folder/goat2" <<'G2'
+#!/usr/bin/env bash
+case $1:$2 in
+  mcp:get) grep -qxF "$3" "$GOAT2_SEEN" 2>/dev/null ;;
+  mcp:add) echo "$3" >>"$GOAT2_SEEN"; echo "$*" >>"$GOAT2_LOG" ;;
+esac
+G2
+chmod 755 "$gwork/folder/goat2"
+seed_fn=$(sed -n '/^seed_goat2_mcp()/,/^}/p' nix/server.sh)
+GOAT2_SEEN=$gwork/seen GOAT2_LOG=$gwork/log STATE_DIRECTORY=$gwork/state PATH=$gwork/bin:$PATH \
+  bash -euo pipefail -c "$seed_fn; name=goat2 folder='$gwork/folder'; seed_goat2_mcp; seed_goat2_mcp"
+[[ -f $gwork/state/mcp-seeded-v1 ]]
+[[ $(wc -l <"$gwork/log") == 3 ]]
+grep -qxF "mcp add context7 --stdio context7-mcp" "$gwork/log"
+grep -qxF "mcp add box --stdio agos-box --arg mcp" "$gwork/log"
+grep -qxF "mcp add agos --stdio agos-mcp" "$gwork/log"
+echo "ok   goat2 seeds context7, box, and agos MCP servers once"

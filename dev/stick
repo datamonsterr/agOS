@@ -3,6 +3,7 @@
 # Docker, "dev/remote HOST dev/stick" makes it there and brings it here.
 #
 #   dev/stick                build it: .agos/agos-stick.iso
+#   dev/stick split          split .agos/agos-stick.iso into <2 GB release parts + SHA256SUMS
 #   dev/stick write DEVICE   erase a USB stick and write the image on it
 #   dev/stick test [PART...] install virtual machines from it and look at every screen, in 30 minutes.
 #                            Too long for a pull request, so run it by hand after a change in installer/
@@ -14,16 +15,29 @@ mkdir -p .agos
 build() {
   local built
   built=$(nix build --no-link --print-out-paths --log-format raw "path:$PWD#stick")
-  # A release on GitHub takes no bigger file.
   local size limit=$((2 * 1024 * 1024 * 1024))
   size=$(stat -c %s "$built"/iso/*.iso)
-  ((size < limit)) || { echo "dev/stick: the image has $((size / 1000000)) MB, and the limit is $((limit / 1000000))" >&2; return 1; }
   if [[ $built != "$(cat "$image.from" 2>/dev/null)" || ! -e $image ]]; then
     cp --reflink=auto --no-preserve=all "$built"/iso/*.iso "$image.new"
     mv "$image.new" "$image"
     echo "$built" >"$image.from"
   fi
   echo "$image: $((size / 1000000)) MB"
+  if ((size >= limit)); then
+    echo "note: image exceeds GitHub Releases 2 GB single-file limit; run 'dev/stick split' for release parts"
+  fi
+}
+
+split_release() {
+  [[ -s $image ]] || stop "there is no $image. Run dev/stick first"
+  local dir=.agos/stick-parts chunk=${AGOS_SPLIT_SIZE:-1900M}
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  split -b "$chunk" -d -a 2 "$image" "$dir/agos-stick.iso.part-"
+  (cd "$dir" && sha256sum agos-stick.iso.part-* >SHA256SUMS)
+  sha256sum "$image" | sed "s|$image|agos-stick.iso|" >>"$dir/SHA256SUMS"
+  ls -lh "$dir"
+  echo "Reassemble: cat agos-stick.iso.part-* > agos-stick.iso && sha256sum -c SHA256SUMS"
 }
 
 # Says why a device is not a USB stick that nobody uses. Prints what it is when it is one. With --tree, the
@@ -76,6 +90,7 @@ write() { # DEVICE
 
 case ${1:-build} in
   build) build ;;
+  split) split_release ;;
   write) write "${2:?usage: dev/stick write DEVICE}" ;;
   test)
     shift

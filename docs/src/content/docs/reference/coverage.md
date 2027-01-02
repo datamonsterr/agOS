@@ -84,7 +84,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U19 | choose the kernel and its start parameters, from those that CI built | 906 | ⬜ |
 | U20 | mount a disk, a folder, a network share or several disks as one (RAID, LVM), and start without it when it is missing | 1,022 | ⬜ |
 | U21 | set the time zone and the language | 1,061 | ✅ |
-| U22 | have a database for a project, ready with a user and a password file | 330 | ⬜ |
+| U22 | have a database for a project, ready with a user and a password file | 330 | ✅ |
 | U23 | set a fixed address or a wireless network, without losing the machine when it is wrong | 1,062 | ⬜ |
 | U24 | join a private network without a person, such as Tailscale or WireGuard | 836 | ⬜ |
 | U25 | start the containers of a project with Docker commands, Compose files and the Docker socket, without root | 885 | ✅ |

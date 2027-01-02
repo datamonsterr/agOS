@@ -37,6 +37,15 @@ pub fn goat2() -> Service { server("goat2") }
 pub fn t3code() -> Service { server("t3code") }
 pub fn orca() -> Service { server("orca") }
 
+/// Download and verify license-restricted coding agent CLIs (claude, agy, copilot) on first boot.
+pub fn maker_agents() -> Service {
+    Service {
+        name: "maker-agents"
+        run: "exec bash /etc/agos/maker-agents"
+        packages: ["curl", "jq", "openssl", "gnutar", "gzip", "xz", "unzip"]
+    }
+}
+
 /// Run a container image as a root systemd service on the host network. `image` has a digest
 /// (`NAME@sha256:...`) or is the ID of an image already in `/var/lib/agos/containers`. `folders` entries
 /// are `"/here:/there"`, with optional `":ro"`.
@@ -86,4 +95,99 @@ pub fn container(
     service.run = run
     service.more = more
     Part { services: [service], images: [reference], refused }
+}
+
+priv fn is_pg_db_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 63 || name.starts_with("-") { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn is_reserved_pg_db(name: str) -> bool {
+    name == "postgres" || name == "template0" || name == "template1" ||
+        name == "agent" || name == "public" || name == "none" || name.starts_with("pg_")
+}
+
+priv fn is_redis_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 20 || name.starts_with("-") || name.ends_with("-") { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Run PostgreSQL 18 as `agent` with data in `/var/lib/postgres-18/data`, on 127.0.0.1 and
+/// `/run/postgresql`. `postgres-18-setup` creates each missing role and database and writes its
+/// password to `/var/lib/postgres-18/passwords/DATABASE` and connection URL to
+/// `/var/lib/postgres-18/urls/DATABASE` (mode 0600, owned by `agent`).
+pub fn postgres_18(databases: Vec<str>) -> Part {
+    let refused: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for db in databases {
+        if secret(db) || !is_pg_db_name(db) {
+            refused.push(DatabaseInvalid.BadDatabaseName.explain())
+        } else if is_reserved_pg_db(db) {
+            refused.push(DatabaseInvalid.ReservedDatabase { database: db.clone() }.explain())
+        } else if !seen.insert(db.clone()) {
+            refused.push(DatabaseInvalid.DuplicateDatabase { database: db.clone() }.explain())
+        }
+    }
+    if !refused.is_empty() { return Part { refused } }
+    let setup_run = "exec bash /etc/agos/postgres-setup"
+    for db in databases { setup_run.push(" $db") }
+    Part {
+        packages: ["postgresql_18"]
+        services: [
+            Service {
+                name: "postgres-18"
+                run: "exec bash /etc/agos/postgres"
+                packages: ["postgresql_18"]
+                user: .Agent
+                listens: [5432]
+                more: "[Unit]\nRequiresMountsFor=/var/lib/postgres-18\n[Service]\nType=notify\nTimeoutStartSec=infinity\nRuntimeDirectory=postgresql\nRuntimeDirectoryMode=0700\nKillSignal=SIGINT\nKillMode=mixed\nTimeoutStopSec=120\n"
+            },
+            Service {
+                name: "postgres-18-setup"
+                run: setup_run
+                packages: ["postgresql_18"]
+                user: .Agent
+                more: "[Unit]\nAfter=postgres-18.service\nRequires=postgres-18.service\nPartOf=postgres-18.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\n"
+            },
+        ]
+    }
+}
+
+/// Run Redis as `redis-NAME` on 127.0.0.1 with its own port, folder (`/var/lib/redis-NAME`),
+/// password file (`/var/lib/redis-NAME/password`), connection URL (`/var/lib/redis-NAME/url`),
+/// and `appendonly yes`.
+pub fn redis(name: str, port: u64 = 6379) -> Part {
+    let refused: Vec<str> = []
+    let bad_name = secret(name) || !is_redis_name(name)
+    if bad_name {
+        refused.push(DatabaseInvalid.BadRedisName.explain())
+    }
+    if port < 1024 || port > 65535 {
+        let shown = if bad_name { "" } else { name.clone() }
+        refused.push(DatabaseInvalid.BadRedisPort { name: shown, port }.explain())
+    }
+    if !refused.is_empty() { return Part { refused } }
+    Part {
+        packages: ["redis"]
+        services: [
+            Service {
+                name: "redis-$name"
+                run: "exec bash /etc/agos/redis $name $port"
+                packages: ["redis"]
+                user: .Agent
+                listens: [port]
+                more: "[Unit]\nRequiresMountsFor=/var/lib/redis-$name\n[Service]\nType=notify\n"
+            },
+        ]
+    }
 }

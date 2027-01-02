@@ -172,14 +172,16 @@ updates_alone() {
     sudo mkdir -p /run/systemd/system/agos-update.service.d
     printf "[Service]\nExecStart=\nExecStart=/run/current-system/sw/bin/true\n" | sudo tee /run/systemd/system/agos-update.service.d/test.conf
     sudo systemctl daemon-reload
-    sed -i "s/auto_update: false/auto_update: true/" machines.blood
-    agos apply
+    # Installer enables auto_update by default.
     systemctl is-active agos-update.timer
     agos-check
     systemctl list-timers agos-update.timer --no-pager | tee /dev/stderr | grep "agos-update.service"
     sed -i "s/auto_update: true/auto_update: false/" machines.blood
     agos apply
     if systemctl is-active agos-update.timer; then exit 1; fi
+    sed -i "s/auto_update: false/auto_update: true/" machines.blood
+    agos apply
+    systemctl is-active agos-update.timer
     sudo rm -r /run/systemd/system/agos-update.service.d
     sudo systemctl daemon-reload'
 }
@@ -187,7 +189,7 @@ updates_alone() {
 # With BIOS it has the firmware already, and works without that file. With UEFI the next firmware is another one.
 updates() { # MODE NEXT_BASE PUBLIC_KEY PID_OF_PACK
   local web=$state/web/download/v$next firmware news
-  in_vm '! systemctl is-active agos-update.timer' || return
+  in_vm 'systemctl is-active agos-update.timer && sudo systemctl stop agos-update.timer' || return
   wait "$4" || { cat "$work/packed"; return 1; }
   firmware=$(nix-store --query --requisites "$2" | grep -e -linux-firmware-for-pcs) || return
   firmware=${firmware#/nix/store/}

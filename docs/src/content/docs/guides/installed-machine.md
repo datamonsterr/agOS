@@ -59,4 +59,4 @@ Edit `~/agos/config/machines.blood`. Run `agos apply ~/agos/config`. The first r
 
 Add a new public key and test another login before taking out an old key. If you turn `ssh` off, use the console to turn it back on. Keep the machine name, boot method and state version from the installation.
 
-`agos-update` installs the [newest release](/agOS/guides/releases-and-updates/) and keeps the config that is live. To let the machine do that alone, set `auto_update: true` and apply.
+`agos-update` installs the [newest release](/agOS/guides/releases-and-updates/) and keeps the config that is live. New machines have `auto_update: true` enabled by default; set `auto_update: false` in `~/agos/config/machines.blood` and run `agos apply` if you want to update manually.
