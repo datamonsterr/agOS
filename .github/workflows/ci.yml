@@ -94,16 +94,31 @@ jobs:
                   return ms
           normal, slower = cleanup(10), cleanup(12)
           assert slower > normal
-          subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "--unit=eval-survivor",
-                          shutil.which("sleep"), "90"], check=True)
+          subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "--service-type=exec",
+                          "--unit=eval-survivor", shutil.which("sleep"), "180"], check=True)
           try:
+              pid = int(subprocess.check_output(["systemctl", "--user", "show", "-p", "MainPID",
+                                                 "--value", "eval-survivor.service"]))
+              assert pid > 1
+              proc = pathlib.Path(f"/proc/{pid}")
+              boot = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+              tick = (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
+              expected = f"\t{boot}:{pid}:{tick}"
+              print("Sleeper's kernel name:", (proc / "comm").read_text().strip(), flush=True)
               for key in ("rm", "ten"):
                   raw = subprocess.check_output([tool, "round", "G6", key], timeout=40)
                   left = value(raw, "left")
-                  print("G6", key, "with one unrelated sleep, left", left, flush=True)
-                  assert left == 1 and b"process sleep" in raw
+                  row, = [r for r in map(json.loads, raw.splitlines()) if r["metric"] == "left"]
+                  note = row.get("note", "")
+                  found = note.startswith("The first thing: process ") and note.endswith(expected)
+                  print("G6", key, "with one unrelated sleep, left", left, "exact identity", found, flush=True)
+                  assert left == 1 and found
           finally:
               subprocess.run(["systemctl", "--user", "stop", "eval-survivor"], check=True)
+          for key in ("rm", "ten"):
+              left = value(subprocess.check_output([tool, "round", "G6", key], timeout=40), "left")
+              print("G6", key, "after stopping sleep, left", left, flush=True)
+              assert left == 0
           PY
                   ;;
               esac ;;
