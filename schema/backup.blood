@@ -68,7 +68,7 @@ priv fn backup_wrapper(name: str, to: str) -> str {
         ssh.push(" -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=/etc/backup/$name.known_hosts")
         text.push("set -- -o 'sftp.args=$ssh' \"$$@\"\n")
     }
-    text.push("exec /run/current-system/tools/bin/restic \"$$@\"\n")
+    text.push("exec /run/current-system/tools/bin/restic --retry-lock 1h \"$$@\"\n")
     text
 }
 
