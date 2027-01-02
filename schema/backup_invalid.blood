@@ -7,6 +7,7 @@ pub enum BackupInvalid {
     NoFolders { backup: str }
     BadFolder { backup: str, path: str }
     BadTarget { backup: str }
+    InsideSource { backup: str }
     MissingHostKey { backup: str }
     BadHostKey { backup: str }
     BadKeep { backup: str }
@@ -23,6 +24,8 @@ pub fn BackupInvalid.explain(b: BackupInvalid) -> str {
             "backup \"$backup\": folder \"$path\" must be an absolute path with no control character or trailing \"\\\""
         .BadTarget { backup } =>
             "backup \"$backup\": target must start with \"/\", \"sftp:\" or \"s3:\" with no control character or trailing \"\\\""
+        .InsideSource { backup } =>
+            "backup \"$backup\": put the repository outside the folders being copied"
         .MissingHostKey { backup } =>
             "backup \"$backup\": sftp needs a host_key line for known_hosts"
         .BadHostKey { backup } =>

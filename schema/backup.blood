@@ -168,6 +168,15 @@ pub fn backup(
     }
     if (!to.starts_with("/") && !sftp && !to.starts_with("s3:")) || !no_controls(to) || to.ends_with("\\") {
         refused.push(BackupInvalid.BadTarget { backup: name.clone() }.explain())
+    } else if to.starts_with("/") {
+        let target = std.path.normalize(to)
+        for folder in folders {
+            let source = std.path.normalize(folder)
+            if target == source || std.path.is_under_in(.Posix, target, source) {
+                refused.push(BackupInvalid.InsideSource { backup: name.clone() }.explain())
+                break
+            }
+        }
     }
     if sftp && host_key.trim().is_empty() {
         refused.push(BackupInvalid.MissingHostKey { backup: name.clone() }.explain())
