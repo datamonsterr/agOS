@@ -7,6 +7,24 @@ unset "${!AGOS_@}"
 dir=$(realpath "$(mktemp -d)")
 trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir/commands"
+real_timeout=$(command -v timeout)
+cat >"$dir/commands/timeout" <<TIMEOUT
+#!/usr/bin/env bash
+# Note when timeout ends a step that was not made to hang, or ended it before it reached its hang.
+if [[ -z \${TEST_HUNG:-} ]]; then
+  mark=\$(mktemp "\$ROOT/hung.XXXXXX")
+  rm -f "\$mark"
+  status=0
+  TEST_HUNG=\$mark "$real_timeout" "\$@" || status=\$?
+  if ((status == 124)) && [[ ! -e \$mark ]]; then
+    echo "\$*" >>"\$ROOT/starved"
+  fi
+  rm -f "\$mark"
+  exit "\$status"
+fi
+exec "$real_timeout" "\$@"
+TIMEOUT
+chmod +x "$dir/commands/timeout"
 cat >"$dir/commands/command" <<'STUB'
 #!/usr/bin/env bash
 # Its first words, without options and places: "systemctl stop", "switch-to-configuration test".
@@ -15,9 +33,13 @@ for word; do [[ $word == -* || $word == */* ]] || { [[ $name != systemctl && $na
 echo "$name" >>"$ROOT/ran"
 [[ $name != "systemctl restart" ]] || echo "$*" >>"$ROOT/restarted"
 if [[ $name == "$BAD" && $HOW == slow ]]; then
+  [[ -z ${TEST_HUNG:-} ]] || : >"$TEST_HUNG"
   sleep 9
 elif [[ $name == "$BAD" || $BAD == "every systemctl" && $name == systemctl* ]]; then
-  [[ $HOW == fails ]] || exec sleep 60
+  if [[ $HOW != fails ]]; then
+    [[ -z ${TEST_HUNG:-} ]] || : >"$TEST_HUNG"
+    exec sleep 60
+  fi
   echo "$name does not work" >&2
   exit 1
 fi
@@ -119,16 +141,20 @@ machine() { # ROOT BASE [LOADER]
 }
 apply() { # ROOT SYSTEM BAD: what fails
   status=0
-  ROOT=$1 BAD=$3 HOW=fails AGOS_LOCKED=1 PATH=$dir/commands:$PATH timeout 25 bash "$1/activate" "$1/$2" >"$1/said" 2>&1 9>"$1/lock" || status=$?
+  ROOT=$1 BAD=$3 HOW=fails AGOS_LOCKED=1 PATH=$dir/commands:$PATH "$real_timeout" 25 bash "$1/activate" "$1/$2" >"$1/said" 2>&1 9>"$1/lock" || status=$?
 }
 # A busy computer shows only here: this was cut off, or one step had no time. Without a command that hangs, no step needs 8 s.
 back() { # ROOT BAD HOW
   local start=$EPOCHREALTIME most=8 took
   case $3 in hangs) most=20 ;; slow) most=25 ;; esac
   status=0
-  ROOT=$1 BAD=$2 HOW=$3 AGOS_LOCKED=1 AGOS_MENU=1 PATH=$dir/commands:$PATH timeout 25 bash "$1/activate" --back "$1/good" >"$1/said" 2>&1 9>"$1/lock" || status=$?
+  rm -f "$1/starved"
+  ROOT=$1 BAD=$2 HOW=$3 AGOS_LOCKED=1 AGOS_MENU=1 PATH=$dir/commands:$PATH "$real_timeout" 25 bash "$1/activate" --back "$1/good" >"$1/said" 2>&1 9>"$1/lock" || status=$?
   took=$(((${EPOCHREALTIME/./} - ${start/./}) / 1000000))
-  if ((status == 124 || status == 137)); then late=${late:-it was cut off after $took s}; elif ((took >= most)); then late=${late:-going back took $took s, and it has $most s}; fi
+  if ((status == 124 || status == 137)); then late=${late:-it was cut off after $took s}
+  elif [[ -s $1/starved ]]; then late=${late:-a step timed out: $(head -n 1 "$1/starved")}
+  elif ((took >= most)); then late=${late:-going back took $took s, and it has $most s}
+  fi
 }
 wrong() { # TEXT
   echo "wrong: $1" | tee -a "$list"
@@ -195,7 +221,15 @@ one() { # BASE HOW BAD
   return 1
 }
 
-failed=0 jobs=() late='' list=$dir/wrong
+failed=0 running=0 slots=$(($(nproc) * 4)) late='' list=$dir/wrong
+start() { # COMMAND...
+  while ((running >= slots)); do
+    wait -n || failed=1
+    running=$((running - 1))
+  done
+  beside "$@" &
+  running=$((running + 1))
+}
 for base in same other dropins; do
   root=$dir/$base
   machine "$root" "$base"
@@ -206,11 +240,6 @@ for base in same other dropins; do
     cat "$root/said"
     exit 1
   fi
-done
-for base in same other dropins; do
-  while read -r bad; do
-    for how in fails hangs; do beside one "$base" "$how" "$bad" & jobs+=($!); done
-  done <"$dir/$base-all"
 done
 # systemd answers nothing at all. The new link comes in the time that agos-guard gives the first attempt.
 silent() {
@@ -225,10 +254,27 @@ silent() {
   wait "$waiting"
   return 1
 }
-beside silent & jobs+=($!)
+start silent
+# Writing the menu takes longer than a step has in the first attempt. In a later one, agos-guard gives each step more.
+slow_menu() { # SECONDS
+  local root=$dir/slow-$1 got=8
+  machine "$root" other
+  AGOS_STEP=$1 back "$root" "switch-to-configuration boot" slow
+  ! arrived "$root" || got=13
+  if ((got == $1)); then echo "ok: a menu that takes 9 s, with $1 s for it"; return; fi
+  wrong "a menu that takes 9 s, with $1 s for it"
+  sed 's/^/  /' "$root/said"
+  return 1
+}
+for step in 8 13; do start slow_menu "$step"; done
+for base in same other dropins; do
+  while read -r bad; do
+    for how in fails hangs; do start one "$base" "$how" "$bad"; done
+  done <"$dir/$base-all"
+done
 # An agent takes the settings of a program from the config: they go back too, and cannot use up the time.
 cp "$dir/same-all" "$dir/settings-all"
-for how in fails hangs; do beside one settings "$how" "agos-home link" & jobs+=($!); done
+for how in fails hangs; do start one settings "$how" "agos-home link"; done
 # What the menu can look like. Afterwards it starts the good system.
 p=nix/var/nix/profiles
 menu() { # NAME LOADER COMMANDS, in the folder of the machine
@@ -242,29 +288,17 @@ menu() { # NAME LOADER COMMANDS, in the folder of the machine
   sed 's/^/  /' "$root/said"
   return 1
 }
-# Writing the menu takes longer than a step has in the first attempt. In a later one, agos-guard gives each step more.
-slow_menu() { # SECONDS
-  local root=$dir/slow-$1 got=8
-  machine "$root" other
-  AGOS_STEP=$1 back "$root" "switch-to-configuration boot" slow
-  ! arrived "$root" || got=13
-  if ((got == $1)); then echo "ok: a menu that takes 9 s, with $1 s for it"; return; fi
-  wrong "a menu that takes 9 s, with $1 s for it"
-  sed 's/^/  /' "$root/said"
-  return 1
-}
-for step in 8 13; do beside slow_menu "$step" & jobs+=($!); done
 # The power went after the menu got the bad system, and before the profile had it.
-beside menu "GRUB is ahead" grub "ln -sfn system-1-link $p/system; echo \"linux /kernel init=\$root/bad/init quiet\" >boot/grub/grub.cfg" & jobs+=($!)
-beside menu "UEFI is ahead" systemd-boot "ln -sfn system-1-link $p/system" & jobs+=($!)
-beside menu "GRUB has an empty menu" grub "ln -sfn system-1-link $p/system; : >boot/grub/grub.cfg" & jobs+=($!)
-beside menu "GRUB has a menu that was cut" grub "ln -sfn system-1-link $p/system; echo 'linux /kernel init=/nix/va' >boot/grub/grub.cfg" & jobs+=($!)
-beside menu "UEFI has an empty menu" systemd-boot "ln -sfn system-1-link $p/system; : >boot/loader/loader.conf" & jobs+=($!)
-beside menu "UEFI has an entry that was cut" systemd-boot "ln -sfn system-1-link $p/system; for f in boot/loader/entries/*; do echo title >\$f; done" & jobs+=($!)
-beside menu "the power went while loader.conf was written" systemd-boot "touch boot/loader/loader.tmp boot/loader/entries/nixos-x.confabc.tmp" & jobs+=($!)
-beside menu "the good entry has no starts left" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); mv \$f \${f%.conf}+0-3.conf" & jobs+=($!)
-beside menu "an entry of the profile has no starts left" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); sed -i s#init=\$root/good/#init=\$root/$p/system/# \$f; mv \$f \${f%.conf}+0-3.conf" & jobs+=($!)
-beside menu "the good entry still has starts" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); mv \$f \${f%.conf}+2-1.conf" & jobs+=($!)
+start menu "GRUB is ahead" grub "ln -sfn system-1-link $p/system; echo \"linux /kernel init=\$root/bad/init quiet\" >boot/grub/grub.cfg"
+start menu "UEFI is ahead" systemd-boot "ln -sfn system-1-link $p/system"
+start menu "GRUB has an empty menu" grub "ln -sfn system-1-link $p/system; : >boot/grub/grub.cfg"
+start menu "GRUB has a menu that was cut" grub "ln -sfn system-1-link $p/system; echo 'linux /kernel init=/nix/va' >boot/grub/grub.cfg"
+start menu "UEFI has an empty menu" systemd-boot "ln -sfn system-1-link $p/system; : >boot/loader/loader.conf"
+start menu "UEFI has an entry that was cut" systemd-boot "ln -sfn system-1-link $p/system; for f in boot/loader/entries/*; do echo title >\$f; done"
+start menu "the power went while loader.conf was written" systemd-boot "touch boot/loader/loader.tmp boot/loader/entries/nixos-x.confabc.tmp"
+start menu "the good entry has no starts left" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); mv \$f \${f%.conf}+0-3.conf"
+start menu "an entry of the profile has no starts left" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); sed -i s#init=\$root/good/#init=\$root/$p/system/# \$f; mv \$f \${f%.conf}+0-3.conf"
+start menu "the good entry still has starts" systemd-boot "f=\$(grep -l init=\$root/good/ boot/loader/entries/*); mv \$f \${f%.conf}+2-1.conf"
 # The good system is not in the menu any more. The next undo still goes to the one before it, which has number 1.
 many="ln -sfn ../../../../base $p/system-1-link; mv $p/system-2-link gone; ln -s \$root/good $p/system-3-link
   for n in {4..30}; do ln -s \$root/bad $p/system-\$n-link; done; ln -sfn system-30-link $p/system"
@@ -276,8 +310,11 @@ many_changes() { # LOADER
   before=$(find "$root/$p" -name 'system-*-link' | grep -o '[0-9]*-link$' | grep -o '[0-9]*' | sort -n | while read -r n; do ((n >= now)) || echo "$n"; done | tail -n 1)
   [[ $before == 1 ]] || { wrong "the next undo goes to $before, $1"; return 1; }
 }
-for loader in grub systemd-boot; do beside many_changes "$loader" & jobs+=($!); done
-for job in "${jobs[@]}"; do wait "$job" || failed=1; done
+for loader in grub systemd-boot; do start many_changes "$loader"; done
+while ((running > 0)); do
+  wait -n || failed=1
+  running=$((running - 1))
+done
 for again in "$dir"/out.*.again; do
   [[ -e $again ]] || break
   eval "case=($(<"$again"))"
@@ -364,6 +401,7 @@ fi
 for step in "systemctl stop" "systemctl daemon-reload" "systemctl try-restart" agos-load-ports setup-etc "agos-home link" nix-env; do
   grep -qx "$step" "$dir/same-all" || wrong "this test does not see the step \"$step\""
 done
+grep -qx "systemctl show" "$dir/dropins-all" || wrong 'this test does not see the step "systemctl show"'
 # Once more at the end: CI shows only the last lines.
 [[ ! -s $dir/wrong ]] || sed 's/^/again: /' "$dir/wrong"
 exit "$failed"
