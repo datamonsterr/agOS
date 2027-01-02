@@ -236,7 +236,7 @@ jobs:
           dev/changed jobs "$CODE" "$DOCS" $JOBS || failed=1
           if [[ $CODE != false ]]; then
             dev/goals || failed=1
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "success").name' | dev/changed evals || failed=1
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=50" --jq '.jobs[] | select(.conclusion == "success").name' | dev/changed evals || failed=1
           fi
           exit "$failed"
         env:
