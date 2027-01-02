@@ -1,4 +1,5 @@
 """Check changed files before activation, or apply them after /etc and the units are in place."""
+import errno
 import grp
 import json
 import os
@@ -6,6 +7,7 @@ from pathlib import Path
 import pwd
 import re
 import shlex
+import stat
 import subprocess
 import sys
 
@@ -751,62 +753,122 @@ def parse_swap(system):
     return file_entry, disk_entry, mem_gb
 
 
+SWAP_DIR = Path("/var/lib/agos/swap")
+SWAP_TAG = "user.agos.swap"
+
+
 def active_swaps():
-    active = set()
-    for line in lines(Path("/proc/swaps"))[1:]:
-        parts = line.split()
-        if parts:
-            active.add(parts[0])
-    return active
+    return {line.split()[0] for line in Path("/proc/swaps").read_text().splitlines()[1:]}
 
 
-def check_swap_space(path, gb):
-    need = gb * 1024 * 1024 * 1024
-    existing = Path(path).stat().st_size if Path(path).is_file() else 0
-    extra = max(0, need - existing)
-    st = os.statvfs("/")
-    total = st.f_blocks * st.f_frsize
-    avail = st.f_bavail * st.f_frsize
-    if extra > 0 and (avail <= extra or (avail - extra) * 4 < total):
-        raise ValueError(f"swap file {path} ({gb} GB) would leave less than 25% free space on /")
-
-
-def create_swap_file(path, gb):
-    need = gb * 1024 * 1024 * 1024
-    target = Path(path)
-    if target.is_file() and target.stat().st_size == need:
-        return
-    check_swap_space(path, gb)
-    target.parent.mkdir(mode=0o755, exist_ok=True)
-    tmp = Path(f"{path}.new")
-    tmp.unlink(missing_ok=True)
+def sync_directory(directory):
+    fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        run("fallocate", "-l", str(need), str(tmp))
-        os.chmod(tmp, 0o600)
-        run("mkswap", "-q", str(tmp))
-        fd = os.open(tmp, os.O_RDONLY)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def swap_directory(create):
+    for folder in (SWAP_DIR.parent, SWAP_DIR):
         try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        tmp.replace(target)
-        dfd = os.open(target.parent, os.O_DIRECTORY)
-        try:
-            os.fsync(dfd)
-        finally:
-            os.close(dfd)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
+            st = folder.lstat()
+        except FileNotFoundError:
+            if not create:
+                return folder.parent
+            folder.mkdir(mode=0o700)
+            sync_directory(folder.parent)
+            st = folder.lstat()
+        forbidden = 0o077 if folder == SWAP_DIR else 0o022
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & forbidden:
+            raise ValueError(f"unsafe swap directory {folder}, expected a private directory owned by root")
+    return SWAP_DIR
+
+
+# The tag follows our inode across publication. A replacement at the same name never inherits it.
+def swap_tag(name, st):
+    return f"{name}:{st.st_ino}".encode()
+
+
+def owned_swap(path, name, pending=False):
+    st = path.lstat()
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o600:
+        return False
+    try:
+        if os.getxattr(path, SWAP_TAG, follow_symlinks=False) != swap_tag(name, st):
+            return False
+    except OSError as error:
+        if error.errno == errno.ENODATA:
+            return False
         raise
+    if pending:
+        return True
+    if st.st_nlink != 1 or st.st_size != int(name[5:-1]) * 2**30:
+        return False
+    with path.open("rb") as f:
+        f.seek(os.sysconf("SC_PAGE_SIZE") - 10)
+        return f.read(10) == b"SWAPSPACE2"
+
+
+def prepare_swap(path, gb, check=False):
+    target = SWAP_DIR / f"swap-{gb}g"
+    if path != str(target) or gb < 1:
+        raise ValueError(f"swap file {path} is outside the managed names in {SWAP_DIR}")
+    directory = swap_directory(not check)
+    if os.path.lexists(target):
+        if not owned_swap(target, target.name):
+            raise ValueError(f"swap file {target} already exists and is not a valid agOS swap file")
+        return
+    need = gb * 2**30
+    st = os.statvfs(directory)
+    if (st.f_bavail * st.f_frsize - need) * 4 < st.f_blocks * st.f_frsize:
+        raise ValueError(f"swap file {path} ({gb} GB) would leave less than 25% free space on {directory}")
+    if check:
+        return
+
+    tmp = SWAP_DIR / f".{target.name}.{os.urandom(8).hex()}.tmp"
+    fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        os.setxattr(fd, SWAP_TAG, swap_tag(target.name, os.fstat(fd)))
+        os.fsync(fd)
+        run("fallocate", "-l", str(need), str(tmp))
+        run("mkswap", "-q", str(tmp))
+        os.fsync(fd)
+        os.link(tmp, target)
+    finally:
+        os.close(fd)
+        tmp.unlink()
+        sync_directory(SWAP_DIR)
+
+
+def swap_boot():
+    new_file, _, _ = parse_swap(new)
+    if swap_directory(False) == SWAP_DIR:
+        active = active_swaps()
+        keep = new_file[0] if new_file else None
+        removed = False
+        # A cut after link() can leave both names. Drop the temporary one first.
+        for path in sorted(SWAP_DIR.iterdir()):
+            if str(path) == keep or str(path) in active:
+                continue
+            pending = re.fullmatch(r"\.(swap-[1-9][0-9]*g)\.[0-9a-f]{16}\.tmp", path.name)
+            if pending or re.fullmatch(r"swap-[1-9][0-9]*g", path.name):
+                if owned_swap(path, pending[1] if pending else path.name, bool(pending)):
+                    path.unlink()
+                    removed = True
+        if removed:
+            sync_directory(SWAP_DIR)
+    if new_file:
+        prepare_swap(*new_file[:2])
 
 
 def swap():
     new_file, new_disk, new_mem = parse_swap(new)
-    active = active_swaps()
+    if new_file:
+        prepare_swap(*new_file[:2], check=checking)
     if checking:
-        if new_file and new_file[0] not in active:
-            check_swap_space(new_file[0], new_file[1])
         return
+    active = active_swaps()
 
     old_files, old_disks, old_mems = set(), set(), set()
     for system in old:
@@ -820,7 +882,6 @@ def swap():
     if new_file:
         path, gb, unit = new_file
         if path not in active:
-            create_swap_file(path, gb)
             run("systemctl", "start", unit)
 
     if new_disk:
@@ -853,7 +914,7 @@ def swap():
         say("zram swap change takes effect after a restart")
 
 
-actions = {step.__name__: step for step in (etc, modules, sysctl, base_folders, tmpfiles, udev, dbus, sshd, env, mounts, mounts_switch, swap)}
+actions = {step.__name__: step for step in (etc, modules, sysctl, base_folders, tmpfiles, udev, dbus, sshd, env, mounts, mounts_switch, swap, swap_boot)}
 failed = False
 if not checking and set(steps.split()).intersection(("sysctl", "tmpfiles")):
     on_disk.update(json.loads(line) for line in lines(before))

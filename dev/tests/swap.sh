@@ -76,6 +76,9 @@ without_swap_cannot_use_1_5g() {
 df -h /
 free -m
 cat /proc/swaps
+[[ $(systemctl show -P ExecMainStartTimestampMonotonic agos-swap-clean.service) == 0 ]]
+mkdir -p /var/lib/agos
+echo keep >/var/lib/agos/swap-notes
 EOF
   config_swap "" || return
   check_swap_limits 1073741824 || return
@@ -91,6 +94,9 @@ file_swap_allows_1_5g_for_agent_and_box() {
   remote_bash <<'EOF' || return
 file=$(awk 'NR>1 && $2=="file"{print $1; exit}' /proc/swaps)
 if [[ -z $file ]]; then echo "no swap file active in /proc/swaps"; cat /proc/swaps; exit 1; fi
+[[ $file == /var/lib/agos/swap/swap-2g && $(stat -c %u:%a "$file") == 0:600 ]]
+[[ $(stat -c %u:%a /var/lib/agos/swap) == 0:700 ]]
+echo keep >"$file.new"
 echo "$file" >/run/agos-test-swapfile
 echo "--    active swap file: $file"
 EOF
@@ -260,6 +266,7 @@ EOF
   remote_bash <<EOF
 if [[ -e "$swapfile2" ]]; then echo "swap file still exists after restart: $swapfile2"; exit 1; fi
 if grep -qF "$swapfile2" /proc/swaps; then echo "swap file still active after restart"; cat /proc/swaps; exit 1; fi
+[[ \$(</var/lib/agos/swap-notes) == keep && \$(<"$swapfile1.new") == keep ]]
 rm -rf "$swap_work"
 EOF
 }

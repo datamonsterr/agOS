@@ -89,6 +89,7 @@ if [[ $what != nix && $what != docs ]]; then
   start - downloaded-server setup/test-server.sh
   start - maker-agents setup/test-maker-agents.sh
   start - agos-mcp python3 -B setup/test-mcp.py
+  start - mounts-and-swap python3 -B setup/test-mounts.py
   start - ports-load-when-they-change setup/test-live.sh
   start - coverage-tables setup/test-coverage.sh
   start S1.6 keep-only-faster-commits setup/test-try.sh

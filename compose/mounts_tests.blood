@@ -306,7 +306,10 @@ test "Swap.Disk resolves LABEL= and Swap.File changes path with its size (U28)" 
         }
         assert label_found
         assert text_of(t2, "units/dev-disk-by\\x2dlabel-myswap.device.d/zz-agos.conf")?.contains("JobRunningTimeoutSec=5s\n")
-        assert !file2_unit.is_empty() && file2_what.contains("2")
+        assert file2_what == "/var/lib/agos/swap/swap-2g"
+        let file_unit = text_of(t2, file2_unit)?
+        assert file_unit.lines().contains("Requires=agos-swap-clean.service")
+        assert file_unit.lines().contains("After=agos-swap-clean.service")
 
         let m3 = machine([])
         m3.swap = [.File { gb: 3 }]

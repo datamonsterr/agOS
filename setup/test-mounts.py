@@ -1,0 +1,164 @@
+"""Exercise the real activation steps with private files and no host systemd or disk operations."""
+import importlib.util
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+
+class LiveTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        source = Path(__file__).resolve().parents[1] / "nix/agos/live.py"
+        spec = importlib.util.spec_from_file_location("live", source)
+        self.live = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "argv", [str(source), "apply", "", str(self.root)]), patch("sys.exit"):
+            spec.loader.exec_module(self.live)
+        self.live.new = self.root / "new"
+        self.live.old = [self.root / "old"]
+        for system in [self.live.new, *self.live.old]:
+            (system / "agos").mkdir(parents=True)
+            (system / "units").mkdir()
+
+
+class SwapSafety(LiveTest):
+    def setUp(self):
+        super().setUp()
+        self.directory = self.live.SWAP_DIR = self.root / "agos/swap"
+        self.directory.mkdir(parents=True, mode=0o700)
+        self.target = self.directory / "swap-2g"
+        self.config = self.live.new / "agos/swap"
+        self.config.write_text(f"file {self.target} 2 test.swap\n")
+        self.live.run = self.command
+        self.live.active_swaps = set
+        self.space = SimpleNamespace(f_blocks=100, f_bavail=80, f_frsize=2**30)
+        self.statvfs = self.enterContext(patch("os.statvfs", return_value=self.space))
+
+    def command(self, program, *args):
+        if program == "systemctl":
+            self.assertEqual(args, ("start", "test.swap"))
+            return
+        path = Path(args[-1])
+        self.assertEqual(path.parent, self.directory)
+        if program == "fallocate":
+            with path.open("wb") as f:
+                f.truncate(int(args[-2]))
+        else:
+            self.assertEqual(program, "mkswap")
+            with path.open("r+b") as f:
+                f.seek(os.sysconf("SC_PAGE_SIZE") - 10)
+                f.write(b"SWAPSPACE2")
+
+    def test_occupied_swap_and_stray_files_survive_apply_and_boot(self):
+        stray = [self.directory.parent / "swap-notes", self.directory / "swap-2g.new",
+                 self.directory / ".swap-2g.12345.deadbeefcafe.tmp", self.directory / "owned"]
+        for file in stray:
+            file.write_text("keep")
+        for kind in ("different size", "same size", "link"):
+            with self.subTest(kind=kind):
+                self.target.unlink(missing_ok=True)
+                if kind == "link":
+                    self.target.symlink_to(stray[0])
+                else:
+                    self.target.write_text("keep")
+                    if kind == "same size":
+                        os.truncate(self.target, 2 * 2**30)
+                for action in (self.live.swap, self.live.swap_boot):
+                    with self.assertRaisesRegex(ValueError, "swap-2g"):
+                        action()
+                self.assertEqual(self.target.is_symlink(), kind == "link")
+                with self.target.open("rb") as f:
+                    self.assertEqual(f.read(4), b"keep")
+        self.config.unlink()
+        self.live.swap_boot()
+        for file in stray:
+            self.assertEqual(file.read_text(), "keep")
+
+    def test_swap_directory_must_be_private_and_not_a_link(self):
+        other = self.root / "other"
+        self.directory.rename(other)
+        self.directory.symlink_to(other)
+        with self.assertRaisesRegex(ValueError, "swap"):
+            self.live.swap()
+        self.directory.unlink()
+        self.directory.mkdir(mode=0o755)
+        with self.assertRaisesRegex(ValueError, "swap"):
+            self.live.swap()
+        self.assertEqual(stat.S_IMODE(self.directory.stat().st_mode), 0o755)
+
+    def test_outside_path_is_never_created(self):
+        outside = self.directory.parent / "swap-2g"
+        self.config.write_text(f"file {outside} 2 test.swap\n")
+        with self.assertRaisesRegex(ValueError, "outside"):
+            self.live.swap()
+        self.assertFalse(outside.exists())
+
+    def test_peak_space_on_the_filesystem_holding_both_sizes(self):
+        self.live.swap()
+        self.config.write_text(f"file {self.directory}/swap-3g 3 new.swap\n")
+        self.space.f_bavail = 27
+        self.live.checking = True
+        with self.assertRaisesRegex(ValueError, "25%"):
+            self.live.swap()
+        self.statvfs.assert_called_with(self.directory)
+        self.assertTrue(self.target.exists())
+
+    def test_cut_during_allocation_and_after_publication(self):
+        for step in ("allocation", "publication"):
+            with self.subTest(step=step):
+                link = os.link
+
+                def publish(src, dst, **kwargs):
+                    if step == "publication":
+                        link(src, dst, **kwargs)
+                    os._exit(42)
+
+                pid = os.fork()
+                if not pid:
+                    try:
+                        with patch("os.link", publish):
+                            self.live.swap()
+                    finally:
+                        os._exit(1)
+                self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 42)
+                self.live.swap_boot()
+                self.assertEqual(list(self.directory.iterdir()), [self.target])
+                self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o600)
+                self.live.active_swaps = lambda: {str(self.target)}
+                self.live.new, self.live.old = self.live.old[0], [self.live.new]
+                self.live.swap_boot()
+                self.assertTrue(self.target.exists())
+                self.live.active_swaps = set
+                self.live.swap_boot()
+                self.assertFalse(self.target.exists())
+                self.live.new, self.live.old = self.live.old[0], [self.live.new]
+
+    def test_no_clobber_or_cleanup_of_a_lost_publication_race(self):
+        def occupied(*args, **kwargs):
+            self.target.write_text("keep")
+            raise FileExistsError(str(self.target))
+
+        with patch("os.link", occupied), self.assertRaises((ValueError, FileExistsError)):
+            self.live.swap()
+        self.config.unlink()
+        self.live.swap_boot()
+        self.assertEqual(self.target.read_text(), "keep")
+
+    def test_replacing_an_owned_file_does_not_transfer_ownership(self):
+        self.live.swap()
+        replacement = self.directory / "new"
+        replacement.write_text("keep")
+        replacement.replace(self.target)
+        self.config.unlink()
+        self.live.swap_boot()
+        self.assertEqual(self.target.read_text(), "keep")
+
+
+if __name__ == "__main__":
+    unittest.main()

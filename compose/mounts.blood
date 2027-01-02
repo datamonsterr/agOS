@@ -143,9 +143,9 @@ priv fn add_mounts_and_swap(mut t: Tree, machine: fleet.Machine, m: fleet.Machin
             match entry {
                 .File { gb } => {
                     total_gb += gb
-                    let path = "/var/lib/agos/swap-${gb}g"
+                    let path = "/var/lib/agos/swap/swap-${gb}g"
                     let unit = "${systemd_escape_path(path)}.swap"
-                    let text = "[Unit]\nDescription=Swap file ($gb GB)\nWants=agos-swap-clean.service\nAfter=agos-swap-clean.service\n[Swap]\nWhat=$path\n"
+                    let text = "[Unit]\nDescription=Swap file ($gb GB)\nRequires=agos-swap-clean.service\nAfter=agos-swap-clean.service\n[Swap]\nWhat=$path\n"
                     t.put_text("units/$unit", text)
                     t.put("units/swap.target.wants/$unit", .Link { to: "../$unit" })
                     swap_lines.push("file $path $gb $unit\n")
