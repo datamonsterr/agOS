@@ -2856,9 +2856,11 @@ def logins_forward_order_and_newest_cursor():
         if cmd[0] == "journalctl":
             return fake_journalctl(cmd)
         if cmd[:3] == ("ip", "-j", "addr"):
-            return subprocess.CompletedProcess(cmd, 0, json.dumps([{"ifname": "eth0", "addr_info": [{"family": "inet", "local": "192.0.2.1", "scope": "global"}]}]), "")
-        if cmd[:3] == ("ip", "-j", "link"):
-            return subprocess.CompletedProcess(cmd, 0, json.dumps([{"ifname": "eth0", "flags": ["UP", "LOWER_UP"], "operstate": "UP"}]), "")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps([{"ifname": "eth0", "flags": ["UP", "LOWER_UP"], "addr_info": [{"family": "inet", "local": "192.0.2.1", "scope": "global"}]}]), "")
+        if cmd[:3] == ("ip", "-j", "-4") and "default" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, json.dumps([{"dev": "eth0", "type": "unicast", "gateway": "192.0.2.254"}]), "")
+        if cmd[:3] == ("ip", "-j", "-6") and "default" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "[]", "")
         if cmd[0] == "ip" and "route" in cmd:
             return subprocess.CompletedProcess(cmd, 0, "", "")
         if cmd[0] == "tc":
