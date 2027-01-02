@@ -6,7 +6,7 @@ pub enum BackupInvalid {
     BadName { backup: str }
     NoFolders { backup: str }
     BadFolder { backup: str, path: str }
-    BadTarget { backup: str, to: str }
+    BadTarget { backup: str }
     MissingHostKey { backup: str }
     BadHostKey { backup: str }
     BadKeep { backup: str }
@@ -21,8 +21,8 @@ pub fn BackupInvalid.explain(b: BackupInvalid) -> str {
             "backup \"$backup\": give at least one folder to copy"
         .BadFolder { backup, path } =>
             "backup \"$backup\": folder \"$path\" must be an absolute path with no control character or trailing \"\\\""
-        .BadTarget { backup, to } =>
-            "backup \"$backup\": target \"$to\" must start with \"/\", \"sftp:\" or \"s3:\" with no control character or trailing \"\\\""
+        .BadTarget { backup } =>
+            "backup \"$backup\": target must start with \"/\", \"sftp:\" or \"s3:\" with no control character or trailing \"\\\""
         .MissingHostKey { backup } =>
             "backup \"$backup\": sftp needs a host_key line for known_hosts"
         .BadHostKey { backup } =>

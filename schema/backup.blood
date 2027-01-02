@@ -23,8 +23,9 @@ priv fn backup_secret(text: str) -> bool {
 }
 
 priv fn backup_target_secret(to: str) -> bool {
-    if to.starts_with("s3:") { return to.contains("@") || to.contains("?") }
-    if !to.starts_with("sftp:") { return false }
+    if to.starts_with("/") { return false }
+    if to.contains("?") { return true }
+    if !to.starts_with("sftp:") { return to.contains("@") }
     let address = std.text.strip_prefix(to[5..], "//") ?? to[5..].clone()
     let login = std.text.split_once(address, "@") catch { NotFound => return false }
     login.before.contains(":") && !login.before.contains("/")
@@ -141,7 +142,7 @@ pub fn backup(
         if !is_unit_path(path) { refused.push(BackupInvalid.BadFolder { backup: name.clone(), path: path.clone() }.explain()) }
     }
     if (!to.starts_with("/") && !sftp && !to.starts_with("s3:")) || !no_controls(to) || to.ends_with("\\") {
-        refused.push(BackupInvalid.BadTarget { backup: name.clone(), to: to.clone() }.explain())
+        refused.push(BackupInvalid.BadTarget { backup: name.clone() }.explain())
     }
     if sftp && host_key.trim().is_empty() {
         refused.push(BackupInvalid.MissingHostKey { backup: name.clone() }.explain())

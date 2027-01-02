@@ -47,7 +47,7 @@ test "BackupInvalid reasons explain the backup name and convert with the machine
         (.BadName { backup: "-bad" }, "-bad"),
         (.NoFolders { backup: "db" }, "folder"),
         (.BadFolder { backup: "db", path: "rel/path" }, "rel/path"),
-        (.BadTarget { backup: "db", to: "mnt/backups" }, "db"),
+        (.BadTarget { backup: "db" }, "db"),
         (.MissingHostKey { backup: "db" }, "host_key"),
         (.BadHostKey { backup: "db" }, "host_key"),
         (.BadKeep { backup: "db" }, "keep"),
@@ -55,7 +55,6 @@ test "BackupInvalid reasons explain the backup name and convert with the machine
     for (reason, token) in cases {
         let msg = reason.explain()
         assert !msg.contains("\"box\"") && msg.contains(token)
-        assert !msg.contains("mnt/backups")
         assert reason.to_invalid("box") == .Area { text: "machine \"box\": $msg" }
     }
 }
@@ -237,9 +236,9 @@ test "invalid calendar, duplicate backup, and bad paths or records return their 
 
     for bad_to in ["", "mnt/backups", ctl_str("/mnt/", 10, "b"), "/mnt/b\\"] {
         let p = backup("db", ["/var/data"], bad_to)
-        assert problems(backup_machine([p])) == [
-            BackupInvalid.BadTarget { backup: "db", to: bad_to.clone() }.to_invalid("box")
-        ]
+        let errors = problems(backup_machine([p]))
+        assert errors == [BackupInvalid.BadTarget { backup: "db" }.to_invalid("box")]
+        assert bad_to.is_empty() || !explain(errors[0]).contains(bad_to)
     }
 
     let missing_hk = backup("db", ["/var/data"], "sftp:u@h:/repo")
