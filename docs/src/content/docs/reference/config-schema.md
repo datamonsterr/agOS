@@ -26,10 +26,11 @@ sidebar: { order: 2 }
 | `agent_memory_percent` | Integer from 10 through 95 inclusive |
 | `home` | A `Home` from `schema/home.blood` with Git, SSH and coding agent defaults for the machine and files, settings, folders and shell preferences for `agent`. Defaults to `empty_home()` |
 | `parts` | List of `Part` values from `schema/part.blood`. Defaults to `[]` |
+| `swap` | List of `Swap` entries (`.File`, `.Disk`, `.Memory`) from `schema/mount.blood`. Each kind appears at most once. Defaults to `[]` |
 
 ## Parts
 
-Use a `Part` to share a group of settings across machines. Its `packages`, `services`, `files` and `open_ports` follow the same rules as the machine's lists. It also has [`ports`](#ports), [`certificates` and `hosts`](#certificates-host-names-and-fonts). Each defaults to `[]`.
+Use a `Part` to share a group of settings across machines. Its `packages`, `services`, `files` and `open_ports` follow the same rules as the machine's lists. It also has [`ports`](#ports), [`mounts`](#mounts-and-swap), [`certificates` and `hosts`](#certificates-host-names-and-fonts). Each defaults to `[]`.
 
 ```blood
 namespace fleet
@@ -533,6 +534,37 @@ Use `folder` for a new folder below a system folder or a home. It refuses the ho
 `agos apply` also reads files in `modules-load.d`, `modprobe.d`, `sysctl.d`, `tmpfiles.d`, `udev/rules.d` and `dbus-1/system.d` under `/etc`. Use `.rules` for udev and `.conf` elsewhere. Packages can supply udev rules in `lib` or `etc` and D-Bus policies and services in `share/dbus-1`. A bad udev rule in a package gives a warning. A bad rule in your own `File` stops the switch. A rule change sends events to all devices. If no rule resets a device's rights, reconnect it or restart the machine.
 
 Replacing `/etc/ssh/sshd_config` restarts SSH and keeps existing sessions. Listen on port 22 on all IPv4 and IPv6 addresses. Keep `UsePAM yes`, `AuthenticationMethods any`, public key login and `/etc/ssh/authorized_keys.d/%u`. Leave out `Include`, `Match`, forced commands, chroot directories and user or group allow or deny lists.
+
+## Mounts and swap
+
+Add `Mount` entries to `Part.mounts`, `raid(name, uuid)` to `parts`, and `Swap` entries to `Machine.swap` (`schema/mount.blood`). Both apply live without rebuilding the base.
+
+```blood
+parts: [
+    raid("data", "12345678:90abcdef:12345678:90abcdef"),
+    Part {
+        packages: ["nfs-utils"]
+        mounts: [
+            Mount { to: "/srv/data", from: "UUID=1111-2222", kind: "ext4", options: "noatime" },
+            Mount { to: "/srv/work", from: "/var/tmp/work" },
+            Mount { to: "/srv/raid", from: "/dev/md/data", kind: "ext4" },
+            Mount { to: "/srv/nfs", from: "192.0.2.2:/", kind: "nfs4", options: "soft,timeo=20,retrans=1" },
+        ]
+        services: [
+            Service { name: "app", run: "exec sleep infinity", more: "[Unit]\nRequiresMountsFor=/srv/data\n" },
+        ]
+    },
+]
+swap: [.File { gb: 2 }, .Disk { from: "UUID=1111-2222", gb: 4 }, .Memory { gb: 1 }]
+```
+
+- `from` accepts a device path, `UUID=...`, `LABEL=...`, an image file (with a real `kind`, such as `"ext4"`), a folder path (with `kind: "auto"`, mounted with `bind`), or a network share.
+- System folders, `/home/agent`, paths under `/nix`, `/etc`, `/run`, `/proc`, `/sys`, `/dev`, `/boot` and `/usr`, duplicate targets, `x-systemd.*` options, and new targets that already contain files are refused. agOS never formats a disk.
+- Every mount uses `nofail`, a 10-second mount timeout, and a 5-second device timeout. A missing disk, RAID array, or silent NFS server never blocks boot, SSH, `agos apply`, `agos undo`, or `agos check`. `agos check` lists inactive mounts without entering them.
+- While a disk is missing, programs can write into the empty mount folder. Add `RequiresMountsFor=/srv/data` in `[Unit]` of `Service.more` for any service that must not run without its mount. Changing a mount restarts services that require it; removing or changing a busy mount names the holding processes and takes effect after a restart.
+- `nfs` and `nfs4` mounts require `"nfs-utils"` in packages (`nfs` defaults to `vers=4` unless `vers=` or `nfsvers=` is set). `cifs` and `smb3` mounts require `"cifs-utils"`. CIFS shares are checked only at unit generation and symlink setup; CIFS was never mounted in a VM test.
+- `raid(name, uuid)` adds `mdadm` without incremental udev auto-assembly and creates an assembly oneshot unit ordered before `/dev/md/NAME`. Complete LVM volume groups activate automatically.
+- `Machine.swap` accepts at most one `.File { gb }`, `.Disk { from, gb }` (by UUID or label), and `.Memory { gb }` (compressed zram). `.File` refuses sizes that leave less than 25% of `/` free. Swap raises `MemorySwapMax` on `user.slice`, `machine.slice`, `agos.slice`, `nix-daemon.service`, and new boxes to `1 GB` plus the sum of `gb`. Limit changes apply immediately; removing swap or changing zram size takes effect after a restart, and unused swap files are deleted on the next boot.
 
 ## Validation boundary
 
