@@ -1,0 +1,414 @@
+namespace compose
+
+priv fn mounts_store() needs { std.sys.Fs } fails { std.sys.IoError } {
+    store()?
+    std.sys.Fs.make_dir_all("/nix/store/00000000000000000000000000000004-mdadm/bin")?
+    std.sys.write_text("/nix/store/00000000000000000000000000000004-mdadm/bin/mdadm", "mdadm")?
+    std.sys.Fs.make_dir_all("/nix/store/00000000000000000000000000000004-mdadm/lib/udev/rules.d")?
+    std.sys.write_text(
+        "/nix/store/00000000000000000000000000000004-mdadm/lib/udev/rules.d/63-md-raid-arrays.rules",
+        "KERNEL==\"md*\", SYMLINK+=\"md/$$env{MD_DEVNAME}\"\n",
+    )?
+    std.sys.write_text(
+        "/nix/store/00000000000000000000000000000004-mdadm/lib/udev/rules.d/64-md-raid-assembly.rules",
+        "ACTION==\"add|change\", RUN+=\"mdadm --incremental $$devnode\"\n",
+    )?
+    std.sys.Fs.make_dir_all("/nix/store/00000000000000000000000000000005-nfs-utils/bin")?
+    std.sys.write_text("/nix/store/00000000000000000000000000000005-nfs-utils/bin/mount.nfs", "nfs")?
+    std.sys.Fs.make_dir_all("/nix/store/00000000000000000000000000000006-cifs-utils/bin")?
+    std.sys.write_text("/nix/store/00000000000000000000000000000006-cifs-utils/bin/mount.cifs", "cifs")?
+    std.sys.Fs.make_dir_all("$ETC/systemd")?
+    std.sys.write_text("$ETC/systemd/zram-generator.conf", "[zram0]\nzram-size=50 / 100 * ram\n")?
+}
+
+priv fn mounts_index() -> Index {
+    let md = "/nix/store/00000000000000000000000000000004-mdadm"
+    let nfs = "/nix/store/00000000000000000000000000000005-nfs-utils"
+    let cifs = "/nix/store/00000000000000000000000000000006-cifs-utils"
+    Index { text: "cifs-utils\t$cifs\t\nfd\t$FD\tfd\nmdadm\t$md\tmdadm\nnfs-utils\t$nfs\t\nripgrep\t$RG\trg\n" }
+}
+
+priv fn find_leaf_matching(t: Tree, prefix: str, suffix: str) -> Option<str> {
+    let found: Option<str> = .None
+    t.leaves.for_each { path, _ =>
+        if found is .None && path.starts_with(prefix) && path.ends_with(suffix) {
+            found = .Some(path.clone())
+        }
+    }
+    found
+}
+
+priv fn options_of(unit: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let count: u64 = 0
+    for line in unit.lines() {
+        if line.starts_with("Options=") {
+            count += 1
+            let raw = line["Options=".len()..].clone()
+            if !raw.is_empty() {
+                found = raw.split(",")
+            }
+        }
+    }
+    assert count == 1
+    found.sort()
+    found
+}
+
+test "no mounts and no swap adds no mount list, zram override or swap drop-ins (U20 U28)" {
+    provide { std.sys.MemFs } {
+        mounts_store()?
+        let t = tree(BASE, machine([]), mounts_index(), [], Map.new())?
+        assert !t.leaves.contains("agos/mounts")
+        assert find_leaf_matching(t, "units/", ".mount") is .None
+        assert find_leaf_matching(t, "units/", ".swap") is .None
+        assert !t.leaves.contains("etc/systemd/zram-generator.conf")
+        for unit in ["user.slice", "machine.slice", "agos.slice", "nix-daemon.service"] {
+            assert !t.leaves.contains("units/$unit.d/zz-agos-swap.conf")
+        }
+    }
+}
+
+test "device mount creates unit with nofail, 10 s timeout, exact device drop-in and agos/mounts entry (U20)" {
+    provide { std.sys.MemFs } {
+        mounts_store()?
+        let m = machine([])
+        m.parts = [fleet.Part { mounts: [
+            fleet.Mount { to: "/srv/data", from: "/dev/disk/by-uuid/1111-2222", kind: "ext4", options: "noatime" },
+        ] }]
+        let t = tree(BASE, m, mounts_index(), [], Map.new())?
+        let unit = text_of(t, "units/srv-data.mount")?
+        assert unit.contains("What=/dev/disk/by-uuid/1111-2222\n")
+        assert unit.contains("Where=/srv/data\n")
+        assert unit.contains("AssertDirectoryNotEmpty=!/srv/data\n")
+        assert unit.contains("Type=ext4\n")
+        assert options_of(unit) == ["noatime", "nofail"]
+        assert unit.contains("TimeoutSec=10\n")
+        assert !unit.contains("x-systemd.")
+        assert leaf_of(t, "units/multi-user.target.wants/srv-data.mount")? == .Link { to: "../srv-data.mount" }
+        assert text_of(t, "agos/mounts")?.lines().contains("srv-data.mount")
+        let dropin = text_of(t, "units/dev-disk-by\\x2duuid-1111\\x2d2222.device.d/zz-agos.conf")?
+        assert dropin.contains("JobRunningTimeoutSec=5s\n")
+    }
+}
+
+test "mount path with dash is escaped in unit name, wants link and agos/mounts (U20)" {
+    provide { std.sys.MemFs } {
+        mounts_store()?
+        let m = machine([])
+        m.parts = [fleet.Part { mounts: [
+            fleet.Mount { to: "/srv/my-data", from: "/dev/disk/by-uuid/1111-2222", kind: "ext4" },
+        ] }]
+        let t = tree(BASE, m, mounts_index(), [], Map.new())?
+        let name = "srv-my\\x2ddata.mount"
+        let unit = text_of(t, "units/$name")?
+        assert unit.contains("Where=/srv/my-data\n")
+        assert leaf_of(t, "units/multi-user.target.wants/$name")? == .Link { to: "../$name" }
+        assert text_of(t, "agos/mounts")?.lines().contains(name)
+
+        let pct = machine([])
+        pct.parts = [fleet.Part { mounts: [
+            fleet.Mount { to: "/srv/100%data", from: "/srv/src%dir", options: "comment=50%" },
+        ] }]
+        let tp = tree(BASE, pct, mounts_index(), [], Map.new())?
+        let punit = text_of(tp, "units/srv-100\\x25data.mount")?
+        assert punit.contains("What=/srv/src%%dir\n")
+        assert punit.contains("AssertPathIsSymbolicLink=!/srv/src%%dir\n")
+        assert punit.contains("Where=/srv/100%%data\n")
+        assert punit.contains("AssertDirectoryNotEmpty=!/srv/100%%data\n")
+        assert options_of(punit) == ["bind", "comment=50%%", "nofail"]
+    }
+}
+
+test "UUID= and LABEL= sources resolve to by-uuid and by-label device paths (U20 U28)" {
+    provide { std.sys.MemFs } {
+        mounts_store()?
+        let m = machine([])
+        m.parts = [fleet.Part { mounts: [
+            fleet.Mount { to: "/srv/u", from: "UUID=1111-2222", kind: "ext4" },
+            fleet.Mount { to: "/srv/l", from: "LABEL=mydata", kind: "ext4" },
+        ] }]
+        let t = tree(BASE, m, mounts_index(), [], Map.new())?
+        assert text_of(t, "units/srv-u.mount")?.contains("What=/dev/disk/by-uuid/1111-2222\n")
+        assert text_of(t, "units/dev-disk-by\\x2duuid-1111\\x2d2222.device.d/zz-agos.conf")?.contains("JobRunningTimeoutSec=5s\n")
+        assert text_of(t, "units/srv-l.mount")?.contains("What=/dev/disk/by-label/mydata\n")
+        assert text_of(t, "units/dev-disk-by\\x2dlabel-mydata.device.d/zz-agos.conf")?.contains("JobRunningTimeoutSec=5s\n")
+    }
+}
+
+test "folder mount adds Options=bind and no device drop-in (U20)" {
+    provide { std.sys.MemFs } {
+        mounts_store()?
+        let m = machine([])
+        m.parts = [fleet.Part { mounts: [
+            fleet.Mount { to: "/srv/dest", from: "/srv/source", options: "ro" },
+        ] }]
+        let t = tree(BASE, m, mounts_index(), [], Map.new())?
+        let unit = text_of(t, "units/srv-dest.mount")?
+        assert unit.contains("What=/srv/source\n")
+        assert unit.contains("Where=/srv/dest\n")
+        assert unit.contains("AssertDirectoryNotEmpty=!/srv/dest\n")
+        assert unit.contains("AssertPathIsSymbolicLink=!/srv\n")
+        assert unit.contains("AssertPathIsDirectory=/srv/source\n")
+        assert unit.contains("AssertPathExistsGlob=!/srv/dest/.[!.]*\n")
+        assert options_of(unit) == ["bind", "nofail", "ro"]
+        assert unit.contains("TimeoutSec=10\n")
+        assert find_leaf_matching(t, "units/", ".device.d/zz-agos.conf") is .None
+        assert text_of(t, "agos/mounts")?.lines().contains("srv-dest.mount")
+    }
+}
+
+test "nfs adds vers=4, cifs stays non-bind, and both require machine or part package (U20)" {
+    provide { std.sys.MemFs } {
+        mounts_store()?
+        let cases: Vec<(str, str, str, str)> = [
+            ("nfs", "server:/export", "nfs-utils", "mount.nfs"),
+            ("nfs4", "server:/export", "nfs-utils", "mount.nfs"),
+            ("cifs", "//server/share", "cifs-utils", "mount.cifs"),
+            ("smb3", "//server/share", "cifs-utils", "mount.cifs"),
+        ]
+        for (kind, src, pkg, helper) in cases {
+            let missing = machine([])
+            missing.parts = [fleet.Part { mounts: [
+                fleet.Mount { to: "/srv/share", from: src.clone(), kind: kind.clone() },
+            ] }]
+            let found = problems(BASE, missing, machine([]), mounts_index(), Map.new())?
+            assert found.len() == 1
+            assert explain(found[0]).contains(pkg)
+
+            // Service-only packages do not populate tools/bin and must not satisfy mount helpers.
+            let sys_svc = missing.clone()
+            sys_svc.services = [fleet.Service { name: "only-sys", run: "true", packages: [pkg.clone()] }]
+            let found_sys = problems(BASE, sys_svc, machine([]), mounts_index(), Map.new())?
+            assert found_sys.len() == 1
+            assert explain(found_sys[0]).contains(pkg)
+
+            let home_svc = missing.clone()
+            home_svc.home.services = [fleet.Service { name: "only-home", run: "true", packages: [pkg.clone()] }]
+            let found_home = problems(BASE, home_svc, machine([]), mounts_index(), Map.new())?
+            assert found_home.len() == 1
+            assert explain(found_home[0]).contains(pkg)
+
+            let on_machine = missing.clone()
+            on_machine.packages = [pkg.clone()]
+            assert problems(BASE, on_machine, machine([]), mounts_index(), Map.new())? == []
+            let tm = tree(BASE, on_machine, mounts_index(), [], Map.new())?
+            assert leaf_of(tm, "tools/bin/$helper")? is .Link { to } && std.sys.Fs.exists(to)?
+
+            let on_part = machine([])
+            on_part.parts = [fleet.Part {
+                packages: [pkg.clone()]
+                mounts: [fleet.Mount { to: "/srv/share", from: src.clone(), kind: kind.clone() }]
+            }]
+            assert problems(BASE, on_part, machine([]), mounts_index(), Map.new())? == []
+
+            let t = tree(BASE, on_part, mounts_index(), [], Map.new())?
+            assert leaf_of(t, "tools/bin/$helper")? is .Link { to } && std.sys.Fs.exists(to)?
+            let unit = text_of(t, "units/srv-share.mount")?
+            assert unit.contains("What=$src\n")
+            assert unit.contains("Type=$kind\n")
+            let opts = options_of(unit)
+            assert !opts.contains("bind")
+            if kind == "nfs" {
+                assert opts == ["nofail", "vers=4"]
+            } else {
+                assert opts == ["nofail"]
+            }
+        }
+    }
+}
+
+test "raid mount requires a successful identity check and no incremental udev rule (U20)" {
+    provide { std.sys.MemFs } {
+        mounts_store()?
+        let m = machine([])
+        m.parts = [
+            fleet.raid("data", "12345678:90abcdef:12345678:90abcdef"),
+            fleet.Part { mounts: [fleet.Mount { to: "/srv/raid", from: "/dev/md/data", kind: "ext4" }] },
+        ]
+        let t = tree(BASE, m, mounts_index(), [], Map.new())?
+        let raid_unit = ""
+        let cmd = "mdadm --assemble --run /dev/md/data --uuid=12345678:90abcdef:12345678:90abcdef"
+        t.leaves.for_each { path, l =>
+            if path.starts_with("units/") && path.ends_with(".service") && l is .File { bytes, .. } {
+                let text = std.text.from_utf8_lossy(bytes.view_of())
+                if text.contains(cmd) {
+                    raid_unit = path["units/".len()..].clone()
+                    assert text.contains("Type=oneshot\n")
+                    assert text.contains("X-Agos-Raid-UUID=12345678:90abcdef:12345678:90abcdef\n")
+                    assert text.contains("RemainAfterExit=yes\n")
+                    assert text.contains("test -e /dev/md/data ||")
+                    assert text.contains("mdadm --detail --export /dev/md/data")
+                    assert text.contains("MD_UUID=12345678:90abcdef:12345678:90abcdef")
+                    assert text.contains("StopWhenUnneeded=yes\n")
+                    assert !text.contains("ExecStop")
+                }
+            }
+        }
+        assert !raid_unit.is_empty()
+        assert text_of(t, "agos/mounts")?.lines().contains(raid_unit)
+        assert text_of(t, "agos/tools")?.lines().contains("mdadm")
+        assert t.leaves.contains("etc/udev/rules.d/63-md-raid-arrays.rules")
+        assert !t.leaves.contains("etc/udev/rules.d/64-md-raid-assembly.rules")
+        let has_incremental = false
+        t.leaves.for_each { path, l =>
+            if path.starts_with("etc/udev/rules.d/") {
+                if l is .File { bytes, .. } && std.text.from_utf8_lossy(bytes.view_of()).contains("--incremental") {
+                    has_incremental = true
+                }
+                if l is .Link { to } {
+                    let text: Option<str> = try std.sys.Fs.read_text(to)
+                    if text is .Some(body) && body.contains("--incremental") { has_incremental = true }
+                }
+            }
+        }
+        assert !has_incremental
+        let mount = text_of(t, "units/srv-raid.mount")?
+        assert mount.contains("What=/dev/md/data\n")
+        assert mount.contains("Requires=$raid_unit\n")
+        assert mount.contains("After=$raid_unit\n")
+    }
+}
+
+test "Swap.Memory writes zram-size=1024 and all swap lines raise zz-agos-swap.conf without colliding (U28)" {
+    provide { std.sys.MemFs } {
+        mounts_store()?
+        let m = machine([])
+        m.services = [fleet.Service {
+            name: "nix-daemon"
+            run: ""
+            env: [fleet.EnvVar { name: "FOO", value: "bar" }]
+        }]
+        m.swap = [
+            .File { gb: 2 },
+            .Disk { from: "UUID=1111-2222", gb: 3 },
+            .Memory { gb: 1 },
+        ]
+        let t = tree(BASE, m, mounts_index(), [], Map.new())?
+        let zram = text_of(t, "files/systemd/zram-generator.conf")?
+        assert zram.lines().contains("zram-size=1024")
+        assert leaf_of(t, "etc/systemd/zram-generator.conf")? is .Link { to } && to.ends_with("/files/systemd/zram-generator.conf")
+        for unit in ["user.slice", "machine.slice", "agos.slice", "nix-daemon.service"] {
+            let dropin = text_of(t, "units/$unit.d/zz-agos-swap.conf")?
+            assert dropin.contains("MemorySwapMax=7G\n")
+        }
+        assert text_of(t, "units/nix-daemon.service.d/zz-agos.conf")?.contains("FOO=bar")
+        let disk_swap_found = false
+        t.leaves.for_each { path, l =>
+            if path.starts_with("units/") && path.ends_with(".swap") && l is .File { bytes, .. } {
+                let text = std.text.from_utf8_lossy(bytes.view_of())
+                if text.contains("What=/dev/disk/by-uuid/1111-2222\n") {
+                    disk_swap_found = true
+                    assert options_of(text) == ["nofail"]
+                }
+            }
+        }
+        assert disk_swap_found
+        assert text_of(t, "units/dev-disk-by\\x2duuid-1111\\x2d2222.device.d/zz-agos.conf")?.contains("JobRunningTimeoutSec=5s\n")
+    }
+}
+
+test "Swap.Disk resolves LABEL= and Swap.File changes path with its size (U28)" {
+    provide { std.sys.MemFs } {
+        mounts_store()?
+        let m2 = machine([])
+        m2.swap = [.File { gb: 2 }, .Disk { from: "LABEL=myswap", gb: 1 }]
+        let t2 = tree(BASE, m2, mounts_index(), [], Map.new())?
+        let label_found = false
+        let file2_unit = ""
+        let file2_what = ""
+        t2.leaves.for_each { path, l =>
+            if path.starts_with("units/") && path.ends_with(".swap") && l is .File { bytes, .. } {
+                let text = std.text.from_utf8_lossy(bytes.view_of())
+                if text.contains("What=/dev/disk/by-label/myswap\n") {
+                    label_found = true
+                    assert options_of(text) == ["nofail"]
+                } else {
+                    file2_unit = path.clone()
+                    for line in text.lines() {
+                        if line.starts_with("What=") { file2_what = line["What=".len()..].clone() }
+                    }
+                }
+            }
+        }
+        assert label_found
+        assert text_of(t2, "units/dev-disk-by\\x2dlabel-myswap.device.d/zz-agos.conf")?.contains("JobRunningTimeoutSec=5s\n")
+        assert file2_what == "/var/lib/agos/swap/swap-2g"
+        let file_unit = text_of(t2, file2_unit)?
+        assert file_unit.lines().contains("Requires=agos-swap-clean.service")
+        assert file_unit.lines().contains("After=agos-swap-clean.service")
+
+        let m3 = machine([])
+        m3.swap = [.File { gb: 3 }]
+        let t3 = tree(BASE, m3, mounts_index(), [], Map.new())?
+        let file3_unit = ""
+        let file3_what = ""
+        t3.leaves.for_each { path, l =>
+            if path.starts_with("units/") && path.ends_with(".swap") && l is .File { bytes, .. } {
+                let text = std.text.from_utf8_lossy(bytes.view_of())
+                file3_unit = path.clone()
+                for line in text.lines() {
+                    if line.starts_with("What=") { file3_what = line["What=".len()..].clone() }
+                }
+            }
+        }
+        assert !file3_unit.is_empty() && file3_what.contains("3")
+        assert file2_unit != file3_unit && file2_what != file3_what
+    }
+}
+
+test "Swap.Memory updates zram0 with spaced assignments and other sections, and refuses unsupported base configs (U28)" {
+    provide { std.sys.MemFs } {
+        mounts_store()?
+        let m = machine([])
+        m.swap = [.Memory { gb: 2 }]
+
+        // 1. Spaced assignment in [zram0] plus another section [zram1] that must stay intact.
+        std.sys.write_text(
+            "$ETC/systemd/zram-generator.conf",
+            "[zram0]\ncompression-algorithm = zstd\nzram-size = 50 / 100 * ram\n\n[zram1]\nzram-size = 512\n",
+        )?
+        assert problems(BASE, m, machine([]), mounts_index(), Map.new())? == []
+        let t1 = tree(BASE, m, mounts_index(), [], Map.new())?
+        let z1 = text_of(t1, "files/systemd/zram-generator.conf")?
+        assert z1.contains("compression-algorithm = zstd\n")
+        assert z1.contains("zram-size=2048\n")
+        assert z1.find("zram-size=2048")? < z1.find("[zram1]")?
+        assert z1.contains("[zram1]\nzram-size = 512\n")
+
+        // 2. [zram0] without zram-size followed by [zram1]: insert into [zram0], not [zram1].
+        std.sys.write_text(
+            "$ETC/systemd/zram-generator.conf",
+            "[zram0]\ncompression-algorithm = zstd\n[zram1]\nzram-size = 512\n",
+        )?
+        assert problems(BASE, m, machine([]), mounts_index(), Map.new())? == []
+        let t2 = tree(BASE, m, mounts_index(), [], Map.new())?
+        let z2 = text_of(t2, "files/systemd/zram-generator.conf")?
+        assert z2.find("zram-size=2048")? < z2.find("[zram1]")?
+        assert z2.contains("[zram1]\nzram-size = 512\n")
+
+        // 3. Unsupported layout (no [zram0] section) is refused in problems().
+        std.sys.write_text("$ETC/systemd/zram-generator.conf", "[zram1]\nzram-size = 512\n")?
+        let bad_layout = problems(BASE, m, machine([]), mounts_index(), Map.new())?
+        assert bad_layout.len() == 1 && explain(bad_layout[0]).contains("zram-generator.conf")
+
+        // 4. Missing base zram-generator.conf is refused in problems().
+        std.sys.Fs.remove("$ETC/systemd/zram-generator.conf")?
+        let missing = problems(BASE, m, machine([]), mounts_index(), Map.new())?
+        assert missing.len() == 1 && explain(missing[0]).contains("zram-generator.conf")
+    }
+}
+
+test "mounts and swap are live settings and never need a new base (U20 U28)" {
+    let base = machine([])
+    let changed = base.clone()
+    changed.parts = [fleet.Part { mounts: [fleet.Mount { to: "/srv/data", from: "/dev/vdb1" }] }]
+    changed.swap = [.File { gb: 2 }]
+    assert base_settings(changed, false) == base_settings(base, false)
+    provide { std.sys.MemFs } {
+        mounts_store()?
+        for p in problems(BASE, changed, base, mounts_index(), Map.new())? {
+            assert !(p is .NeedsNewBase { .. })
+        }
+    }
+}

@@ -1,4 +1,5 @@
 """Check changed files before activation, or apply them after /etc and the units are in place."""
+import errno
 import grp
 import json
 import os
@@ -6,8 +7,10 @@ from pathlib import Path
 import pwd
 import re
 import shlex
+import stat
 import subprocess
 import sys
+import time
 
 
 mode, steps, target, *systems = sys.argv[1:]
@@ -510,7 +513,599 @@ def env():
         say(f"running services still have old environment values (restart to update): {' '.join(sorted(stale))}")
 
 
-actions = {step.__name__: step for step in (etc, modules, sysctl, base_folders, tmpfiles, udev, dbus, sshd, env)}
+def unescape_mountinfo(path):
+    return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), path)
+
+
+def mountinfo_targets():
+    targets = {}
+    for line in lines(Path("/proc/self/mountinfo")):
+        before, after = line.split(" - ", 1)
+        device, root, where = before.split()[2:5]
+        kind, source = after.split()[:2]
+        targets.setdefault(unescape_mountinfo(where), []).append(
+            (device, unescape_mountinfo(root), kind, unescape_mountinfo(source)))
+    if not targets:
+        raise ValueError("cannot read the mounted filesystems")
+    return targets
+
+
+SYS_BLOCK = Path("/sys/block")
+
+
+def raid_uuid(system, name):
+    text = unit_text(system, f"raid-{name}.service")
+    if not text:
+        return None
+    match = re.search(r"^X-Agos-Raid-UUID=(\S+)$", text, re.M)
+    return match[1].lower() if match else ""
+
+
+def device_matches_raid(system, device, expected):
+    if not expected:
+        return False
+    try:
+        detail = run(str(system / "tools/bin/mdadm"), "--detail", "--export", device)
+    except (OSError, ValueError):
+        return False
+    return f"md_uuid={expected}" in detail.lower().splitlines()
+
+
+def running_raid(system, name):
+    device = f"/dev/md/{name}"
+    mdadm = str(system / "tools/bin/mdadm")
+    if os.path.exists(device):
+        return device, run(mdadm, "--detail", "--export", device)
+    low = name.lower()
+    if SYS_BLOCK.is_dir():
+        for entry in sorted(SYS_BLOCK.glob("md*")):
+            dev = f"/dev/{entry.name}"
+            if not os.path.exists(dev):
+                continue
+            try:
+                detail = run(mdadm, "--detail", "--export", dev)
+            except (OSError, ValueError):
+                continue
+            if any(line == f"md_devname={low}" or line == f"md_name={low}"
+                   or (line.startswith("md_name=") and line.endswith(f":{low}"))
+                   for line in detail.lower().splitlines()):
+                return dev, detail
+    return None, None
+
+
+def block_matches(path, device):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return stat.S_ISBLK(st.st_mode) and device == f"{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}"
+
+
+def same_mount(system, mount, entry, mounted):
+    _, what, expected = mount
+    device, root, kind, source = entry
+    if expected == "bind":
+        path = Path(what)
+        for parent in (path, *path.parents):
+            entries = mounted.get(str(parent))
+            if entries:
+                if len(entries) != 1:
+                    return False
+                dev, base, fs, src = entries[0]
+                return (device, kind, source) == (dev, fs, src) and Path(root) == Path(base) / path.relative_to(parent)
+        return False
+    if root != "/" or (expected and kind != expected):
+        return False
+    if what.startswith("/dev/"):
+        if not source.startswith("/dev/") or not block_matches(source, device):
+            return False
+        if what.startswith("/dev/md/"):
+            uuid = raid_uuid(system, what[8:])
+            if uuid is not None:
+                return device_matches_raid(system, source, uuid)
+        return block_matches(what, device)
+    # An image gets a dynamic loop device. Compare the backing file, never a loop number alone.
+    if what.startswith("/") and not what.startswith("//"):
+        return (source.startswith("/dev/loop") and block_matches(source, device)
+                and lines(Path(f"/sys/dev/block/{device}/loop/backing_file")) == [what])
+    return source == what
+
+
+def check_owner(where, sources, mounted):
+    entries = mounted.get(where)
+    if entries and (len(entries) != 1 or not any(same_mount(system, mount, entries[0], mounted) for system, mount in sources)):
+        raise ValueError(f"mount target {where} is in use by another filesystem")
+
+
+def mount_units(system):
+    result = {}
+    for path in (system / "units").glob("*.mount"):
+        fields = dict(line.replace("%%", "%").split("=", 1) for line in lines(path) if "=" in line)
+        kind = fields.get("Type", "")
+        options = fields.get("Options", "").split(",")
+        if "bind" in options or "rbind" in options:
+            kind = "bind"
+        elif kind == "nfs" and any(opt.startswith(("vers=4", "nfsvers=4")) for opt in options):
+            kind = "nfs4"
+        result[path.name] = (fields["Where"], fields["What"], kind)
+    return result
+
+
+def unit_text(system, unit):
+    try:
+        return (system / "units" / unit).read_text()
+    except OSError:
+        return None
+
+
+def is_network_fs(kind):
+    return (kind in ("nfs", "nfs4", "cifs", "smb3", "9p", "ceph", "glusterfs", "ncpfs", "afs", "lustre")
+            or kind.startswith(("nfs", "cifs", "smb", "fuse.sshfs")))
+
+
+def unsafe_path(name, mounted):
+    path = Path(name)
+    if not path.is_absolute() or ".." in path.parts:
+        return f"ambiguous path {name}"
+    for parent in (*reversed(path.parents), path):
+        if any(is_network_fs(fs) for _, _, fs, _ in mounted.get(str(parent), ())):
+            return f"network mount {parent}"
+        if parent.is_symlink():
+            return f"symlink {parent}"
+    return None
+
+
+def unsafe_mount(mount, mounted):
+    where, what, _ = mount
+    if what.startswith("/") and not what.startswith(("//", "/dev/")):
+        reason = unsafe_path(what, mounted)
+        if reason:
+            return reason
+    return where not in mounted and unsafe_path(where, mounted)
+
+
+def occupied(where):
+    target = Path(where)
+    if not os.path.lexists(where):
+        return False
+    if target.is_symlink() or not target.is_dir():
+        return True
+    with os.scandir(where) as entries:
+        return any(entries)
+
+
+def mounts():
+    for unit in lines(new / "agos/mounts"):
+        if not unit.startswith("raid-") or not unit.endswith(".service"):
+            continue
+        name = unit[5:-8]
+        device = f"/dev/md/{name}"
+        dev, detail = running_raid(new, name)
+        if dev:
+            expected = raid_uuid(new, name)
+            if not expected:
+                raise ValueError(f"cannot verify the UUID of {device} with this system")
+            if f"md_uuid={expected}" not in detail.lower().splitlines():
+                raise ValueError(f"{device} is already in use by an array with a different UUID")
+    new_mounts = mount_units(new)
+    previous = {}
+    for system in old:
+        for mount in mount_units(system).values():
+            previous.setdefault(mount[0], []).append((system, mount))
+    if not new_mounts and not previous:
+        return
+    mounted = mountinfo_targets()
+    for where in previous.keys() | {mount[0] for mount in new_mounts.values()}:
+        check_owner(where, previous.get(where, ()), mounted)
+    for mount in new_mounts.values():
+        where = mount[0]
+        parent = unsafe_mount(mount, mounted)
+        if parent:
+            if not back and not any(mount == m for _, m in previous.get(where, ())):
+                raise ValueError(f"mount target {where} uses {parent}")
+            say(f"{where} uses {parent}")
+            continue
+        if where not in mounted and occupied(where):
+            if not back and where not in previous:
+                raise ValueError(f"mount target {where} is not empty or is not a directory")
+            say(f"{where} is not mounted and has files in it")
+
+
+def mount_holders(target):
+    prefix = target.rstrip("/") + "/"
+    own = os.getpid()
+    found = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        if pid == own:
+            continue
+        busy = False
+        for link in (f"/proc/{entry}/cwd", f"/proc/{entry}/root"):
+            try:
+                dest = os.readlink(link)
+            except OSError:
+                continue
+            if dest == target or dest.startswith(prefix):
+                busy = True
+                break
+        if not busy:
+            try:
+                fds = os.listdir(f"/proc/{entry}/fd")
+            except OSError:
+                fds = ()
+            for fd in fds:
+                try:
+                    dest = os.readlink(f"/proc/{entry}/fd/{fd}")
+                except OSError:
+                    continue
+                if dest == target or dest.startswith(prefix):
+                    busy = True
+                    break
+        if busy:
+            try:
+                comm = Path(f"/proc/{entry}/comm").read_text().strip()
+            except OSError:
+                comm = "?"
+            found.append(f"{comm} (PID {pid})")
+    return found
+
+
+mounts_busy = False
+MOUNT_STOP_BUDGET = 2.0
+
+
+def bounded_ctl(deadline, *args):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return None
+    return subprocess.run(
+        ["timeout", "--kill-after=1", f"{left:.2f}", "systemctl", *args],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, errors="replace",
+    )
+
+
+def unit_states(deadline, units):
+    res = bounded_ctl(deadline, "show", "-p", "Id", "-p", "ActiveState", *units)
+    if res is None or res.returncode:
+        return None
+    states = {}
+    cur_id = ""
+    for line in [*(res.stdout or "").splitlines(), ""]:
+        if not line:
+            cur_id = ""
+        elif line.startswith("Id="):
+            cur_id = line[3:]
+        elif line.startswith("ActiveState=") and cur_id:
+            states[cur_id] = line[12:]
+    return states
+
+
+def mounts_switch():
+    global mounts_busy
+    if checking:
+        return
+    deadline = time.monotonic() + MOUNT_STOP_BUDGET
+    new_mounts = mount_units(new)
+    histories = [mount_units(system) for system in old]
+    old_mounts = {unit: mount for history in histories for unit, mount in history.items()}
+    new_tracked = set(lines(new / "agos/mounts"))
+    old_tracked = {unit for system in old for unit in lines(system / "agos/mounts")}
+
+    stop_mounts = []
+    for unit in sorted(old_mounts):
+        if unit not in new_mounts:
+            stop_mounts.append(unit)
+        else:
+            new_text = unit_text(new, unit)
+            if any((system / "units" / unit).exists() and unit_text(system, unit) != new_text for system in old):
+                stop_mounts.append(unit)
+
+    start_mounts = []
+    for unit in sorted(new_mounts):
+        new_text = unit_text(new, unit)
+        if any(unit_text(system, unit) != new_text for system in old):
+            start_mounts.append(unit)
+
+    old_raid = {u for u in old_tracked if u.endswith(".service")}
+    new_raid = {u for u in new_tracked if u.endswith(".service")}
+    stop_raid = []
+    for unit in sorted(old_raid):
+        if unit not in new_raid:
+            stop_raid.append(unit)
+        else:
+            new_text = unit_text(new, unit)
+            if any((system / "units" / unit).exists() and unit_text(system, unit) != new_text for system in old):
+                stop_raid.append(unit)
+    start_raid = []
+    for unit in sorted(new_raid):
+        new_text = unit_text(new, unit)
+        if any(unit_text(system, unit) != new_text for system in old):
+            start_raid.append(unit)
+
+    changed_mounts = [unit for unit in stop_mounts if unit in new_mounts]
+    restart_deps = []
+    if changed_mounts:
+        res = bounded_ctl(deadline, "show", "-P", "RequiredBy", "-P", "BoundBy", "-P", "ConsistsOf", *changed_mounts)
+        deps = []
+        if res is not None and not res.returncode and res.stdout:
+            for line in res.stdout.splitlines():
+                for dep in line.split():
+                    if dep.endswith(".service") and dep not in deps and dep not in new_tracked:
+                        if (new / "units" / dep).exists() or (new / "etc/systemd/system" / dep).exists():
+                            deps.append(dep)
+        if deps:
+            states = unit_states(deadline, deps)
+            if states:
+                restart_deps = [dep for dep in deps if states.get(dep) == "active"]
+
+    to_reset = []
+    if stop_mounts:
+        mounted = mountinfo_targets()
+        active_stop = []
+        unmounted_stop = []
+        for unit in stop_mounts:
+            where = old_mounts[unit][0]
+            if where in mounted:
+                sources = [(system, m[unit]) for system, m in zip(old, histories)
+                           if unit in m and m[unit][0] == where]
+                check_owner(where, sources, mounted)
+                active_stop.append(unit)
+            else:
+                unmounted_stop.append(unit)
+        if unmounted_stop:
+            states = unit_states(deadline, unmounted_stop)
+            if states is None:
+                mounts_busy = True
+            else:
+                for unit in unmounted_stop:
+                    if states.get(unit) in ("active", "activating", "reloading", "deactivating"):
+                        active_stop.append(unit)
+        if active_stop:
+            res = bounded_ctl(deadline, "stop", *active_stop)
+            if res is None or res.returncode == 124:
+                mounts_busy = True
+        after_mounted = mountinfo_targets()
+        for unit in stop_mounts:
+            where = old_mounts[unit][0]
+            if where in after_mounted:
+                mounts_busy = True
+                holders = mount_holders(where)
+                who = f" (used by {', '.join(holders[:8])})" if holders else ""
+                say(f"mount {where} is busy{who}; change takes effect after a restart")
+                if unit in start_mounts:
+                    start_mounts.remove(unit)
+            elif unit not in new_mounts:
+                to_reset.append(unit)
+
+    if stop_raid:
+        res = bounded_ctl(deadline, "stop", *stop_raid)
+        if res is None:
+            mounts_busy = True
+            say(f"timed out stopping {' '.join(stop_raid)}")
+        elif res.returncode not in (0, 5):
+            mounts_busy = True
+            reason = (res.stdout or "").strip() or f"exit {res.returncode}"
+            say(f"could not stop {' '.join(stop_raid)}: {reason}")
+        to_reset.extend(unit for unit in stop_raid if unit not in new_raid)
+
+    to_reset.extend(u for u in old_tracked if u.endswith(".swap") and u not in new_tracked)
+    if to_reset:
+        if bounded_ctl(deadline, "reset-failed", *dict.fromkeys(to_reset)) is None:
+            mounts_busy = True
+
+    # A stop may expose local data, including when going back to a unit without guards.
+    if start_mounts:
+        mounted = mountinfo_targets()
+        for unit in start_mounts.copy():
+            mount = new_mounts[unit]
+            where = mount[0]
+            check_owner(where, [(new, mount)], mounted)
+            if where not in mounted:
+                parent = unsafe_mount(mount, mounted)
+                if parent:
+                    say(f"not mounting {where} through {parent}")
+                    start_mounts.remove(unit)
+                    mounts_busy = True
+                    continue
+                if occupied(where):
+                    say(f"leaving local files visible at {where}")
+                    start_mounts.remove(unit)
+                    mounts_busy = True
+    to_start = list(dict.fromkeys([*start_raid, *start_mounts, *restart_deps]))
+    if to_start:
+        res = subprocess.run(
+            ["timeout", "--kill-after=1", "5", "systemctl", "start", "--no-block", *to_start],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, errors="replace",
+        )
+        if res.returncode:
+            mounts_busy = True
+            reason = (res.stdout or "").strip() or f"exit {res.returncode}"
+            say(f"could not start {' '.join(to_start)}: {reason}")
+
+
+def parse_swap(system):
+    file_entry, disk_entry, mem_gb = None, None, None
+    for line in lines(system / "agos/swap"):
+        parts = line.split()
+        if not parts:
+            continue
+        if parts[0] == "file" and len(parts) == 4:
+            file_entry = (parts[1], int(parts[2]), parts[3])
+        elif parts[0] == "disk" and len(parts) == 3:
+            disk_entry = (parts[1], parts[2])
+        elif parts[0] == "memory" and len(parts) == 2:
+            mem_gb = int(parts[1])
+        else:
+            raise ValueError(f"invalid swap entry: {line}")
+    return file_entry, disk_entry, mem_gb
+
+
+SWAP_DIR = Path("/var/lib/agos/swap")
+SWAP_TAG = "user.agos.swap"
+
+
+def active_swaps():
+    return {line.split()[0] for line in Path("/proc/swaps").read_text().splitlines()[1:]}
+
+
+def sync_directory(directory):
+    fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def swap_directory(create):
+    for folder in (SWAP_DIR.parent, SWAP_DIR):
+        try:
+            st = folder.lstat()
+        except FileNotFoundError:
+            if not create:
+                return folder.parent
+            folder.mkdir(mode=0o700)
+            sync_directory(folder.parent)
+            st = folder.lstat()
+        forbidden = 0o077 if folder == SWAP_DIR else 0o022
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & forbidden:
+            raise ValueError(f"unsafe swap directory {folder}, expected a private directory owned by root")
+    return SWAP_DIR
+
+
+# The tag follows our inode across publication. A replacement at the same name never inherits it.
+def swap_tag(name, st):
+    return f"{name}:{st.st_ino}".encode()
+
+
+def owned_swap(path, name, pending=False):
+    st = path.lstat()
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o600:
+        return False
+    try:
+        if os.getxattr(path, SWAP_TAG, follow_symlinks=False) != swap_tag(name, st):
+            return False
+    except OSError as error:
+        if error.errno == errno.ENODATA:
+            return False
+        raise
+    if pending:
+        return True
+    if st.st_nlink != 1 or st.st_size != int(name[5:-1]) * 2**30:
+        return False
+    with path.open("rb") as f:
+        f.seek(os.sysconf("SC_PAGE_SIZE") - 10)
+        return f.read(10) == b"SWAPSPACE2"
+
+
+def prepare_swap(path, gb, check=False):
+    target = SWAP_DIR / f"swap-{gb}g"
+    if path != str(target) or gb < 1:
+        raise ValueError(f"swap file {path} is outside the managed names in {SWAP_DIR}")
+    directory = swap_directory(not check)
+    if os.path.lexists(target):
+        if not owned_swap(target, target.name):
+            raise ValueError(f"swap file {target} already exists and is not a valid agOS swap file")
+        return
+    need = gb * 2**30
+    st = os.statvfs(directory)
+    if (st.f_bavail * st.f_frsize - need) * 4 < st.f_blocks * st.f_frsize:
+        raise ValueError(f"swap file {path} ({gb} GB) would leave less than 25% free space on {directory}")
+    if check:
+        return
+
+    tmp = SWAP_DIR / f".{target.name}.{os.urandom(8).hex()}.tmp"
+    fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        os.setxattr(fd, SWAP_TAG, swap_tag(target.name, os.fstat(fd)))
+        os.fsync(fd)
+        run("fallocate", "-l", str(need), str(tmp))
+        run("mkswap", "-q", str(tmp))
+        os.fsync(fd)
+        os.link(tmp, target)
+    finally:
+        os.close(fd)
+        tmp.unlink()
+        sync_directory(SWAP_DIR)
+
+
+def swap_boot():
+    new_file, _, _ = parse_swap(new)
+    if swap_directory(False) == SWAP_DIR:
+        active = active_swaps()
+        keep = new_file[0] if new_file else None
+        removed = False
+        # A cut after link() can leave both names. Drop the temporary one first.
+        for path in sorted(SWAP_DIR.iterdir()):
+            if str(path) == keep or str(path) in active:
+                continue
+            pending = re.fullmatch(r"\.(swap-[1-9][0-9]*g)\.[0-9a-f]{16}\.tmp", path.name)
+            if pending or re.fullmatch(r"swap-[1-9][0-9]*g", path.name):
+                if owned_swap(path, pending[1] if pending else path.name, bool(pending)):
+                    path.unlink()
+                    removed = True
+        if removed:
+            sync_directory(SWAP_DIR)
+    if new_file:
+        prepare_swap(*new_file[:2])
+
+
+def swap():
+    new_file, new_disk, new_mem = parse_swap(new)
+    if new_file:
+        prepare_swap(*new_file[:2], check=checking)
+    if checking:
+        return
+    active = active_swaps()
+
+    old_files, old_disks, old_mems = set(), set(), set()
+    for system in old:
+        of, od, om = parse_swap(system)
+        if of:
+            old_files.add(of[0])
+        if od:
+            old_disks.add(od[0])
+        old_mems.add(om)
+
+    if new_file:
+        path, gb, unit = new_file
+        if path not in active:
+            run("systemctl", "start", unit)
+
+    if new_disk:
+        dev, unit = new_disk
+        resolved = os.path.realpath(dev) if os.path.exists(dev) else dev
+        if dev not in active and resolved not in active:
+            if os.path.exists(dev):
+                subprocess.run(
+                    ["timeout", "--kill-after=1", "5", "systemctl", "start", unit],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+            else:
+                subprocess.run(
+                    ["timeout", "--kill-after=1", "5", "systemctl", "start", "--no-block", unit],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+
+    keep_file = new_file[0] if new_file else None
+    for old_path in sorted(old_files):
+        if old_path != keep_file and (old_path in active or os.path.exists(old_path)):
+            say(f"swap {old_path} leaves after a restart")
+
+    keep_disk = new_disk[0] if new_disk else None
+    for old_dev in sorted(old_disks):
+        old_res = os.path.realpath(old_dev) if os.path.exists(old_dev) else old_dev
+        if old_dev != keep_disk and (old_dev in active or old_res in active):
+            say(f"swap {old_dev} leaves after a restart")
+
+    if any(om != new_mem for om in old_mems):
+        say("zram swap change takes effect after a restart")
+
+
+actions = {step.__name__: step for step in (etc, modules, sysctl, base_folders, tmpfiles, udev, dbus, sshd, env, mounts, mounts_switch, swap, swap_boot)}
 failed = False
 if not checking and set(steps.split()).intersection(("sysctl", "tmpfiles")):
     on_disk.update(json.loads(line) for line in lines(before))
@@ -529,4 +1124,4 @@ try:
 except OSError as error:
     say(f"cannot save {before}: {error}")
     failed = True
-sys.exit(int(failed))
+sys.exit(1 if failed else (2 if mounts_busy else 0))

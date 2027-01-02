@@ -1,1 +1,1 @@
-["packages", "services", "files", "open_ports", "ssh", "home", "parts", "timezone"]
+["packages", "services", "files", "open_ports", "ssh", "home", "parts", "timezone", "swap"]

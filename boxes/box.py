@@ -41,6 +41,20 @@ def systemctl(*args):
     return quiet("@systemd@/systemctl", "--user", *args)
 
 
+def slice_swap_max():
+    """Read MemorySwapMax from user.slice so boxes follow the machine's swap limit."""
+    with contextlib.suppress(OSError), open("/sys/fs/cgroup/user.slice/memory.swap.max") as file:
+        value = file.read().strip()
+        if value == "max":
+            return "infinity"
+        if value.isdigit():
+            return value
+    shown = quiet("@systemd@/systemctl", "show", "-P", "MemorySwapMax", "user.slice").stdout.strip()
+    if shown == "infinity" or shown.isdigit():
+        return shown
+    raise Failed("could not read MemorySwapMax from user.slice")
+
+
 @contextlib.contextmanager
 def locked(path, wait=True):
     """Holds a lock file that its owner may delete. Gives False when somebody has it and wait is off."""
@@ -341,7 +355,7 @@ class Box:
                 "@systemd@/systemd-run", "--user", "--quiet", "--collect", f"--unit={self.unit}", "--slice=agos-box.slice",
                 "--expand-environment=no", "--setenv=PATH", f"--description=Box for {self.folder or self.name}",
                 "-p", "Type=notify", "-p", "NotifyAccess=all", "-p", "Delegate=yes", "-p", "KillMode=mixed",
-                "-p", f"MemoryMax={memory}", "-p", "MemorySwapMax=1G", "-p", "TimeoutStartSec=20", "-p", "TimeoutStopSec=5",
+                "-p", f"MemoryMax={memory}", "-p", f"MemorySwapMax={slice_swap_max()}", "-p", "TimeoutStartSec=20", "-p", "TimeoutStopSec=5",
                 "-p", f"StandardOutput={log}", "-p", f"StandardError={log}",
                 # Also after a failure: Podman keeps a mount of a box that did not start.
                 "-p", f"ExecStopPost={' '.join(PODMAN)} rm --force --ignore --time 0 {self.name}",

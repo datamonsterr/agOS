@@ -16,6 +16,10 @@ priv fn cut(text: str, at: u64) -> u64 {
 
 priv fn answer_text(all: Vec<Machine>) -> str {
     let lines = [explain(p) for p in fleet_problems(all)]
+    // Even --with-source must not export a rejected login or the config that contains it.
+    if !lines.is_empty() && all.any({ m => m.parts.any({ p => p.mounts.any(private_mount) }) }) {
+        return std.text.join(lines, "\n")
+    }
     let machines: Vec<str> = []
     let homes: Vec<str> = []
     for m in all {

@@ -1,0 +1,340 @@
+namespace fleet
+
+priv fn mount_sample() -> Machine {
+    Machine {
+        name: "box"
+        role: .Agent
+        boot: .Uefi
+        state_version: "26.11"
+        ssh_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOnlyForThisTestOnlyForThisTestOnlyForThisTes test"]
+        open_ports: []
+        packages: []
+        watchdog_secs: 30
+        auto_update: true
+        agent_memory_percent: 80
+    }
+}
+
+priv fn mount_ctrl(b: u8) -> str {
+    let raw: Vec<u8> = ['a', b, 'b']
+    std.text.from_utf8(raw) ?? ""
+}
+
+test "mount and swap fields default empty and decode older JSON (U20 U28)" {
+    assert (Part {}).mounts == []
+    assert mount_sample().swap == []
+
+    let m_default = Mount { to: "/srv/data", from: "/dev/vdb1" }
+    assert m_default.kind == "auto" && m_default.options == ""
+
+    let old_part = std.json.encode(Part {}).replace(",\"mounts\":[]", "")
+    assert !old_part.contains("\"mounts\"")
+    assert std.json.decode<Part>(old_part)?.mounts == []
+
+    let old_machine = std.json.encode(mount_sample()).replace(",\"swap\":[]", "")
+    assert !old_machine.contains("\"swap\"")
+    assert std.json.decode<Machine>(old_machine)?.swap == []
+
+    let m = mount_sample()
+    m.parts = [Part { mounts: [Mount { to: "/srv/data", from: "UUID=1111-2222", kind: "ext4", options: "noatime" }] }]
+    m.swap = [.File { gb: 2 }, .Disk { from: "LABEL=swap1", gb: 4 }, .Memory { gb: 1 }]
+    assert std.json.decode<Machine>(std.json.encode(m))? == m
+}
+
+test "system folders, their subpaths and /home/agent are refused as mount targets (U20)" {
+    let system_dirs: Vec<str> = [
+        "/", "/nix", "/boot", "/etc", "/run", "/proc", "/sys", "/dev",
+        "/usr", "/bin", "/lib", "/lib64", "/root", "/tmp",
+        "/home", "/var", "/var/lib", "/var/log", "/home/agent",
+        "/nix/store", "/etc/ssh", "/run/agos", "/proc/sys",
+        "/sys/fs", "/dev/shm", "/boot/efi", "/usr/local",
+    ]
+    for path in system_dirs {
+        let m = mount_sample()
+        m.parts = [Part { mounts: [Mount { to: path.clone(), from: "/dev/vdb1" }] }]
+        let found = problems(m)
+        assert found.len() == 1
+        let msg = explain(found[0])
+        assert msg.contains("\"box\"") && msg.contains(path)
+    }
+
+    let ok = mount_sample()
+    ok.parts = [Part { mounts: [
+        Mount { to: "/srv/data", from: "/dev/vdb1" },
+        Mount { to: "/mnt/work", from: "/srv/source" },
+    ] }]
+    assert problems(ok) == []
+}
+
+test "mounts below a network mount are refused while sibling paths pass (U20)" {
+    let cases: Vec<(str, str)> = [
+        ("nfs", "192.0.2.2:/"),
+        ("nfs4", "192.0.2.2:/"),
+        ("cifs", "//server/docs"),
+        ("smb3", "//server/docs"),
+    ]
+    for (kind, src) in cases {
+        let nested = mount_sample()
+        nested.parts = [
+            Part { mounts: [Mount { to: "/srv/net/sub/child", from: "/dev/vdb1", kind: "ext4" }] },
+            Part { mounts: [Mount { to: "/srv/net", from: src.clone(), kind: kind.clone() }] },
+        ]
+        let found = problems(nested)
+        assert found.len() == 1
+        let msg = explain(found[0])
+        assert msg.contains("/srv/net/sub/child") && msg.contains("/srv/net")
+    }
+
+    let sibling = mount_sample()
+    sibling.parts = [Part { mounts: [
+        Mount { to: "/srv/net", from: "192.0.2.2:/", kind: "nfs4" },
+        Mount { to: "/srv/net2", from: "/dev/vdb1", kind: "ext4" },
+    ] }]
+    assert problems(sibling) == []
+}
+
+test "a network mount cannot hide service state (U20)" {
+    for path in ["/var/lib", "/var/lib/data", "/var/lib/private/data"] {
+        let m = mount_sample()
+        m.parts = [Part { mounts: [Mount { to: path.clone(), from: "//server/docs", kind: "cifs" }] }]
+        let found = problems(m)
+        assert found.len() == 1
+        assert explain(found[0]).contains(path) && explain(found[0]).contains("/srv/NAME")
+    }
+}
+
+test "a local source cannot point into a network mount in a later part (U20)" {
+    for source in ["/srv/net", "/srv/net/sub", "/srv/other/../net/sub"] {
+        let m = mount_sample()
+        m.parts = [
+            Part { mounts: [Mount { to: "/srv/bind", from: source.clone() }] },
+            Part { mounts: [Mount { to: "/srv/net", from: "192.0.2.2:/", kind: "nfs4" }] },
+        ]
+        let found = problems(m)
+        assert found.len() == 1
+        let msg = explain(found[0])
+        if source.contains("..") { assert msg.contains("/srv/bind") && msg.contains("..") }
+        else { assert msg.contains(source) }
+    }
+}
+
+test "malformed mount paths are refused (U20)" {
+    let bad: Vec<str> = [
+        "", "srv/data", "/srv/data/", "/srv//data", "/srv/./data", "/srv/../data",
+        "/srv/data\n", "/srv/data\t", "/srv/data\r", mount_ctrl(0), "/srv/data\\",
+        "/srv/data ", "/srv/ab*cd", "/srv/file?", "/srv/[abc]", "/srv/dir\\part",
+    ]
+    for path in bad {
+        let m = mount_sample()
+        m.parts = [Part { mounts: [Mount { to: path.clone(), from: "/dev/vdb1" }] }]
+        let found = problems(m)
+        assert found.len() == 1
+        assert explain(found[0]).contains("\"box\"")
+    }
+}
+
+test "duplicate mount targets are refused within a part and across parts (U20)" {
+    let same = mount_sample()
+    same.parts = [Part { mounts: [
+        Mount { to: "/srv/data", from: "/dev/vdb1" },
+        Mount { to: "/srv/data", from: "/dev/vdc1" },
+    ] }]
+    let found_same = problems(same)
+    assert found_same.len() == 1
+    assert explain(found_same[0]).contains("/srv/data")
+
+    let across = mount_sample()
+    across.parts = [
+        Part { mounts: [Mount { to: "/srv/data", from: "/dev/vdb1" }] },
+        Part { mounts: [Mount { to: "/srv/data", from: "/srv/other" }] },
+    ]
+    let found_across = problems(across)
+    assert found_across.len() == 1
+    let msg = explain(found_across[0])
+    assert msg.contains("/srv/data") && msg.contains("parts[0]") && msg.contains("parts[1]")
+}
+
+test "x-systemd options are refused while normal options pass (U20)" {
+    let refused: Vec<str> = [
+        "x-systemd.automount",
+        "x-systemd.device-timeout=5s",
+        "rw,x-systemd.automount,noatime",
+    ]
+    for opt in refused {
+        let m = mount_sample()
+        m.parts = [Part { mounts: [Mount { to: "/srv/data", from: "/dev/vdb1", options: opt.clone() }] }]
+        let found = problems(m)
+        assert found.len() == 1
+        let msg = explain(found[0])
+        assert msg.contains("x-systemd") && msg.contains("/srv/data")
+    }
+
+    let ok = mount_sample()
+    ok.parts = [Part { mounts: [
+        Mount { to: "/srv/a", from: "/dev/vdb1", options: "ro,noatime" },
+        Mount { to: "/srv/b", from: "/dev/vdc1", options: "defaults" },
+        Mount { to: "/srv/c", from: "/dev/vdd1", options: "" },
+    ] }]
+    assert problems(ok) == []
+}
+
+test "SMB logins stay out of errors and the evaluated config, even with malformed options (U20)" {
+    let marker = "MountTest42"
+    for kind in ["cifs", "smb3"] {
+        for options in [
+            "password=$marker", "pass=$marker", "password2=$marker", "pass2=$marker", "passwd=$marker",
+            "user=office%$marker", "username=office%$marker", "rw, PassWord = $marker,vers=3",
+            "pass=$marker\n", "ro,pass=$marker\\", "sep=;user=me;pass=$marker", "x-systemd.$marker,pass=$marker",
+            "credentials=/nix/store/$marker", "cred=./$marker", "credentials=/home/agent/agos/$marker",
+            "credentials=/run/agos/keys/../../../nix/store/$marker",
+        ] {
+            let m = mount_sample()
+            m.parts = [Part { mounts: [Mount { to: "/srv/docs", from: "//server/docs", kind: kind.clone(), options: options.clone() }] }]
+            let found = problems(m)
+            assert found.len() == 1
+            let line = explain(found[0])
+            assert line.contains("/srv/docs") && line.contains("credentials=") && !line.contains(marker)
+            assert answer_text([m]) == line
+        }
+        for source in ["//me:$marker@server/docs", "//server/docs\n$marker", "smb://me:$marker@server/docs"] {
+            let m = mount_sample()
+            m.parts = [Part { mounts: [Mount { to: "/srv/docs", from: source.clone(), kind: kind.clone() }] }]
+            assert problems(m).len() == 1 && !answer_text([m]).contains(marker)
+        }
+        let good = mount_sample()
+        good.parts = [Part { mounts: [Mount { to: "/srv/docs", from: "//server/docs", kind: kind.clone(), options: "ro,credentials=/run/agos/keys/office" }] }]
+        assert problems(good) == []
+    }
+}
+
+test "control chars, trailing backslashes and empty values are refused in mount fields (U20)" {
+    let bad_sources: Vec<str> = [
+        "", "/dev/vdb1\n", mount_ctrl(0), "/dev/vdb1\\",
+        "LABEL=my swap", "LABEL=a\\b", "/dev/disk/by-label/my swap", "/dev/disk/by-label/a\\b",
+        "UUID=1111 2222", "UUID=1111\\2222",
+    ]
+    for from in bad_sources {
+        let m = mount_sample()
+        m.parts = [Part { mounts: [Mount { to: "/srv/data", from: from.clone() }] }]
+        assert problems(m).len() == 1
+    }
+
+    let bad_kinds: Vec<str> = ["", "ext4\n", mount_ctrl(0), "ext4\\"]
+    for kind in bad_kinds {
+        let m = mount_sample()
+        m.parts = [Part { mounts: [Mount { to: "/srv/data", from: "/dev/vdb1", kind: kind.clone() }] }]
+        assert problems(m).len() == 1
+    }
+
+    let bad_opts: Vec<str> = ["ro\n", "ro\r", mount_ctrl(0), "ro\\"]
+    for options in bad_opts {
+        let m = mount_sample()
+        m.parts = [Part { mounts: [Mount { to: "/srv/data", from: "/dev/vdb1", options: options.clone() }] }]
+        assert problems(m).len() == 1
+    }
+}
+
+test "raid helper builds a oneshot root assembly service and refuses bad names or UUIDs (U20)" {
+    let part = raid("data", "12345678:90abcdef:12345678:90abcdef")
+    assert part.packages.contains("mdadm")
+    let found = false
+    for s in part.services {
+        let cmd = "mdadm --assemble --run /dev/md/data --uuid=12345678:90abcdef:12345678:90abcdef"
+        if s.run.contains(cmd) {
+            found = true
+            assert s.user is .Root
+            assert s.run.contains("test -e /dev/md/data ||")
+            let test_at = s.run.find("test -e /dev/md/data ||")?
+            let cmd_at = s.run.find(cmd)?
+            assert test_at < cmd_at
+            assert cmd_at < s.run.find("mdadm --detail --export /dev/md/data")?
+            assert s.run.contains("MD_UUID=12345678:90abcdef:12345678:90abcdef")
+            assert s.more.contains("Type=oneshot")
+            assert s.more.contains("RemainAfterExit=yes")
+            assert !s.more.contains("ExecStop")
+        }
+    }
+    assert found
+
+    for bad_name in ["a b", "x; rm"] {
+        let m = mount_sample()
+        m.parts = [raid(bad_name, "12345678:90abcdef:12345678:90abcdef")]
+        let errs = problems(m)
+        assert errs.len() == 1
+        assert explain(errs[0]).contains("\"box\"")
+    }
+
+    for bad_uuid in ["not-a-uuid", "12345678:90abcdef; rm"] {
+        let m = mount_sample()
+        m.parts = [raid("data", bad_uuid)]
+        let errs = problems(m)
+        assert errs.len() == 1
+        assert explain(errs[0]).contains("\"box\"")
+    }
+}
+
+test "each swap kind is allowed at most once and sizes must be positive (U28)" {
+    let all_three = mount_sample()
+    all_three.swap = [.File { gb: 2 }, .Disk { from: "UUID=1111-2222", gb: 4 }, .Memory { gb: 1 }]
+    assert problems(all_three) == []
+
+    let dup_file = mount_sample()
+    dup_file.swap = [.File { gb: 1 }, .File { gb: 2 }]
+    assert problems(dup_file).len() == 1
+
+    let dup_disk = mount_sample()
+    dup_disk.swap = [.Disk { from: "UUID=1111-2222", gb: 1 }, .Disk { from: "LABEL=swap2", gb: 2 }]
+    assert problems(dup_disk).len() == 1
+
+    let dup_mem = mount_sample()
+    dup_mem.swap = [.Memory { gb: 1 }, .Memory { gb: 2 }]
+    assert problems(dup_mem).len() == 1
+
+    for zero in [Swap.File { gb: 0 }, Swap.Disk { from: "UUID=1111-2222", gb: 0 }, Swap.Memory { gb: 0 }] {
+        let m = mount_sample()
+        m.swap = [zero.clone()]
+        assert problems(m).len() == 1
+    }
+}
+
+test "swap disk requires a UUID or label and clean text (U28)" {
+    let allowed: Vec<str> = ["UUID=1111-2222", "LABEL=swap1", "/dev/disk/by-uuid/1111-2222", "/dev/disk/by-label/swap1"]
+    for from in allowed {
+        let m = mount_sample()
+        m.swap = [.Disk { from: from.clone(), gb: 2 }]
+        assert problems(m) == []
+    }
+
+    let refused: Vec<str> = [
+        "", "/dev/vdb1", "UUID=", "LABEL=", "UUID=1111\n", "UUID=1111\\", mount_ctrl(0),
+        "LABEL=my swap", "LABEL=a\\b", "/dev/disk/by-label/my swap", "/dev/disk/by-label/a\\b",
+        "UUID=1111 2222", "UUID=1111\\2222",
+    ]
+    for from in refused {
+        let m = mount_sample()
+        m.swap = [.Disk { from: from.clone(), gb: 2 }]
+        assert problems(m).len() == 1
+    }
+}
+
+test "every MountInvalid variant explains itself and converts to Invalid.Area (U20 U28)" {
+    let all: Vec<(MountInvalid, str)> = [
+        (.BadMountPath { name: "box", path: "rel" }, "rel"),
+        (.SystemMountPath { name: "box", path: "/etc" }, "/etc"),
+        (.DuplicateMount { name: "box", path: "/srv/d", first: "parts[0]", second: "parts[1]" }, "/srv/d"),
+        (.MountUnderNetwork { name: "box", path: "/srv/net/sub", parent: "/srv/net" }, "/srv/net"),
+        (.BadMountSource { name: "box", path: "/srv/d", from: "//test42" }, "/srv/d"),
+        (.BadMountKind { name: "box", path: "/srv/d", kind: "bad" }, "bad"),
+        (.BadMountOptions { name: "box", path: "/srv/d", options: "test42\\" }, "options"),
+        (.XSystemdOption { name: "box", path: "/srv/d", option: "x-systemd.test42" }, "x-systemd"),
+        (.DuplicateSwapKind { name: "box", kind: "File" }, "File"),
+        (.BadSwapSize { name: "box", kind: "File", gb: 0 }, "0"),
+        (.BadSwapDisk { name: "box", from: "/dev/vdb1" }, "/dev/vdb1"),
+    ]
+    for (reason, needle) in all {
+        let msg = reason.explain()
+        assert msg.contains("\"box\"") && msg.contains(needle)
+        assert !msg.contains("test42")
+        assert [reason.to_invalid()] == [.Area { text: msg }]
+    }
+}

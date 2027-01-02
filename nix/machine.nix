@@ -250,6 +250,12 @@ in
   documentation.info.enable = false;
   # The tools of the config. After what a user installed, and before the base system.
   environment.profiles = lib.mkOrder 1400 [ "/run/current-system/tools" ];
+  # libmount searches sw/bin (not tools/bin) for mount/umount filesystem helpers.
+  environment.extraSetup = ''
+    for helper in mount.nfs mount.nfs4 umount.nfs umount.nfs4 mount.cifs mount.smb3; do
+      ln -sfn "/run/current-system/tools/bin/$helper" "$out/bin/$helper"
+    done
+  '';
 
   system.nixos.label = lib.trim (builtins.readFile ../version.txt);
   environment.etc."agos/version".text = config.system.nixos.label;
@@ -595,6 +601,25 @@ in
   boot.tmp.useTmpfs = false;
   boot.tmp.cleanOnBoot = true;
   zramSwap.enable = true;
+  systemd.services.agos-swap-clean = {
+    description = "Remove unused agOS swap files and prepare a configured swap file";
+    wantedBy = [ "swap.target" ];
+    before = [ "swap.target" ];
+    after = [ "systemd-remount-fs.service" ];
+    unitConfig = {
+      DefaultDependencies = false;
+      ConditionPathExists = "|/run/current-system/agos/swap";
+      ConditionDirectoryNotEmpty = "|/var/lib/agos/swap";
+    };
+    path = [
+      pkgs.coreutils
+      pkgs.util-linux
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${lib.getExe pkgs.python3} -IS ${./agos/live.py} boot swap_boot /run/current-system";
+    };
+  };
   # A runaway program dies, and SSH lives on. What agents start runs in one of three places: their own
   # programs, containers of root, and Nix builds, where one dead build must not stop the others.
   systemd.slices.user.sliceConfig = memory;

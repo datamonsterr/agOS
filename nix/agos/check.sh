@@ -119,8 +119,12 @@ firewall_ports() {
 }
 no_failed_service() {
   # agos-activate names the services that failed before it: they say nothing about the new system.
-  local failed
-  failed=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1 | grep -vxF "${AGOS_KNOWN_FAILED:-none}" || true)
+  # Mounts, RAID assembly units and swap disks in agos/mounts are reported separately and never count as failed.
+  local failed ignore=${AGOS_KNOWN_FAILED:-none}
+  if [[ -f /run/current-system/agos/mounts ]]; then
+    ignore+=$'\n'$(</run/current-system/agos/mounts)
+  fi
+  failed=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1 | grep -vxF "$ignore" || true)
   echo "$failed"
   [[ -z $failed ]]
 }
@@ -188,7 +192,7 @@ service_runs() { # UNIT PORTS...
 # A server that the machine downloads itself runs long before it answers. It writes how it is in its folder.
 says_how_it_is() { # UNIT
   local state=/var/lib/${1%.service}/agos-state
-  [[ -e $state ]] || return 0
+  local_path "$state" && [[ -e $state ]] || return 0
   state=$(<"$state")
   echo "-- ${1%.service}: $state"
   [[ $state != failed* ]]
@@ -237,6 +241,11 @@ container_without_root() {
 # How agents and people reach the machine: over SSH, or on its console.
 still_answers() { if ssh_is_off; then as_agent true; else ssh_refuses_passwords; fi; }
 runaway_program_dies() {
+  # Do not run the monitor inside user.slice while testing OOM and disk swap inside user.slice.
+  if [[ $(</proc/self/cgroup) == */user.slice/* ]]; then
+    systemd-run --quiet --collect --wait --pipe -- "$0" --runaway
+    return
+  fi
   # Nix builds have their limit in the service.
   [[ $(systemctl show -p MemoryMax --value nix-daemon) != infinity ]] || { echo "Nix builds have no limit"; return 1; }
   # Programs of agents, containers of root, and services from a config.
@@ -265,6 +274,7 @@ runaway_dies_in() { # SLICE
 
 if [[ ${1:-} == --answers ]]; then still_answers; exit; fi
 if [[ ${1:-} == --firewall ]]; then firewall_ports; exit; fi
+if [[ ${1:-} == --runaway ]]; then runaway_program_dies; exit; fi
 
 run() {
   local id=$1 name=$2 start=${EPOCHREALTIME/./} status=ok
@@ -305,7 +315,24 @@ for result in "$out"/*.result; do
   fi
 done
 ((started == 0)) || { echo "FAIL -     some checks gave no result"; failed=1; }
-if [[ ! -v AGOS_KNOWN_FAILED && -f /run/current-system/home/steps ]]; then
+if [[ -s /run/current-system/agos/mounts ]]; then
+  mapfile -t mount_units </run/current-system/agos/mounts
+  m_unit='' m_state='' m_where=''
+  while IFS='=' read -r k v; do
+    case $k in
+      Id) m_unit=$v ;;
+      ActiveState) m_state=$v ;;
+      Where) m_where=$v ;;
+      '')
+        if [[ -n $m_unit && $m_state != active ]]; then
+          echo "      mount not active: $m_unit${m_where:+ $m_where} ($m_state)"
+        fi
+        m_unit='' m_state='' m_where=''
+        ;;
+    esac
+  done < <(systemctl show -p Id,ActiveState,Where "${mount_units[@]}"; echo)
+fi
+if [[ ! -v AGOS_KNOWN_FAILED && -f /run/current-system/home/steps ]] && local_path ~agent/.local/state/agos/steps; then
   runuser -u agent -- timeout -k 1 10 /run/current-system/agos/run-steps ~agent/.local/state/agos/steps --check ||
     echo "Could not read the results of the home steps"
 fi

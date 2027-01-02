@@ -1,0 +1,261 @@
+namespace fleet
+
+/// A disk, folder, RAID, LVM or network mount added to a machine.
+@derive(std.Json, Eq, Show)
+pub struct Mount {
+    pub to: str
+    pub from: str
+    pub kind: str = "auto"
+    pub options: str = ""
+}
+
+/// Additional swap backing for the machine. `gb` is how much more memory agents may swap.
+@derive(std.Json, Eq, Show)
+pub enum Swap {
+    File { gb: u64 }
+    Disk { from: str, gb: u64 }
+    Memory { gb: u64 }
+}
+
+priv fn is_hex(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn is_mdadm_uuid(uuid: str) -> bool {
+    if uuid.len() != 35 { return false }
+    for i in 0..35 {
+        let b = uuid.byte(i)
+        if i == 8 || i == 17 || i == 26 {
+            if b != ':' { return false }
+        } else if !is_hex(b) {
+            return false
+        }
+    }
+    true
+}
+
+/// Assemble a RAID array before mounting `/dev/md/NAME`.
+pub fn raid(name: str, uuid: str) -> Part {
+    if secret(name) || secret(uuid) {
+        return Part { refused: ["remove the private key or token from raid settings"] }
+    }
+    if !label(name, 21) {
+        return Part { refused: ["raid name must use 1 to 21 of a-z, 0-9 and -, with no - at the start or end"] }
+    }
+    if !is_mdadm_uuid(uuid) {
+        return Part { refused: ["raid \"$name\": UUID must be four groups of 8 hex digits separated by \":\""] }
+    }
+    Part {
+        packages: ["mdadm"]
+        services: [Service {
+            name: "raid-$name"
+            user: .Root
+            packages: ["mdadm"]
+            when: .OnDemand
+            run: "(test -e /dev/md/$name || mdadm --assemble --run /dev/md/$name --uuid=$uuid) && mdadm --detail --export /dev/md/$name | grep -Fxi MD_UUID=$uuid"
+            more: "[Unit]\nX-Agos-Raid-UUID=$uuid\nStopWhenUnneeded=yes\n[Service]\nType=oneshot\nRemainAfterExit=yes\nStateDirectory=\nWorkingDirectory=/\n"
+        }]
+    }
+}
+
+/// Reasons that mount or swap settings are refused, kept in this area's own enum and text.
+@derive(Eq, Show)
+pub enum MountInvalid {
+    BadMountPath { name: str, path: str }
+    SystemMountPath { name: str, path: str }
+    DuplicateMount { name: str, path: str, first: str, second: str }
+    MountUnderNetwork { name: str, path: str, parent: str }
+    BadMountSource { name: str, path: str, from: str }
+    BadMountKind { name: str, path: str, kind: str }
+    BadMountOptions { name: str, path: str, options: str }
+    XSystemdOption { name: str, path: str, option: str }
+    DuplicateSwapKind { name: str, kind: str }
+    BadSwapSize { name: str, kind: str, gb: u64 }
+    BadSwapDisk { name: str, from: str }
+}
+
+pub fn MountInvalid.explain(p: MountInvalid) -> str {
+    match p {
+        .BadMountPath { name, path } =>
+            "machine \"$name\": use an absolute mount path without empty, \".\" or \"..\" parts, wildcards, backslashes, control characters or trailing spaces: \"$path\""
+        .SystemMountPath { name, path } =>
+            "machine \"$name\": mount path \"$path\" is a system folder and cannot be mounted over"
+        .DuplicateMount { name, path, first, second } =>
+            "machine \"$name\": mount \"$path\" is in both $first and $second"
+        .MountUnderNetwork { name, path, parent } =>
+            "machine \"$name\": path \"$path\" cannot use network mount \"$parent\""
+        .BadMountSource { name, path, .. } =>
+            "machine \"$name\": mount \"$path\": use a source without empty or .. path parts, control characters or trailing \"\\\", and UUID/LABEL names may use only letters, digits and ._-+:@"
+        .BadMountKind { name, path, kind } =>
+            "machine \"$name\": mount \"$path\": filesystem kind \"$kind\" must be non-empty with no control character or trailing \"\\\""
+        .BadMountOptions { name, path, .. } =>
+            "machine \"$name\": mount \"$path\": options cannot contain a control character or trailing \"\\\""
+        .XSystemdOption { name, path, .. } =>
+            "machine \"$name\": mount \"$path\": systemd ignores x-systemd.* options in mount units"
+        .DuplicateSwapKind { name, kind } =>
+            "machine \"$name\": swap kind $kind may appear at most once"
+        .BadSwapSize { name, kind, gb } =>
+            "machine \"$name\": swap kind $kind size $gb GB must be at least 1"
+        .BadSwapDisk { name, from } =>
+            "machine \"$name\": swap disk \"$from\" must name a swap partition by UUID or label using only letters, digits and ._-+:@ (no spaces or backslashes)"
+    }
+}
+
+pub fn MountInvalid.to_invalid(p: MountInvalid) -> Invalid {
+    .Area { text: p.explain() }
+}
+
+priv fn is_mount_path(path: str) -> bool {
+    if !path.starts_with("/") || !no_controls(path) || path.ends_with(" ") { return false }
+    for mark in ["\\", "*", "?", "[", "]", "{", "}"] {
+        if path.contains(mark) { return false }
+    }
+    if path == "/" { return true }
+    if path.ends_with("/") { return false }
+    for part in path[1..].clone().split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+priv fn is_system_mount_path(path: str) -> bool {
+    for exact in [
+        "/", "/nix", "/boot", "/etc", "/run", "/proc", "/sys", "/dev",
+        "/usr", "/bin", "/lib", "/lib64", "/root", "/tmp",
+        "/home", "/var", "/var/lib", "/var/log", "/home/agent",
+    ] {
+        if path == exact { return true }
+    }
+    for prefix in ["/nix", "/etc", "/run", "/proc", "/sys", "/dev", "/boot", "/usr"] {
+        if path.starts_with("$prefix/") { return true }
+    }
+    false
+}
+
+priv fn clean_id_suffix(s: str) -> bool {
+    !s.is_empty() && s != "." && s != ".." && only_has(s, "._-+:@")
+}
+
+priv fn valid_mount_source(from: str, disk: bool) -> bool {
+    if from.is_empty() || !no_controls(from) || from.ends_with("\\") { return false }
+    for prefix in ["UUID=", "LABEL=", "/dev/disk/by-uuid/", "/dev/disk/by-label/"] {
+        if from.starts_with(prefix) { return clean_id_suffix(from[prefix.len()..].clone()) }
+    }
+    !disk && (!from.starts_with("/") || from.starts_with("//") || is_mount_path(from))
+}
+
+priv fn is_mount_kind(kind: str) -> bool {
+    !kind.is_empty() && no_controls(kind) && !kind.ends_with("\\") && only_has(kind, "._-+")
+}
+
+// The entire source of every machine goes into the store. Refuse ambiguous SMB syntax too.
+priv fn private_mount(m: Mount) -> bool {
+    if secret(m.to) || secret(m.from) || secret(m.kind) || secret(m.options) { return true }
+    let smb = m.kind == "cifs" || m.kind == "smb3" || m.from.starts_with("//") || m.from.contains("://")
+    if smb && (!m.from.starts_with("//") || m.from.contains("@") || !valid_mount_source(m.from, false) ||
+        !no_controls(m.options) || m.options.contains("\\") || m.options.contains("\"")) { return true }
+    for opt in m.options.split(",") {
+        let pair = std.text.split_once(opt, "=") catch { NotFound => continue }
+        let key = std.text.ascii_lower_str(pair.before.trim())
+        if key.starts_with("pass") || key == "sep" || (key.starts_with("user") && pair.after.contains("%")) { return true }
+        if key == "credentials" || key == "cred" {
+            let file = pair.after
+            if !is_mount_path(file) || !only_has(file, "/._-+") ||
+                !(file.starts_with("/run/agos/keys/") || file.starts_with("/root/") || file.starts_with("/var/lib/")) { return true }
+        }
+    }
+    false
+}
+
+priv fn is_network_mount(m: Mount) -> bool {
+    m.kind == "nfs" || m.kind == "nfs4" || m.kind == "cifs" || m.kind == "smb3" ||
+        m.from.starts_with("//") || (!m.from.starts_with("/") && m.from.contains(":/"))
+}
+
+pub fn check_mounts(mut found: Vec<Invalid>, machine: Machine, places: Vec<str>) {
+    let seen: Map<str, str> = Map.new()
+    let paths: Vec<(str, bool)> = []
+    let network_paths: Vec<str> = []
+    let idx: u64 = 0
+    for p_idx in 0..machine.parts.len() {
+        for mount in machine.parts[p_idx].mounts {
+            let place = if idx < places.len() { places[idx].clone() } else { "parts[$p_idx]" }
+            idx += 1
+            if private_mount(mount) {
+                let path = if secret(mount.to) { "" } else { mount.to.clone() }
+                found.push(.Area { text: "machine \"${machine.name}\": mount \"$path\": remove private data and use credentials=/run/agos/keys/share for SMB" })
+                continue
+            }
+            let network = is_network_mount(mount)
+            if !is_mount_path(mount.to) {
+                found.push(MountInvalid.BadMountPath { name: machine.name.clone(), path: mount.to.clone() }.to_invalid())
+            } else if network && (mount.to == "/var/lib" || mount.to.starts_with("/var/lib/")) {
+                found.push(.Area { text: "machine \"${machine.name}\": put network mount \"${mount.to}\" under /srv/NAME instead of service state in /var/lib" })
+            } else if is_system_mount_path(mount.to) {
+                found.push(MountInvalid.SystemMountPath { name: machine.name.clone(), path: mount.to.clone() }.to_invalid())
+            } else if seen.lookup(mount.to) is .Some(first) {
+                found.push(MountInvalid.DuplicateMount { name: machine.name.clone(), path: mount.to.clone(), first, second: place }.to_invalid())
+            } else {
+                seen.insert(mount.to.clone(), place)
+                paths.push((mount.to.clone(), false))
+                if network { network_paths.push(mount.to.clone()) }
+            }
+            if !valid_mount_source(mount.from, false) {
+                found.push(MountInvalid.BadMountSource { name: machine.name.clone(), path: mount.to.clone(), from: mount.from.clone() }.to_invalid())
+            } else if mount.from.starts_with("/") && !mount.from.starts_with("//") {
+                paths.push((mount.from.clone(), true))
+            }
+            if !is_mount_kind(mount.kind) {
+                found.push(MountInvalid.BadMountKind { name: machine.name.clone(), path: mount.to.clone(), kind: mount.kind.clone() }.to_invalid())
+            }
+            if !no_controls(mount.options) || mount.options.ends_with("\\") {
+                found.push(MountInvalid.BadMountOptions { name: machine.name.clone(), path: mount.to.clone(), options: mount.options.clone() }.to_invalid())
+            } else if !mount.options.is_empty() {
+                for raw in mount.options.split(",") {
+                    let opt = raw.trim()
+                    if opt.starts_with("x-systemd.") {
+                        found.push(MountInvalid.XSystemdOption { name: machine.name.clone(), path: mount.to.clone(), option: opt.clone() }.to_invalid())
+                        break
+                    }
+                }
+            }
+        }
+    }
+    for (path, source) in paths {
+        for parent in network_paths {
+            if (source && path == parent) || path.starts_with("$parent/") {
+                found.push(MountInvalid.MountUnderNetwork {
+                    name: machine.name.clone(), path: path.clone(), parent: parent.clone(),
+                }.to_invalid())
+                break
+            }
+        }
+    }
+    let seen_file = false
+    let seen_disk = false
+    let seen_mem = false
+    for entry in machine.swap {
+        match entry {
+            .File { gb } => {
+                if seen_file { found.push(MountInvalid.DuplicateSwapKind { name: machine.name.clone(), kind: "File" }.to_invalid()) }
+                else { seen_file = true }
+                if gb == 0 { found.push(MountInvalid.BadSwapSize { name: machine.name.clone(), kind: "File", gb }.to_invalid()) }
+            }
+            .Disk { from, gb } => {
+                if seen_disk { found.push(MountInvalid.DuplicateSwapKind { name: machine.name.clone(), kind: "Disk" }.to_invalid()) }
+                else { seen_disk = true }
+                if gb == 0 { found.push(MountInvalid.BadSwapSize { name: machine.name.clone(), kind: "Disk", gb }.to_invalid()) }
+                if secret(from) {
+                    found.push(.Area { text: "machine \"${machine.name}\": remove the private key or token from swap settings" })
+                } else if !valid_mount_source(from, true) {
+                    found.push(MountInvalid.BadSwapDisk { name: machine.name.clone(), from: from.clone() }.to_invalid())
+                }
+            }
+            .Memory { gb } => {
+                if seen_mem { found.push(MountInvalid.DuplicateSwapKind { name: machine.name.clone(), kind: "Memory" }.to_invalid()) }
+                else { seen_mem = true }
+                if gb == 0 { found.push(MountInvalid.BadSwapSize { name: machine.name.clone(), kind: "Memory", gb }.to_invalid()) }
+            }
+        }
+    }
+}

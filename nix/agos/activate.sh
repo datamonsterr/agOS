@@ -100,7 +100,7 @@ unit_diff() { # DIR NEW OLD...
   shift 2
   for path in "$new"/"$dir"/*.wants/*; do wanted[${path##*/}]=1; done
   for from in "$@"; do
-    for path in "$from"/"$dir"/{*.service,*.timer,*.socket,*.path,*.mount,*.wants/*}; do
+    for path in "$from"/"$dir"/{*.service,*.timer,*.socket,*.path,*.mount,*.swap,*.wants/*}; do
       [[ -e $new/$dir/${path#"$from/$dir/"} ]] && continue
       # Removing a mask brings back a service of the base, such as sshd.
       if [[ $path -ef /dev/null ]]; then restart[${path##*/}]=1
@@ -110,7 +110,7 @@ unit_diff() { # DIR NEW OLD...
     for path in "$new"/"$dir"/*.wants/*; do
       [[ -e $from/$dir/${path#"$new/$dir/"} ]] || restart[${path##*/}]=1
     done
-    for path in "$new"/"$dir"/*.{service,timer,socket,path,mount}; do
+    for path in "$new"/"$dir"/*.{service,timer,socket,path,mount,swap}; do
       unit=${path##*/}
       if [[ $path -ef /dev/null ]]; then
         [[ $from/$dir/$unit -ef /dev/null ]] || gone[$unit]=1
@@ -132,18 +132,36 @@ unit_diff() { # DIR NEW OLD...
   done
   ((${#gone[@]} + ${#restart[@]} == 0)) || units=
 }
-# Compare with Bash alone. A change of the tools comes here too, and 45 processes made it 10% slower.
+# Only an undo may leave a service stopped when its mount protects local files.
+report_missing_mounts() {
+  local unit required mount_unit state guarded mount_blocked=
+  for unit in "$@"; do
+    state=$(systemctl show -P ActiveState "$unit") || return 1
+    [[ $state != active ]] || continue
+    required=$(systemctl show -P Requires "$unit") || return 1
+    guarded=
+    for mount_unit in $required; do
+      [[ $mount_unit == *.mount && -f $new/units/$mount_unit ]] || continue
+      [[ $(systemctl show -P ActiveState "$mount_unit") != active ]] || continue
+      say "$unit requires mount $mount_unit ($(systemctl show -P Where "$mount_unit"))"
+      [[ $(systemctl show -P AssertResult "$mount_unit") == no ]] && guarded=1
+    done
+    [[ $what == --undo && $state == inactive && -n $guarded ]] || return 1
+    mount_blocked=1
+  done
+  [[ -n $mount_blocked ]]
+}
 switch() {
   local new=$1 back=${2:-} from path unit systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0
   local -A gone=() wanted=() restart=() changed=() dropins=()
-  local session_dirty=''
+  local session_dirty='' mounts_dirty=''
   mapfile -t systems <"$live"
   live_diff "$new" "${systems[@]}" "$default"
   # With "ssh: false" its file changes, but nothing may start it.
   [[ ! $new/units/sshd.service -ef /dev/null ]] || unset 'changes[sshd]'
   [[ -z ${changes[etc]-} ]] || etc=
-  if [[ -d $new/home/merge || -e ~agent/.local/state/agos/settings ]]; then home=1; fi
-  if [[ -d $new/home/shell/rc && ! -e ~agent/.bashrc && ! -L ~agent/.bashrc ]]; then home=1; fi
+  if [[ -d $new/home/merge ]] || { local_path ~agent/.local/state/agos/settings && [[ -e ~agent/.local/state/agos/settings ]]; }; then home=1; fi
+  if [[ -d $new/home/shell/rc ]] && local_path ~agent/.bashrc && [[ ! -L ~agent/.bashrc && ! -e ~agent/.bashrc ]]; then home=1; fi
   for from in "${systems[@]}"; do
     same_base "$from" "$new" || base=
     # A cut may have left links of any of these systems. Compare names, never the files in the user's home.
@@ -153,6 +171,20 @@ switch() {
     fi
   done
   unit_diff units "$new" "${systems[@]}"
+  # Mounts, swap and RAID assembly units have their own steps and never stop or swapoff here.
+  local -A mount_managed=()
+  for from in "$new" "${systems[@]}"; do
+    [[ -f $from/agos/mounts ]] || continue
+    while IFS= read -r unit; do [[ -z $unit ]] || mount_managed[$unit]=1; done <"$from/agos/mounts"
+  done
+  for unit in "${!gone[@]}" "${!restart[@]}" "${!changed[@]}" "${!wanted[@]}"; do
+    if [[ $unit == *.mount || $unit == *.swap || -n ${mount_managed[$unit]-} ]]; then
+      if [[ $unit == *.mount || ( -n ${mount_managed[$unit]-} && $unit != *.swap ) ]]; then
+        [[ -z ${gone[$unit]-}${restart[$unit]-}${changed[$unit]-} ]] || changes["mounts"]=1
+      fi
+      unset 'gone[$unit]' 'restart[$unit]' 'changed[$unit]' 'wanted[$unit]'
+    fi
+  done
   # A cut during agos-check leaves just the candidate in agos-live. Its drop-ins
   # still need a restart and a check against the last system that passed.
   for from in "${systems[@]}" "$default"; do
@@ -163,6 +195,12 @@ switch() {
       units=
       # Reload applies slice limits in place. Stopping a user slice would end its sessions.
       [[ $unit != *.service.d ]] || dropins[${unit%.d}]=1
+    done
+    for path in "$from"/units/*.d/zz-agos-swap.conf "$new"/units/*.d/zz-agos-swap.conf; do
+      unit=${path%/zz-agos-swap.conf}
+      unit=${unit##*/}
+      same_text "$from" "$new" "units/$unit/zz-agos-swap.conf" && continue
+      units=
     done
   done
   # daemon-reload can apply RuntimeMaxSec to a running service immediately.
@@ -303,7 +341,11 @@ switch() {
     timeout 10 systemctl "${daemon_args[@]}" try-restart nix-daemon.service || failed=1
   fi
   ((failed == 0)) || [[ -n $back ]] || return 1
-  ((${#others[@]} == 0)) || timeout 60 systemctl restart "${others[@]}" || failed=1
+  if ((${#others[@]})); then
+    if ! timeout 60 systemctl restart "${others[@]}"; then
+      [[ -s $new/agos/mounts ]] && report_missing_mounts "${others[@]}" || failed=1
+    fi
+  fi
   ((${#retry[@]} == 0)) || timeout 60 systemctl restart "${retry[@]}" || true
   # Someone stopped an unchanged service. Try it again, but its failure is not new.
   local start=()
@@ -311,6 +353,10 @@ switch() {
     [[ -z ${wanted[$unit]-} || -n ${restart[$unit]-} ]] || start+=("$unit")
   done
   ((${#start[@]} == 0)) || timeout 60 systemctl start "${start[@]}" || true
+  # Mounts run after services, with a 2 s total stop limit and --no-block starts; they never fail a switch.
+  if ((failed == 0)) || [[ -n $back ]]; then
+    switch_mounts "${back:-apply}" "$new" "${systems[@]}" "$default" || mounts_dirty=1
+  fi
   # Advisory check after all restarts finish; runs alongside the user manager update and never fails a switch or undo.
   [[ -z ${changes[env]-} ]] || env_check_start "${back:-apply}" "$new" "${systems[@]}" "$default"
   # Restore the system first. The user manager may itself be what broke.
@@ -322,8 +368,8 @@ switch() {
   fi
   [[ -z ${changes[env]-} ]] || env_check_report
   ((failed == 0)) || return
-  # An undo can succeed with a link in the way. The next switch still has work to do.
-  [[ -n $home_errors$session_dirty ]] || echo "$new" >"$live"
+  # An undo can succeed with a link in the way or a busy mount. The next switch still has work to do.
+  [[ -n $home_errors$session_dirty$mounts_dirty ]] || echo "$new" >"$live"
 }
 # Makes a system the default. A new boot menu first gets the new system by its own path: at no moment does it
 # start the kernel of one system with the rest of another.
@@ -397,13 +443,15 @@ validate_ssh_config() {
 verify=() verifier=
 if [[ $what != --undo ]]; then
   validate_ssh_config "$new/home/ssh/config" || exit 1
-  for path in "$new"/units/*.{service,timer,socket,path,mount} "$new"/units/*.d/zz-agos.conf; do
+  for path in "$new"/units/*.{service,timer,socket,path,mount,swap} "$new"/units/*.d/zz-agos.conf "$new"/units/*.d/zz-agos-swap.conf; do
     unit=${path#"$new/units/"}
+    base_unit=${unit%.d/zz-agos.conf}
+    base_unit=${base_unit%.d/zz-agos-swap.conf}
     # sshd with "ssh: false". systemd has nothing to read there, also not when it has a drop-in.
-    [[ $new/units/${unit%.d/zz-agos.conf} -ef /dev/null ]] && continue
+    [[ $new/units/$base_unit -ef /dev/null ]] && continue
     for from in "${ran[@]}"; do
       same_text "$from" "$new" "units/$unit" && continue
-      verify+=("${unit%.d/zz-agos.conf}")
+      verify+=("$base_unit")
       break
     done
   done
@@ -431,6 +479,7 @@ unchanged() {
 while read -r unit _ state _; do
   [[ $unit != sshd.service || -z ${changes[sshd]-} ]] || continue
   if [[ -e $new/units/$unit ]]; then
+    [[ $unit != *.mount && $unit != *.swap ]] || continue
     unchanged "$unit" || continue
     [[ $state == activating ]] || stopped+=("$unit")
   elif [[ $state != failed ]]; then continue
@@ -439,6 +488,9 @@ while read -r unit _ state _; do
 done < <(systemctl list-units --all --state=inactive,failed,activating --full --plain --no-legend)
 
 if [[ $what == --undo ]]; then
+  if [[ -n ${changes[mounts]-} ]]; then
+    python3 -IS "$LIVE_FILES" back mounts "$new" "${ran[@]}" || exit 1
+  fi
   if { [[ $new == "$default" ]] || keep "$new" --switch-generation "$before"; } >>"$log" 2>&1 && switch "$new" back >>"$log" 2>&1; then
     report_home
     say "back on $new"
@@ -459,7 +511,7 @@ fi
 for unit in "$new"/units/*.wants/*.service; do
   unit=${unit##*/}
   state=/var/lib/${unit%.service}/agos-state
-  if [[ -e $state && $(<"$state") != running ]] && unchanged "$unit"; then known+=$'\n'$unit; fi
+  if local_path "$state" && [[ -e $state && $(<"$state") != running ]] && unchanged "$unit"; then known+=$'\n'$unit; fi
 done
 # systemd-analyze also reports warnings with a zero exit code.
 if [[ -n $verifier ]] && { ! wait "$verifier" || [[ -s $log ]]; }; then

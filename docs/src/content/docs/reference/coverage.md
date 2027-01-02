@@ -82,7 +82,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U17 | give a name an address, choose the DNS servers, and add another source of names, such as mDNS | 889 | ⬜ |
 | U18 | use a device without root, or start a service when it appears: a phone, a USB or serial port, a camera | 793 | ✅ |
 | U19 | choose the kernel and its start parameters, from those that CI built | 906 | ⬜ |
-| U20 | mount a disk, a folder, a network share or several disks as one (RAID, LVM), and start without it when it is missing | 1,022 | ⬜ |
+| U20 | mount a disk, a folder, a network share or several disks as one (RAID, LVM), and start without it when it is missing | 1,022 | ✅ |
 | U21 | set the time zone and the language | 1,061 | ✅ |
 | U22 | have a database for a project, ready with a user and a password file | 330 | ✅ |
 | U23 | set a fixed address or a wireless network, without losing the machine when it is wrong | 1,062 | ⬜ |
@@ -90,7 +90,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U25 | start the containers of a project with Docker commands, Compose files and the Docker socket, without root | 885 | ✅ |
 | U26 | give one program more rights than its user has (setuid or a capability), and not the whole command | 146 | ⬜ |
 | U27 | add the driver libraries for graphics, video and computing on a GPU or NPU, for programs and containers | 895 | ⬜ |
-| U28 | choose where the memory goes when it is full: a swap file, a swap disk or compressed memory | 947 | ⬜ |
+| U28 | choose where the memory goes when it is full: a swap file, a swap disk or compressed memory | 947 | ✅ |
 | U29 | have an encrypted disk on a machine that still starts again without a person, and reach it over the network when that fails | 390 | ⬜ |
 | U30 | give a service a key by its name, as a file or a variable, and the new value after a change | 700 | ✅ |
 | U31 | keep copies of a folder or a database on another machine, and bring one file back | 361 | ✅ |

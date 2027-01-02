@@ -266,6 +266,7 @@ pub fn problems(machine: Machine) -> Vec<Invalid> {
     }
     check_ports(machine, m, services, mut found)
     check_nix(machine, mut found)
+    check_mounts(mut found, machine, places(machine, 0) { p => p.mounts.len() })
     service_problems(m, services, paths, mut found)
     if m.watchdog_secs > 0 && m.watchdog_secs < 10 {
         found.push(.WatchdogTooShort { name: m.name.clone(), secs: m.watchdog_secs })

@@ -10,6 +10,11 @@ priv fn live_folder(path: str, rules: Map<str, str>) -> str {
     if path == "files/nix/agos.conf" { return "nix" }
     if path == "files/ssh/sshd_config" { return "sshd" }
     if path == "files/systemd/system.conf.d/50-agos-env.conf" { return "env" }
+    if path == "agos/mounts" || (path.starts_with("units/") &&
+        (path.ends_with(".mount") || path.ends_with(".device.d/zz-agos.conf") ||
+        (path.starts_with("units/raid-") && path.ends_with(".service")))) { return "mounts" }
+    if path == "agos/swap" || path == "files/systemd/zram-generator.conf" ||
+        (path.starts_with("units/") && (path.ends_with(".swap") || path.ends_with(".d/zz-agos-swap.conf"))) { return "swap" }
     ""
 }
 

@@ -33,6 +33,7 @@ pub struct Machine {
     pub agent_memory_percent: u64
     pub home: Home = empty_home()
     pub parts: Vec<Part> = []
+    pub swap: Vec<Swap> = []
 }
 
 @derive(Eq, Show)

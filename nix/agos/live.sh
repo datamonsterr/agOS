@@ -69,7 +69,7 @@ live_folders() { # check|apply|back NEW OLD...
   shift 2
   for folder in "${!changes[@]}"; do
     case $folder in
-      ports | session | etc | modules | sysctl | tmpfiles | udev | dbus | sshd | nix | env) ;;
+      ports | session | etc | modules | sysctl | tmpfiles | udev | dbus | sshd | nix | env | mounts | swap) ;;
       *) echo "unknown live step $folder" >&2; return 1 ;;
     esac
   done
@@ -82,10 +82,19 @@ live_folders() { # check|apply|back NEW OLD...
       break
     done
   fi
+  if [[ $mode == check && ( -n ${changes[mounts]-} || -s $new/agos/mounts ) ]]; then steps+=(mounts); fi
+  if [[ -n ${changes[swap]-} ]]; then steps+=(swap); fi
   for folder in modules sysctl tmpfiles udev dbus sshd; do
     [[ -z ${changes[$folder]-} ]] || steps+=("$folder")
   done
   ((${#steps[@]} == 0)) || python3 -IS "$LIVE_FILES" "$mode" "${steps[*]}" "$new" "$@"
+}
+
+switch_mounts() { # apply|back NEW OLD...
+  local mode=$1 new=$2
+  shift 2
+  [[ -n ${changes[mounts]-} ]] || return 0
+  python3 -IS "$LIVE_FILES" "$mode" mounts_switch "$new" "$@"
 }
 
 # Commands in this manager need the agent's bus and runtime directory.
@@ -160,7 +169,7 @@ user_units() { # SYSTEM BACK FROM...
       [[ -z ${seen[$unit]-} ]] || continue
       seen[$unit]=1
       personal=~agent/.config/systemd/user/$unit
-      if [[ -L $personal || -e $personal ]]; then
+      if ! local_path "$personal" || [[ -L $personal || -e $personal ]]; then
         known=
         for from in "$@"; do [[ ! -f $from/home/units/$unit ]] || known=1; done
         if [[ -z $known$back ]]; then
@@ -310,7 +319,8 @@ start_steps() {
     [[ ! -e /run/agos-steps ]] || rm -f /run/agos-steps
     return
   fi
-  if [[ -e ~agent/.config/systemd/user/agos-steps.service || -L ~agent/.config/systemd/user/agos-steps.service ]]; then return 0; fi
+  local personal=~agent/.config/systemd/user/agos-steps.service
+  if ! local_path "$personal" || [[ -L $personal || -e $personal ]]; then return 0; fi
   [[ -n $session_uid ]] || session_uid=$(id -u agent) || return 1
   while read -r name _; do names+=("$name"); done <"$new/home/steps"
   if user_ctl --no-block start agos-steps.service; then
