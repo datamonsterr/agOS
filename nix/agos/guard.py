@@ -1362,12 +1362,13 @@ def watch():
                     ways, new, cursor = one_look(trial, cursor, LOOK if home else min(LOOK, max(4, (due or seen + trial["network"]) - at)))
                 reused = None
                 heartbeat()
+                interactive = {fingerprint(k) for k in (ways["keys"] if ways["measured"] else named_keys())} if new else set()
                 for when, key, _ in new:
                     if when > CURRENT.lstat().st_mtime >= came.get(key, 0):
                         say(f"somebody logged in to this system with {key or 'something else than a key'}")
                     came[key] = max(when, came.get(key, 0))
-                    # When even we get nothing after the login, nobody does.
-                    if ways["own"] != -1 and ago(when) > seen:
+                    # Only a login with an interactive key advances seen.
+                    if key in interactive and ways["own"] != -1 and ago(when) > seen:
                         seen, looks, key_due = ago(when), 0, None
             with lock(SWITCH_LOCK, wait=False) as free:
                 trial = load()
@@ -1426,8 +1427,11 @@ def watch():
                 if uptime() > at + 1 and ways["own"] != -1:
                     # It took a while. Who came meanwhile moves the time, and the next look reads that.
                     with within(1):
-                        if logins(cursor)[0]:
-                            continue
+                        recent = logins(cursor)[0]
+                        if recent:
+                            allowed_keys = {fingerprint(k) for k in (ways["keys"] if ways["measured"] else named_keys())}
+                            if any(key in allowed_keys for _, key, _ in recent):
+                                continue
                 if step == "restart":
                     if restart(trial):
                         return

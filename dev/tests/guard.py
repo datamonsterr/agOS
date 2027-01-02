@@ -169,7 +169,7 @@ class Machine:
 
     def ways(self, can):
         level = 2 if can else 0
-        return {"at": self.now, "boot": g.read(g.BOOT), "system": self.system(), "others": {}, "routers": [["eth0", "router"]], "keys": self.keys.get(self.system(), ["key"]), "knows": True,
+        return {"at": self.now, "boot": g.read(g.BOOT), "system": self.system(), "others": {}, "routers": [["eth0", "router"]], "keys": self.keys.get(self.system(), [KEYS["old"]]), "knows": True,
                 "default": ["4"], "client": "", "measured": True, "why": "", "own": level if self.fault_is == "machine" else 2, "cards": {"eth0": {"up": True, "carrier": True, "addresses": {"4": "a"}, "logins": {"4": level if self.fault_is == "machine" else 2}}}}
 
     def look(self, before=None):
@@ -1954,10 +1954,37 @@ def sshd_policy_filters_owner_keys():
     check("healthy RSA owner key stays live", end == "over" and m.system() == s_rsa_ok2 and not m.activations, (end, m.system(), m.activations))
 
 
+def restricted_logins_do_not_defer_rollback():
+    """Repeated logins with a restricted (non-interactive) key or unnamed login must not advance seen and defer rollback."""
+    # 1. Exact review repro: restricted key ("wrong", excluded from BAD's interactive keys) logs in every 20 s.
+    m = Machine(refuses=[BAD], fault="key", keys={GOOD: [KEYS["old"]], BAD: [KEYS["new"]]})
+    m.enter("old")
+    trial_of(m, BAD)
+    m.events = [(m.now + i, lambda m=m: m.enter("wrong")) for i in range(10, 410, 20)]
+    end = m.watch(350)
+    check("restricted key logins do not postpone rollback", end == "over" and m.system() == GOOD and m.activations >= 1, (end, m.system(), m.activations))
+
+    # 2. Unnamed key login (e.g. password / no fingerprint) also must not postpone rollback.
+    m = Machine(refuses=[BAD], fault="key", keys={GOOD: [KEYS["old"]], BAD: [KEYS["new"]]})
+    m.enter("old")
+    trial_of(m, BAD)
+    m.events = [(m.now + i, lambda m=m: m.logins_.append((m.time(), "", "192.0.2.9"))) for i in range(10, 410, 20)]
+    end = m.watch(350)
+    check("unnamed logins do not postpone rollback", end == "over" and m.system() == GOOD and m.activations >= 1, (end, m.system(), m.activations))
+
+    # 3. Opposite fault: a real login with the new interactive key keeps the good change live.
+    m = Machine(keys={GOOD: [KEYS["old"]], BAD: [KEYS["new"]]})
+    m.enter("old")
+    trial_of(m, BAD)
+    m.events = [(m.now + 15, lambda m=m: m.enter("new"))]
+    end = m.watch(500)
+    check("interactive key login keeps good change", end == "over" and m.system() == BAD and not m.activations, (end, m.system(), m.activations))
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
