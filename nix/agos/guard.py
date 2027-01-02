@@ -1180,10 +1180,12 @@ def begin(new, by):
     seen = float(read(SEEN) or 0) if old else 0
     key_since = old["key_since"] if old and old.get("key_since") and seen <= old["key_since"] else now
     same_keys = bool(old) and set(had) == set(stay)
-    kept_fps = {fingerprint(k) for k in set(had) & set(stay)}
+    kept = set(had) & set(stay)
+    kept_fps = {fingerprint(k) for k in kept}
     confirmed = {fp: {**info, "system": new} for fp, info in ((old or {}).get("confirmed") or {}).items()
                  if info.get("system") == current and fp in kept_fps}
-    if old and kept_fps - confirmed.keys():
+    unproven = kept if not old or old["ways"]["others"] else kept - set(old["ways"].get("proven", ()))
+    if old and {fingerprint(k) for k in unproven} - confirmed.keys():
         since_key = old.get("keyed") or CURRENT.lstat().st_mtime
         with within(1):
             recent = logins(None, since=since_key)[0]

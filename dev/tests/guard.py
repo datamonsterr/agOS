@@ -2930,6 +2930,36 @@ def begin_reads_logins_only_since_keyed():
             check("begin() keeps within(1) bound on journalctl", jbounds[0] <= 1.0, jbounds[0])
         check("login in the same integer second after since_key still confirms key",
               fp_new in (g.load().get("confirmed") or {}), g.load().get("confirmed"))
+
+        # Unchanged already-proven key (no peers): undo/second apply must skip journalctl completely.
+        m2 = Machine(keys={GOOD: [KEYS["old"]], sys_b: [KEYS["old"]]})
+        g.named_keys = lambda system="", *_: dict.fromkeys(m2.keys[system or m2.system()], "owner")
+        m2.enter("old")
+        trial_of(m2, sys_b)
+        jcmds2 = []
+        g.logins = real_logins
+        g.run = lambda *c, **k: (jcmds2.append(c), subprocess.CompletedProcess(c, 0, "-- cursor: c0\n", ""))[1] if c[0] == "journalctl" else Machine.run(m2, *c, **k)
+        m2.until = m2.now + 500
+        m2.begin(GOOD, "undo")
+        check("undo with already-proven unchanged key skips journalctl", jcmds2 == [], jcmds2)
+
+        # Narrowed from= on a previously proven key is a distinct key string and must still check journalctl.
+        wide = f'from="192.0.2.0/24" {KEYS["old"]}'
+        narrow = f'from="192.0.2.9" {KEYS["old"]}'
+        m3 = Machine(keys={GOOD: [wide], sys_b: [narrow], sys_bc: [narrow, key_c]})
+        g.named_keys = lambda system="", *_: dict.fromkeys(m3.keys[system or m3.system()], "owner")
+        m3.enter("old")
+        trial_of(m3, sys_b)
+        jcmds3 = []
+        g.logins = real_logins
+        g.run = lambda *c, **k: (
+            (jcmds3.append(c), subprocess.CompletedProcess(c, 0, "-- cursor: c0\n", ""))[1] if c[0] == "journalctl"
+            else subprocess.CompletedProcess(c, 0, json.dumps([{"ifname": "eth0", "addr_info": [{"local": "192.0.2.1"}]}]), "") if c[:3] == ("ip", "-j", "addr")
+            else Machine.run(m3, *c, **k)
+        )
+        m3.until = m3.now + 500
+        m3.begin(sys_bc)
+        check("narrowed from= on proven key still checks journalctl", len(jcmds3) == 1, jcmds3)
     finally:
         g.named_keys = real_named
 
