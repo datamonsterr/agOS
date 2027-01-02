@@ -132,25 +132,29 @@ jobs:
               if not old:
                   shell = shell.replace('some agos-box | cut -d" " -f1-3 | sed "s/^/mount /"', r'LC_ALL=C awk "/agos-box/ {print \"mount\", \$1, \$2, \$3}"')
                   shell = shell.replace('some netns- | sed "s/^/network /"', r'awk "/netns-/ {print \"network\", \$0}"')
-                  if version.startswith("single"):
-                      root = "ps -eo pid=,ppid=,uid=,comm="
-                      shell = shell.replace("sudo " + root + " | sudo bash", "sudo bash")
+                  root = "ps -eo pid=,ppid=,uid=,comm="
+                  shell = shell.replace("sudo " + root + " | sudo bash", "sudo bash")
+                  if version.startswith("fd"):
+                      shell = shell.replace("  for tool in ps", "  exec 4< <(" + root + ") || exit 1\n  reader=$!\n  for tool in ps")
+                      shell = shell.replace("  fi\n' bash", "  fi <&4 || exit 1\n  wait \"$reader\"\n' bash")
+                  else:
                       shell = shell.replace("  for tool in ps", "  " + root + " | {\n  for tool in ps")
                       shell = shell.replace("  fi\n' bash", "  fi\n  }\n' bash")
-                  if version.endswith("-defer"):
+                  if "last" in version:
+                      shell = shell.replace("  set -o pipefail\n", "  set -o pipefail\n  shopt -s lastpipe\n")
+                  if "path" in version:
+                      shell = shell.replace("sudo bash", 'sudo "$BASH"')
+                  if "defer" in version:
                       shell = shell.replace("{ sudo ", "{ output=$(sudo ", 1)
                       shell = shell.replace(' | grep -vE ', r') || exit 1; printf "%s\n" "$output" | grep -vE ')
-                  if "split" in version or "late" in version or "early" in version:
-                      shell = shell.replace("    look ls -d", "  }\n  containers() {\n    look ls -d")
-                      shell = shell.replace("    lsns -nr", "  }\n  networks() {\n    lsns -nr")
-                      shell = shell.replace("    [[ $1 == things", "  }\n  files() {\n    [[ $1 == things")
-                      if "early" in version:
-                          schedule = 'list </dev/null\n      { containers </dev/null; files "$1" </dev/null; cat; } | { networks </dev/null; cat; }'
-                      elif "split" in version:
-                          schedule = 'list </dev/null\n      { containers </dev/null; cat; } | { networks </dev/null; cat; } | { files "$1" </dev/null; cat; }'
-                      else:
-                          schedule = 'list </dev/null\n      containers </dev/null\n      { networks </dev/null; cat; } | { files "$1" </dev/null; cat; }'
-                      shell = shell.replace('list "$1" </dev/null && cat;', schedule)
+                  if "capture" in version:
+                      shell = shell.replace(' | grep -vE ', r' | { mapfile -t output || exit 1; printf "%s\n" "$' + '{output[@]}"; } | grep -vE ')
+                      shell = shell.replace('; } | grep -vE ', ' | grep -vE ').replace(' | sort ||', ' | sort; } ||')
+                  # Let lsns finish before more short-lived commands run, then start files and named networks together.
+                  shell = shell.replace("    look ls /run/user", "    {\n    look ls /run/user")
+                  shell = shell.replace("    [[ $1 == things", "    } | {\n    [[ $1 == things")
+                  shell = shell.replace("  }\n  if [[ -n $4 ]]", "      cat\n    }\n  }\n  if [[ -n $4 ]]")
+                  shell = shell.replace(r'lsns -nr -t net -o UID,NS | awk "\$1 >= 1000 {print \"network\", \$2}" || exit 1', r'lsns -nr -t net -o UID,NS | awk "\$1 >= 1000 {print \"network\", \$2}" || { echo "lsns failed: $' + '{PIPESTATUS[*]}" >&2; exit 1; }')
               # Time ps in the same root wrapper on both sides, and report the outer command's return separately.
               ps_timer = timer.replace('timed()', 'timed_ps()').replace('echo "$1 start', 'echo "call start').replace('echo "$1 end', 'echo "call end')
               if "sudo ps -eo" in shell:
@@ -182,7 +186,7 @@ jobs:
               keys = ["call", "ps", "cat", "containers", "lsns", "netns", "ss"] + (["find"] if kind == "all" else [])
               cols = [k + "-" + edge for k in keys for edge in ("start", "end")]
               cols.append("total")
-              versions = ["old", "double", "double-early", "double-split", "double-late", "double-early-defer", "single-early", "single-early-defer"]
+              versions = ["old", "pipe-defer", "pipe-last-defer", "pipe-path-defer", "pipe-capture", "fd-defer", "fd-last-defer", "fd-path-defer"]
               commands = {name: command(kind, name) for name in versions}
               pairs = []
               print("columns", kind, *cols, flush=True)
