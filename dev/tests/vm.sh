@@ -209,16 +209,16 @@ refuse_pre_switch() { # LABEL PARTS_BLOOD PATTERN
 }
 
 refuses_bad_vm_names_and_inputs() {
-  refuse_pre_switch "shell semicolon in name" "vm(\"a;id\", \"$work_dir/box.qcow2\", 128, [])" "a;id|name" || return
-  refuse_pre_switch "command substitution in name" "vm(\"a\$\$(id)\", \"$work_dir/box.qcow2\", 128, [])" 'a\$\(id\)' || return
-  refuse_pre_switch "systemd specifier in name" "vm(\"a%i\", \"$work_dir/box.qcow2\", 128, [])" "a%i|name" || return
-  refuse_pre_switch "space in name" "vm(\"a b\", \"$work_dir/box.qcow2\", 128, [])" "a b|name" || return
-  refuse_pre_switch "relative disk path" "vm(\"box\", \"relative.qcow2\", 128, [])" "relative\\.qcow2|disk" || return
+  refuse_pre_switch "shell semicolon in name" "vm(\"a;id\", \"$work_dir/box.qcow2\", 256, [])" "a;id|name" || return
+  refuse_pre_switch "command substitution in name" "vm(\"a\$\$(id)\", \"$work_dir/box.qcow2\", 256, [])" 'a\$\(id\)' || return
+  refuse_pre_switch "systemd specifier in name" "vm(\"a%i\", \"$work_dir/box.qcow2\", 256, [])" "a%i|name" || return
+  refuse_pre_switch "space in name" "vm(\"a b\", \"$work_dir/box.qcow2\", 256, [])" "a b|name" || return
+  refuse_pre_switch "relative disk path" "vm(\"box\", \"relative.qcow2\", 256, [])" "relative\\.qcow2|disk" || return
   refuse_pre_switch "zero memory" "vm(\"box\", \"$work_dir/box.qcow2\", 0, [])" "memory|0" || return
 }
 
 guest_boots_uefi_and_networks() {
-  apply_vm "vm(\"box\", \"$work_dir/box.qcow2\", 128, [$guest_port_a])" || return
+  apply_vm "vm(\"box\", \"$work_dir/box.qcow2\", 256, [$guest_port_a])" || return
 
   local body boot_timeout=30 base_kernel out
   [[ $accel == tcg ]] && boot_timeout=60
@@ -308,7 +308,7 @@ SH
 
 unrelated_switch_keeps_pid_and_changed_switch_restarts() {
   # Switch changing only an unrelated file: VM must keep its exact PID and guest boot_id.
-  apply_vm "vm(\"box\", \"$work_dir/box.qcow2\", 128, [$guest_port_a]), Part { files: [File { path: \"/etc/agos-vm-note/note.txt\", text: \"unchanged-vm\\n\" }] }" || return
+  apply_vm "vm(\"box\", \"$work_dir/box.qcow2\", 256, [$guest_port_a]), Part { files: [File { path: \"/etc/agos-vm-note/note.txt\", text: \"unchanged-vm\\n\" }] }" || return
   local pid_after body_after
   pid_after=$(in_vm 'systemctl show -P MainPID vm-box.service' </dev/null) || return
   body_after=$(wait_guest_info "$guest_port_a" 10) || return
@@ -323,7 +323,7 @@ unrelated_switch_keeps_pid_and_changed_switch_restarts() {
   in_vm 'grep -Fxq unchanged-vm /etc/agos-vm-note/note.txt' </dev/null || return
 
   # Switch changing memory and port: VM must restart with new PID, more RAM, new port, and persisted efivar.
-  apply_vm "vm(\"box\", \"$work_dir/box.qcow2\", 192, [$guest_port_b]), Part { files: [File { path: \"/etc/agos-vm-note/note.txt\", text: \"unchanged-vm\\n\" }] }" || return
+  apply_vm "vm(\"box\", \"$work_dir/box.qcow2\", 384, [$guest_port_b]), Part { files: [File { path: \"/etc/agos-vm-note/note.txt\", text: \"unchanged-vm\\n\" }] }" || return
   local pid_new body_new mem_new boot_timeout=30
   [[ $accel == tcg ]] && boot_timeout=60
   pid_new=$(in_vm 'systemctl show -P MainPID vm-box.service' </dev/null) || return
@@ -339,7 +339,7 @@ unrelated_switch_keeps_pid_and_changed_switch_restarts() {
   fi
   mem_new=$(kv "$body_new" mem_kb)
   if ((mem_new <= saved_mem_kb + 20000)); then
-    echo "expected guest memory to rise after 128->192 MB switch: $saved_mem_kb -> $mem_new KB" >&2
+    echo "expected guest memory to rise after 256->384 MB switch: $saved_mem_kb -> $mem_new KB" >&2
     return 1
   fi
   if [[ $(kv "$body_new" efivar) != "$saved_efivar" ]]; then
@@ -360,7 +360,7 @@ missing_disk_dup_disk_and_taken_port() {
   before=$(in_vm 'readlink /run/current-system' </dev/null) || return
 
   # Missing disk file must fail and roll back without creating the missing file.
-  apply_vm "vm(\"box\", \"$work_dir/box.qcow2\", 192, [$guest_port_b]), vm(\"missing\", \"$missing_disk\", 128, [])" "[]" 45 >"$state/vm-missing" 2>&1 || rc=$?
+  apply_vm "vm(\"box\", \"$work_dir/box.qcow2\", 384, [$guest_port_b]), vm(\"missing\", \"$missing_disk\", 256, [])" "[]" 45 >"$state/vm-missing" 2>&1 || rc=$?
   if ((rc == 0)); then
     cat "$state/vm-missing" >&2
     echo "missing disk unexpectedly succeeded" >&2
@@ -373,7 +373,7 @@ missing_disk_dup_disk_and_taken_port() {
 
   # Disk already in use by vm-box must fail to start a second guest.
   rc=0
-  apply_vm "vm(\"box\", \"$work_dir/box.qcow2\", 192, [$guest_port_b]), vm(\"dup\", \"$work_dir/box.qcow2\", 128, [])" "[]" 45 >"$state/vm-dup" 2>&1 || rc=$?
+  apply_vm "vm(\"box\", \"$work_dir/box.qcow2\", 384, [$guest_port_b]), vm(\"dup\", \"$work_dir/box.qcow2\", 256, [])" "[]" 45 >"$state/vm-dup" 2>&1 || rc=$?
   if ((rc == 0)); then
     cat "$state/vm-dup" >&2
     echo "second guest on same disk unexpectedly succeeded" >&2
@@ -391,7 +391,7 @@ missing_disk_dup_disk_and_taken_port() {
   in_vm "systemd-run --quiet --user --unit=agos-vm-port-holder python3 -c \"import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(('127.0.0.1',$taken_port)); s.listen(1); time.sleep(120)\"" </dev/null || return
   sleep 0.3
   rc=0
-  apply_vm "vm(\"box\", \"$work_dir/box.qcow2\", 192, [$guest_port_b]), vm(\"taken\", \"$work_dir/taken.qcow2\", 128, [$taken_port])" "[]" 45 >"$state/vm-taken" 2>&1 || rc=$?
+  apply_vm "vm(\"box\", \"$work_dir/box.qcow2\", 384, [$guest_port_b]), vm(\"taken\", \"$work_dir/taken.qcow2\", 256, [$taken_port])" "[]" 45 >"$state/vm-taken" 2>&1 || rc=$?
   in_vm 'systemctl --user stop agos-vm-port-holder >/dev/null 2>&1 || true' </dev/null || true
   if ((rc == 0)); then
     cat "$state/vm-taken" >&2
@@ -470,6 +470,7 @@ sudo systemctl stop "$unit" >/dev/null 2>&1 || true
 rm -rf "$state_dir"
 if [[ $ok != 1 ]]; then
   sudo journalctl -b -u "$unit" -n 20 --no-pager >&2 || true
+  tail -n 40 "$state_dir"/*.log 2>/dev/null >&2 || true
   echo "vm-box start command did not boot under TCG with /dev/kvm inaccessible" >&2
   exit 1
 fi
@@ -518,7 +519,7 @@ sigkill_qemu_recovers_and_keeps_disk() {
 
 throwaway_vm_and_host_restart() {
   # Start a throwaway guest using the two documented steps: qemu_kvm in packages, and systemd-run --user.
-  apply_vm "vm(\"box\", \"$work_dir/box.qcow2\", 192, [$guest_port_b]), Part { packages: [\"qemu_kvm\"], files: [File { path: \"/etc/agos-vm-note/note.txt\", text: \"unchanged-vm\\n\" }] }" || return
+  apply_vm "vm(\"box\", \"$work_dir/box.qcow2\", 384, [$guest_port_b]), Part { packages: [\"qemu_kvm\"], files: [File { path: \"/etc/agos-vm-note/note.txt\", text: \"unchanged-vm\\n\" }] }" || return
   local out boot_timeout=30
   [[ $accel == tcg ]] && boot_timeout=60
   out=$(remote_bash "$work_dir" "$throwaway_port" "$accel" <<'SH'
@@ -535,7 +536,7 @@ accel_flag=(-accel tcg)
 systemctl --user stop throwaway-vm >/dev/null 2>&1 || true
 systemctl --user reset-failed throwaway-vm >/dev/null 2>&1 || true
 systemd-run --quiet --user --unit=throwaway-vm \
-  "$qemu_bin" "${accel_flag[@]}" -m 128 -nographic \
+  "$qemu_bin" "${accel_flag[@]}" -m 256 -nographic \
   -drive if=pflash,format=raw,readonly=on,file="$code" \
   -drive if=pflash,format=raw,file="$vars_copy" \
   -drive file="$work_dir/throwaway.qcow2",format=qcow2,if=virtio \
@@ -594,7 +595,7 @@ stop_normal_and_deaf_guest() {
 
   # Replace vm-box with vm-deaf: vm-box listens to ACPI power button so it must stop quickly (< 20 s).
   start_s=$SECONDS
-  apply_vm "vm(\"deaf\", \"$work_dir/deaf.qcow2\", 128, [$deaf_port])" || return
+  apply_vm "vm(\"deaf\", \"$work_dir/deaf.qcow2\", 256, [$deaf_port])" || return
   elapsed=$((SECONDS - start_s))
   echo "--    normal guest stop + deaf guest apply took ${elapsed}s"
   if ((elapsed > 35)); then
