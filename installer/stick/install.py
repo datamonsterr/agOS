@@ -13,6 +13,7 @@ import disks
 import net
 
 ROOT = "/mnt/agos"
+ROOT_IMAGE = "/iso/agos-root.sfs"
 TOOLS = os.environ.get("AGOS_INSTALLER", "")  # the folder of the configuration tools
 # The partition agos-new gets the name agos-root in the last step. So an install that was cut off is not
 # taken for a machine that has agOS.
@@ -72,11 +73,57 @@ def look_once_more(shown, seen=None):
     return raw
 
 
-def prepare(shown, kind, step, seen=None, before_erase=lambda: None):
+def check_root_image():
+    """Verify the stick's boot integrity check did not fail before erasing any disk."""
+    verify = subprocess.run(
+        ["systemctl", "show", "-P", "Result", "agos-root-image-verify.service"],
+        capture_output=True, text=True,
+    )
+    if verify.returncode == 0 and verify.stdout.strip() not in ("", "success"):
+        raise Failed("the USB stick root image failed integrity verification. Re-flash the stick")
+
+
+def stream_root_image(part, progress, log):
+    """Omarchy-style fast install: stream the pre-built XFS root image onto `part` in parallel,
+    assign a fresh UUID, mount, and expand XFS to fill the entire partition."""
+    # Stop background warm-up and boot verify so nothing competes for USB reads while streaming
+    # (pages already read stay hot in RAM, and agos-image-write verifies every block's XXH64).
+    subprocess.run(["systemctl", "stop", "agos-cache-warm.service", "agos-root-image-verify.service"], capture_output=True)
+    with subprocess.Popen(
+        ["agos-image-write", "write", ROOT_IMAGE, part],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+    ) as writer:
+        last = ""
+        for line in writer.stdout:
+            line = line.rstrip()
+            word, _, rest = line.partition(" ")
+            if word == "progress" and rest.split(" ")[0].isdigit():
+                percent, _, text = rest.partition(" ")
+                if progress:
+                    # Map 0..100 of image write into 5..75% of overall install progress.
+                    progress(5 + int(percent) * 70 // 100, text)
+            elif line:
+                last = line
+                if log:
+                    log(line)
+    if writer.returncode:
+        raise Failed(last or f"agos-image-write ended with {writer.returncode}")
+    # Fresh unique UUID so no two machines installed from this stick ever share one.
+    run("xfs_admin", "-U", "generate", part)
+
+
+def prepare(shown, kind, step, seen=None, before_erase=lambda: None, progress=None, log=None):
     """`shown` is one of disks.internal(), as somebody has seen it. Nothing but this disk is ever written, and nothing before `before_erase`."""
     step("Erase the disk")
     unmount()
     disk = look_once_more(shown, seen)
+    use_image = os.path.isfile(ROOT_IMAGE)
+    if use_image:
+        check_root_image()
     device = os.path.realpath(disk["path"])
     before_erase()
     # The partitions first: a new file system at the same place would find the old one.
@@ -91,8 +138,12 @@ def prepare(shown, kind, step, seen=None, before_erase=lambda: None):
             os.fsync(disk.fileno())
     run("udevadm", "settle")
     parts = parts_of(device)
-    step("Make the file systems")
-    run("mkfs.xfs", "-q", "-f", "-L", "agos-root", parts["agos-new"])
+    if use_image:
+        step("Write agOS image")
+        stream_root_image(parts["agos-new"], progress, log)
+    else:
+        step("Make the file systems")
+        run("mkfs.xfs", "-q", "-f", "-L", "agos-root", parts["agos-new"])
     if kind == "uefi":
         run("mkfs.vfat", "-F", "32", "-n", "AGOS-BOOT", parts["agos-boot"])
     else:
@@ -100,6 +151,8 @@ def prepare(shown, kind, step, seen=None, before_erase=lambda: None):
     run("udevadm", "settle")
     os.makedirs(ROOT, exist_ok=True)
     run("mount", parts["agos-new"], ROOT)
+    if use_image:
+        run("xfs_growfs", ROOT)
     os.makedirs(f"{ROOT}/boot", exist_ok=True)
     run("mount", *(["-o", "umask=0077"] if kind == "uefi" else []), parts["agos-boot"], f"{ROOT}/boot")
     return device
@@ -151,7 +204,7 @@ def install(answers, secrets, shown, step, progress, log, seen=None, check_downl
                 net.psk_file(wifi["ssid"], wifi.get("password", ""))
             step("Look for the downloads")
             check_downloads(answers["bundle"])
-        device = prepare(shown, kind, step, seen, before_erase)
+        device = prepare(shown, kind, step, seen, before_erase, progress, log)
         begun(device)
         write_secrets(secrets, answers["bundle"] if answers else [])
         with subprocess.Popen(

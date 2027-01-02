@@ -87,6 +87,8 @@ if [[ $what != nix && $what != docs ]]; then
   start - installer-config python3 -B installer/test_config.py
   start - remote-install python3 -B installer/test_remote.py
   start - downloaded-server setup/test-server.sh
+  start - maker-agents setup/test-maker-agents.sh
+  start - agos-mcp python3 -B setup/test-mcp.py
   start - ports-load-when-they-change setup/test-live.sh
   start - coverage-tables setup/test-coverage.sh
   start S1.6 keep-only-faster-commits setup/test-try.sh
@@ -104,7 +106,7 @@ if [[ $what != nix && $what != docs ]]; then
   start - evals-are-protected setup/test-eval.sh
   # It runs this script on a broken copy.
   [[ -n ${AGOS_NO_NESTING:-} ]] || start S1.3 every-failure-at-once setup/test-refuse.sh
-  mapfile -t scripts < <(grep -slE '^#!.*(sh|bash)$' dev/* setup/* nix/agos/*; ls dev/tests/*.*sh boxes/*.sh installer/over_ssh/*.sh nix/server.sh nix/tailscale.sh)
+  mapfile -t scripts < <(grep -slE '^#!.*(sh|bash)$' dev/* setup/* nix/agos/*; ls dev/tests/*.*sh boxes/*.sh installer/over_ssh/*.sh nix/server.sh nix/maker-agents.sh nix/tailscale.sh)
   # In CI, a job of its own runs the rules, also for a change of the docs.
   [[ $what == config ]] || start - rules dev/rules
   start - shellcheck shellcheck --format=gcc "${scripts[@]}"
@@ -114,12 +116,13 @@ if [[ $what != nix && $what != docs ]]; then
 fi
 if [[ $what != config && $what != docs ]]; then
   start - installer-bundle setup/test-bundle.sh
+  start - stick-image-writer setup/test-image-write.sh
   start - stick-without-downloads nix build --quiet --no-link "path:$PWD#stick-closure-test"
   start - stick-mounts-its-partition stick_mounts_its_partition
   start - nixfmt bash -c 'nixfmt --check flake.nix $(find nix boxes installer -name "*.nix")'
   start - actionlint actionlint .github/workflows/*.yml
   start - zizmor zizmor --offline --quiet .github
-  start - python pyflakes boxes/*.py installer/*.py installer/stick/*.py setup/*.py dev/tests/stick.py nix/agos/guard.py dev/tests/guard.py
+  start - python pyflakes boxes/*.py installer/*.py installer/stick/*.py nix/agos/mcp.py setup/*.py dev/tests/stick.py nix/agos/guard.py dev/tests/guard.py
   start S5.1 every-state-of-a-trial python3 dev/tests/guard.py
   start S5.1 going-back-does-every-step setup/test-back.sh
   start - boot-menu-after-a-power-cut nix shell "path:$PWD#boot-tools" -c setup/test-boot.py

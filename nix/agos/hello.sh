@@ -46,17 +46,17 @@ if selected tailscale; then
     fi
   fi
 fi
-# These say themselves how they are, see nix/server.sh.
+# These say themselves how they are, see nix/server.sh and nix/maker-agents.sh.
 waits=
-for server in goat2 t3code orca; do
+for server in goat2 maker-agents t3code orca; do
   selected "$server" || continue
   case $(systemctl is-active "$server" || true) in
     active | activating) state=$(cat "/var/lib/$server/agos-state" 2>/dev/null || echo starting) ;;
     *) state="stopped. Start it with sudo systemctl start $server" ;;
   esac
-  printf '%-7s %s\n' "$server" "$state"
-  [[ $state == running ]] || waits=1
-  [[ $server != t3code || $state != running ]] || echo "        For the code that its web page asks for, run t3 pair"
+  printf '%-13s %s\n' "$server" "$state"
+  [[ $state == running || $state == ready ]] || waits=1
+  [[ $server != t3code || $state != running ]] || echo "              For the code that its web page asks for, run t3 pair"
 done
 login() {
   local command=$1

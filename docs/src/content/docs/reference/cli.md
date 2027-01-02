@@ -38,6 +38,7 @@ sidebar: { order: 1 }
 | `dev/vm metric [N]` | Report the 95th percentile over N edits (default 20) |
 | `dev/vm test [PART]` | Run all parts in fresh VMs or select one file from `dev/tests/` by basename without the extension |
 | `dev/stick` | Build the image of the USB stick that installs agOS: `.agos/agos-stick.iso` |
+| `dev/stick split` | Split `.agos/agos-stick.iso` into `<2 GB` parts and `SHA256SUMS` for GitHub Releases |
 | `dev/stick write DEVICE` | Erase a USB stick and write the image on it. Refuses any other disk |
 | `dev/stick test [PART...]` | Install virtual machines from the image: `first`, `again`, `second`, `data`. Takes 30 minutes, so CI does not run it |
 | `installer/remote USER@HOST` | Look at a machine that runs another Linux and print what an install of agOS would do. Changes nothing |
@@ -85,6 +86,7 @@ See the [machine schema](/agOS/reference/config-schema/) for fields checked duri
 | `agos guard` | Show which change is on trial, and why the last one went back. `agos guard accept` ends the trial. `agos guard skip` lets the next change go on without one, when the login cannot be tested |
 | `agos search WORD` | Search the local index by package or program name |
 | `agos evaluate [FOLDER]` | Print fleet JSON from a config directory (default current directory) |
+| `agos mcp` | Serve agOS system tools (`status`, `check`, `search`, `config_read`, `apply`, `undo`) over MCP stdio |
 | `agos-home check SYSTEM` | Report blocked home paths before a switch. Exit code 3 means a local file or its permissions need attention. `agos-home link SYSTEM` restores links and merges JSON settings as `agent` at boot, on a switch and on undo |
 | `agos-check` | Print each check with status, ID, name and time |
 | `agos-check --all` | Also start a container and exercise memory exhaustion |

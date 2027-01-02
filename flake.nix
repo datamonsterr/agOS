@@ -152,6 +152,7 @@
         base-uefi = uefi { };
         base-bios = bios { };
         inherit agos-install-system stick;
+        image-writer = stick.imageWriter;
         remote-system = import ./installer/over_ssh {
           inherit
             lib

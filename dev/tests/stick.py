@@ -21,7 +21,6 @@ import socket
 import subprocess
 import sys
 import time
-import zoneinfo
 
 IMAGE = pathlib.Path(sys.argv[1])
 SHARED = pathlib.Path("/agos")
@@ -51,8 +50,6 @@ UNITS = {
     "KillSignal=SIGHUP\nTimeoutStopSec=1\n",
     "systemd.unit-dropin.multi-user.target": "[Unit]\nWants=test-log.service test-console.service\n",
 }
-# As the page writes them, such as "America/New York".
-ZONES = {zone.replace("_", " ") for zone in zoneinfo.available_timezones() if "/" in zone and not zone.startswith("Etc/")}
 KEYS = {" ": "spc", "-": "minus", "/": "slash", ".": "dot", "+": "shift-equal", "=": "equal", "@": "shift-2", "_": "shift-minus", ":": "shift-semicolon"}
 
 
@@ -321,8 +318,10 @@ def saved(name):
 
 # Commands of each choice, to see that the machine has what was chosen, and nothing else.
 COMMANDS = {
-    "tailscale": "tailscale", "cloudflared": "cloudflared", "claude-code": "claude", "codex": "codex", "opencode": "opencode", "gemini-cli": "gemini", "pi": "pi", "qwen-code": "qwen",
-    "goose": "goose", "aider": "aider", "gh": "gh", "nodejs": "pnpm tsc", "bun": "bun", "python": "uv ruff", "c": "gcc", "chromium": "chromium", "containers": "docker-compose", "shell": "ast-grep",
+    "tailscale": "tailscale", "cloudflared": "cloudflared", "claude-code": "claude", "codex": "codex", "opencode": "opencode",
+    "deepseek-harness": "dsh", "gemini-cli": "gemini", "pi": "pi", "qwen-code": "qwen",
+    "goose": "goose", "aider": "aider", "mcp": "context7-mcp", "gh": "gh", "nodejs": "pnpm tsc", "bun": "bun",
+    "python": "uv ruff", "c": "gcc", "chromium": "chromium", "containers": "docker-compose", "shell": "ast-grep",
     "media": "ffmpeg", "rust": "cargo cargo-clippy rustfmt rust-analyzer", "go": "go gopls", "deno": "deno", "restic": "restic",
 }  # fmt: skip
 
@@ -346,7 +345,7 @@ def works(machine, name, chosen):
     servers = servers_of(chosen)
     if servers:
         states = " ".join(f"/var/lib/{s}/agos-state" for s in servers)
-        machine.wait_until(lambda: machine.ssh(f"cat {states}").stdout.split() == ["running"] * len(servers), 600)
+        machine.wait_until(lambda: all(s in ("running", "ready") for s in machine.ssh(f"cat {states}").stdout.split()) and len(machine.ssh(f"cat {states}").stdout.split()) == len(servers), 600)
     check = machine.ssh("agos-check")
     print("\n".join(f"     {line}" for line in check.stdout.splitlines()))
     assert check.returncode == 0, check.stdout + check.stderr
@@ -371,43 +370,13 @@ def identity(machine):
     return lines
 
 
-def turn(machine, one, at="recommended"):
-    """On the page for the software: goes from one line to another one, and presses Space there."""
-    lines = [*START, *(i["id"] for g in BUNDLE for i in g["items"]), "back", "continue"]
-    way = lines.index(one) - lines.index(at)
-    machine.key("down" if way > 0 else "up", times=abs(way))
-    machine.key("spc")
-
-
-def choose_software(machine):
-    """What the quick choices do, and then the choice of this test."""
-    count = lambda n: f"{n} of {sum(len(g['items']) for g in BUNDLE)} chosen"  # noqa: E731
-    # It starts at the option that is on. From another place these keys would choose something else.
-    turn(machine, "goat")
-    machine.picture("software-goat", count(len(START["goat"])))
-    turn(machine, "rust", "goat")
-    machine.picture("software-goat-rust", count(len(START["goat"]) + 2), without="Your own choice")
-    if CHOICE == "default":
-        turn(machine, "recommended", "rust")
-        machine.picture("software-recommended", count(len(START["recommended"])), without="Your own choice")
-        return START["recommended"]
-    turn(machine, "minimal", "rust")
-    turn(machine, "git", "minimal")
-    turn(machine, "shell", "git")
-    machine.picture("software-chosen", count(1))
-    return ["ssh"]
-
-
 def mouse_shows_when_it_moves(machine):
     still = machine.pixels()
-    # As a hand does it: the page cannot tell from the first event alone that something moved. It goes to the
-    # panel on the left: a box to tick gets darker under a mouse, also when the arrow is hidden.
     for _ in range(15):
         machine.mouse(-30, 0)
         time.sleep(0.1)
     machine.wait_until(lambda: machine.pixels() != still, 10)
-    machine.picture("mouse", "Software")
-    # The keys hide it again, so it was not there before.
+    machine.picture("mouse", "Install agOS")
     machine.key("down", "up")
     machine.wait_until(lambda: machine.pixels() == still, 10)
 
@@ -418,10 +387,13 @@ def proves(criterion):
 
 
 def no_program_that_only_its_maker_gives_away(machine):
-    """Their recipes may be there, and so may our own settings for them."""
-    downloads = json.loads(pathlib.Path("nix/downloads.json").read_text())
-    text = machine.shell("ls /nix/store | cat; echo looked")
-    names = [line[33:] for line in text.split() if len(line) > 33 and line[32] == "-" and not line.endswith(".drv")]
+    """Their recipes may be there, and so may our own settings for them — never their binaries."""
+    downloads = {
+        **json.loads(pathlib.Path("nix/downloads.json").read_text()),
+        **json.loads(pathlib.Path("nix/maker-agents.json").read_text()),
+    }
+    text = machine.shell("ls /nix/store; cat /iso/agos-root.paths 2>/dev/null || true; echo looked")
+    names = [os.path.basename(line)[33:] for line in text.split() if len(os.path.basename(line)) > 33 and os.path.basename(line)[32] == "-" and not line.endswith(".drv")]
     assert len(names) > 500, text[-2000:]
     bad = [n for n in names for d in downloads if re.match(rf"{re.escape(d)}-[0-9]", n)]
     assert not bad, f"these must not be on the stick: {bad}"
@@ -435,42 +407,21 @@ def first():
     new_disk("first")
     other = disk_with_data("first-other")
     before = fingerprint(other)
+    chosen = START["recommended"]
     with vm("first", "uefi", other=other) as machine:
-        # So slow that the page says for a while what it does.
-        machine.slow_disk(4 << 20)
         machine.wait_until(lambda: "graphical boot menu" in machine.log(), 60)
         machine.picture("menu", "Install agOS", "with safe graphics", "It starts by itself in")
         machine.slow_stick_when_linux_starts()
-        machine.wait_for("screen starting", 180)
-        machine.picture("starting", "Looking at this computer", "to see if it is empty")
-        assert "screen form" not in machine.log()
-        machine.slow_disk(0)
-        machine.wait_for("screen form", 60)
-        machine.picture("check", "Is this computer ready?", "Online, 192.0.2.15", without="The stick cannot keep")
+        machine.wait_for("screen form", 180)
+        machine.picture("install", "Install agOS", "Online, 192.0.2.15", "auto-updates on", "Test disk", "Old disk", without="The stick cannot keep")
         no_program_that_only_its_maker_gives_away(machine)
         # The page has a text and a way out when nothing answers it, and goes on by itself after that.
         machine.shell("systemctl stop agos-installer")
         machine.picture("no-answer", "The installer does not answer", "It tries again by itself", "restart the computer")
         machine.shell("systemctl start agos-installer")
-        machine.picture("check-again", "Is this computer ready?", "Online, 192.0.2.15")
-        machine.key("ret")
-        # It suggests a zone of the country that it is in. Without an answer from the network, it would stay "UTC".
-        machine.picture("machine", "Name and time zone", one_of=ZONES)
-        # The list of time zones opens over the page, goes to what somebody types, and closes.
-        machine.key("up", times=2)
-        machine.key("spc")
-        machine.type("asia/to")
-        machine.picture("time-zones", "Asia/Tokyo")
-        machine.key("esc")
-        # The name: select all of it, and type another one.
-        machine.key("up")
-        machine.key("ctrl-a")
-        machine.type("lab-1")
-        machine.picture("machine-named", "lab-1")
-        machine.key("ret")
+        machine.picture("install-again", "Install agOS", "Online, 192.0.2.15")
+        mouse_shows_when_it_moves(machine)
         # With two disks, none is chosen before a person does it. The one with data shows what it has.
-        machine.picture("disk", "Which disk?", "Everything on it is erased", "Test disk", "Old disk", "2 partitions", without="photos")
-        # Linux gives the names sda and sdb in any order, so the test looks which one comes first.
         machine.key("spc")
         time.sleep(1)
         data_first = any(plain("photos") in plain(way) for way in read(machine.look("disk-first")))
@@ -478,65 +429,23 @@ def first():
             machine.key("down", "spc")
         machine.picture("disk-with-data", "Microsoft reserved", "ext4", "photos")
         machine.key("down" if data_first else "up", "spc")
-        machine.picture("disk-chosen", "Test disk", without="photos")
-        machine.key("ret")
-        machine.picture("software", "Software", "Start with", "to download")
-        mouse_shows_when_it_moves(machine)
-        chosen = choose_software(machine)
-        if CHOICE == "default":
-            # The last page says it when something important is missing.
-            assert BUNDLE[-1]["items"][0]["id"] == "git"
-            turn(machine, "git")
-            machine.picture("software-changed", f"{len(chosen) - 1} of {sum(len(g['items']) for g in BUNDLE)} chosen", "to download")
-            above = len(START) + sum(len(g["items"]) for g in BUNDLE[:-1])
-            machine.key("up", times=above)
-            machine.picture("software-own", "Your own choice")
-            machine.key("down", times=above)
-            machine.key("ret")
-            machine.picture("access-first", "Who can reach it?", "laptop")
-            machine.key("ret")
-            machine.picture("summary-warns", "Ready to install", "cannot work on code without Git")
-            machine.key("esc")
-            machine.picture("access-back", "Who can reach it?")
-            machine.key("esc")
-            machine.picture("software-back", "Your own choice")
-            turn(machine, "git", "continue")
-        machine.key("ret")
-        machine.picture("access", "Who can reach it?", "laptop")
-        if "tailscale" in chosen:
-            machine.key("up", times=3)
-            machine.picture("access-tailscale", "Use a reusable key for more than one machine")
-            machine.key("down", times=3)
-        # Without its only key it cannot go on. With the key again, the page does not say so any more.
-        to_key = 6 + 2 * ("tailscale" in chosen)
-        machine.key("up", times=to_key)
-        machine.key("spc")
-        machine.key("down", times=to_key)
-        machine.key("ret")
-        machine.picture("access-no-key", "SSH needs a key")
-        machine.key("up")
-        machine.key("spc")
-        machine.picture("access-again", "Who can reach it?", "laptop", without="SSH needs a key")
-        machine.key("down", times=to_key)
-        machine.key("ret")
-        machine.picture("summary", "Ready to install", "lab-1", "SSH with 1 key", "Erase Test disk and install")
+        machine.picture("disk-chosen", "Erase Test disk and install", without="photos")
         started = time.monotonic()
         machine.key("ret")
         machine.wait_for("screen working", 20)
-        machine.picture("working", "Installing lab-1", "Leave the stick in")
-        machine.wait_for("screen done", 1500, also=["screen failed"])
+        machine.picture("working", "Installing agOS", "Leave the stick in")
+        machine.wait_for("screen done", 600, also=["screen failed"])
         print(f"--    first: installed in {time.monotonic() - started:.0f} s")
-        machine.picture("done", "lab-1 is ready", "192.0.2.15", "Use this stick for your other machines")
-        # The stick is still in, so the firmware has to choose the disk by itself.
-        works(machine, "lab-1", chosen)
+        machine.picture("done", "agos-1 is ready", "192.0.2.15", "Use this stick for your other machines")
+        works(machine, "agos-1", chosen)
         (WORK / "identity").write_text("\n".join(identity(machine)))
         machine.picture("first-start", *first_start(chosen))
         machine.switch_off()
     assert fingerprint(other) == before, "the other disk is not the same any more"
     other.unlink()
     answers = saved("answers.json")
-    assert (answers["name"], sorted(answers["bundle"]), len(answers["ssh_keys"])) == ("lab-1", sorted(chosen), 1), answers
-    assert [m["name"] for m in saved("machines.json")["machines"]] == ["lab-1"]
+    assert (answers["name"], sorted(answers["bundle"]), len(answers["ssh_keys"])) == ("agos-1", sorted(chosen), 1), answers
+    assert [m["name"] for m in saved("machines.json")["machines"]] == ["agos-1"]
     assert "secrets.json" not in on_stick("mdir", "-b", "::agos")
 
 
@@ -549,7 +458,7 @@ def again():
         time.sleep(40)
         assert not {"screen ask", "screen working"} & set(machine.log().splitlines())
         machine.pull_out()
-        works(machine, "lab-1", saved("answers.json")["bundle"])
+        works(machine, "agos-1", saved("answers.json")["bundle"])
     remove_disk("first")
 
 
@@ -560,15 +469,15 @@ def second():
         powered_on = time.monotonic()
         machine.picture("menu", "Install agOS", "with safe graphics", "It starts by itself in")
         machine.wait_for("screen countdown", 240, also=["screen form", "screen ask"])
-        machine.picture("countdown", "Installing agOS on this computer", "lab-2", "The disk is empty", "Press Enter to stop")
+        machine.picture("countdown", "Installing agOS on this computer", "agos-2", "The disk is empty", "Press Enter to stop")
         started = time.monotonic()
         machine.wait_for("screen working", 30)
         machine.picture("working", "Installing agOS", "Leave the stick in")
-        machine.wait_for("screen done", 1500, also=["screen failed"])
+        machine.wait_for("screen done", 600, also=["screen failed"])
         print(f"--    second: installed in {time.monotonic() - started:.0f} s")
-        machine.picture("done", "lab-2 is ready", "Pull out the stick")
+        machine.picture("done", "agos-2 is ready", "Pull out the stick")
         machine.pull_out()
-        works(machine, "lab-2", saved("answers.json")["bundle"])
+        works(machine, "agos-2", saved("answers.json")["bundle"])
         minutes = (time.monotonic() - powered_on) / 60
         print(f"--    second: from power on to a machine that passes its check in {minutes:.1f} minutes")
         machine.picture("first-start", *first_start(saved("answers.json")["bundle"]))
@@ -578,16 +487,16 @@ def second():
         # Only what an owner gets counts.
         if CHOICE == "default":
             proves("S10.1 empty-machine-in-15-minutes")
-    assert [m["name"] for m in saved("machines.json")["machines"]] == ["lab-1", "lab-2"]
+    assert [m["name"] for m in saved("machines.json")["machines"]] == ["agos-1", "agos-2"]
     remove_disk("second")
 
 
 def data():
     # The next free one, also when the part before this one has failed.
-    name = f"lab-{len(saved('machines.json')['machines']) + 1}"
+    name = f"agos-{len(saved('machines.json')['machines']) + 1}"
     new_disk("data")
-    # A stick with another configuration, written by hand: a start option of the page, and Rust.
-    bundle = [*START["goat"], "rust", *PRESETS["languages"]["rust"]]
+    # A stick with another configuration, written by hand: minimal plus Rust.
+    bundle = [*START["minimal"], "rust", *PRESETS["languages"]["rust"]]
     (WORK / "answers.json").write_text(json.dumps({**saved("answers.json"), "bundle": bundle}))
     on_stick("mcopy", "-o", WORK / "answers.json", "::agos/answers.json")
     raw = disk_with_data("data")

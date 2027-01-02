@@ -69,6 +69,7 @@ def check(answers, known):
         "timezone": zone,
         "ssh_keys": keys,
         "bundle": bundle,
+        "auto_update": answers.get("auto_update", True) is not False,
         "erase_without_asking": answers.get("erase_without_asking") is True,
     }
 

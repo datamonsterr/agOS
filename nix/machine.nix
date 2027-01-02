@@ -254,6 +254,10 @@ in
   system.nixos.label = lib.trim (builtins.readFile ../version.txt);
   environment.etc."agos/version".text = config.system.nixos.label;
   environment.etc."agos/server".source = ./server.sh;
+  environment.etc."agos/maker-agents".source = ./maker-agents.sh;
+  environment.etc."agos/maker-agents.json".text = builtins.toJSON (
+    lib.importJSON ./downloads.json // lib.importJSON ./maker-agents.json
+  );
   environment.etc."agos/tailscale".source = ./tailscale.sh;
   # Who may sign a release. setup/github.sh makes the key.
   environment.etc."agos/release.pub".source = lib.mkDefault ./release.pub;
@@ -380,6 +384,7 @@ in
     agos.evaluate
     agos.guard
     agos.home
+    agos.mcp
     agos.undo
     agos.check
     agos.activate

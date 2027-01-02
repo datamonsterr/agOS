@@ -8,6 +8,7 @@
   bases,
   packages,
   installer,
+  imageWriter,
   # What only its maker may give away.
   forbidden,
   ...
@@ -78,11 +79,17 @@ let
         mcopy -s -m -i $out agos ::
       '';
   closure = pkgs.callPackage ./closure.nix { } forbidden;
-  # What stays the same after an edit of the installer or of the base system. It takes minutes to
-  # compress, so it is in a file of its own.
+  # Omarchy-style pre-built XFS root image: base-uefi + base-bios + all default open-source tools
+  # and agents, pre-registered in Nix's SQLite DB and wrapped in a sealed zstd squashfs.
+  # Streamed directly onto the target root partition by agos-image-write, then grown with xfs_growfs.
+  rootImage = import ./root-image.nix {
+    inherit pkgs closure imageWriter;
+    roots = bases ++ packages;
+  };
+  # What stays the same after an edit of the installer or of the base system. The default target
+  # packages live inside rootImage (/iso/agos-root.sfs) with zero duplication on the stick.
   heavy = closure "agos-stick-heavy" (
-    packages
-    ++ [
+    [
       config.hardware.firmware
       config.nix.package
       config.system.modulesTree
@@ -111,7 +118,21 @@ let
       ''
         SOURCE_DATE_EPOCH=0 mksquashfs $(cat ${heavy}/store-paths) $out ${squashfs}
       '';
-  all = closure "agos-stick-all" (config.isoImage.storeContents ++ bases ++ packages);
+  all = closure "agos-stick-all" (config.isoImage.storeContents ++ bases);
+  cacheWarm = pkgs.writeShellScript "agos-cache-warm" ''
+    set -euo pipefail
+    image=/iso/agos-root.sfs
+    [[ -f $image ]] || exit 0
+    mem_avail_kb=$(${pkgs.gawk}/bin/awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
+    [[ -n $mem_avail_kb ]] || exit 0
+    half_kb=$((mem_avail_kb / 2))
+    headroom_kb=$((mem_avail_kb - 2097152))
+    budget_kb=$((headroom_kb > half_kb ? headroom_kb : half_kb))
+    ((budget_kb > 262144)) || exit 0
+    size_kb=$(${pkgs.coreutils}/bin/du -k -- "$image" | ${pkgs.coreutils}/bin/cut -f1)
+    ((size_kb <= budget_kb)) || exit 0
+    ${pkgs.coreutils}/bin/cat -- "$image" >/dev/null 2>&1 || true
+  '';
 in
 {
   imports = [
@@ -160,6 +181,18 @@ in
       {
         source = heavyStore;
         target = "/packages.squashfs";
+      }
+      {
+        source = "${rootImage}/agos-root.sfs";
+        target = "/agos-root.sfs";
+      }
+      {
+        source = "${rootImage}/agos-root.sfs.b3";
+        target = "/agos-root.sfs.b3";
+      }
+      {
+        source = "${rootImage}/agos-root.paths";
+        target = "/agos-root.paths";
       }
     ];
   };
@@ -234,6 +267,47 @@ in
   documentation.enable = false;
   environment.defaultPackages = [ ];
   environment.systemPackages = [ installer ];
+
+  # Omarchy-style I/O scheduling: BFQ on USB/optical/eMMC boot media so idle background verification
+  # and page-cache warming yield to the live UI; none/mq-deadline on internal NVMe/SATA targets for
+  # full O_DIRECT parallel streaming throughput.
+  services.udev.extraRules = ''
+    ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ENV{ID_BUS}=="usb", ATTR{queue/scheduler}="bfq"
+    ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="sr[0-9]*|mmcblk[0-9]*", ATTR{queue/scheduler}="bfq"
+    ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="nvme*|vd*|sd*", SUBSYSTEMS!="usb", TEST=="mq/1", ATTR{queue/scheduler}="none"
+    ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="nvme*|vd*|sd*", SUBSYSTEMS!="usb", TEST!="mq/1", ATTR{queue/scheduler}="mq-deadline"
+  '';
+
+  # Verify the bundled root image in the background while the user confirms the disk. Reading it
+  # sequentially also warms the page cache when RAM has room.
+  systemd.services.agos-root-image-verify = {
+    description = "Verify the agOS root image on the install stick";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "agos-screen.service" ];
+    unitConfig.ConditionPathExists = "/iso/agos-root.sfs.b3";
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      WorkingDirectory = "/iso";
+      ExecStart = "${lib.getExe pkgs.b3sum} --no-mmap --num-threads 1 --check --quiet agos-root.sfs.b3";
+      Nice = 19;
+      IOSchedulingClass = "idle";
+      IOAccounting = true;
+    };
+  };
+
+  systemd.services.agos-cache-warm = {
+    description = "Warm the agOS root image into page cache while waiting for confirmation";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "agos-root-image-verify.service" ];
+    unitConfig.ConditionPathExists = "/iso/agos-root.sfs";
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = cacheWarm;
+      Nice = 19;
+      IOSchedulingClass = "idle";
+    };
+  };
 
   networking = {
     hostName = "agos-stick";

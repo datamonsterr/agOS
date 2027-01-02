@@ -152,7 +152,7 @@ def closed(ports):
 def answers(facts, catalogue):
     """The default bundle. A server that needs a sign-in comes only when the machine had it."""
     selected = [item["id"] for group in catalogue for item in group["items"]
-                if item["default"] and (not item["service"] or facts.get(item["id"]))]  # fmt: skip
+                if item["default"] and (not item["service"] or item["id"] == "maker-agents" or facts.get(item["id"]))]  # fmt: skip
     return dict(version=1, name=facts["name"], disk=facts["disk"], timezone=facts["timezone"],
                 ssh_keys=facts["keys"], bundle=selected, old_user=facts["user"])  # fmt: skip
 

@@ -150,11 +150,11 @@ class Disks(unittest.TestCase):
         self.assertFalse(look(*table, table="gpt"))
         self.assertTrue(look(*table))
         self.assertTrue(look(*table, (1 << 20, b"x"), table="gpt"))
-        for at in (0, 100 * MIB + 7, size - 200 * MIB, size - 1):
+        for at in (0, 2 * MIB + 7, size - 2 * MIB, size - 1):
             self.assertTrue(look((at, b"x")), at)
-        # One file of 32 MB, wherever it is.
+        # One file of 256 MB, wherever it is.
         for at in (300 * MIB, size // 2, size - 400 * MIB):
-            self.assertTrue(look((at, os.urandom(32 * MIB))), at)
+            self.assertTrue(look((at, os.urandom(256 * MIB))), at)
         self.assertTrue(disks.is_written("/no/such/disk", 1 << 30))
         with tempfile.NamedTemporaryFile() as file:
             file.truncate(1 << 30)
@@ -220,7 +220,7 @@ class Saved(unittest.TestCase):
 
     def test_saves_and_loads(self):
         self.stick.save(self.answers, None)
-        self.assertEqual(self.load()["answers"], {**self.answers, "erase_without_asking": False})
+        self.assertEqual(self.load()["answers"], {**self.answers, "auto_update": True, "erase_without_asking": False})
 
     def test_written_by_hand(self):
         self.put('\ufeff{"version": 1, "bundle": ["claude-code"]}')
@@ -384,10 +384,18 @@ class Sizes(unittest.TestCase):
     def test_knows_what_the_servers_download(self):
         found = sizes.servers(pathlib.Path("../../nix/server.sh").read_text())
         items = [i for g in json.loads(pathlib.Path("../bundle.json").read_text()) for i in g["items"]]
-        self.assertEqual(sorted(found), sorted(i["service"] for i in items if "first_start_mb" in i))
+        self.assertEqual(sorted(found), sorted(i["service"] for i in items if "first_start_mb" in i and i["service"] != "maker_agents"))
         self.assertEqual([len(urls) for _, urls in sorted(found.items())], [2, 1, 1])
         for url in sum(found.values(), []):
             self.assertRegex(url, r"^https://github\.com/[^$]+/download/[^$]+/[^$/]+$")
+        downloads = {
+            **json.loads(pathlib.Path("../../nix/downloads.json").read_text()),
+            **json.loads(pathlib.Path("../../nix/maker-agents.json").read_text()),
+        }
+        self.assertLessEqual({"claude-code", "agy", "github-copilot-cli"}, set(downloads))
+        for entry in downloads.values():
+            self.assertRegex(entry["url"], r"^https://")
+            self.assertRegex(entry["hash"], r"^sha256-[A-Za-z0-9+/=]+$")
 
     def base(self, url, server=""):
         """A base system with one package from its maker, and one server."""
@@ -608,6 +616,19 @@ class Install(unittest.TestCase):
         for secrets, check, says in (({}, gone, "claude-code.. is gone"), ({"wifi": {"ssid": "x", "password": "short"}}, lambda ids: None, "8 to 63")):
             with self.assertRaisesRegex(saved.Bad, says):
                 install.install({"bundle": ["claude-code"]}, secrets, self.shown, lambda name: None, None, lambda line: None, None, check)
+
+    def test_corrupt_root_image_refuses_before_erase(self):
+        """A failed boot integrity check stops before wipefs touches the disk."""
+        root_img = pathlib.Path(folder(self), "agos-root.sfs")
+        root_img.write_bytes(b"corrupt")
+        self.addCleanup(setattr, install, "ROOT_IMAGE", install.ROOT_IMAGE)
+        install.ROOT_IMAGE = str(root_img)
+        real_sub = install.subprocess.run
+        self.addCleanup(setattr, install.subprocess, "run", real_sub)
+        install.subprocess.run = lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, "exit-code\n", "") if "agos-root-image-verify.service" in a[0] else real_sub(*a, **kw)
+        erased, says = self.erased()
+        self.assertEqual(erased, [])
+        self.assertIn("failed integrity verification", says)
 
     def test_erases_only_its_own_partitions(self):
         self.assertEqual(self.erased(chosen=disk("sda", parts=[{}, {}]))[0], ["/dev/sda1", "/dev/sda2", "/dev/sda"])
@@ -1116,6 +1137,34 @@ class Flow(unittest.TestCase):
         self.assertEqual("\n".join(run.log).count("Traceback"), 1)
         self.machine.blind = "lsblk is broken"
         self.assertEqual(ask("/api/disks", b"{}"), (500, {"error": "OSError: lsblk is broken"}))
+
+    def test_zero_option_defaults_from_disk_only(self):
+        """A single-screen confirm sends only disk + seen; flow fills defaults and auto-imports *.pub."""
+        bundle = [{"title": "All", "items": [
+            {"id": "ssh", "title": "SSH", "default": True, "packages": []},
+            {"id": "codex", "title": "Codex", "default": True, "packages": ["codex"]},
+            {"id": "rust", "title": "Rust", "default": False, "packages": ["rustc"]},
+        ]}]
+        # Without *.pub on stick -> SSH off automatically, defaults on, auto_update on.
+        run = self.flow(WINDOWS)
+        run.bundle = bundle
+        run.known = {i["id"] for g in bundle for i in g["items"]}
+        self.wait(run, "form")
+        self.begin(run, {"disk": "/dev/sda"})
+        self.wait(run, "done")
+        installed = self.machine.installed[0][0]
+        self.assertEqual((installed["name"], installed["bundle"], installed["ssh_keys"], installed["auto_update"]),
+                         ("agos-1", ["codex"], [], True))
+        # With *.pub on stick -> SSH enabled automatically with that key.
+        pathlib.Path(self.root, "me.pub").write_text(KEY + " me@laptop\n")
+        run = self.flow(WINDOWS)
+        run.bundle = bundle
+        run.known = {i["id"] for g in bundle for i in g["items"]}
+        self.wait(run, "form")
+        self.begin(run, {"disk": "/dev/sda"})
+        self.wait(run, "done")
+        installed = self.machine.installed[0][0]
+        self.assertEqual((installed["bundle"], installed["ssh_keys"]), (["ssh", "codex"], [KEY + " me@laptop"]))
 
     def test_refuses_two_installs_and_a_disk_that_is_gone(self):
         run = self.flow(WINDOWS)

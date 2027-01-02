@@ -13,18 +13,23 @@
   ]},
   {"title": "Control from another device", "items": [
     {"id": "goat2", "title": "GOAT 2", "why": "Run agents from the GOAT app.", "default": true, "packages": [], "service": "goat2", "first_start_mb": 164},
-    {"id": "t3code", "title": "T3 Code", "why": "Run agents from a web page.", "default": true, "packages": [], "service": "t3code", "first_start_mb": 198},
-    {"id": "orca", "title": "Orca", "why": "Work on branches in the Orca app.", "default": true, "packages": [], "service": "orca", "first_start_mb": 75}
+    {"id": "t3code", "title": "T3 Code", "why": "Run agents from a web page.", "default": false, "packages": [], "service": "t3code", "first_start_mb": 198},
+    {"id": "orca", "title": "Orca", "why": "Work on branches in the Orca app.", "default": false, "packages": [], "service": "orca", "first_start_mb": 75}
   ]},
   {"title": "Coding agents", "items": [
-    {"id": "claude-code", "title": "Claude Code", "why": "From Anthropic.", "default": true, "packages": ["claude-code"], "service": null},
+    {"id": "maker-agents", "title": "Claude Code, Antigravity (agy) and Copilot", "why": "Downloaded and verified from their makers on first boot.", "default": true, "packages": [], "service": "maker_agents", "first_start_mb": 380},
+    {"id": "claude-code", "title": "Claude Code (Nix store)", "why": "From Anthropic, fetched into the Nix store during install.", "default": false, "packages": ["claude-code"], "service": null},
     {"id": "codex", "title": "Codex", "why": "From OpenAI.", "default": true, "packages": ["codex"], "service": null},
     {"id": "opencode", "title": "OpenCode", "why": "Works with many model providers.", "default": true, "packages": ["opencode"], "service": null},
-    {"id": "gemini-cli", "title": "Gemini CLI", "why": "From Google.", "default": false, "packages": ["gemini-cli"], "service": null},
-    {"id": "pi", "title": "Pi", "why": "Small, and you add your own tools.", "default": false, "packages": ["pi-coding-agent"], "service": null},
-    {"id": "qwen-code", "title": "Qwen Code", "why": "From Alibaba.", "default": false, "packages": ["qwen-code"], "service": null},
-    {"id": "goose", "title": "Goose", "why": "Automates work with extensions.", "default": false, "packages": ["goose-cli"], "service": null},
-    {"id": "aider", "title": "Aider", "why": "Makes a Git commit of each change.", "default": false, "packages": ["aider-chat"], "service": null}
+    {"id": "deepseek-harness", "title": "DeepSeek Harness (dsh)", "why": "DeepSeek agent runtime.", "default": true, "packages": ["deepseek-harness"], "service": null},
+    {"id": "gemini-cli", "title": "Gemini CLI", "why": "From Google.", "default": true, "packages": ["gemini-cli"], "service": null},
+    {"id": "pi", "title": "Pi", "why": "Small, and you add your own tools.", "default": true, "packages": ["pi-coding-agent"], "service": null},
+    {"id": "qwen-code", "title": "Qwen Code", "why": "From Alibaba.", "default": true, "packages": ["qwen-code"], "service": null},
+    {"id": "goose", "title": "Goose", "why": "Automates work with extensions.", "default": true, "packages": ["goose-cli"], "service": null},
+    {"id": "aider", "title": "Aider", "why": "Makes a Git commit of each change.", "default": true, "packages": ["aider-chat"], "service": null}
+  ]},
+  {"title": "MCP servers", "items": [
+    {"id": "mcp", "title": "Context7 and agOS MCP", "why": "Up-to-date docs (context7) plus agOS system and box tools.", "default": true, "packages": ["context7-mcp"], "service": null}
   ]},
   {"title": "Tools", "items": [
     {"id": "git", "title": "Git and Git LFS", "why": "Source code and large files.", "default": true, "packages": ["git", "git-lfs"], "service": null},

@@ -367,9 +367,18 @@ class Flow:
                 raise saved.Bad("there is nothing to install again")
             self.show("ask")
 
+    def default_bundle(self, keys):
+        """Everything preinstalled by default. SSH is enabled automatically when public keys are present."""
+        return [
+            item["id"]
+            for group in self.bundle
+            for item in group["items"]
+            if item.get("default") and (keys or item["id"] != "ssh")
+        ]
+
     def begin(self, given, seen):
-        """Checks the answers of the page and starts. `given` can have only a disk: the rest is saved. `seen`
-        has the marks of the disks as the page has shown them: the owner agreed to erase one of these."""
+        """Checks the answers of the page and starts. `given` can have only a disk: defaults are filled in
+        automatically from the stick (auto name, auto timezone, *.pub keys, full default bundle, auto_update)."""
         now, raid, sticks, no_choice = self.machine.scan()
         with self.lock:
             if self.screen not in ("form", "ask", "failed"):
@@ -384,7 +393,17 @@ class Flow:
             erase = base.get("erase_without_asking", False)
             disk = next((d for d in now if d["path"] == given.get("disk")), None)
             name = self.name(disk)
-            answers = saved.check({"version": 1, "name": name, **base, "erase_without_asking": erase, **given}, self.known)
+            defaults = {}
+            if self.screen == "form":
+                stick_keys = [k["key"] for k in self.keys]
+                effective_keys = given["ssh_keys"] if "ssh_keys" in given else stick_keys
+                defaults = {
+                    "timezone": self.zone,
+                    "ssh_keys": effective_keys,
+                    "bundle": self.default_bundle(effective_keys),
+                    "auto_update": True,
+                }
+            answers = saved.check({"version": 1, "name": name, **defaults, **base, "erase_without_asking": erase, **given}, self.known)
             if self.screen == "ask":
                 answers["name"] = name
             if disk and same:

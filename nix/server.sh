@@ -90,8 +90,30 @@ install_server() (
     if [[ -e $link && $(readlink "$link") != "${folder%"${url##*/}"}"* ]]; then echo "$link is there already, and agOS did not make it" >&2; exit 1; fi
     ln -sfn "$program" "$link"
   fi
+  if [[ $name == goat2 && -x $folder/goat2 ]]; then
+    local cli_link=$HOME/.local/bin/goat2
+    if [[ ! -e $cli_link || $(readlink "$cli_link" 2>/dev/null || true) == "${folder%"${url##*/}"}"* ]]; then
+      ln -sfn "$folder/goat2" "$cli_link"
+    fi
+  fi
   rm -rf "$downloads"
 )
+
+seed_goat2_mcp() {
+  local stamp=$STATE_DIRECTORY/mcp-seeded-v1 cli=$folder/goat2 ok=1
+  [[ $name == goat2 && ! -e $stamp && -x $cli ]] || return 0
+  add_mcp() {
+    local srv=$1 bin=$2
+    shift 2
+    type -P "$bin" >/dev/null 2>&1 || return 0
+    "$cli" mcp get "$srv" >/dev/null 2>&1 && return 0
+    timeout 15 "$cli" mcp add "$srv" "$@" >/dev/null 2>&1 || ok=0
+  }
+  add_mcp context7 context7-mcp --stdio context7-mcp
+  add_mcp box agos-box --stdio agos-box --arg mcp
+  add_mcp agos agos-mcp --stdio agos-mcp
+  if ((ok == 1)); then touch "$stamp"; fi
+}
 reason='' offline='' waiting=''
 while ! installed || [[ ! $link -ef $program ]]; do
   install_server >"$STATE_DIRECTORY/log" 2>&1 &
@@ -137,6 +159,7 @@ until answers >/dev/null 2>&1; do
   sleep 1
 done
 if kill -0 "$server" 2>/dev/null; then
+  seed_goat2_mcp || true
   state running
   # Orca does not sync the keys that it makes at its first start. Empty after a power cut, they stop it for ever.
   sync -f "$HOME" || true
