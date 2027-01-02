@@ -1015,6 +1015,8 @@ def judge(before, now, working=(), entered=False):
     lost = [name for name in had if name not in connected and now["cards"].get(name, {}).get("up")]
     if had and not connected:
         (network if lost else machine).append("the network card has no connection" if lost else "no network card is on")
+    elif connected:
+        machine.extend(f"{name} is off" for name in sorted(had) if name in now["cards"] and not now["cards"][name]["up"])
     if yes(before["own"]) and now["own"] is not None and now["own"] < enough(before["own"]):
         machine.append("SSH does not let the agent in" if now["own"] else "SSH does not answer")
     if others and not works({**before, "others": {}}) and all(can is None for can in others.values()):

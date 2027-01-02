@@ -1219,6 +1219,8 @@ def who_can_log_in():
         ("a second card gets its cable in the trial, and does not answer for the first", ways({"a": card(2), "b": card(2, carrier=False)}), ways({"a": card(0), "b": card(2)}), wrong),
         ("a second card gets its cable in the trial, and refuses", ways({"a": card(2), "b": card(2, carrier=False)}), ways({"a": card(2), "b": card(0)}), fine),
         ("one of two cards loses its cable", ways({"a": card(2), "b": card(2)}), ways({"a": card(2, carrier=False), "b": card(2)}), fine),
+        ("one of two cards is unplugged", ways({"a": card(2), "b": card(2)}), ways({"b": card(2)}), fine),
+        ("one of two cards is turned off", ways({"a": card(2), "b": card(2)}), ways({"a": card(2, up=False), "b": card(2)}), wrong),
         ("one of two cards refuses", ways({"a": card(2), "b": card(2)}), ways({"a": card(0), "b": card(2)}), wrong),
         ("no cable any more", ways({"a": card(2)}), ways({"a": card(2, carrier=False)}), silent),
         ("the card is off", ways({"a": card(2)}), ways({"a": card(2, up=False)}), wrong),
