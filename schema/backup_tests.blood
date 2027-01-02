@@ -185,11 +185,14 @@ test "backup retention cannot run a command or select snapshots of another host 
 }
 
 test "backup retention needs a nonzero policy" {
-    for keep in ["--keep-last 0", "-d 00", "--keep-weekly=0", "--keep-within 0d", "--keep-within-daily=0y0m0d0h"] {
+    for keep in [
+        "--keep-last 0", "-d 00", "--keep-weekly=0", "--keep-within 0d", "--keep-within-daily=0y0m0d0h",
+        "--keep-last=-1", "--keep-last 1 -l 0", "--keep-last=0 --keep-within 0m", "--keep-last=",
+    ] {
         let p = backup("db", ["/srv/db"], "/mnt/backups", "daily", "", "", keep)
         assert problems(backup_machine([p])) == [BackupInvalid.BadKeep { backup: "db" }.to_invalid("box")]
     }
-    for keep in ["-l 1", "--keep-last=-1", "--keep-within 1y0m", "--keep-tag 0", "--keep-daily 0 --keep-weekly 2"] {
+    for keep in ["-l 1", "--keep-last=unlimited", "--keep-within 1y0m", "--keep-tag 0", "--keep-daily 0 --keep-weekly 2"] {
         let p = backup("db", ["/srv/db"], "/mnt/backups", "daily", "", "", keep)
         assert problems(backup_machine([p])) == []
     }
