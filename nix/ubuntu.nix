@@ -152,7 +152,7 @@ vmTools.runInLinuxVM (
       mkfs.erofs \
         -zzstd,level=3 \
         -C131072 \
-        -E48bit,fragments \
+        -Efragments \
         --workers=4 \
         -T "$snapshot_epoch" \
         --mkfs-time \
