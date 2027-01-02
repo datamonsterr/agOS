@@ -322,7 +322,7 @@ pub fn explain(problem: Invalid) -> str {
         .BadCommandName { name, command } => "machine \"$name\": shell command \"$command\": use A-Z, a-z, 0-9, _, ., +, -, and do not start with \"-\" or \".\""
         .ReservedCommandName { name, command } => "machine \"$name\": shell command \"$command\": names \"agos\" and \"agos-*\" are reserved for agOS"
         .BadEnvName { name, variable } => "machine \"$name\": shell env \"$variable\": start with A-Z, a-z, or _, and use only A-Z, a-z, 0-9, and _"
-        .ReservedEnvName { name, variable } => "machine \"$name\": shell env \"$variable\" is reserved; use shell.path for PATH and avoid HOME, USER, LOGNAME, SHELL, BASH_ENV, ENV, IFS, LD_*, __*, NIX_CONFIG, NIX_CONF_DIR, and NIX_USER_CONF_FILES"
+        .ReservedEnvName { name, variable } => "machine \"$name\": shell env \"$variable\" is reserved; use shell.path for PATH and avoid HOME, USER, LOGNAME, SHELL, BASH_ENV, ENV, IFS, LD_*, __*, AGOS_*, NIX_CONFIG, NIX_CONF_DIR, NIX_USER_CONF_FILES, and names stripped by systemd"
         .DuplicateShellName { name, kind, item } => "machine \"$name\": shell $kind \"$item\" is listed twice"
         .BadShellPath { name, path } => "machine \"$name\": start shell path \"$path\" with \"~/\" or \"/\". Remove any \":\" and control characters"
     }

@@ -91,8 +91,8 @@ test "U9 home.shell.env writes system.conf.d/50-agos-env.conf and sudoers.d env_
     provide { std.sys.MemFs } {
         ew_store()?
         let env1: Vec<fleet.EnvVar> = [
-            fleet.EnvVar { name: "AGOS_VAL", value: "q \" $$HOME #c 100% b\\c\nline2" },
-            fleet.EnvVar { name: "AGOS_TILDE", value: "~/sub/dir with space" },
+            fleet.EnvVar { name: "EW_VAL", value: "q \" $$HOME #c 100% b\\c\r\nline2" },
+            fleet.EnvVar { name: "EW_TILDE", value: "~/sub/dir with space" },
         ]
         let m = ew_machine_with(
             [fleet.Part { services: [fleet.Service { name: "svc", run: "true" }] }],
@@ -110,21 +110,28 @@ test "U9 home.shell.env writes system.conf.d/50-agos-env.conf and sudoers.d env_
             assert !path.starts_with("files/systemd/user.conf.d/")
         }
 
-        // System drop-in uses quoted() and expands ~/ to the agent home, without home.shell.path.
+        // System drop-in uses quoted() (escaping CR and LF) and expands ~/ to the agent home, without home.shell.path.
         let sys_dropin = text_of(t, "files/systemd/system.conf.d/50-agos-env.conf")?
         assert sys_dropin.contains("DefaultEnvironment=")
-        assert sys_dropin.contains("AGOS_VAL=q \\\" $$HOME #c 100%% b\\\\c\\nline2")
-        assert sys_dropin.contains("AGOS_TILDE=/home/agent/sub/dir with space")
+        assert sys_dropin.contains("EW_VAL=q \\\" $$HOME #c 100%% b\\\\c\\r\\nline2")
+        assert !sys_dropin.contains("\r")
+        assert sys_dropin.contains("EW_TILDE=/home/agent/sub/dir with space")
         assert !sys_dropin.contains("only-in-shell")
+
+        // user@.service unsets managed names so systemd --user starts clean and lets 20-agos own removal.
+        let user_dropin = text_of(t, "units/user@.service.d/50-agos-env.conf")?
+        assert user_dropin.contains("[Service]\n")
+        assert user_dropin.contains("UnsetEnvironment=")
+        assert user_dropin.contains("EW_VAL") && user_dropin.contains("EW_TILDE")
 
         // sudoers.d keeps names only, never values or PATH.
         let sudoers = ew_sudoers_text(t)
         assert sudoers.contains("Defaults env_keep +=")
-        assert sudoers.contains("AGOS_VAL") && sudoers.contains("AGOS_TILDE")
+        assert sudoers.contains("EW_VAL") && sudoers.contains("EW_TILDE")
         assert !sudoers.contains("line2") && !sudoers.contains("sub/dir") && !sudoers.contains("PATH")
 
         let unit = text_of(t, "units/svc.service")?
-        assert !unit.contains("AGOS_VAL")
+        assert !unit.contains("EW_VAL")
 
         // One agos/live step; adding a plain package or reordering env keeps the same hash; changing a value changes it.
         let l1 = ew_live_map(t)?
@@ -143,8 +150,8 @@ test "U9 home.shell.env writes system.conf.d/50-agos-env.conf and sudoers.d env_
             [],
             "UTC",
             [
-                fleet.EnvVar { name: "AGOS_TILDE", value: "~/sub/dir with space" },
-                fleet.EnvVar { name: "AGOS_VAL", value: "q \" $$HOME #c 100% b\\c\nline2" },
+                fleet.EnvVar { name: "EW_TILDE", value: "~/sub/dir with space" },
+                fleet.EnvVar { name: "EW_VAL", value: "q \" $$HOME #c 100% b\\c\r\nline2" },
             ],
             ["~/only-in-shell"],
         ), ew_index(), [], Map.new())?
@@ -154,7 +161,7 @@ test "U9 home.shell.env writes system.conf.d/50-agos-env.conf and sudoers.d env_
             [fleet.Part { services: [fleet.Service { name: "svc", run: "true" }] }],
             [],
             "UTC",
-            [fleet.EnvVar { name: "AGOS_VAL", value: "changed" }],
+            [fleet.EnvVar { name: "EW_VAL", value: "changed" }],
         ), ew_index(), [], Map.new())?
         assert text_of(t2, "agos/live")? != text_of(t, "agos/live")?
     }
@@ -181,9 +188,21 @@ test "U21 UTC writes no localtime override, non-UTC links directly, bad zone is 
             }
         }
 
+        // Arbitrary LC_* application variables must not pull in the 233 MB glibcLocales archive.
+        let m_custom_lc = ew_machine_with([], [], "UTC", [fleet.EnvVar { name: "LC_CUSTOM", value: "1" }])
+        assert !package_paths(m_custom_lc, ew_index()).contains(EW_LOCALES)
+        let t_custom_lc = tree(EW_BASE, m_custom_lc, ew_index(), [], Map.new())?
+        assert !text_of(t_custom_lc, "files/systemd/system.conf.d/50-agos-env.conf")?.contains("LOCALE_ARCHIVE=")
+
+        // Real glibc locale categories (e.g. LC_TIME) still pull glibcLocales.
+        let m_lc_time = ew_machine_with([], [], "UTC", [fleet.EnvVar { name: "LC_TIME", value: "vi_VN.UTF-8" }])
+        assert package_paths(m_lc_time, ew_index()).contains(EW_LOCALES)
+
         let t_vi = tree(EW_BASE, ew_machine_with([], [], "UTC", [fleet.EnvVar { name: "LANG", value: "vi_VN.UTF-8" }]), ew_index(), [], Map.new())?
         assert text_of(t_vi, "files/systemd/system.conf.d/50-agos-env.conf")?.contains("LOCALE_ARCHIVE=$EW_LOCALES/lib/locale/locale-archive")
         assert ew_sudoers_text(t_vi).contains("LOCALE_ARCHIVE")
+        let vi_user_dropin = text_of(t_vi, "units/user@.service.d/50-agos-env.conf")?
+        assert vi_user_dropin.contains("LANG") && !vi_user_dropin.contains("LOCALE_ARCHIVE")
 
         let t_override = tree(EW_BASE, ew_machine_with([], [], "UTC", [
             fleet.EnvVar { name: "LANG", value: "vi_VN.UTF-8" },

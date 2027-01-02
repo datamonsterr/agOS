@@ -214,6 +214,8 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
     for file in source { t.put_text("agos/config/${file.path}", file.text) }
     if !folders.is_empty() { t.put_text("agos/folders", std.json.encode(folders)) }
     t.put_text("agos/tools", programs)
+    let user_unset = user_unset_env(shell.env)
+    if !user_unset.is_empty() { t.put_text("units/user@.service.d/50-agos-env.conf", user_unset) }
     add_shell(mut t, shell)
     add_agents(mut t, m.home.agents, agents, folders)
     add_services(mut t, base, m, m.services, index, false)?

@@ -33,11 +33,28 @@ priv fn check_name(mut found: Vec<Invalid>, mut seen: Set<str>, name: str, kind:
     true
 }
 
+priv fn systemd_stripped_env(name: str) -> bool {
+    match name {
+        "CACHE_DIRECTORY" | "CONFIGURATION_DIRECTORY" | "CREDENTIALS_DIRECTORY"
+        | "EXIT_CODE" | "EXIT_STATUS" | "INVOCATION_ID" | "JOURNAL_STREAM"
+        | "LISTEN_FDNAMES" | "LISTEN_FDS" | "LISTEN_PID" | "LISTEN_PIDFDID"
+        | "LOGS_DIRECTORY" | "LOG_NAMESPACE" | "MAINPID" | "MANAGERPID"
+        | "MEMORY_PRESSURE_WATCH" | "MEMORY_PRESSURE_WRITE"
+        | "MONITOR_EXIT_CODE" | "MONITOR_EXIT_STATUS" | "MONITOR_INVOCATION_ID"
+        | "MONITOR_SERVICE_RESULT" | "MONITOR_UNIT" | "NOTIFY_SOCKET" | "PIDFILE"
+        | "REMOTE_ADDR" | "REMOTE_PORT" | "RUNTIME_DIRECTORY" | "SERVICE_RESULT"
+        | "STATE_DIRECTORY" | "SYSTEMD_EXEC_PID" | "TRIGGER_PATH"
+        | "TRIGGER_TIMER_MONOTONIC_USEC" | "TRIGGER_TIMER_REALTIME_USEC"
+        | "TRIGGER_UNIT" | "WATCHDOG_PID" | "WATCHDOG_USEC" => true
+        _ => false
+    }
+}
+
 priv fn reserved_env(name: str) -> bool {
     match name {
         "PATH" | "HOME" | "USER" | "LOGNAME" | "SHELL" | "BASH_ENV" | "ENV" | "IFS"
         | "NIX_CONFIG" | "NIX_CONF_DIR" | "NIX_USER_CONF_FILES" => true
-        _ => name.starts_with("LD_") || name.starts_with("__")
+        _ => name.starts_with("LD_") || name.starts_with("__") || name.starts_with("AGOS_") || systemd_stripped_env(name)
     }
 }
 

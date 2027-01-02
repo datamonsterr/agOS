@@ -3,20 +3,23 @@ namespace fleet
 test "U9 home.shell.env accepts quotes, hash, dollar, percent, backslash, newline and tilde" {
     let m = sample()
     m.home.shell.env = [
-        EnvVar { name: "AGOS_SPECIAL", value: "q \" $$HOME #comment 100% b\\c\nline2" },
-        EnvVar { name: "AGOS_TILDE", value: "~/sub/dir with space" },
+        EnvVar { name: "EW_SPECIAL", value: "q \" $$HOME #comment 100% b\\c\r\nline2" },
+        EnvVar { name: "EW_TILDE", value: "~/sub/dir with space" },
         EnvVar { name: "MY_VAR_2", value: "hello world" },
         EnvVar { name: "_OK", value: "plain" },
     ]
     assert problems(m) == []
 }
 
-test "U9 home.shell.env refuses additional reserved names including LD_*, __* and NIX_*" {
+test "U9 home.shell.env refuses additional reserved names including LD_*, __*, AGOS_*, NIX_* and systemd-stripped names" {
     let reserved: Vec<str> = [
         "HOME", "USER", "LOGNAME", "SHELL", "IFS",
         "LD_AUDIT", "LD_DEBUG",
         "__AGOS_TEST", "__FOO",
+        "AGOS_LOCKED", "AGOS_TEST",
         "NIX_CONFIG", "NIX_CONF_DIR", "NIX_USER_CONF_FILES",
+        "REMOTE_ADDR", "REMOTE_PORT", "LISTEN_PID", "LISTEN_FDS", "NOTIFY_SOCKET",
+        "WATCHDOG_PID", "CREDENTIALS_DIRECTORY", "INVOCATION_ID", "MAINPID", "STATE_DIRECTORY",
     ]
     for variable in reserved {
         let m = sample()
@@ -26,6 +29,8 @@ test "U9 home.shell.env refuses additional reserved names including LD_*, __* an
         let msg = explain(found[0])
         assert msg.contains(variable)
     }
+    let stripped_msg = explain(.ReservedEnvName { name: "box", variable: "REMOTE_ADDR" })
+    assert stripped_msg.contains("systemd")
 }
 
 test "U21 timezone uses the existing Machine.timezone field and refuses traversal" {

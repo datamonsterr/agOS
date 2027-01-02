@@ -31,9 +31,18 @@ priv fn base_locale(value: str) -> bool {
     low == "c.utf-8" || low == "c.utf8" || low == "en_us" || low == "en_us.utf-8" || low == "en_us.utf8"
 }
 
+priv fn is_locale_var(name: str) -> bool {
+    match name {
+        "LANG" | "LC_ALL" | "LC_CTYPE" | "LC_NUMERIC" | "LC_TIME" | "LC_COLLATE"
+        | "LC_MONETARY" | "LC_MESSAGES" | "LC_PAPER" | "LC_NAME" | "LC_ADDRESS"
+        | "LC_TELEPHONE" | "LC_MEASUREMENT" | "LC_IDENTIFICATION" => true
+        _ => false
+    }
+}
+
 priv fn needs_locales(s: fleet.Shell) -> bool {
     if s.env.any({ v => v.name == "LOCALE_ARCHIVE" }) { return false }
-    s.env.any({ v => (v.name == "LANG" || v.name.starts_with("LC_")) && !base_locale(v.value) })
+    s.env.any({ v => is_locale_var(v.name) && !base_locale(v.value) })
 }
 
 priv fn effective_shell(s: fleet.Shell, index: Index) -> fleet.Shell {
@@ -60,6 +69,19 @@ priv fn sudoers_env(env: Vec<fleet.EnvVar>) -> str {
     let names = [v.name.clone() for v in env]
     names.sort()
     "Defaults env_keep += \"${std.text.join(names, " ")}\"\n"
+}
+
+/// Keep managed names out of user@.service's boot environment so the user generator owns removal.
+priv fn user_unset_env(env: Vec<fleet.EnvVar>) -> str {
+    let names: Vec<str> = []
+    for v in env {
+        // user@.service already sets its own base LOCALE_ARCHIVE and TZDIR.
+        if v.name == "LOCALE_ARCHIVE" || v.name == "TZDIR" { continue }
+        names.push(v.name.clone())
+    }
+    if names.is_empty() { return "" }
+    names.sort()
+    "[Service]\nUnsetEnvironment=${std.text.join(names, " ")}\n"
 }
 
 priv fn path_prefix(s: fleet.Shell) -> str {
