@@ -15,13 +15,24 @@ pub fn member(mut found: Vec<Network>, pid: u64, uid: u32, inode: u64) {
 priv fn problem(path: str, code: i32) -> Broken { Broken { text: "networks: $path: errno $code" } }
 
 /// Bind both stats to the same process. Only its disappearance may be ignored.
-priv fn inspect(path: str, pid: u64, mut found: Vec<Network>) needs { std.os.Libc } fails { std.os.Errno, Broken } {
+priv fn inspect(path: str, pid: u64, mut found: Vec<Network>) needs { std.os.Libc, std.sys.Stdio } fails { std.os.Errno, Broken } {
     let dir = std.os.DirFd.open_dir(path)?
     defer std.os.DirFd.close_quiet(move dir)
     let uid = std.sys.stat_uid(dir.fstatat(".", 0)?)
     let network = dir.fstatat("ns/net", 0) catch {
         std.os.Errno { code } => {
             if code == std.os.ENOENT || code == std.os.ESRCH { return }
+            // proc_ns_get_link also returns EACCES when the task has been reaped.
+            // Looking up stat needs that task, even if the open directory itself still exists.
+            if code == std.os.EACCES {
+                let _ = dir.fstatat("stat", 0) catch {
+                    std.os.Errno { code: other } => {
+                        if other != std.os.ENOENT && other != std.os.ESRCH { fail problem("$path/stat", other) }
+                        std.sys.Stdio.eprintln("networks: $path/ns/net: errno $code, task gone")
+                        return
+                    }
+                }
+            }
             fail problem("$path/ns/net", code)
         }
     }
@@ -29,7 +40,7 @@ priv fn inspect(path: str, pid: u64, mut found: Vec<Network>) needs { std.os.Lib
     member(mut found, pid, uid, inode)
 }
 
-pub fn networks(root: str) -> Vec<Network> needs { std.os.Libc } fails { Broken } {
+pub fn networks(root: str) -> Vec<Network> needs { std.os.Libc, std.sys.Stdio } fails { Broken } {
     let dir = std.os.DirFd.open_dir(root) catch { std.os.Errno { code } => fail problem(root, code) }
     defer std.os.DirFd.close_quiet(move dir)
     let entries = dir.list_dir() catch { std.os.Errno { code } => fail problem(root, code) }

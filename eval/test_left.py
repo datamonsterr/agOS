@@ -43,7 +43,16 @@ def network_errors(tool):
             job = subprocess.run([tool, "networks", path], capture_output=True, timeout=5)
             assert job.returncode == 1 and not job.stdout
             assert f"networks: {root / entry}: errno {code}".encode() in job.stderr
-        print("PASS vanished PID, link loop and missing proc", flush=True)
+        # Run as the unprivileged host user. Simulate a denied ns/net with and without a live task.
+        (root / "13/ns").unlink()
+        (root / "13/ns").mkdir(mode=0)
+        (root / "13/stat").touch()
+        job = subprocess.run([tool, "networks", root], capture_output=True, timeout=5)
+        assert job.returncode == 1 and not job.stdout
+        assert f"networks: {root}/13/ns/net: errno {errno.EACCES}".encode() in job.stderr
+        (root / "13/stat").unlink()
+        assert run(tool, "networks", root) == f"{os.getuid()} {net.stat().st_ino}\n".encode()
+        print("PASS vanished PID, link loop, missing proc and access denied", flush=True)
 
 
 def host(tool, rejected):
