@@ -73,7 +73,8 @@ steps_after_missed_start() {
   '
 }
 
-# Another SSH login can start user@ itself. Keep the exit, switch and observation in one login.
+# Another SSH login (including agos-guard) can start user@ itself. Keep the exit, switch and
+# observation in one login, and hold the guard's look lock while a trial is running.
 apply_after_exit() { # EXPECTED_STATE BODY [MACHINE_SERVICES_CSV] [EXTRA_FILES_CSV]
   local expected=$1
   shift
@@ -83,13 +84,20 @@ apply_after_exit() { # EXPECTED_STATE BODY [MACHINE_SERVICES_CSV] [EXTRA_FILES_C
     rm -rf agos
     mkdir agos
     tar -C agos -xm
-    systemctl --user exit
-    for _ in $(seq 50); do [[ $(systemctl show -P ActiveState user@1000.service) == inactive ]] && break; sleep 0.1; done
-    [[ $(systemctl show -P ActiveState user@1000.service) == inactive ]] || { echo "user manager never stopped"; exit 1; }
-    timeout 25 agos apply agos/config </dev/null
-    st=$(systemctl show -P ActiveState user@1000.service)
-    echo "user@1000.service=$st"
-    [[ $st == '"$expected"' ]]
+    run=(bash -eu -c '\''
+      systemctl --user exit
+      for _ in $(seq 50); do [[ $(systemctl show -P ActiveState user@1000.service) == inactive ]] && break; sleep 0.1; done
+      [[ $(systemctl show -P ActiveState user@1000.service) == inactive ]] || { echo "user manager never stopped"; exit 1; }
+      timeout 25 agos apply agos/config </dev/null
+      st=$(systemctl show -P ActiveState user@1000.service)
+      echo "user@1000.service=$st"
+      [[ $st == "$1" ]]
+    '\'' _ '"$expected"')
+    if sudo test -e /run/agos-guard/trial.json; then
+      sudo flock -w 30 -o /run/agos-guard/locks/outside runuser -u agent -- env HOME="$HOME" USER="$USER" PATH="$PATH" XDG_RUNTIME_DIR="/run/user/$UID" "${run[@]}"
+    else
+      "${run[@]}"
+    fi
   '
 }
 

@@ -927,8 +927,8 @@ def go(step, trial, file, why, spare, lost):
         say((done.stdout + done.stderr).strip())
     if trial["want"] == trial["good"]:
         with within(max(AFTER, spare - uptime())):
-            # It refuses everybody until it has started. Without a login that failed, that is for nothing.
-            if trial["lost"] and "sshd.service" in trial["before"]["units"]:
+            # It refuses everybody until it has started. Without a login that failed, or when going back started it already, that is for nothing.
+            if trial["lost"] and not sshd_is_new(trial):
                 run("systemctl", "restart", "--no-block", "sshd.service")
             restore(trial["before"])
 

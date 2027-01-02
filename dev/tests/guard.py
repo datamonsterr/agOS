@@ -578,18 +578,24 @@ def nobody_stays_blocked():
 
 def sshd_starts_again_only_after_a_lockout():
     """It refuses everybody for a moment then. So once when somebody could not log in, or when nobody could test it, and
-    never when only a switch is finished that was cut off."""
-    for what, by, before, times in (("an undo that was cut off", "undo", (), 0), ("a change that was cut off", "apply", (), 0), ("a lockout", "apply", (BAD,), 1),
-                                    ("a cut-off undo in a lockout", "undo", (BAD,), 1), ("nobody could test it", "undo", None, 1)):
+    never when only a switch is finished that was cut off or the switch back already started sshd."""
+    for what, by, before, fresh, times in (("an undo that was cut off", "undo", (), False, 0), ("a change that was cut off", "apply", (), False, 0),
+                                           ("a lockout", "apply", (BAD,), False, 1), ("a lockout whose switch back started sshd", "apply", (BAD,), True, 0),
+                                           ("a cut-off undo in a lockout", "undo", (BAD,), False, 1), ("nobody could test it", "undo", None, False, 1)):
         m = Machine(refuses=before or ())
-        real, look, started = m.run, m.look, [1.0]
+        real, look, started, restarts = m.run, m.look, [1.0], []
 
         def run(*c, **k):
             if c[:2] == ("systemctl", "list-units"):
                 return subprocess.CompletedProcess(c, 0, "sshd.service loaded active running\n", "")
             if "--property=ActiveEnterTimestampMonotonic" in c:
                 return subprocess.CompletedProcess(c, 0, f"{started[-1] * 1e6:.0f}\n", "")
+            if fresh and len(c) > 1 and c[1] == "--back":
+                done = real(*c, **k)
+                started.append(m.now)
+                return done
             if c[:2] == ("systemctl", "restart") and "sshd.service" in c:
+                restarts.append(m.now)
                 started.append(m.now)
             return real(*c, **k)
 
@@ -601,7 +607,7 @@ def sshd_starts_again_only_after_a_lockout():
         if before is None:
             g.look = lambda b=None: look(b) | ({"measured": False, "why": "no answer", "own": None} if m.system() == BAD else {})
         end = m.watch(1000)
-        check(f"{what}: sshd starts {times} times", end == "over" and m.system() == GOOD and len(started) - 1 == times, (end, m.system(), started))
+        check(f"{what}: sshd starts {times} times", end == "over" and m.system() == GOOD and len(restarts) == times, (end, m.system(), restarts, started))
 
 
 def ssh_is_off_on_purpose():
