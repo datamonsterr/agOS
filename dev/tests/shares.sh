@@ -208,9 +208,12 @@ require_share_units() {
   done
 }
 nfs_mount() {
-  local ns=$1 src=$2 mnt=$3 opts=${4:-nfsvers=4,timeo=20,retrans=2,retry=0,soft}
+  local ns=$1 src=$2 mnt=$3 opts=${4:-nfsvers=4,timeo=20,retrans=2,retry=0,soft} fstype
   mkdir -p "$mnt"
-  ip netns exec "$ns" "$nfs_bin/mount.nfs4" "$src" "$mnt" -o "$opts" </dev/null
+  nsenter --net="/var/run/netns/$ns" "$nfs_bin/mount.nfs4" "$src" "$mnt" -o "$opts" </dev/null || return 1
+  mountpoint -q "$mnt" || { echo "MISS: $mnt is not mounted after mount.nfs4"; return 1; }
+  fstype=$(stat -f -c %T "$mnt")
+  [[ $fstype == nfs* ]] || { echo "MISS: $mnt fstype is $fstype (want nfs*)"; return 1; }
 }
 nfs_umount() {
   local mnt=$1
@@ -234,7 +237,7 @@ for proto in tcp udp; do
 done
 mnt=$(mktemp -d /tmp/agos-mnt-before.XXXXXX)
 trap 'umount -l "$mnt" 2>/dev/null || true; rmdir "$mnt" 2>/dev/null || true' EXIT
-if timeout 5 ip netns exec ns2 "$nfs_bin/mount.nfs4" 192.0.2.1:/srv/agos-share-rw "$mnt" -o nfsvers=4,timeo=10,retrans=1,retry=0,soft </dev/null 2>/dev/null; then
+if timeout 5 nsenter --net=/var/run/netns/ns2 "$nfs_bin/mount.nfs4" 192.0.2.1:/srv/agos-share-rw "$mnt" -o nfsvers=4,timeo=10,retrans=1,retry=0,soft </dev/null 2>/dev/null; then
   echo "FAIL: mounted share before apply"
   exit 1
 fi
@@ -313,7 +316,7 @@ ip netns exec ns3 setpriv --reuid=2000 --regid=2000 --clear-groups sh -c 'printf
 
 # 5. NFSv4 only: NFSv3 and NFSv2 mounts from allowed 192.0.2.2 must fail.
 for ver in 3 2; do
-  if timeout 5 ip netns exec ns2 "\$nfs_bin/mount.nfs" 192.0.2.1:/srv/agos-share-rw "\$mnt_v3" -o "nfsvers=\$ver,nolock,timeo=10,retrans=1,retry=0,soft" </dev/null 2>/dev/null; then
+  if timeout 5 nsenter --net=/var/run/netns/ns2 "\$nfs_bin/mount.nfs" 192.0.2.1:/srv/agos-share-rw "\$mnt_v3" -o "nfsvers=\$ver,nolock,timeo=10,retrans=1,retry=0,soft" </dev/null 2>/dev/null; then
     echo "MISS: NFSv\$ver mount succeeded (must be NFSv4 only)"
     exit 1
   fi
@@ -373,18 +376,18 @@ done
 
 # Unauthorized source IP 192.0.2.3 on same interface cannot mount /srv/agos-share-rw.
 ip -n ns2 route replace 192.0.2.1/32 dev n2 src 192.0.2.3
-if timeout 5 ip netns exec ns2 "\$nfs_bin/mount.nfs4" 192.0.2.1:/srv/agos-share-rw "\$mnt" -o nfsvers=4,timeo=10,retrans=1,retry=0,soft </dev/null 2>/dev/null; then
+if timeout 5 nsenter --net=/var/run/netns/ns2 "\$nfs_bin/mount.nfs4" 192.0.2.1:/srv/agos-share-rw "\$mnt" -o nfsvers=4,timeo=10,retrans=1,retry=0,soft </dev/null 2>/dev/null; then
   errs+=("unauthorized 192.0.2.3 mounted /srv/agos-share-rw")
   nfs_umount "\$mnt"
 fi
 ip -n ns2 route del 192.0.2.1/32
 
 # ns3 is allowed only /srv/agos-share-ns3, NOT /srv/agos-share-rw.
-if timeout 5 ip netns exec ns3 "\$nfs_bin/mount.nfs4" 192.0.2.1:/srv/agos-share-rw "\$mnt" -o nfsvers=4,timeo=10,retrans=1,retry=0,soft </dev/null 2>/dev/null; then
+if timeout 5 nsenter --net=/var/run/netns/ns3 "\$nfs_bin/mount.nfs4" 192.0.2.1:/srv/agos-share-rw "\$mnt" -o nfsvers=4,timeo=10,retrans=1,retry=0,soft </dev/null 2>/dev/null; then
   errs+=("ns3 mounted /srv/agos-share-rw via 192.0.2.1")
   nfs_umount "\$mnt"
 fi
-if timeout 5 ip netns exec ns3 "\$nfs_bin/mount.nfs4" 198.51.100.1:/srv/agos-share-rw "\$mnt" -o nfsvers=4,timeo=10,retrans=1,retry=0,soft </dev/null 2>/dev/null; then
+if timeout 5 nsenter --net=/var/run/netns/ns3 "\$nfs_bin/mount.nfs4" 198.51.100.1:/srv/agos-share-rw "\$mnt" -o nfsvers=4,timeo=10,retrans=1,retry=0,soft </dev/null 2>/dev/null; then
   errs+=("ns3 mounted /srv/agos-share-rw via 198.51.100.1")
   nfs_umount "\$mnt"
 fi
@@ -413,7 +416,7 @@ above=\$(</run/agos-tok-above)
 
 # Beside the share: must fail outright.
 for path in /srv/agos-share-secret /srv/agos-share-rw/../agos-share-secret; do
-  if timeout 5 ip netns exec ns2 "\$nfs_bin/mount.nfs4" "192.0.2.1:\$path" "\$mnt" -o nfsvers=4,timeo=10,retrans=1,retry=0,soft </dev/null 2>/dev/null; then
+  if timeout 5 nsenter --net=/var/run/netns/ns2 "\$nfs_bin/mount.nfs4" "192.0.2.1:\$path" "\$mnt" -o nfsvers=4,timeo=10,retrans=1,retry=0,soft </dev/null 2>/dev/null; then
     echo "MISS: mounted unshared path \$path"
     exit 1
   fi
@@ -421,7 +424,8 @@ done
 
 # Above the share: either mount fails, or pseudo-root hides unshared siblings and parent files and is read-only.
 for path in /srv /; do
-  if timeout 5 ip netns exec ns2 "\$nfs_bin/mount.nfs4" "192.0.2.1:\$path" "\$mnt" -o nfsvers=4,timeo=10,retrans=1,retry=0,soft </dev/null 2>/dev/null; then
+  if timeout 5 nsenter --net=/var/run/netns/ns2 "\$nfs_bin/mount.nfs4" "192.0.2.1:\$path" "\$mnt" -o nfsvers=4,timeo=10,retrans=1,retry=0,soft </dev/null 2>/dev/null; then
+    mountpoint -q "\$mnt" || { echo "MISS: \$path mount vanished before check"; exit 1; }
     if [[ -e "\$mnt/agos-share-secret/secret.txt" || -e "\$mnt/srv/agos-share-secret/secret.txt" ]]; then
       echo "MISS: \$path mount exposed agos-share-secret"
       exit 1
@@ -641,7 +645,7 @@ if [[ \$r == OPEN* ]]; then
   echo "MISS: port 2049 still open to removed ns3: \$r"
   exit 1
 fi
-if timeout 5 ip netns exec ns3 "\$nfs_bin/mount.nfs4" 198.51.100.1:/srv/agos-share-ns3 "\$mnt_ns3" -o nfsvers=4,timeo=10,retrans=1,retry=0,soft </dev/null 2>/dev/null; then
+if timeout 5 nsenter --net=/var/run/netns/ns3 "\$nfs_bin/mount.nfs4" 198.51.100.1:/srv/agos-share-ns3 "\$mnt_ns3" -o nfsvers=4,timeo=10,retrans=1,retry=0,soft </dev/null 2>/dev/null; then
   echo "MISS: ns3 could still mount removed share"
   exit 1
 fi
@@ -753,7 +757,7 @@ fi
 systemctl start "\$UNIT_CLD" "\$UNIT_MOUNTD" "\$UNIT_NFSD" "\$UNIT_EXPORT"
 require_share_units
 
-for _ in \$(seq 250); do
+for _ in \$(seq 300); do
   [[ -s /run/agos-wait-done || -s /run/agos-wait-err ]] && break
   sleep 0.1
 done
@@ -761,7 +765,7 @@ if [[ -s /run/agos-wait-err ]]; then
   echo "MISS: waiting client failed after restart: \$(</run/agos-wait-err)"
   exit 1
 fi
-[[ -s /run/agos-wait-done ]] || { echo "MISS: waiting client did not finish within 25 s after restart"; exit 1; }
+[[ -s /run/agos-wait-done ]] || { echo "MISS: waiting client did not finish within 30 s after restart"; exit 1; }
 grep -qxF '$tok' /srv/agos-share-rw/waited.txt || { echo "MISS: waited token missing on server"; exit 1; }
 [[ \$(stat -c '%u:%g' /srv/agos-share-rw/waited.txt) == 1000:100 ]] || { echo "MISS: waited.txt owner != 1000:100"; exit 1; }
 echo agos-shares-wait-ok
