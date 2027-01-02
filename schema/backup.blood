@@ -93,6 +93,9 @@ priv fn backup_wrapper(name: str, to: str) -> str {
 priv fn backup_run(name: str, folders: Vec<str>, to: str, before: str, keep: str) -> str {
     let paths = std.text.join([std.os.shell_quote(folder) for folder in folders], " ")
     let prepare = if before.trim().is_empty() { "" } else { "(\n$before\n)\n" }
+    // "unfinished" is also a valid backup name. Its filter must not match other jobs' partial copies.
+    let tags = if name == "unfinished" { "unfinished,agos:backup" } else { name.clone() }
+    let pending = if name == "unfinished" { "agos:unfinished" } else { "unfinished" }
     let run = """
     set -eu
     PATH=$$PATH:/run/current-system/tools/bin
@@ -128,8 +131,8 @@ priv fn backup_run(name: str, folders: Vec<str>, to: str, before: str, keep: str
     # Keep incomplete copies in their own retention group, even after a power cut.
     summary=$$(mktemp)
     trap 'rm -f "$$summary"' EXIT
-    copy() { "$$repo" backup --quiet --json --tag $name --tag unfinished -- $paths >"$$summary"; }
-    forget() { "$$repo" forget --prune --host "$$host" --tag $name --group-by host,tags $keep "$$@"; }
+    copy() { "$$repo" backup --quiet --json --tag $tags --tag $pending -- $paths >"$$summary"; }
+    forget() { "$$repo" forget --prune --host "$$host" --tag $tags --group-by host,tags $keep "$$@"; }
     status=0
     log=$$(copy 2>&1) || status=$$?
     if [ -n "$$log" ]; then printf '%s\\n' "$$log" >&2; fi
@@ -147,7 +150,7 @@ priv fn backup_run(name: str, folders: Vec<str>, to: str, before: str, keep: str
       exit 1
     fi
     # restic tag can exit successfully even if it could not change a snapshot.
-    result=$$("$$repo" tag --json --remove unfinished "$$id")
+    result=$$("$$repo" tag --json --remove $pending "$$id")
     if ! printf '%s\\n' "$$result" | jq -e 'select(.message_type == "summary") | .changed_snapshots == 1' >/dev/null; then
       echo 'could not mark the backup as complete' >&2
       exit 1
