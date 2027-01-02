@@ -21,6 +21,7 @@
   openssh,
   podman,
   python3,
+  skopeo,
   systemd,
   util-linux,
   zstd,
@@ -84,7 +85,9 @@ rec {
       findutils
       gnused
       nix
+      podman
       python3
+      skopeo
       util-linux
     ];
     runtimeEnv.HOME_FOLDERS = "${./folders.py}";

@@ -165,9 +165,40 @@ for op in outputs:
     print(op)
 PY
 }
+# A tag is a request for the current digest, never permission to start a moving target.
+get_images() {
+  local image pinned previous='' changed='' status
+  local store=/var/lib/agos/containers
+  local podman=(podman --root "$store" --runroot /run/agos-containers --tmpdir /run/agos-containers/libpod)
+  [[ ! -f $now/agos/images ]] || previous=$'\n'$(<"$now/agos/images")$'\n'
+  for image in "$@"; do
+    [[ $previous != *$'\n'"$image"$'\n'* ]] || continue
+    if [[ $image != *@sha256:* && ! $image =~ ^(sha256:)?[0-9a-f]{64}$ ]]; then
+      if pinned=$(timeout -k 2 15 skopeo inspect --no-tags --format '{{.Name}}@{{.Digest}}' "docker://$image" </dev/null); then
+        echo "agos apply: container image $image has no digest. Use $pinned" >&2
+        exit 1
+      fi
+      echo "agos apply: cannot look up $image. Use NAME@sha256:... or a local image ID" >&2
+      exit 3
+    fi
+    changed=1
+    if "${podman[@]}" image exists "$image" </dev/null; then continue; else status=$?; fi
+    ((status == 1)) || exit 1
+    if [[ $image != *@* ]]; then
+      echo "agos apply: container image $image is not in $store" >&2
+      exit 1
+    fi
+    timeout -k 5 300 "${podman[@]}" pull --retry 1 "$image" </dev/null >/dev/null || {
+      echo "agos apply: could not download $image, nothing changed on $(</proc/sys/kernel/hostname)" >&2
+      exit 3
+    }
+  done
+  # Another apply may have finished a pull just before it was killed. Sync local imports too.
+  [[ -z $changed ]] || sync -f "$store"
+}
 # Downloads what the machine does not have yet, and keeps it from a cleanup until the end.
 get_packages() {
-  local path paths=() others=() own=() recipes=() tools_out tool
+  local path paths=() others=() own=() recipes=() images=() tools_out tool
   local -x NIX_CONF_DIR XDG_CONFIG_HOME=$work XDG_CONFIG_DIRS=$work
   local download=(--option connect-timeout 5 --option stalled-download-timeout 5 --option download-attempts 2)
   now=$(realpath /run/current-system)
@@ -179,7 +210,9 @@ get_packages() {
   mapfile -t paths <"$work/packages"
   for path in "${paths[@]}"; do
     # What is live needs no download, and no second process.
-    if [[ $path == "store "* ]]; then
+    if [[ $path == "image "* ]]; then
+      images+=("${path#image }")
+    elif [[ $path == "store "* ]]; then
       others+=("${path#store }")
     elif [[ ! -e $from/agos/downloads/${path##*/} ]] || is_live "$path"; then
       others+=("$path")
@@ -201,16 +234,20 @@ get_packages() {
   # example to copy from the cache, stays locked in the fork, and it waits forever. So in Nix 2.34, 2.35 and 2.36.
   realise others "${others[@]}"
   realise own "${own[@]}"
+  ((${#images[@]} == 0)) || get_images "${images[@]}"
 }
-get_packages
-got=$from
-# From here on alone, because the base must stay the same until the end. A download can take minutes, so
-# it comes before. When the base has changed since, the same names can be other packages.
-exec 9>/run/agos-activate.lock
-flock 9
-now=$(realpath /run/current-system)
-from=${base:-$(readlink "$now/base" || echo "$now")}
-[[ $from == "$got" ]] || get_packages
+# If a switch changed the base during a download, the same names can mean other packages.
+# Release the lock before trying again. A silent registry must never hold up another switch.
+while true; do
+  get_packages
+  got=$from
+  exec 9>/run/agos-activate.lock
+  flock 9
+  now=$(realpath /run/current-system)
+  from=${base:-$(readlink "$now/base" || echo "$now")}
+  [[ $from != "$got" ]] || break
+  exec 9>&-
+done
 new=$(compose "$work/system")
 # The check reads the files of the new system before either system link changes.
 if [[ $new != "$now" ]]; then
