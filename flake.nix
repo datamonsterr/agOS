@@ -208,6 +208,7 @@
         dev-system = dev.toplevel;
         # Only the three agent profile tests need OpenCode in their VM.
         dev-opencode = pkgs.opencode;
+        dev-emulate-bins = pkgs.callPackage ./nix/dev-emulate-bins.nix { };
         # dev/eval runs it in the VM.
         eval = pkgs.callPackage ./nix/eval.nix { };
         # For the tests of agos-activate: a good change, and one that locks you out.

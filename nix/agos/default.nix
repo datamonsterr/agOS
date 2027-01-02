@@ -83,6 +83,7 @@ rec {
       coreutils
       findutils
       gnused
+      jq
       nix
       python3
       util-linux

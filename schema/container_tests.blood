@@ -1,0 +1,320 @@
+namespace fleet
+
+const DIGEST_A: str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+const DIGEST_B: str = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+const IMG_ID: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+const PODMAN: str = "/run/current-system/sw/bin/podman"
+const CTR_STORE_FLAGS: str = "--root /var/lib/agos/containers --runroot /run/agos-containers --tmpdir /run/agos-containers/libpod"
+
+priv fn ctr_machine(parts: Vec<Part>) -> Machine {
+    let m = sample()
+    m.open_ports = []
+    m.parts = parts.clone()
+    m
+}
+
+priv fn ctr_with_ctl(prefix: str, b: u8, suffix: str) -> str {
+    let raw: Vec<u8> = std.bytes.of_str(prefix)
+    raw.push(b)
+    for i in 0..suffix.len() { raw.push(suffix.byte(i)) }
+    std.text.from_utf8(raw) ?? ""
+}
+
+priv fn has_more_line(more: str, line: str) -> bool {
+    for raw in more.lines() {
+        if raw.trim() == line { return true }
+    }
+    false
+}
+
+test "ContainerInvalid reasons explain the offending values without needing a machine name" {
+    let cases: Vec<(ContainerInvalid, Vec<str>)> = [
+        (.BadImage { image: "bad img" }, ["bad img"]),
+        (.BadFolder { folder: "rel:/data" }, ["rel:/data"]),
+        (.DuplicateFolder { target: "/data" }, ["/data"]),
+    ]
+    for (reason, tokens) in cases {
+        let msg = reason.explain()
+        for tok in tokens { assert msg.contains(tok) }
+        assert reason.to_invalid() == .Area { text: msg }
+    }
+}
+
+test "container produces one root service on host network with required podman and systemd settings" {
+    let img = "localhost/app@$DIGEST_A"
+    let p = container("webapp", img)
+    assert p.refused == []
+    assert p.images == [img.clone()]
+    assert p.services.len() == 1
+    let s = p.services[0].clone()
+    assert s.name == "webapp"
+    assert s.user == .Root
+    assert s.when == .Always
+    assert s.env == []
+    assert s.keys == []
+    assert s.open_ports == []
+    assert s.ports == []
+
+    assert s.run.contains("$PODMAN $CTR_STORE_FLAGS")
+    for flag in [
+        "run", "-d", "--replace", "--rm", "--cgroups=split", "--sdnotify=conmon",
+        "--pull=never", "--network=host", "--log-driver=passthrough", "--name webapp",
+    ] {
+        assert s.run.contains(flag)
+    }
+    assert !s.run.contains(" -p ") && !s.run.contains("--publish")
+    assert s.run.contains(img)
+
+    assert has_more_line(s.more, "Type=notify")
+    assert has_more_line(s.more, "NotifyAccess=all")
+    assert has_more_line(s.more, "Delegate=yes")
+    assert has_more_line(s.more, "KillMode=mixed")
+    assert has_more_line(s.more, "ExecStop=$PODMAN $CTR_STORE_FLAGS stop -i -t 10 webapp")
+    assert has_more_line(s.more, "ExecStopPost=$PODMAN $CTR_STORE_FLAGS rm -f -i -v webapp")
+
+    assert problems(ctr_machine([p])) == []
+    assert problems(ctr_machine([container("byid", IMG_ID)])) == []
+    assert problems(ctr_machine([container("prefixed", "sha256:$IMG_ID")])) == []
+    assert problems(ctr_machine([container("withport", "127.0.0.1:5000/ns/app@$DIGEST_A")])) == []
+    assert problems(ctr_machine([container("taggeddig", "127.0.0.1:5000/ns/app:1.0@$DIGEST_A")])) == []
+}
+
+test "container forwards ports to Service.ports, folders, env, command and keys to /run/secrets" {
+    let ports: Vec<Port> = [
+        Port { number: 8080 },
+        Port { number: 8443, from: "192.0.2.2" },
+        Port { number: 5353, udp: true },
+    ]
+    let env: Vec<EnvVar> = [
+        EnvVar { name: "APP_MODE", value: "prod" },
+        EnvVar { name: "APP_NOTE", value: "a b $$HOME \"c\"" },
+        EnvVar { name: "PATH", value: "/nonexistent" },
+    ]
+    let p = container(
+        "worker",
+        "localhost/worker@$DIGEST_A",
+        ports,
+        ["/srv/in:/in:ro", "/srv/a b 'c':/quoted"],
+        env,
+        "serve --port 8080",
+        ["API_KEY"],
+    )
+    assert p.refused == []
+    assert p.images == ["localhost/worker@$DIGEST_A"]
+    assert p.services.len() == 1
+    let s = p.services[0].clone()
+    assert s.user == .Root
+    assert s.open_ports == []
+    assert p.ports == []
+    assert s.ports == ports
+    assert s.env == env
+    assert s.keys == ["API_KEY"]
+    assert s.run.contains("/srv/in:/in:ro")
+    assert s.run.contains("/quoted")
+    assert s.run.contains("serve --port 8080")
+    assert s.run.contains("-e APP_MODE") || s.run.contains("--env APP_MODE") || s.run.contains("--env=APP_MODE")
+    assert s.run.contains("-e APP_NOTE") || s.run.contains("--env APP_NOTE") || s.run.contains("--env=APP_NOTE")
+    assert has_more_line(s.more, "RuntimeDirectory=worker")
+    assert has_more_line(s.more, "RuntimeDirectoryMode=0700")
+    assert s.run.contains("0755") && s.run.contains("0444") && s.run.contains("/secrets:/run/secrets:ro")
+    assert problems(ctr_machine([p])) == []
+}
+
+test "container refuses environment variables that configure podman on the host" {
+    for name in ["CONTAINER_HOST", "CONTAINER_CONNECTION", "CONTAINERS_CONF", "CONTAINERS_STORAGE_CONF"] {
+        let p = container("app", IMG_ID, [], [], [EnvVar { name: name.clone(), value: "private-value" }])
+        let found = problems(ctr_machine([p]))
+        assert found.len() == 1
+        let text = explain(found[0])
+        assert text.contains(name) && text.contains("Podman") && !text.contains("private-value")
+    }
+    let ok = container("app", IMG_ID, [], [], [EnvVar { name: "CONTAINER_HOSTNAME", value: "host" }])
+    assert problems(ctr_machine([ok])) == []
+}
+
+test "tag-only image passes schema so agos apply can refuse it with the current digest" {
+    for img in ["localhost/app:v1", "docker.io/library/nginx:1.27", "registry:5000/app", "docker.io/library/busybox"] {
+        let p = container("tagged", img)
+        assert p.refused == []
+        assert p.images == [img.clone()]
+        assert p.services.len() == 1
+        assert problems(ctr_machine([p])) == []
+    }
+}
+
+test "a short image tag is refused with a fully qualified name" {
+    for image in ["mysql:8.4", "busybox"] {
+        let p = container("app", image)
+        assert p.refused.len() == 1
+        assert p.refused[0].contains("docker.io/library/$image")
+    }
+}
+
+test "a digest still needs a registry, even in a hand-written Part" {
+    for (image, full) in [
+        ("mysql@$DIGEST_A", "docker.io/library/mysql@$DIGEST_A"),
+        ("team/app@$DIGEST_A", "docker.io/team/app@$DIGEST_A"),
+    ] {
+        for part in [container("app", image), Part { images: [image.clone()] }] {
+            let found = problems(ctr_machine([part.clone()]))
+            assert found.len() == 1
+            assert explain(found[0]).contains(full)
+        }
+    }
+}
+
+test "an image cannot supply options or extra lines, even in a hand-written Part" {
+    for image in ["--help", "repo/app\nother", "user:pass@host/app", "sha256:abc", "repo/app@@$DIGEST_A"] {
+        assert problems(ctr_machine([container("app", image)])).len() == 1
+        assert problems(ctr_machine([Part { images: [image.clone()] }])).len() == 1
+    }
+}
+
+test "a digest wins over a tag without losing the registry port" {
+    let p = container("api", "127.0.0.1:5000/ns/app:v1@$DIGEST_A")
+    assert p.images == ["127.0.0.1:5000/ns/app@$DIGEST_A"]
+    assert p.services[0].run.contains(p.images[0])
+    assert container("local", "sha256:$IMG_ID").images == [IMG_ID]
+}
+
+test "container command arguments keep quotes and cannot run shell code on the host" {
+    let command = "serve 'a b' \"$$HOME\" ; * ''"
+    let p = container("app", IMG_ID, [], [], [], command)
+    assert p.services.len() == 1
+    assert p.services[0].run.ends_with(" serve 'a b' '$$HOME' ';' '*' ''")
+    for bad in ["echo 'open", "echo \\", "echo\nother"] {
+        assert problems(ctr_machine([container("app", IMG_ID, [], [], [], bad)])).len() == 1
+    }
+}
+
+test "a container does not publish a pasted token or let another mount replace its keys" {
+    let token = "sk-1234567890abcdefghij"
+    for part in [
+        container("app", IMG_ID, [], [], [EnvVar { name: "API", value: token.clone() }]),
+        container("app", "bad $token"),
+        container("app", IMG_ID, [], ["/data:/run/secrets"], [], "", ["demo.key"]),
+    ] {
+        let found = problems(ctr_machine([part.clone()]))
+        assert found.len() == 1
+        assert !explain(found[0]).contains(token)
+    }
+}
+
+test "malformed container images are recorded in Part.refused and refused by problems" {
+    let bad: Vec<str> = [
+        "",
+        "   ",
+        "localhost/app @sha256:$IMG_ID",
+        "localhost/app@$DIGEST_A\\",
+        ctr_with_ctl("localhost/app", 7, ""),
+        ctr_with_ctl("localhost/app", 10, ""),
+        "localhost/app@sha256:",
+        "localhost/app@sha256:abcd",
+        "localhost/app@sha256:${IMG_ID}0",
+        "localhost/app@sha256:0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef",
+        "localhost/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg",
+        "localhost/app@sha512:$IMG_ID",
+    ]
+    for img in bad {
+        let p = container("badimg", img)
+        let reason = ContainerInvalid.BadImage { image: img.clone() }.explain()
+        assert p.refused == [reason.clone()]
+        let found = problems(ctr_machine([p]))
+        assert found.len() == 1
+        let msg = explain(found[0])
+        assert msg.contains("\"box\"") && msg.contains(reason)
+    }
+}
+
+test "bad and duplicate container folders are recorded in Part.refused while :ro and distinct targets pass" {
+    let bad: Vec<str> = [
+        "/srv/data",
+        ":/data",
+        "/srv/data:",
+        "data:/data",
+        "/srv/data:data",
+        "/srv/../etc:/data",
+        "/srv/data:/app/../etc",
+        "/srv/data:/data:rw",
+        "/srv/data:/data:Z",
+        "/srv/data:/data:ro:extra",
+        "/srv/data:/data\\",
+        ctr_with_ctl("/srv/data:", 7, "/data"),
+    ]
+    for folder in bad {
+        let p = container("badvol", "localhost/app@$DIGEST_A", [], [folder.clone()])
+        let reason = ContainerInvalid.BadFolder { folder: folder.clone() }.explain()
+        assert p.refused == [reason.clone()]
+        let found = problems(ctr_machine([p]))
+        assert found.len() == 1
+        let msg = explain(found[0])
+        assert msg.contains("\"box\"") && msg.contains(reason)
+    }
+
+    let pairs: Vec<Vec<str>> = [["/srv/a:/data", "/srv/b:/data"], ["/srv/a:/data", "/srv/b:/data:ro"]]
+    for pair in pairs {
+        let p = container("dupvol", "localhost/app@$DIGEST_A", [], pair)
+        let reason = ContainerInvalid.DuplicateFolder { target: "/data" }.explain()
+        assert p.refused == [reason.clone()]
+        let found = problems(ctr_machine([p]))
+        assert found.len() == 1
+        let msg = explain(found[0])
+        assert msg.contains("\"box\"") && msg.contains(reason)
+    }
+
+    let ok = container(
+        "okvols",
+        "localhost/app@$DIGEST_A",
+        [],
+        ["/srv/a:/data", "/srv/b:/other:ro"],
+    )
+    assert ok.refused == []
+    assert problems(ctr_machine([ok])) == []
+}
+
+test "container reuses service, env, port and key validation" {
+    assert problems(ctr_machine([container("BadName", "localhost/app@$DIGEST_A")])).len() == 1
+    assert problems(ctr_machine([container("a-name-longer-than-26-chars", "localhost/app@$DIGEST_A")])).len() == 1
+    assert problems(ctr_machine([
+        container("same", "localhost/app@$DIGEST_A"),
+        container("same", "localhost/app@$DIGEST_B"),
+    ])).len() == 1
+    assert problems(ctr_machine([container(
+        "badenv",
+        "localhost/app@$DIGEST_A",
+        [],
+        [],
+        [EnvVar { name: "1BAD", value: "x" }],
+    )])).len() == 1
+    assert problems(ctr_machine([container(
+        "badport",
+        "localhost/app@$DIGEST_A",
+        [Port { number: 0 }],
+    )])).len() == 1
+    assert problems(ctr_machine([container(
+        "sshport",
+        "localhost/app@$DIGEST_A",
+        [Port { number: 22 }],
+    )])).len() == 1
+    assert problems(ctr_machine([
+        container("one", "localhost/app@$DIGEST_A", [Port { number: 8080 }]),
+        container("two", "localhost/app@$DIGEST_B", [Port { number: 8080 }]),
+    ])).len() == 1
+    assert problems(ctr_machine([container(
+        "badcmd",
+        "localhost/app@$DIGEST_A",
+        [],
+        [],
+        [],
+        ctr_with_ctl("echo ", 13, "hi"),
+    )])).len() == 1
+    assert problems(ctr_machine([container(
+        "badkey",
+        "localhost/app@$DIGEST_A",
+        [],
+        [],
+        [],
+        "",
+        [".BAD"],
+    )])).len() == 1
+}

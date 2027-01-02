@@ -65,6 +65,40 @@ sudo /etc/backup/data restore latest --include /var/lib/app/notes.txt --target "
 
 Check the restored file count because restic can report success with zero files when the path is absent. The file is at `$out/var/lib/app/notes.txt`. For a shared repository or after an incomplete copy, run `sudo /etc/backup/data snapshots` and replace `latest` with the snapshot ID you want.
 
+## Containers
+
+Add `container(name, image, ports, folders, env, command, keys)` to `parts`. Only `name` and `image` are required. Include the registry in `NAME@sha256:…` or use the full ID of an image in `/var/lib/agos/containers`. With a tag alone, `agos apply` stops and suggests the current digest.
+
+After installation, run `agos apply` to fetch the images. Each apply downloads missing images before the switch, even when the config is unchanged. `agos undo` uses the previous image offline.
+
+Use `docker.io/library/mysql:8.4`, `docker.io/library/mongo:8` and `docker.io/library/influxdb:2` to get the digests, then pass the pinned images to `databases`. Create the host folders with write access for the user in each image. An undo keeps their data, including any database upgrades.
+
+```blood
+namespace fleet
+
+pub fn databases(mysql: str, mongo: str, influx2: str) -> Vec<Part> {
+    [
+        container("mysql", mysql, [], ["/srv/mysql:/var/lib/mysql"],
+            [EnvVar { name: "MYSQL_ROOT_PASSWORD_FILE", value: "/run/secrets/mysql-root" }],
+            "", ["mysql-root"]),
+        container("mongo", mongo, [], ["/srv/mongo:/data/db"], [], "mongod --bind_ip 127.0.0.1"),
+        container("influx", influx2, [], ["/srv/influx:/var/lib/influxdb2", "/srv/influx-config:/etc/influxdb2"]),
+    ]
+}
+```
+
+Map each image `VOLUME` you want to keep in `folders`. An unmapped volume starts empty on each restart. Append `:ro` for a read-only mount.
+
+The image reads [service keys](#service-keys) under `/run/secrets`. Keep secrets out of `env` and `command`. Quotes group command arguments. The host shell does no expansion.
+
+Podman runs as root on the host network. The image can reach localhost. Two programs cannot share a fixed port. For a non-root program choose a port above 1023. The firewall blocks incoming traffic unless a [port rule](#ports) opens it.
+
+If a database takes more than 10 seconds to start, apply with `ports` empty first, then open the port once the database is listening.
+
+Use `sudo podman --root /var/lib/agos/containers ps` to see these services. `docker ps` shows the agent's containers.
+
+Upgrades keep old images for undo. Once no saved generation needs an image, remove it with `sudo podman --root /var/lib/agos/containers rmi NAME@sha256:…`.
+
 ## Ports
 
 Use `open_ports: [8090]` for TCP from everywhere. On a `Part` or `Service`, use `ports` for UDP, ranges or a source restriction. The same firewall rules apply to ports published by Podman. Use the port on the host. Closing it leaves existing connections open.
@@ -123,6 +157,11 @@ Use `extra-substituters` for the cache URL and `extra-trusted-public-keys` for i
 Machine and service `packages` also accept a whole `/nix/store/HASH-NAME` output path. agOS downloads missing outputs and never builds a derivation from a path. A valid path already on the machine needs no signature.
 
 `agos apply` checks the proposed settings before downloading, then writes `/etc/nix/agos.conf` and restarts the active daemon. Running builds continue. Use `agos undo` to restore the previous settings. You can change build capacity and platforms, caches, builders, time and connection limits, free space thresholds, `keep-outputs`, `keep-derivations` and `log-lines`. The checks catch mistakes. A config can still run code as root.
+
+### arm64 and AppImages
+
+Run arm64 Linux programs directly, in a container or in a box. Nix accepts `system = "aarch64-linux"` even when you set `extra-platforms`. Emulation covers only arm64.
+Agent sessions and user services extract and run AppImages without FUSE. Run an AppImage that needs a desktop [in a box](/agOS/guides/boxes/#install-an-app).
 
 ### Remote builds
 

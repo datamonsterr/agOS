@@ -36,8 +36,7 @@ let
     mkdir -p $out/bin
     cp ${pkgs.usbmuxd}/sbin/usbmuxd $out/bin/usbmuxd
   '';
-  # Fully static qemu-aarch64 (11.3 MB, PT_INTERP=none, PT_DYNAMIC=none) instead of the full
-  # pkgsStatic.qemu-user closure (308.6 MB) or leaking unused locale/config string refs (44.1 MB).
+  # Keep just the static arm64 interpreter, without its symbol table or unused locale paths.
   qemuAarch64 =
     pkgs.runCommand "agos-qemu-aarch64-static"
       {
@@ -45,8 +44,8 @@ let
         unsafeDiscardReferences.out = true;
       }
       ''
-        mkdir -p $out/bin
-        cp ${pkgs.pkgsStatic.qemu-user}/bin/qemu-aarch64 $out/bin/qemu-aarch64
+        install -Ds --strip-program=${pkgs.binutils}/bin/strip \
+          ${pkgs.pkgsStatic.qemu-user}/bin/qemu-aarch64 $out/bin/qemu-aarch64
       '';
   downloads = import ./downloads.nix { inherit lib pkgs; };
   # What a config can name: every package that the official cache has, and our downloads. setup/index.sh
@@ -440,7 +439,11 @@ in
   security.sudo.wheelNeedsPassword = false;
   # A test machine may have no key and no password.
   users.allowNoPasswordLogin = machine.role == "Test";
-  nix.extraOptions = "!include agos.conf";
+  # Append after the include so an owner's extra-platforms still leaves arm64 available.
+  nix.extraOptions = ''
+    !include agos.conf
+    extra-extra-platforms = aarch64-linux
+  '';
   nix.settings = {
     experimental-features = [
       "nix-command"
@@ -504,6 +507,7 @@ in
     PLAYWRIGHT_BROWSERS_PATH = "$HOME/.cache/ms-playwright";
     # Keep uv off nixpkgs python3 so standalone Python uses /lib64/ld-linux-x86-64.so.2 (nix-ld).
     UV_PYTHON_PREFERENCE = "only-managed";
+    APPIMAGE_EXTRACT_AND_RUN = "1";
   };
   virtualisation.podman = {
     enable = true;
