@@ -31,7 +31,7 @@ pub fn BackupInvalid.explain(b: BackupInvalid) -> str {
         .BadHostKey { backup } =>
             "backup \"$backup\": host_key must be one line with no control character or trailing \"\\\""
         .BadKeep { backup } =>
-            "backup \"$backup\": use only restic --keep-* options and their values on one line"
+            "backup \"$backup\": give restic --keep-* options on one line with a nonzero count, duration or a tag"
         .Credentials => "backup: put credentials in /run/agos/keys, outside the public config"
     }
 }

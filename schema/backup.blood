@@ -2,20 +2,34 @@ namespace fleet
 
 // These become arguments to forget. Never let a policy add a host, a tag filter or a snapshot ID.
 priv fn backup_keep(keep: str) -> bool {
-    if !only_has(keep, " -_=.,+@:") || keep.trim().is_empty() { return false }
-    let short: Vec<str> = ["-l", "-H", "-d", "-w", "-m", "-y"]
-    let value = false
+    if !only_has(keep, " -_=.,+@:") { return false }
+    let enabled: Set<str> = Set.new()
+    let flag = ""
     for word in std.text.split_whitespace(keep) {
-        if value {
-            if word.starts_with("-") && word != "-1" { return false }
-            value = false
-        } else {
-            let flag = word[0..(word.find("=") ?? word.len())].clone()
-            if !flag.starts_with("--keep-") && !short.contains(flag) { return false }
-            value = !word.contains("=")
+        let value = word.clone()
+        if flag.is_empty() {
+            let pair = std.text.splitn(word, "=", 2)
+            flag = match pair[0] {
+                "-l" => "--keep-last"
+                "-H" => "--keep-hourly"
+                "-d" => "--keep-daily"
+                "-w" => "--keep-weekly"
+                "-m" => "--keep-monthly"
+                "-y" => "--keep-yearly"
+                _ => pair[0].clone()
+            }
+            if !flag.starts_with("--keep-") { return false }
+            if pair.len() == 1 { continue }
+            value = pair[1].clone()
         }
+        if value.is_empty() || value.starts_with("-") { return false }
+        // A zero count or duration cancels an earlier setting of the same flag.
+        if flag != "--keep-tag" && std.text.trim_matches(value, "+0ymdh").is_empty() {
+            let _ = enabled.remove(flag)
+        } else { let _ = enabled.insert(flag.clone()) }
+        flag = ""
     }
-    !value
+    flag.is_empty() && !enabled.is_empty()
 }
 
 priv fn backup_secret(text: str) -> bool {
