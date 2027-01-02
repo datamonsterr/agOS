@@ -135,7 +135,7 @@ if nix-build --no-out-link --option substitute false -E "derivation {
   echo "aarch64-linux derivation built before emulate()" >&2
   exit 1
 fi
-if ! grep -q "a 'aarch64-linux' with features" "$err"; then
+if ! grep -Eq "Required system: 'aarch64-linux'|a 'aarch64-linux' with features" "$err"; then
   echo "unexpected nix-build error before emulate():" >&2
   cat "$err" >&2
   rm -f "$err"
@@ -518,7 +518,7 @@ if nix-build --no-out-link --option substitute false -E "derivation {
   echo "aarch64-linux derivation still built after undo" >&2
   exit 1
 fi
-if ! grep -q "a 'aarch64-linux' with features" "$err"; then
+if ! grep -Eq "Required system: 'aarch64-linux'|a 'aarch64-linux' with features" "$err"; then
   echo "unexpected nix-build error after undo:" >&2
   cat "$err" >&2
   rm -f "$err"
