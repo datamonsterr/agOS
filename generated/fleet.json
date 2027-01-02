@@ -39,6 +39,7 @@
     "auto_update": false,
     "agent_memory_percent": 80,
     "parts": [],
+    "swap": [],
     "home": {
       "git": {
         "name": "",
