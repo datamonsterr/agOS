@@ -241,6 +241,11 @@ container_without_root() {
 # How agents and people reach the machine: over SSH, or on its console.
 still_answers() { if ssh_is_off; then as_agent true; else ssh_refuses_passwords; fi; }
 runaway_program_dies() {
+  # Do not run the monitor inside user.slice while testing OOM and disk swap inside user.slice.
+  if [[ $(</proc/self/cgroup) == */user.slice/* ]]; then
+    systemd-run --quiet --collect --wait --pipe -- "$0" --runaway
+    return
+  fi
   # Nix builds have their limit in the service.
   [[ $(systemctl show -p MemoryMax --value nix-daemon) != infinity ]] || { echo "Nix builds have no limit"; return 1; }
   # Programs of agents, containers of root, and services from a config.
@@ -269,6 +274,7 @@ runaway_dies_in() { # SLICE
 
 if [[ ${1:-} == --answers ]]; then still_answers; exit; fi
 if [[ ${1:-} == --firewall ]]; then firewall_ports; exit; fi
+if [[ ${1:-} == --runaway ]]; then runaway_program_dies; exit; fi
 
 run() {
   local id=$1 name=$2 start=${EPOCHREALTIME/./} status=ok
