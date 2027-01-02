@@ -98,7 +98,7 @@ SH
     echo "backup-badhk succeeded with wrong host_key"
     return 1
   fi
-  unit_journal badhk | grep -iF 'host key verification failed' || return
+  unit_journal badhk | grep -iF 'host key verification failed' || { unit_journal badhk; return 1; }
   left=$(in_vm "sudo find $peer_dir/repo-hk -mindepth 1 -print") || return
   [[ -z $left ]] || { echo "wrong host_key wrote to peer repo: $left"; return 1; }
 }

@@ -97,6 +97,7 @@ PubkeyAuthentication yes
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 UsePAM yes
+PerSourcePenalties no
 StrictModes no
 AllowUsers agent
 Subsystem sftp \$sftp_server
