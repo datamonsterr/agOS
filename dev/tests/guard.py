@@ -2049,10 +2049,51 @@ def shared_lock_holder_and_unlocked_fallback():
               (act[0], "AGOS_LOCKED" in act[1], act[2]) if act else None)
 
 
+def confirmed_key_survives_reboot():
+    """A key confirmed by a real login during the trial must survive a reboot; an unconfirmed key must still roll back."""
+    # 1. Exact review repro: replace only key, log in with new key, reboot before 5-min trial ends -> must stay on BAD.
+    m = Machine(keys={GOOD: [KEYS["old"]], BAD: [KEYS["new"]]})
+    real_named = g.named_keys
+    g.named_keys = lambda system="", *_: dict.fromkeys(m.keys[system or m.system()], "owner")
+    try:
+        m.enter("old")
+        trial_of(m, BAD)
+        m.events = [(m.now + 10, lambda m=m: m.enter("new"))]
+        m.watch(45)
+        m.start_again()
+        end = m.watch(500)
+        check("confirmed key rotation survives reboot", end == "over" and m.system() == BAD and not m.activations, (end, m.system(), m.activations))
+
+        # 2. Opposite fault: unconfirmed key rotation rebooted before 45 s -> must still roll back to GOOD.
+        m = Machine(keys={GOOD: [KEYS["old"]], BAD: [KEYS["wrong"]]})
+        m.enter("old")
+        trial_of(m, BAD)
+        m.watch(20)
+        m.start_again()
+        end = m.watch(500)
+        check("unconfirmed key rotation still rolls back after reboot", end == "over" and m.system() == GOOD and m.activations >= 1, (end, m.system(), m.activations))
+
+        # 3. Confirmed key on BAD, then second change OTHER with DIFFERENT keys, then reboot -> must still roll back without login on OTHER.
+        m = Machine(keys={GOOD: [KEYS["old"]], BAD: [KEYS["new"]], OTHER: [KEYS["wrong"]]})
+        m.enter("old")
+        trial_of(m, BAD)
+        m.events = [(m.now + 10, lambda m=m: m.enter("new"))]
+        m.watch(45)
+        m.until = m.now + 2000
+        m.begin(OTHER)
+        m.switch(OTHER)
+        m.watch(20)
+        m.start_again()
+        end = m.watch(500)
+        check("second change with different keys clears confirmed key", end == "over" and m.system() == GOOD and m.activations >= 1, (end, m.system(), m.activations))
+    finally:
+        g.named_keys = real_named
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)

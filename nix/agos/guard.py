@@ -1045,7 +1045,9 @@ def begin(new, by):
     now = uptime()
     seen = float(read(SEEN) or 0) if old else 0
     key_since = old["key_since"] if old and old.get("key_since") and seen <= old["key_since"] else now
-    trial.update(want=new, attempts=0, keyed=(old.get("keyed") or CURRENT.lstat().st_mtime) if old and set(had) == set(stay) else 0, by=by, since=now, key_since=key_since, boot=read(BOOT), changes=changes, last=current, restarted="", why="", waits=installing(),
+    same_keys = bool(old) and set(had) == set(stay)
+    confirmed = {fp: {**info, "system": new} for fp, info in (old.get("confirmed") or {}).items() if info.get("system") == current} if same_keys else {}
+    trial.update(want=new, attempts=0, keyed=(old.get("keyed") or CURRENT.lstat().st_mtime) if same_keys else 0, confirmed=confirmed, by=by, since=now, key_since=key_since, boot=read(BOOT), changes=changes, last=current, restarted="", why="", waits=installing(),
                  holder=owner("/proc/self/fd/9"), ours=int(wait or OURS), network=int(wait or NETWORK), key=int(wait or KEY))
     try:
         if not old:
@@ -1393,7 +1395,21 @@ def watch():
                 if free and not COPY.exists():
                     try_to(write, COPY, json.dumps(trial))
                 since_key = trial["keyed"] or CURRENT.lstat().st_mtime
-                working = [key for key in known_to_work(ways["keys"], came) if came[fingerprint(key)] > since_key]
+                cur_sys = os.path.realpath(CURRENT)
+                confirmed = dict(trial.get("confirmed") or {})
+                fresh_keys = [key for key in known_to_work(ways["keys"], came) if came[fingerprint(key)] > since_key]
+                if free and cur_sys == trial["want"] and fresh_keys:
+                    changed_confirmed = False
+                    for key in fresh_keys:
+                        fp = fingerprint(key)
+                        if confirmed.get(fp, {}).get("system") != cur_sys:
+                            confirmed[fp] = {"at": came[fp], "system": cur_sys}
+                            changed_confirmed = True
+                    if changed_confirmed:
+                        trial["confirmed"] = confirmed
+                        save(trial)
+                kept = {fp for fp, info in confirmed.items() if info.get("system") == cur_sys and info.get("at", 0) > 0}
+                working = [key for key in ways["keys"] if fingerprint(key) in kept or came.get(fingerprint(key), 0) > since_key]
                 entered = bool(working)
                 wrong, fault = (None, "") if ssh_is_off(trial["want"]) else judge(trial["ways"], ways, working, entered)
                 there = arrived(trial["want"], trial["menu"])
