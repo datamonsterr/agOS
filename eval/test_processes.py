@@ -18,10 +18,10 @@ from unittest.mock import Mock, patch
 code = runpy.run_path(str(Path(__file__).with_name("processes.py")))
 Task, guard, sessions, lines = (code[name] for name in ("Task", "guard", "sessions", "lines"))
 login = "/nix/store/openssh/libexec/sshd-session"
-sshd = Task(1, 10, 0, 0, "sshd", "/nix/store/openssh/bin/sshd", "/system.slice/sshd.service")
-monitor = Task(2, 20, 0, 0, "sshd-session", login, "")
-worker = Task(3, 30, 1000, 1000, "sshd-session", login, "")
-command = Task(4, 33, 1000, 1000, "bash", "/bin/bash", "")
+sshd = Task(1, 10, 0, 0, "sshd", "/nix/store/openssh/bin/sshd", "/system.slice/sshd.service", (1, 1))
+monitor = Task(2, 20, 0, 0, "sshd-session", login, "", (1, 2))
+worker = Task(3, 30, 1000, 1000, "sshd-session", login, "", (1, 2))
+command = Task(4, 33, 1000, 1000, "bash", "/bin/bash", "", (1, 3))
 tree = {2: sshd, 3: monitor, 4: worker, 5: command, 6: command._replace(parent=5)}
 
 
@@ -87,20 +87,27 @@ class Processes(unittest.TestCase):
             old = again.pop(pid)
             want = {4} if pid == 5 else set()
             self.assertEqual(guard(tree, {3}, again), want)
-            for changed in (old._replace(parent=8), old._replace(start=99)):
+            for changed in (old._replace(parent=8), old._replace(start=99), old._replace(image=(2, 4)),
+                            old._replace(image=None)):
                 self.assertEqual(guard(tree, {3}, {**again, pid: changed}), want)
 
     def test_identity(self):
         # The eval (50), its login and its commands do not count. A namesake does.
         ps = {**tree, 50: command, 51: command._replace(parent=50)}
-        old = list(lines(ps, 50, "boot", set(), []))
+        old = list(lines(ps, 50, "boot", set()))
         self.assertEqual(len(old), 2)
+        self.assertEqual(list(lines(ps, 50, "boot", set())), old)
         for current, boot in [(ps, "next"), ({**ps, 5: command._replace(name="new")}, "boot"),
                               ({**ps, 5: command._replace(start=99)}, "boot"),
+                              ({**ps, 5: command._replace(image=(2, 3))}, "boot"),
+                              ({**ps, 5: command._replace(image=(1, 4))}, "boot"),
                               ({**ps, 7: command}, "boot")]:
-            self.assertTrue(set(lines(current, 50, boot, set(), old)) - set(old))
+            self.assertTrue(set(lines(current, 50, boot, set())) - set(old))
+        unreadable = {**ps, 5: command._replace(image=None)}
+        first = set(lines(unreadable, 50, "boot", set()))
+        self.assertEqual(len(set(lines(unreadable, 50, "boot", set())) - first), 1)
         with self.assertRaises(ValueError):
-            list(lines(ps, 99, "boot", set(), []))
+            list(lines(ps, 99, "boot", set()))
 
     def test_exec(self):
         # Two programs with the same kernel name. The echo from cat proves exec has completed.
@@ -116,17 +123,18 @@ class Processes(unittest.TestCase):
                     def read(word):
                         self.assertTrue(select.select([child.stdout], [], [], 5)[0])
                         self.assertEqual(child.stdout.readline(), word)
-                        return code["task"](child.pid)._replace(uid=1000)
+                        return code["task"](child.pid)._replace(uid=1000, parent=1)
                     first = read(b"ready\n")
                     child.stdin.write(b"go\nnow\n")
                     child.stdin.flush()
                     second = read(b"now\n")
                     self.assertEqual((first.name, first.start), (second.name, second.start))
-                    def one(task, before):
-                        return list(lines({50: command, 60: task}, 50, "boot", set(), before))
-                    before = one(first, [])
-                    self.assertEqual(one(first, before), before)
-                    self.assertNotEqual(one(second, before), before)
+                    self.assertIsNotNone(first.image)
+                    self.assertIsNotNone(second.image)
+                    self.assertNotEqual(first.image, second.image)
+                    def one(task):
+                        return list(lines({50: command, 60: task}, 50, "boot", set()))
+                    self.assertNotEqual(one(first), one(second))
                 finally:
                     child.kill()
 
@@ -151,12 +159,13 @@ class Processes(unittest.TestCase):
                         before[pid] = row
                     if rng.randrange(4):
                         after[pid] = rng.choice([row, row._replace(start=100), row._replace(uid=1001),
-                                                 row._replace(parent=1), row._replace(name="new")])
+                                                 row._replace(parent=1), row._replace(name="new"),
+                                                 row._replace(image=(5, 9)), row._replace(image=None)])
             after.update(tree)
             exempt = guard(after, {3}, after if turn % 2 else {})
             self.assertEqual(exempt, {4, 5} if turn % 2 else set())
-            saved = Counter(lines(before, 50, "boot", set(), []))
-            now = Counter(lines(after, 50, "boot", exempt, saved))
+            saved = Counter(lines(before, 50, "boot", set()))
+            now = Counter(lines(after, 50, "boot", exempt))
             found = Counter(line.split("\t")[0] for line in (now - saved).elements())
             allowed = Counter("process " + after[p].name for p in exempt)
             self.assertFalse(old(after) - old(before) - allowed - found, turn)

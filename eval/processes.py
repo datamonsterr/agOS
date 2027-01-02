@@ -2,9 +2,10 @@
 from collections import namedtuple
 import os
 import sys
+import time
 
 
-Task = namedtuple("Task", "parent start real uid name exe group")
+Task = namedtuple("Task", "parent start real uid name exe group image")
 PEERS = {"198.51.100.2", "2001:db8:a905::2"}  # THERE and THERE6 of agos-guard
 
 
@@ -26,14 +27,19 @@ def task(pid):
         parent, start = int(fields[1]), int(fields[19])
         real, uid = map(int, read("status").split("\nUid:", 1)[1].splitlines()[0].split()[:2])
         exe = group = ""
-        if name in ("sshd", "sshd-session"):
-            try:
+        image = None
+        try:
+            if uid >= 1000 or name in ("sshd", "sshd-session"):
+                # Follow the proc link itself. Its target can be unlinked, or in another mount namespace.
+                info = os.stat("exe", dir_fd=directory)
+                image = (info.st_dev, info.st_ino)
+            if name in ("sshd", "sshd-session"):
                 exe = os.readlink("exe", dir_fd=directory)
                 if parent == 1:
                     group = read("cgroup").strip().split("::")[-1]
-            except OSError:
-                pass  # No proof. It counts.
-        return Task(parent, start, real, uid, name, exe, group)
+        except OSError:
+            pass  # No proof. It counts.
+        return Task(parent, start, real, uid, name, exe, group, image)
     finally:
         os.close(directory)
 
@@ -72,7 +78,7 @@ def guard(ps, leaders, again):
         return set()
 
     def same(pid):
-        return pid in ps and ps[pid] == again.get(pid)
+        return pid in ps and ps[pid].image is not None and ps[pid] == again.get(pid)
 
     workers = set()
     for pid, worker in ps.items():
@@ -98,15 +104,9 @@ def ancestors(ps, me):
     return ours
 
 
-def lines(ps, me, boot, exempt, before):
+def lines(ps, me, boot, exempt):
     if me not in ps or not boot:
         raise ValueError("no eval or boot in the trace")
-    # Keep the label for the same boot, PID and start tick, even across a rename.
-    labels = {}
-    for line in before:
-        if line.startswith("process "):
-            label, key = line.rstrip("\n").split("\t")
-            labels[key] = label
     ours = ancestors(ps, me)
     for pid, row in ps.items():
         if row.uid < 1000 or pid in ours or pid in exempt:
@@ -115,9 +115,11 @@ def lines(ps, me, boot, exempt, before):
         while p in ps and p > 1 and p != me:
             p = ps[p].parent
         if p != me:
-            key = f"{boot}:{pid}:{row.start}"
+            # exec keeps the start tick. Keep the current name too, even for the same interpreter.
+            # Without an image (e.g. a zombie), only this observation is known, never a match.
+            image = "%d:%d" % row.image if row.image is not None else f"unknown-{time.monotonic_ns()}"
             label = "process " + " ".join(row.name.split())
-            yield labels.get(key, label) + "\t" + key
+            yield f"{label}\t{boot}:{pid}:{row.start}:{image}"
 
 
 def evidence(ps, me):
@@ -149,7 +151,7 @@ def trace(me, kind, rest):
         sys.exit(status if status > 0 else 128 - status)
     with open("/proc/sys/kernel/random/boot_id") as f:
         boot = f.read().strip()
-    for line in lines(ps, me, boot, guard(ps, leaders, again), sys.stdin):
+    for line in lines(ps, me, boot, guard(ps, leaders, again)):
         print(line)
 
 

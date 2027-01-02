@@ -89,7 +89,7 @@ def observed():
     def replay(ps, leaders, again):
         actual = guard(ps, leaders, again)
         broad = guard(ps, set(ps), ps)
-        missing = list(code["lines"](ps, int(sys.argv[1]), "test", guard(ps, set(), again), []))
+        missing = list(code["lines"](ps, int(sys.argv[1]), "test", guard(ps, set(), again)))
         Path("proof").write_text(json.dumps([sorted(actual), sorted(broad), missing, cost]))
         return actual
 
