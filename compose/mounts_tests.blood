@@ -156,15 +156,16 @@ test "folder mount adds Options=bind and no device drop-in (U20)" {
     }
 }
 
-test "nfs adds vers=4, cifs stays non-bind, and both accept package on machine or part (U20)" {
+test "nfs adds vers=4, cifs stays non-bind, and both require machine or part package (U20)" {
     provide { std.sys.MemFs } {
         mounts_store()?
-        let cases: Vec<(str, str, str)> = [
-            ("nfs", "server:/export", "nfs-utils"),
-            ("nfs4", "server:/export", "nfs-utils"),
-            ("cifs", "//server/share", "cifs-utils"),
+        let cases: Vec<(str, str, str, str)> = [
+            ("nfs", "server:/export", "nfs-utils", "mount.nfs"),
+            ("nfs4", "server:/export", "nfs-utils", "mount.nfs"),
+            ("cifs", "//server/share", "cifs-utils", "mount.cifs"),
+            ("smb3", "//server/share", "cifs-utils", "mount.cifs"),
         ]
-        for (kind, src, pkg) in cases {
+        for (kind, src, pkg, helper) in cases {
             let missing = machine([])
             missing.parts = [fleet.Part { mounts: [
                 fleet.Mount { to: "/srv/share", from: src.clone(), kind: kind.clone() },
@@ -173,9 +174,24 @@ test "nfs adds vers=4, cifs stays non-bind, and both accept package on machine o
             assert found.len() == 1
             assert explain(found[0]).contains(pkg)
 
+            // Service-only packages do not populate tools/bin and must not satisfy mount helpers.
+            let sys_svc = missing.clone()
+            sys_svc.services = [fleet.Service { name: "only-sys", run: "true", packages: [pkg.clone()] }]
+            let found_sys = problems(BASE, sys_svc, machine([]), mounts_index(), Map.new())?
+            assert found_sys.len() == 1
+            assert explain(found_sys[0]).contains(pkg)
+
+            let home_svc = missing.clone()
+            home_svc.home.services = [fleet.Service { name: "only-home", run: "true", packages: [pkg.clone()] }]
+            let found_home = problems(BASE, home_svc, machine([]), mounts_index(), Map.new())?
+            assert found_home.len() == 1
+            assert explain(found_home[0]).contains(pkg)
+
             let on_machine = missing.clone()
             on_machine.packages = [pkg.clone()]
             assert problems(BASE, on_machine, machine([]), mounts_index(), Map.new())? == []
+            let tm = tree(BASE, on_machine, mounts_index(), [], Map.new())?
+            assert leaf_of(tm, "tools/bin/$helper")? is .Link { to } && std.sys.Fs.exists(to)?
 
             let on_part = machine([])
             on_part.parts = [fleet.Part {
@@ -185,6 +201,7 @@ test "nfs adds vers=4, cifs stays non-bind, and both accept package on machine o
             assert problems(BASE, on_part, machine([]), mounts_index(), Map.new())? == []
 
             let t = tree(BASE, on_part, mounts_index(), [], Map.new())?
+            assert leaf_of(t, "tools/bin/$helper")? is .Link { to } && std.sys.Fs.exists(to)?
             let unit = text_of(t, "units/srv-share.mount")?
             assert unit.contains("What=$src\n")
             assert unit.contains("Type=$kind\n")

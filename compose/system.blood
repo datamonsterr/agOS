@@ -102,7 +102,7 @@ pub fn problems(
             found.push(.UnknownPackage { machine: m.name.clone(), name: name.clone(), closest: closest(index, name) })
         }
     }
-    check_mounts_packages(machine, pkgs, mut found)
+    check_mounts_packages(machine, m.packages, mut found)
     if !nix_settings(machine).is_empty() {
         let conf: Option<str> = try std.sys.Fs.read_text("$base/etc/nix/nix.conf")
         if !(conf is .Some(text) && text.lines().contains("!include agos.conf")) {
