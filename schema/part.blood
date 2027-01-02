@@ -9,6 +9,7 @@ pub struct Part {
     pub open_ports: Vec<u64> = []
     pub ports: Vec<Port> = []
     pub nix: str = ""
+    pub refused: Vec<str> = []
 }
 
 /// Reasons that a machine's parts are refused, kept in this area's own enum and text.

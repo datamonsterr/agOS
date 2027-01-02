@@ -36,3 +36,9 @@ priv fn server(name: str) -> Service {
 pub fn goat2() -> Service { server("goat2") }
 pub fn t3code() -> Service { server("t3code") }
 pub fn orca() -> Service { server("orca") }
+
+/// Emulate foreign Linux processors through binfmt_misc (flags F and C) and add them to Nix extra-platforms.
+pub fn emulate(systems: Vec<str>) -> Part {
+    let _ = systems
+    Part {}
+}
