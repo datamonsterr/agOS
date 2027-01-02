@@ -115,14 +115,25 @@ for how in (signal.SIGTERM, signal.SIGKILL):
         if how == signal.SIGTERM:
             look.send_signal(signal.SIGCONT)
         look.wait(5)
-    if how == signal.SIGKILL:
-        run("agos-guard", "accept")
     until = time.monotonic() + 3
     while time.monotonic() < until and not clear():
         time.sleep(.02)
     check(how.name + " before the trial leaves no key", clear() and not key.exists())
     run("agos-guard", "look")
     check("the next look works and revokes its grant", json.loads(value(folder / "ways.json"))["own"] == 2 and clear())
+
+# Even if the key holder dies with the parent, a start with no trial must revoke before returning.
+with subprocess.Popen(["agos-guard", "look"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL) as look:
+    stop(look.pid)
+    key = restricted(look.pid)
+    if key.parts[1] == "proc":
+        os.kill(int(key.parts[2]), signal.SIGKILL)
+    look.kill()
+    look.wait(5)
+wait(lambda: not key.exists() or key == folder / "key", 3)
+check("the interrupted grant still needs revocation", bool(value(grant)))
+run("agos-guard", "watch")
+check("a restart without a trial revokes it", clear() and not key.exists())
 raise SystemExit(bool(failed))
 PY
 }

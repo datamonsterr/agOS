@@ -1289,6 +1289,36 @@ def interrupted_publication():
         check("the next exchange works", g.read(path) == "three" and names == before(), path.name)
 
 
+def older_guard():
+    """Keep the trusted tools even on upgrade. A killed older guard may have left its named key and grant."""
+    m = Machine()
+    good = m.folder / "old"
+    tools = good / "sw/bin"
+    tools.mkdir(parents=True)
+    for name in ("agos-guard", "agos-activate"):
+        (tools / name).touch(mode=0o700)
+    g.pin(good)
+    check("the trusted pair stays pinned", all((g.TOOLS / tool.name).samefile(tool) for tool in tools.iterdir()))
+    grant = g.RUN / "keys/agent"
+    for command in ("watch", "accept", "look", "begin"):
+        for path in (grant, g.NONCE, g.RUN / "key", g.RUN / "key.pub"):
+            real_write(path, "old")
+        # begin can use a cached measurement and look can be skipped during an install.
+        real_write(g.WAYS, json.dumps(m.ways(True)))
+        if command == "look":
+            g.INSTALLER.touch()
+        else:
+            g.INSTALLER.unlink(missing_ok=True)
+        sys.argv[1:] = [command, BAD, "apply"] if command == "begin" else [command]
+        real, g.os.geteuid = g.os.geteuid, lambda: 0
+        try:
+            g.main()
+        finally:
+            g.os.geteuid = real
+        check(command + " cleans up a killed older look", not g.read(grant) and not g.read(g.NONCE) and
+              not (g.RUN / "key").exists() and not (g.RUN / "key.pub").exists())
+
+
 def nothing_stays_when_it_ends():
     """The network of a look goes away after the look, also when the trial is over and the service ends at once."""
     work = Path(tempfile.mkdtemp())
@@ -1324,7 +1354,7 @@ g.together(look)
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, nothing_stays_when_it_ends)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, nothing_stays_when_it_ends)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
