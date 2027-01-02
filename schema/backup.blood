@@ -139,6 +139,8 @@ priv fn backup_run(name: str, folders: Vec<str>, to: str, before: str, keep: str
     case "$$status:$$log" in
       1:*'no space left'*)
         forget --max-repack-size 0
+        # forget skips pruning when every snapshot is kept.
+        "$$repo" prune --max-repack-size 0
         status=0
         copy || status=$$? ;;
     esac
