@@ -311,9 +311,11 @@ switch() {
     [[ -z ${wanted[$unit]-} || -n ${restart[$unit]-} ]] || start+=("$unit")
   done
   ((${#start[@]} == 0)) || timeout 60 systemctl start "${start[@]}" || true
-  # Advisory check after all restarts finish; never fails a switch or undo.
+  # Advisory check after all restarts finish; runs alongside the user manager update and never fails a switch or undo.
+  local env_job=''
   if [[ -n ${changes[env]-} ]]; then
-    python3 -IS "$LIVE_FILES" "${back:-apply}" env "$new" "${systems[@]}" "$default" || true
+    python3 -IS "$LIVE_FILES" "${back:-apply}" env "$new" "${systems[@]}" "$default" &
+    env_job=$!
   fi
   # Restore the system first. The user manager may itself be what broke.
   if [[ -n $back ]]; then
@@ -322,6 +324,7 @@ switch() {
   if ! switch_session "$new" "${systems[@]}" "$default"; then
     if [[ -n $back ]]; then session_dirty=1; else failed=1; fi
   fi
+  [[ -z $env_job ]] || wait "$env_job" || true
   ((failed == 0)) || return
   # An undo can succeed with a link in the way. The next switch still has work to do.
   [[ -n $home_errors$session_dirty ]] || echo "$new" >"$live"

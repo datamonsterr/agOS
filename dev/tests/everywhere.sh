@@ -191,7 +191,7 @@ u9_change_keeps_pids_and_names() {
     printf '%s\n' "$apply_out"
     return 1
   fi
-  if grep -q "user@1000.service" <<<"$apply_out"; then
+  if grep '^agos-activate: running services still have old environment values' <<<"$apply_out" | grep -q "user@1000.service"; then
     echo "agos apply falsely named user@1000.service:"
     printf '%s\n' "$apply_out"
     return 1
@@ -281,11 +281,12 @@ u9_undo_six_places() {
 }
 
 u9_joint_sshd_and_service_restart() {
-  local base_sshd good_sshd sshd_before joint_before env_b path_b apply_out undo_out sshd_after joint_after
+  local base_sshd good_sshd sshd_before joint_before reload_before env_b path_b apply_out undo_out sshd_after joint_after reload_after sshd_start
   base_sshd=$(in_vm cat /etc/ssh/sshd_config </dev/null) || return
   good_sshd=$(blood_str "${base_sshd}"$'\n# ew-joint\n')
   sshd_before=$(ew_main_pid sshd.service) || return
   joint_before=$(ew_main_pid ew-joint.service) || return
+  reload_before=$(in_vm 'systemctl show -P UnitsLoadTimestampMonotonic' </dev/null) || return
 
   env_b=$(ew_env_blood "plain-99" "$ew_special" "$ew_tilde")
   path_b=$(blood_str "$ew_shell_path")
@@ -294,16 +295,30 @@ u9_joint_sshd_and_service_restart() {
 
   sshd_after=$(ew_main_pid sshd.service) || return
   joint_after=$(ew_main_pid ew-joint.service) || return
+  reload_after=$(in_vm 'systemctl show -P UnitsLoadTimestampMonotonic' </dev/null) || return
+  sshd_start=$(in_vm 'systemctl show -P ExecMainStartTimestampMonotonic sshd.service' </dev/null) || return
   [[ $sshd_after != "$sshd_before" ]] || { echo "sshd.service did not restart"; return 1; }
   [[ $joint_after != "$joint_before" ]] || { echo "ew-joint.service did not restart"; return 1; }
-  ew_proc_has_env sshd.service "EW_PLAIN=plain-99" || { echo "restarted sshd.service did not get EW_PLAIN=plain-99"; return 1; }
+  ((reload_after > reload_before && sshd_start >= reload_after)) || {
+    echo "sshd.service started ($sshd_start) before daemon-reload finished ($reload_after; was $reload_before)"
+    return 1
+  }
   ew_proc_has_env ew-joint.service "EW_PLAIN=plain-99" || { echo "restarted ew-joint.service did not get EW_PLAIN=plain-99"; return 1; }
   grep -q "ew-keep" <<<"$apply_out" || { echo "joint apply did not name unchanged ew-keep:"; printf '%s\n' "$apply_out"; return 1; }
   ! grep -q "sshd.service" <<<"$apply_out" || { echo "joint apply falsely named restarted sshd.service:"; printf '%s\n' "$apply_out"; return 1; }
   ! grep -q "ew-joint" <<<"$apply_out" || { echo "joint apply falsely named restarted ew-joint:"; printf '%s\n' "$apply_out"; return 1; }
 
+  reload_before=$reload_after
+  sshd_before=$sshd_after
   undo_out=$(in_vm 'agos undo' </dev/null 2>&1) || { echo "joint undo failed: $undo_out"; return 1; }
-  ew_proc_has_env sshd.service "EW_PLAIN=plain-42" || { echo "undone sshd.service did not get EW_PLAIN=plain-42"; return 1; }
+  sshd_after=$(ew_main_pid sshd.service) || return
+  reload_after=$(in_vm 'systemctl show -P UnitsLoadTimestampMonotonic' </dev/null) || return
+  sshd_start=$(in_vm 'systemctl show -P ExecMainStartTimestampMonotonic sshd.service' </dev/null) || return
+  [[ $sshd_after != "$sshd_before" ]] || { echo "sshd.service did not restart on undo"; return 1; }
+  ((reload_after > reload_before && sshd_start >= reload_after)) || {
+    echo "undone sshd.service started ($sshd_start) before daemon-reload finished ($reload_after; was $reload_before)"
+    return 1
+  }
   ew_proc_has_env ew-joint.service "EW_PLAIN=plain-42" || { echo "undone ew-joint.service did not get EW_PLAIN=plain-42"; return 1; }
   ! grep -q "sshd.service" <<<"$undo_out" || { echo "joint undo falsely named restarted sshd.service:"; printf '%s\n' "$undo_out"; return 1; }
   ! grep -q "ew-joint" <<<"$undo_out" || { echo "joint undo falsely named restarted ew-joint:"; printf '%s\n' "$undo_out"; return 1; }

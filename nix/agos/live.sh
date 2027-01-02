@@ -185,30 +185,36 @@ prepare_session() { # NEW BACK FROM...
   done
   [[ -n $session_reload$session_env || -d $new/home/units && -f $new/agos/live && $(<"$new/agos/live") == *"session "* ]] || return 0
   session_uid=$(id -u agent) || return 1
-  if [[ -n $session_reload$session_env ]]; then
+  if [[ -n $session_reload$session_env ]] && ! systemctl is-active --quiet "user@$session_uid.service"; then
     timeout -k 1 5 systemctl start "user@$session_uid.service" || {
       echo "agos-session: could not start the user manager"
       return 1
     }
   fi
-  if ! session_snapshot; then
-    echo "agos-session: user manager failed or gave no answer in five seconds"
-    [[ -z $session_reload$session_env ]]
-    return
-  fi
-  user_units "$new" "$back" "$@" || return 1
-  if ((${#session_verify[@]})); then
-    if ! result=$(as_user 10 env SYSTEMD_UNIT_PATH="$new/home/units:$new/etc/systemd/user:" \
-        systemd-analyze --user verify --man=no --recursive-errors=no "${session_verify[@]}" 2>&1) || [[ -n $result ]]; then
-      echo "agos-session: cannot load ${session_verify[*]}: $result"
-      return 1
+  local has_units=''
+  for from in "$new" "$@"; do
+    [[ ! -d $from/home/units ]] || { has_units=1; break; }
+  done
+  if [[ -n $has_units ]]; then
+    if ! session_snapshot; then
+      echo "agos-session: user manager failed or gave no answer in five seconds"
+      [[ -z $session_reload$session_env ]]
+      return
     fi
-  fi
-  for from in "$new" "$@"; do user_hooks+=("$from/home/units"/agos-failed@*.service); done
-  if ((${#user_hooks[@]})) && [[ -z ${session_lock:-} ]]; then
-    if ! exec {session_lock}>/run/agos-session.lock || ! chmod 0644 /run/agos-session.lock || ! flock -x -w 1 "$session_lock"; then
-      echo "agos-session: could not lock /run/agos-session.lock"
-      return 1
+    user_units "$new" "$back" "$@" || return 1
+    if ((${#session_verify[@]})); then
+      if ! result=$(as_user 10 env SYSTEMD_UNIT_PATH="$new/home/units:$new/etc/systemd/user:" \
+          systemd-analyze --user verify --man=no --recursive-errors=no "${session_verify[@]}" 2>&1) || [[ -n $result ]]; then
+        echo "agos-session: cannot load ${session_verify[*]}: $result"
+        return 1
+      fi
+    fi
+    for from in "$new" "$@"; do user_hooks+=("$from/home/units"/agos-failed@*.service); done
+    if ((${#user_hooks[@]})) && [[ -z ${session_lock:-} ]]; then
+      if ! exec {session_lock}>/run/agos-session.lock || ! chmod 0644 /run/agos-session.lock || ! flock -x -w 1 "$session_lock"; then
+        echo "agos-session: could not lock /run/agos-session.lock"
+        return 1
+      fi
     fi
   fi
   session_ready=1

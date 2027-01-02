@@ -400,7 +400,8 @@ def proc_env(pid):
         if b"=" in item:
             k, v = item.split(b"=", 1)
             values[k.decode("utf-8", "surrogateescape")] = v.decode("utf-8", "surrogateescape")
-    return values
+    # Daemons such as OpenSSH sshd call setproctitle() and zero the kernel environ buffer.
+    return values or None
 
 
 def run_advisory(*args):
