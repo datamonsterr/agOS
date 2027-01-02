@@ -894,7 +894,7 @@ def unmeasured(why):
 
 def look_now(before, held):
     system = os.path.realpath(CURRENT)
-    now = {"at": uptime(), "boot": read(BOOT), "system": system, "cards": cards(), "others": {}, "routers": [], "keys": [], "proven": False, "own": None,
+    now = {"at": uptime(), "boot": read(BOOT), "system": system, "cards": cards(), "others": {}, "routers": [], "keys": [], "proven": [], "own": None,
            # Only an older release without agos-guard of its own cannot know the folder of our key.
            "knows": str(RUN) in read("/etc/ssh/sshd_config"), "older": not os.path.lexists(f"{system}/sw/bin/agos-guard")}
     routes = defaults()
@@ -914,12 +914,9 @@ def look_now(before, held):
         way = run("ip", "route", "get", address).returncode if address else 2
         now["client"] = address if way == 0 else None if way in (124, 127) else ""
         keys = sorted(named_keys("", address or (ours[0] if ours else "")))
+        now["keys"] = keys
         if not before:
-            proven = known_to_work(keys, {key for _, key, _ in came})
-            now["proven"] = bool(proven)
-            now["keys"] = proven or keys
-        else:
-            now["keys"] = keys
+            now["proven"] = known_to_work(keys, {key for _, key, _ in came})
 
     close()
     (RUN / "keys").mkdir(mode=0o755, exist_ok=True)
@@ -958,10 +955,9 @@ def guess():
     came = logins(None)[0]
     addr = (came[-1][2] if came else "") or next((a for c in found.values() for a in c["addresses"].values()), "")
     mine = sorted(named_keys("", addr))
-    proven = known_to_work(mine, {key for _, key, _ in came})
     return {"measured": True, "guessed": True, "own": 2, "cards": found, "others": {}, "client": "", "default": sorted(routes),
             "routers": [r for family in routes.values() for r in family if r[1] and router(*r)],
-            "proven": bool(proven), "keys": proven or mine}
+            "proven": known_to_work(mine, {key for _, key, _ in came}), "keys": mine}
 
 
 def yes(level):
@@ -1031,7 +1027,7 @@ def judge(before, now, working=(), entered=False):
         (network if lost or now["client"] is None else machine).append("there is no route to the last one who logged in" if now["client"] == "" else "nobody could test the route to the last one who logged in")
     if before["routers"] and now["default"] and not now["routers"]:
         network.append("the router does not answer")
-    if not machine and not network and before["keys"] and not (set(before["keys"]) | set(working)) & set(now["keys"]):
+    if not machine and not network and set(before["keys"]) - set(now["keys"]) and not (set(before.get("proven", ())) | set(working)) & set(now["keys"]):
         key.append("no SSH key that is known to work opens this machine any more, and nobody has logged in with a new one")
     return "; ".join(machine + network + key) or None, "machine" if machine else "network" if network else "key" if key else ""
 
@@ -1040,6 +1036,7 @@ def logins(cursor):
     """Who logged in as the agent from outside since the last time: when, with which key, from where. That proves two things:
     this key works, and at that moment somebody could log in. It says nothing about now, and never makes a test good that fails."""
     done = run("journalctl", "--quiet", "--output=short-unix", "--show-cursor", "--identifier=sshd", "--identifier=sshd-session", "_UID=0",
+               r"--grep=^Accepted \S+ for agent from ",
                *([f"--after-cursor={cursor}"] if cursor else ["--since=-7d", "--lines=20000"]))
     own = {a["local"] for card in ip("addr") for a in card["addr_info"]}
     if not own:
@@ -1205,7 +1202,7 @@ def begin(new, by):
     soon = f" within {max(0, trial['key'] - STEP)} seconds after this change, or it goes back"
     if not trial["ways"]["keys"]:
         say("no SSH key here can be judged. When a change replaces the SSH keys, it does not go back by itself")
-    if trial["ways"]["keys"] and not (set(trial["ways"]["keys"]) & set(stay) or any(fingerprint(k) in confirmed for k in stay)):
+    elif set(trial["ways"]["keys"]) - set(stay) and not (set(trial["ways"].get("proven", ())) & set(stay) or any(fingerprint(k) in confirmed for k in stay)):
         names = ", ".join(name or fingerprint(key) for key, name in stay.items())
         say((f"of the SSH keys that stay, none was used here in 7 days: {names}. Log in with one of them" if stay else "no SSH key stays. Log in") + soon)
     elif trial["ways"]["others"] and set(had) - set(stay):

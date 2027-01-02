@@ -362,14 +362,20 @@ def sshd():
     required = {("port", "22"), ("listenaddress", "0.0.0.0:22"), ("listenaddress", "[::]:22"),
                 ("pubkeyauthentication", "yes"), ("usepam", "yes"), ("authenticationmethods", "any"),
                 ("forcecommand", "none"), ("chrootdirectory", "none")}
+    log_levels = {"info", "verbose", "debug", "debug1", "debug2", "debug3"}
     if (not required <= keys
             or not any(key == "authorizedkeysfile"
                        and {"/etc/ssh/authorized_keys.d/%u", "/run/agos-guard/keys/%u"} <= set(values)
                        for key, *values in keys)
+            or not any(key == "loglevel" and len(values) == 1 and values[0].lower() in log_levels
+                       for key, *values in keys)
+            or not any(key == "fingerprinthash" and [v.lower() for v in values] == ["sha256"]
+                       for key, *values in keys)
             or any(key == "revokedkeys" and values != ["none"] for key, *values in keys)
             or any(key in ("allowusers", "denyusers", "allowgroups", "denygroups") for key, *_ in keys)):
         missing = ", ".join(" ".join(entry) for entry in sorted(required - keys))
-        raise ValueError(f"{config}: keep port 22 and public key login with /etc/ssh/authorized_keys.d/%u and /run/agos-guard/keys/%u, "
+        raise ValueError(f"{config}: keep port 22 and public key login with /etc/ssh/authorized_keys.d/%u, "
+                         "/run/agos-guard/keys/%u, LogLevel INFO (or higher) and FingerprintHash sha256, "
                          "without RevokedKeys or allow or deny lists for users or groups" + (f". Required: {missing}" if missing else ""))
 
 

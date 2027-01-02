@@ -188,9 +188,7 @@ class Machine:
             now["routers"] = []
         if not before:
             now["others"] = {name: known for name, (_, known) in now["others"].items()}
-            proven = g.known_to_work(now["keys"], {key for _, key, _ in self.logins_})
-            now["proven"] = bool(proven)
-            now["keys"] = proven or now["keys"]
+            now["proven"] = g.known_to_work(now["keys"], {key for _, key, _ in self.logins_})
         return now
 
     def logins(self, cursor):
@@ -1207,8 +1205,8 @@ def changes_go_back_together():
 def who_can_log_in():
     card = lambda four=None, six=None, up=True, carrier=True: {"up": up, "carrier": carrier, "addresses": {k: "a" for k, v in (("4", four), ("6", six)) if v is not None},
                                                               "logins": {k: v for k, v in (("4", four), ("6", six)) if v is not None and up and carrier}}
-    ways = lambda cards, own=2, others=None, routers=(), keys=("k",), knows=True, default=("4",), client="", **more: {
-        "cards": cards, "own": own, "others": others or {}, "routers": list(routers), "keys": list(keys), "knows": knows, "default": list(default), "client": client, "measured": True, "why": "", **more}
+    ways = lambda cards, own=2, others=None, routers=(), keys=("k",), proven=None, knows=True, default=("4",), client="", **more: {
+        "cards": cards, "own": own, "others": others or {}, "routers": list(routers), "keys": list(keys), "proven": list(keys if proven is None else proven), "knows": knows, "default": list(default), "client": client, "measured": True, "why": "", **more}
     wrong, silent, key, fine = "machine", "network", "key", ""
     for name, before, now, want in (
         ("all works", ways({"a": card(2)}), ways({"a": card(2)}), fine),
@@ -2627,10 +2625,105 @@ def confirmed_key_survives_adding_or_removing_other_keys():
         g.named_keys = real_named
 
 
+def unproven_keys_require_login_and_sshd_logging_validated():
+    """Without a proven login (empty/failed/truncated journal or missing fingerprint), removing any key must require login; live.py must enforce LogLevel and FingerprintHash sha256."""
+    # 1. No login in journal (e.g. >7 days quiet, journal failed, or no fingerprint): removing A (leaving B) must warn and roll back.
+    key_c = "ssh-ed25519 " + base64.b64encode(b"third").decode()
+    m = Machine(keys={GOOD: [KEYS["old"], KEYS["wrong"]], BAD: [KEYS["wrong"]]})
+    real_named = g.named_keys
+    g.named_keys = lambda system="", *_: dict.fromkeys(m.keys[system or m.system()], "owner")
+    try:
+        SAID.clear()
+        trial_of(m, BAD)
+        check("removing a key with no proven logins warns", any("within 39 seconds after this change" in s for s in SAID), SAID)
+        end = m.watch(500)
+        check("removing a key with no proven logins rolls back", end == "over" and m.system() == GOOD and m.activations >= 1, (end, m.system(), m.activations))
+
+        # Opposite 1a: adding key C without removing any key stays even when no key is proven.
+        m_add = Machine(keys={GOOD: [KEYS["old"], KEYS["wrong"]], BAD: [KEYS["old"], KEYS["wrong"], key_c]})
+        g.named_keys = lambda system="", *_: dict.fromkeys(m_add.keys[system or m_add.system()], "owner")
+        SAID.clear()
+        trial_of(m_add, BAD)
+        check("adding a key with no proven logins does not warn", not any("within 39 seconds" in s for s in SAID), SAID)
+        end_add = m_add.watch(500)
+        check("adding a key with no proven logins stays", end_add == "over" and m_add.system() == BAD and m_add.activations == 0, (end_add, m_add.system(), m_add.activations))
+
+        # Opposite 1b: login without SHA256 fingerprint proves nothing -> removing A still rolls back.
+        m_nofp = Machine(keys={GOOD: [KEYS["old"], KEYS["wrong"]], BAD: [KEYS["wrong"]]})
+        g.named_keys = lambda system="", *_: dict.fromkeys(m_nofp.keys[system or m_nofp.system()], "owner")
+        m_nofp.logins_.append((m_nofp.time(), "", "192.0.2.9"))
+        trial_of(m_nofp, BAD)
+        end_nofp = m_nofp.watch(500)
+        check("login without fingerprint proves nothing", end_nofp == "over" and m_nofp.system() == GOOD and m_nofp.activations >= 1, (end_nofp, m_nofp.system(), m_nofp.activations))
+
+        # Opposite 1c: when A is proven, removing B (leaving A) stays without warning.
+        m_ok = Machine(keys={GOOD: [KEYS["old"], KEYS["wrong"]], BAD: [KEYS["old"]]})
+        g.named_keys = lambda system="", *_: dict.fromkeys(m_ok.keys[system or m_ok.system()], "owner")
+        m_ok.enter("old")
+        SAID.clear()
+        trial_of(m_ok, BAD)
+        check("keeping proven key A prints no warning", not any("within 39 seconds" in s for s in SAID), SAID)
+        end_ok = m_ok.watch(500)
+        check("keeping proven key A stays", end_ok == "over" and m_ok.system() == BAD and m_ok.activations == 0, (end_ok, m_ok.system(), m_ok.activations))
+    finally:
+        g.named_keys = real_named
+
+    # 2. logins() filters for accepted logins via journalctl --grep so refused spam cannot fill 20000 lines.
+    Machine()
+    seen_cmds = []
+
+    def fake_run(*cmd, **more):
+        seen_cmds.append(cmd)
+        if cmd[0] == "ip":
+            return subprocess.CompletedProcess(cmd, 0, '[{"ifname":"eth0","addr_info":[{"local":"192.0.2.1"}]}]', "")
+        return subprocess.CompletedProcess(cmd, 1, "-- cursor: c1\n", "")
+
+    g.run = fake_run
+    got_logins, got_cursor = real_logins(None)
+    jcmd = next(c for c in seen_cmds if c[0] == "journalctl")
+    check("journalctl filters accepted logins with --grep", any(a.startswith("--grep=") and "Accepted" in a for a in jcmd), jcmd)
+    check("zero-match exit 1 still preserves cursor", got_logins == [] and got_cursor == "c1", (got_logins, got_cursor))
+
+    # 3. live.py enforces LogLevel >= INFO and FingerprintHash sha256.
+    sshd = shutil.which("sshd") or ("/usr/sbin/sshd" if os.access("/usr/sbin/sshd", os.X_OK) else None)
+    check("sshd binary available", bool(sshd), sshd)
+    if not sshd:
+        return
+    case_dir = Path(tempfile.mkdtemp(dir=root))
+    host_key = case_dir / "host_ed25519"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(host_key)], check=True)
+    base_cfg = (
+        f"HostKey {host_key}\nPort 22\nListenAddress 0.0.0.0:22\nListenAddress [::]:22\n"
+        f"UsePAM yes\nPubkeyAuthentication yes\nAuthenticationMethods any\n"
+        f"AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u /run/agos-guard/keys/%u\n"
+    )
+
+    def check_live(name, extra):
+        d = case_dir / name
+        (d / "etc/ssh").mkdir(parents=True, exist_ok=True)
+        (d / "etc/ssh/sshd_config").write_text(base_cfg + extra)
+        return subprocess.run(
+            [sys.executable, "-IS", str(Path(__file__).parents[2] / "nix/agos/live.py"), "check", "sshd", str(d)],
+            env={**os.environ, "SSHD": sshd, "LIVE_SECONDS": "10"}, capture_output=True, text=True,
+        )
+
+    for bad_name, directive, needle in (
+        ("log-error", "LogLevel ERROR\n", "loglevel"),
+        ("log-quiet", "LogLevel QUIET\n", "loglevel"),
+        ("log-fatal", "LogLevel FATAL\n", "loglevel"),
+        ("fp-md5", "FingerprintHash md5\n", "fingerprinthash"),
+    ):
+        res = check_live(bad_name, directive)
+        check(f"live.py refuses {directive.strip()}", res.returncode != 0 and needle in res.stderr.lower(), (res.returncode, res.stderr))
+    for ok_name, directive in (("log-info", "LogLevel INFO\n"), ("log-verbose", "LogLevel VERBOSE\n"), ("fp-sha256", "FingerprintHash sha256\n")):
+        res = check_live(ok_name, directive)
+        check(f"live.py accepts {directive.strip()}", res.returncode == 0, (res.returncode, res.stderr))
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order, live_sshd_requires_guard_keys_file, silent_peer_uses_works_without_others, agent_unreadable_key_file_does_not_count, timely_key_login_never_rolls_back, confirmed_key_survives_adding_or_removing_other_keys)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order, live_sshd_requires_guard_keys_file, silent_peer_uses_works_without_others, agent_unreadable_key_file_does_not_count, timely_key_login_never_rolls_back, confirmed_key_survives_adding_or_removing_other_keys, unproven_keys_require_login_and_sshd_logging_validated)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
