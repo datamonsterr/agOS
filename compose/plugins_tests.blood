@@ -588,6 +588,80 @@ test "H16 plugin MCP skips invalid shell export keys and reserved CLAUDE_PLUGIN_
     }
 }
 
+test "H16 plugin skill refuses setup-etc metadata sibling at root while preserving nested dir link" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        let dir1 = "/nix/store/000000000000000000000000000000s-mode"
+        std.sys.Fs.make_dir_all("$dir1/skills/s1")?
+        std.sys.write_text("$dir1/skills/s1/SKILL.md", "---\nname: s1\ndescription: S1\n---\nBody\n")?
+        std.sys.write_text("$dir1/skills/s1/SKILL.md.mode", "0600")?
+        let folders: Map<str, str> = Map.new()
+        folders.insert("p/mode", dir1)
+        let m1 = machine([])
+        m1.home.agents.plugins = [fleet.Plugin { name: "modeplug", from: "p/mode" }]
+        let f1 = problems(BASE, m1, machine([]), index(), folders)?
+        assert !f1.is_empty()
+        // Claude-only plugin does not unpack into /etc so it is allowed.
+        m1.home.agents.plugins[0].agents = [.Claude]
+        assert problems(BASE, m1, machine([]), index(), folders)? == []
+
+        // Nested directory containing a .mode sibling is preserved as a single directory link.
+        let dir2 = "/nix/store/000000000000000000000000000000s-nest"
+        std.sys.Fs.make_dir_all("$dir2/skills/s2/assets")?
+        std.sys.write_text("$dir2/skills/s2/SKILL.md", "---\nname: s2\ndescription: S2\n---\nBody\n")?
+        std.sys.write_text("$dir2/skills/s2/assets/x", "1")?
+        std.sys.write_text("$dir2/skills/s2/assets/x.mode", "0644")?
+        folders.insert("p/nest", dir2)
+        let m2 = machine([])
+        m2.home.agents.plugins = [fleet.Plugin { name: "nestplug", from: "p/nest" }]
+        assert problems(BASE, m2, machine([]), index(), folders)? == []
+        let t2 = tree(BASE, m2, index(), [], folders)?
+        assert has_leaf_with(t2, "etc/codex/skills/s2/assets").is_some()
+        assert has_leaf_with(t2, "etc/codex/skills/s2/assets/x.mode").is_none()
+    }
+}
+
+test "H16 unsupported plugin parts warn and non-UTF-8 manifests are refused alongside good skill" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        // Non-UTF-8 .mcp.json is refused even with a valid skill.
+        let bin_dir = "/nix/store/000000000000000000000000000000b-bin"
+        std.sys.Fs.make_dir_all("$bin_dir/skills/ok")?
+        std.sys.write_text("$bin_dir/skills/ok/SKILL.md", "---\nname: ok\ndescription: OK\n---\nOK\n")?
+        std.sys.Fs.write("$bin_dir/.mcp.json", [0xFF, 0xFE])?
+        let folders: Map<str, str> = Map.new()
+        folders.insert("p/bin", bin_dir)
+        let mb = machine([])
+        mb.home.agents.plugins = [fleet.Plugin { name: "binp", from: "p/bin" }]
+        let fb = problems(BASE, mb, machine([]), index(), folders)?
+        assert !fb.is_empty()
+        assert std.text.join([explain(p) for p in fb], "\n").contains(".mcp.json")
+
+        // Server without command/url, non-string arg, commands/subdir, and unrecognized ${1bad} literal.
+        let warn_dir = "/nix/store/000000000000000000000000000000w-warn"
+        std.sys.Fs.make_dir_all("$warn_dir/skills/ok")?
+        std.sys.Fs.make_dir_all("$warn_dir/commands/sub")?
+        std.sys.write_text("$warn_dir/skills/ok/SKILL.md", "---\nname: ok\ndescription: OK\n---\nOK\n")?
+        std.sys.write_text("$warn_dir/commands/sub/nested.md", "---\ndescription: N\n---\nN\n")?
+        std.sys.write_text(
+            "$warn_dir/.mcp.json",
+            "{\"empty\":{},\"badarg\":{\"command\":\"/bin/m\",\"args\":[\"ok\",123]},\"lit\":{\"command\":\"/bin/m\",\"args\":[\"a$${1bad}b\"]}}",
+        )?
+        folders.insert("p/warn", warn_dir)
+        let mw = machine([])
+        mw.home.agents.plugins = [fleet.Plugin { name: "warnp", from: "p/warn" }]
+        let (loaded, errs) = load_plugins(mw, folders, Map.new())?
+        assert errs == []
+        assert loaded[0].warnings.any { w => w.contains("empty") }
+        assert loaded[0].warnings.any { w => w.contains("badarg") }
+        assert loaded[0].warnings.any { w => w.contains("commands/sub") }
+        let t = tree(BASE, mw, index(), [], folders)?
+        let cfg = text_of(t, "home/agents/codex/config.toml")?
+        assert !cfg.contains("[mcp_servers.badarg]")
+        assert cfg.contains("a$${1bad}b")
+    }
+}
+
 test "H16 skill and subagent frontmatter names never escape their folder paths" {
     provide { std.sys.MemFs } {
         write_plugin_base()?

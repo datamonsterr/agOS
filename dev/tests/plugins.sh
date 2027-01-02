@@ -359,10 +359,42 @@ pub fn test_home() -> Home {
   cat "$state/err-clash"
   grep -q 'plugskill' "$state/err-clash" && grep -qi 'leave' "$state/err-clash" && grep -q 'agents' "$state/err-clash" || return 1
   [[ $(system) == "$before" ]] || return 1
+
+  # Must fix 1: evaluate and apply stderr refuse credentials and tokens without printing markers or hitting network.
+  local cred_mark="CREDMARK_4419" tok_p="ghp_" tok_n tok_f
+  tok_n="${tok_p}name1234567890abcdefghijklmnop"
+  tok_f="${tok_p}from1234567890abcdefghijklmnop"
+  in_vm 'rm -f /tmp/agos-plugins/req.log' </dev/null || return
+  write_agents "namespace fleet
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.agents.plugins = [
+        Plugin { name: \"cred\", archive: .Some(Archive { url: \"http://alice:$cred_mark@127.0.0.1:$srv_port/demo.tar.gz\", hash: \"$h1\" }) },
+        Plugin { name: \"$tok_n\", from: \"plugins/a\" },
+        Plugin { name: \"fromtok\", from: \"plugins/$tok_f\" },
+    ]
+    h
+}" || return
+  in_vm "rm -rf /tmp/agos-secret-try && mkdir -p /tmp/agos-secret-try" </dev/null || return
+  tar -C "$try" -cf - . | in_vm "tar -C /tmp/agos-secret-try -xf -" || return
+  if in_vm "agos evaluate /tmp/agos-secret-try/config" >"$state/err-eval-sec" 2>&1; then
+    echo "expected agos evaluate to refuse credentials/secrets"; return 1
+  fi
+  if apply "$try" >"$state/err-apply-sec" 2>&1; then
+    echo "expected agos apply to refuse credentials/secrets"; return 1
+  fi
+  for f in "$state/err-eval-sec" "$state/err-apply-sec"; do
+    grep -q 'agents.plugins' "$f" || { echo "missing field name in $f:"; cat "$f"; return 1; }
+    if grep -qE "alice|$cred_mark|$tok_n|$tok_f" "$f"; then
+      echo "secret marker leaked in $f:"; cat "$f"; return 1
+    fi
+  done
+  in_vm 'if [[ -s /tmp/agos-plugins/req.log ]]; then echo "secret config made requests:"; cat /tmp/agos-plugins/req.log; exit 1; fi' </dev/null || return
+  [[ $(system) == "$before" ]] || return 1
 }
 
 archive_wrong_and_empty_hashes() {
-  local before srv_port h1 h2
+  local before srv_port h1 h2 bad_sri
   before=$(system) || return
   srv_port=$(in_vm cat /tmp/agos-plugins/port </dev/null) || return
   h1=$(plug_hash demo) || return
@@ -383,6 +415,95 @@ pub fn test_home() -> Home {
   grep -q 'wrong-one' "$state/err-hash" && grep -q "http://127.0.0.1:$srv_port/demo.tar.gz" "$state/err-hash" && grep -qF "$h1" "$state/err-hash" || return 1
   grep -q 'empty-two' "$state/err-hash" && grep -q "http://127.0.0.1:$srv_port/second-v1.tar.gz" "$state/err-hash" && grep -qF "$h2" "$state/err-hash" || return 1
   [[ $(system) == "$before" ]] || return 1
+
+  # Must fix 4: non-canonical Base64 spelling on a warm store is still refused and prints the canonical hash.
+  bad_sri=$(python3 -c 'import sys; a="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"; s=sys.argv[1]; print(s[:-2]+a[a.index(s[-2])^1]+"=")' "$h1")
+  if apply_agents "namespace fleet
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.agents.plugins = [
+        Plugin { name: \"noncanon\", archive: .Some(Archive { url: \"http://127.0.0.1:$srv_port/demo.tar.gz\", hash: \"$bad_sri\" }) },
+    ]
+    h
+}" >"$state/err-noncanon" 2>&1; then
+    echo "expected non-canonical hash spelling to be refused on warm store"; return 1
+  fi
+  cat "$state/err-noncanon"
+  grep -qF "$h1" "$state/err-noncanon" || return 1
+  [[ $(system) == "$before" ]] || return 1
+}
+
+h16_tricky_removal_and_timing() {
+  local model_port srv_port h_tricky h1 h3 start_t elapsed
+  model_port=$(in_vm cat /tmp/agos-agents/port </dev/null) || return
+  srv_port=$(in_vm cat /tmp/agos-plugins/port </dev/null) || return
+  h_tricky=$(plug_hash tricky) || return
+  h1=$(plug_hash demo) || return
+  h3=$(plug_hash second-v2) || return
+
+  # Must fix 5, 8, 9: subfolder with space, $HOME and single quote; space-named MCP server; invalid/reserved MCP keys.
+  apply_agents "namespace fleet
+priv fn j(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+pub fn test_home() -> Home {
+    let h = empty_home()
+    h.agents = Agents {
+        plugins: [
+            Plugin { name: \"tricky\", from: \"sub \$\$HOME 'q'\", archive: .Some(Archive { url: \"http://127.0.0.1:$srv_port/tricky.tar.gz\", hash: \"$h_tricky\" }) },
+        ]
+        codex: j(\"{\\\"model\\\":\\\"gpt-prof\\\",\\\"model_provider\\\":\\\"fake\\\",\\\"model_providers\\\":{\\\"fake\\\":{\\\"name\\\":\\\"fake\\\",\\\"base_url\\\":\\\"http://127.0.0.1:$model_port/v1\\\",\\\"wire_api\\\":\\\"responses\\\"}}}\")
+    }
+    h
+}" >"$state/apply-tricky" 2>&1 || { cat "$state/apply-tricky"; return 1; }
+  cat "$state/apply-tricky"
+  grep -q 'BAD-KEY' "$state/apply-tricky" && grep -q 'CLAUDE_PLUGIN_ROOT' "$state/apply-tricky" || return 1
+
+  in_vm bash -s -- "$plug_token" <<'SH' || return 1
+    set -eu
+    export PLUG_TOKEN=$1
+    rm -f /tmp/agos-plugins/tricky.log /tmp/agos-plugins/mcp.log
+    printf '[]\n' >/tmp/agos-agents/calls.json
+    # agos check must succeed with space-named MCP server in mcp-keys.
+    agos check >/tmp/agos-plugins/check-tricky.out 2>&1 || { cat /tmp/agos-plugins/check-tricky.out; exit 1; }
+    grep -q 'my%20mcp needs PLUG_TOKEN' /tmp/agos-plugins/check-tricky.out || { cat /tmp/agos-plugins/check-tricky.out; exit 1; }
+    timeout 45 codex exec --skip-git-repo-check 'hi' </dev/null >/tmp/agos-plugins/cx-tricky.out 2>&1 || { cat /tmp/agos-plugins/cx-tricky.out; exit 1; }
+    grep -qE "^tricky_root=/nix/store/[^/]+/sub \\\$HOME 'q'$" /tmp/agos-plugins/tricky.log || {
+      echo "tricky hook root wrong:"; cat /tmp/agos-plugins/tricky.log 2>/dev/null || true; exit 1
+    }
+    grep -q 'tag=my-mcp token=arrived api=arrived pre=arrived arg_tok=arrived' /tmp/agos-plugins/mcp.log || {
+      echo "tricky mcp log bad:"; cat /tmp/agos-plugins/mcp.log 2>/dev/null || true; exit 1
+    }
+    # Seed untouched manual user skill before removal test.
+    mkdir -p ~/.claude/skills/manual-keep
+    printf '%s\n' '---' 'name: manual-keep' 'description: Manual' '---' 'MANUAL_OK' >~/.claude/skills/manual-keep/SKILL.md
+SH
+
+  # Restore v2 and time a warm no-op apply with plugins.
+  apply_agents "$(live_v2_body "$model_port" "$srv_port" "$h1" "$h3")" || return
+  start_t=$SECONDS
+  apply_agents "$(live_v2_body "$model_port" "$srv_port" "$h1" "$h3")" || return
+  elapsed=$((SECONDS - start_t))
+  echo "--    warm no-op apply with plugins: ${elapsed} s"
+
+  # Remove plugins to empty profile, verify cleanup & manual preservation, time empty no-op, then undo back.
+  apply_agents 'namespace fleet
+pub fn test_home() -> Home { empty_home() }' || return
+  in_vm bash -s <<'SH' || return 1
+    set -eu
+    test ! -e /etc/codex/skills/plugskill
+    test ! -e /etc/codex/agents/plugagent.toml
+    test ! -e /etc/opencode/skills/plugskill
+    test ! -e /run/current-system/home/agents/plugins
+    test ! -e /run/current-system/home/agents/mcp-keys
+    grep -q MANUAL_OK ~/.claude/skills/manual-keep/SKILL.md
+    ! codex mcp list --json </dev/null | jq -e 'any(.[]; .name == "plugmcp")' >/dev/null
+SH
+  start_t=$SECONDS
+  apply_agents 'namespace fleet
+pub fn test_home() -> Home { empty_home() }' || return
+  elapsed=$((SECONDS - start_t))
+  echo "--    warm no-op apply without plugins: ${elapsed} s"
+
+  in_vm 'agos undo </dev/null && test -e /etc/codex/skills/plugskill/SKILL.md && grep -q MANUAL_OK ~/.claude/skills/manual-keep/SKILL.md' </dev/null || return
 }
 
 archive_offline_reapply_and_undo() {
@@ -453,7 +574,8 @@ tests() {
   expect H16 "plugins, skills and folders from archives work in all three agents with hooks, matcher, CLAUDE_PLUGIN_ROOT, TOKEN, url MCP and notices" h16_plugins_all_three
   expect - "a plugin without plugin.json keeps its name after a new rev and updates on new files at the same URL" h16_no_manifest_new_rev
   expect - "marketplace, from in archive, escaping link, missing from, broken plugin.json and duplicate plugin skill name behave as specified" h16_plugin_refusals
-  expect - "Archive: wrong and empty hashes are both reported with name, URL and right hash without changing the system" archive_wrong_and_empty_hashes
+  expect - "Archive: wrong, empty and non-canonical hashes are reported with right hash without changing the system" archive_wrong_and_empty_hashes
+  expect - "tricky subfolder hook, space MCP server in agos check, removal and warm no-op timing work" h16_tricky_removal_and_timing
   expect - "Archive: server off allows re-apply, undo, and re-apply after undo, and exits 3 for a new archive" archive_offline_reapply_and_undo
   expect - "Archive: server that accepts and never answers ends apply in 30 s with exit 3" archive_hang_exits_3
   stop_plugin_server

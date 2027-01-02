@@ -258,9 +258,59 @@ MD
     ln -s /etc/hostname "$dl/escape"
     tar -C /tmp/agos-plugins/src -czf /tmp/agos-plugins/files/badlink.tar.gz badlink
 
+    # Archive 9: subfolder with spaces, literal $HOME and single quote, plus space-named MCP server and invalid/reserved MCP keys.
+    dt="/tmp/agos-plugins/src/tricky/sub \$HOME 'q'"
+    mkdir -p "$dt/hooks" "$dt/skills/tskill"
+    printf '%s\n' '---' 'name: tskill' 'description: Tricky' '---' 'TRICKY' >"$dt/skills/tskill/SKILL.md"
+    cat >"$dt/hooks/run.sh" <<'HOOK'
+#!/usr/bin/env bash
+printf 'tricky_root=%s\n' "${CLAUDE_PLUGIN_ROOT:-MISSING}" >>/tmp/agos-plugins/tricky.log
+HOOK
+    chmod +x "$dt/hooks/run.sh"
+    cat >"$dt/hooks/hooks.json" <<'JSON'
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\""}
+        ]
+      }
+    ]
+  }
+}
+JSON
+    cat >"$dt/.mcp.json" <<'JSON'
+{
+  "my mcp": {
+    "command": "/tmp/agos-plugins/mcp.py",
+    "args": ["/tmp/agos-plugins/mcp.log", "my-mcp", "${CLAUDE_PLUGIN_ROOT}", "--tok=${PLUG_TOKEN}"],
+    "env": {
+      "PLUG_TOKEN": "${PLUG_TOKEN}",
+      "API_KEY": "${PLUG_TOKEN}",
+      "PRE_VAL": "pre-${PLUG_TOKEN}",
+      "PLAIN_VAR": "plug-ok"
+    }
+  },
+  "badkey": {
+    "command": "/tmp/agos-plugins/mcp.py",
+    "env": {
+      "BAD-KEY": "${PLUG_TOKEN}"
+    }
+  },
+  "resroot": {
+    "command": "/tmp/agos-plugins/mcp.py",
+    "env": {
+      "CLAUDE_PLUGIN_ROOT": "/elsewhere"
+    }
+  }
+}
+JSON
+    tar -C /tmp/agos-plugins/src -czf /tmp/agos-plugins/files/tricky.tar.gz tricky
+
     # Compute unpacked SRI hashes for all test archives using Nix, then delete each path from the store
     # so the first real apply must fetch it from the HTTP server.
-    for name in demo second-v1 second-v2 second-v3 market clash badjson badlink; do
+    for name in demo second-v1 second-v2 second-v3 market clash badjson badlink tricky; do
       out=$(nix-prefetch-url --unpack --name archive --print-path "file:///tmp/agos-plugins/files/$name.tar.gz" 2>/dev/null)
       b32=$(head -n 1 <<<"$out")
       p=$(tail -n 1 <<<"$out")

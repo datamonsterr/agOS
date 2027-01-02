@@ -35,27 +35,32 @@ def secret(data, binary=False):
     return False
 
 
-def check(path, root, check_secrets=True):
-    if path.is_symlink():
-        link = os.readlink(path)
-        try:
-            target = path.resolve(strict=True)
-        except OSError as e:
-            raise ValueError(f"link at {path} does not resolve inside the folder: {e}") from e
-        # A link that leaves and re-enters by the old folder name breaks in the store.
-        relative = Path(os.path.normpath(path.relative_to(root).parent / link))
-        if relative.is_absolute() or ".." in relative.parts or not target.is_relative_to(root) or target in path.parents:
-            raise ValueError(f"link at {path} must stay inside the folder")
-    elif path.is_dir():
-        for entry in path.iterdir():
-            check(entry, root, check_secrets=check_secrets)
-    elif not path.is_file():
-        raise ValueError(f"{path} is not a plain file")
-    elif check_secrets and path.stat().st_size:
-        with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            # Like Git, treat a NUL near the start as binary.
-            if secret(data, binary=b"\0" in data[:8000]):
-                raise ValueError(f"remove the private key or token in {path} before putting it in the public store")
+def check(path, root, check_secrets=True, max_depth=256):
+    stack = [(path, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > max_depth:
+            raise ValueError(f"folder nesting exceeds {max_depth} levels at {cur}")
+        if cur.is_symlink():
+            link = os.readlink(cur)
+            try:
+                target = cur.resolve(strict=True)
+            except OSError as e:
+                raise ValueError(f"link at {cur} does not resolve inside the folder: {e}") from e
+            # A link that leaves and re-enters by the old folder name breaks in the store.
+            relative = Path(os.path.normpath(cur.relative_to(root).parent / link))
+            if relative.is_absolute() or ".." in relative.parts or not target.is_relative_to(root) or target in cur.parents:
+                raise ValueError(f"link at {cur} must stay inside the folder")
+        elif cur.is_dir():
+            for entry in cur.iterdir():
+                stack.append((entry, depth + 1))
+        elif not cur.is_file():
+            raise ValueError(f"{cur} is not a plain file")
+        elif check_secrets and cur.stat().st_size:
+            with cur.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                # Like Git, treat a NUL near the start as binary.
+                if secret(data, binary=b"\0" in data[:8000]):
+                    raise ValueError(f"remove the private key or token in {cur} before putting it in the public store")
 
 
 def is_canonical_sri_sha256(sri):

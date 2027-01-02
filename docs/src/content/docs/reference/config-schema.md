@@ -394,9 +394,9 @@ h.agents.plugins = [Plugin { name: "demo", from: "plugins/demo", archive: .Some(
 h.agents.skills = [Skill { name: "arch-skill", from: "skills/s", archive: .Some(repo) }]
 ```
 
-Only public archives are supported: there are no keys for private repositories. `hash` is the Nix SRI hash (`sha256-...=`) of the unpacked files; an empty or wrong hash fails before any change and prints the right one. Once unpacked into the store, re-applying or undoing needs no network.
+Only public archives are supported: there are no keys for private repositories. `hash` is the Nix SRI hash (`sha256-...=`) of the unpacked files; an empty or wrong hash fails before any change and prints the right one. Once unpacked into the store, re-applying or undoing needs no network. Fresh installs do not fetch archives or bundle local plugins; add them with `agos apply` after installing.
 
-**Hooks and MCP servers of a plugin run as `agent`.** Claude Code loads the plugin folder directly through `CLAUDE_CODE_PLUGIN_DIRS` (if it has a `.claude-plugin/plugin.json`, Claude Code uses the name from there rather than `Plugin.name`). For Codex and OpenCode, agOS unpacks its skills, commands, subagents, MCP servers and (for Codex) supported `command` hooks, and prints what a program cannot load. Leave a program out of `agents` to avoid name conflicts; `agos` is reserved.
+**Hooks and MCP servers of a plugin run as `agent`.** On agOS, `agent` has passwordless `sudo` and is Nix-trusted, so pinning a plugin authorizes automatic code execution whenever a client starts, with access to inherited credentials; the hash identifies the files, not safety. Pass secrets to MCP servers through environment variables or headers rather than CLI arguments, which appear in process lists. Claude Code loads the plugin folder directly through `CLAUDE_CODE_PLUGIN_DIRS` (if it has a `.claude-plugin/plugin.json`, Claude Code uses the name from there rather than `Plugin.name`, and a managed plugin shadows a hand-installed plugin of the same name until removed). For Codex and OpenCode, agOS unpacks its skills, commands, subagents, MCP servers and (for Codex) supported `command` hooks, and prints what a program cannot load. Leave a program out of `agents` to avoid name conflicts; `agos` is reserved.
 
 ## Service
 
