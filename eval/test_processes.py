@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 
 code = runpy.run_path(str(Path(__file__).with_name("processes.py")))
@@ -122,11 +123,10 @@ runpy.run_path(os.environ["SCANNER"], run_name="__main__")
         # Two programs with the same kernel name. The echo from cat proves exec has completed.
         with tempfile.TemporaryDirectory() as folder:
             here = Path(folder)
-            for tool in ("bash", "cat"):
-                (here / tool).mkdir()
-                (here / tool / "stay").symlink_to(shutil.which(tool))
-            script = 'echo ready; read -r line; exec "$1"'
-            with subprocess.Popen([here / "bash/stay", "-c", script, "bash", here / "cat/stay"],
+            program = here / "stay"
+            shutil.copy(shutil.which("bash"), program)
+            script = 'echo ready; read -r line; exec -a cat "$1"'
+            with subprocess.Popen([program, "-c", script, "bash", program],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
                 try:
                     def read(word):
@@ -134,6 +134,10 @@ runpy.run_path(os.environ["SCANNER"], run_name="__main__")
                         self.assertEqual(child.stdout.readline(), word)
                         return code["task"](child.pid)._replace(uid=1000, parent=1)
                     first = read(b"ready\n")
+                    # Replacing the file leaves the running image intact until exec.
+                    (here / "next").symlink_to(shutil.which("cat"))
+                    (here / "next").replace(program)
+                    self.assertEqual(code["task"](child.pid).image, first.image)
                     child.stdin.write(b"go\nnow\n")
                     child.stdin.flush()
                     second = read(b"now\n")
@@ -147,13 +151,36 @@ runpy.run_path(os.environ["SCANNER"], run_name="__main__")
                 finally:
                     child.kill()
 
+    def test_incomplete_read(self):
+        first = code["initial"]
+        rows = [b"50 1 1000 eval", b"61 1 1001 shell"]
+        for error in (PermissionError, ProcessLookupError, FileNotFoundError):
+            with patch.dict(first.__globals__, task=Mock(side_effect=error)):
+                ps = first(rows)
+            self.assertIsNone(ps[61].image)
+            self.assertEqual(len(list(lines(ps, 50, "boot", set()))), 1)
+        with self.assertRaises(ValueError):
+            first(rows + rows)
+
+    def test_zombie(self):
+        with subprocess.Popen([sys.executable, "-IS", "-c", "pass"]) as child:
+            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+            row = code["task"](child.pid)
+            self.assertIsNone(row.image)
+            ps = {50: command, 61: row._replace(uid=1001, parent=1)}
+            self.assertEqual(len(list(lines(ps, 50, "boot", set()))), 1)
+
     def test_old_rule(self):
         # Run the actual name rule (still used after a reboot) on the same two forests.
         source = Path(__file__).with_name("box.blood").read_text()
         awk = source.split("others='\n", 1)[1].split("}'", 1)[0] + "}"
-        def old(ps):
+        def both(ps, exempt):
             table = "".join(f"{pid} {t.parent} {t.uid} {t.name}\n" for pid, t in ps.items())
-            return Counter(subprocess.check_output(["awk", "-v", "me=50", awk], input=table, text=True).splitlines())
+            old = subprocess.check_output(["awk", "-v", "me=50", awk], input=table, text=True)
+            first = code["initial"]
+            with patch.dict(first.__globals__, task=ps.__getitem__):
+                seen = first(table.encode().splitlines())
+            return Counter(old.splitlines()), Counter(lines(seen, 50, "boot", exempt))
 
         rng = random.Random(80)
         for turn in range(64):
@@ -173,11 +200,11 @@ runpy.run_path(os.environ["SCANNER"], run_name="__main__")
             after.update(tree)
             exempt = guard(after, {3}, after if turn % 2 else {})
             self.assertEqual(exempt, {4, 5} if turn % 2 else set())
-            saved = Counter(lines(before, 50, "boot", set()))
-            now = Counter(lines(after, 50, "boot", exempt))
+            was, saved = both(before, set())
+            now_old, now = both(after, exempt)
             found = Counter(line.split("\t")[0] for line in (now - saved).elements())
             allowed = Counter("process " + after[p].name for p in exempt)
-            self.assertFalse(old(after) - old(before) - allowed - found, turn)
+            self.assertFalse(now_old - was - allowed - found, turn)
 
 
 if __name__ == "__main__":

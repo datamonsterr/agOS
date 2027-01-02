@@ -42,8 +42,9 @@ def host(tool, rejected):
     def guest(words):
         subprocess.run([*ssh, command + words], check=True, timeout=160)
 
+    inside = 'import time; open("/proc/self/comm", "w").write("eval-in-box"); print("ready", flush=True); time.sleep(45)'
     for name, action in [("watch", "agos-box watch --stay"),
-                         ("run", "agos box run -- sh -c 'echo ready; exec sleep 45'")]:
+                         ("run", f"agos box run -- python3 -IS -c '{inside}'")]:
         with subprocess.Popen([*ssh, "cd eval/app && echo $$ && exec " + action],
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
             pid = int(child.stdout.readline())
@@ -98,7 +99,7 @@ def observed():
         return actual
 
     trace.__globals__.update(guard=replay, sessions=timed_sessions)
-    trace(int(sys.argv[1]), *sys.argv[2:])
+    trace(int(sys.argv[1]))
 
 
 def check(name, broken, correct):
@@ -128,6 +129,11 @@ def removed(name, pid):
     cmd = script(observe=True)
     # Keep the foreground launcher alive through rm. The watcher stays by itself for five seconds.
     if name == "run":
+        inside, = [row for row in current(script()) if row.startswith("process eval-in-box\t")]
+        _, host_pid, _, device, inode = inside.split("\t")[1].split(":")
+        actual = run("sudo", "stat", "-L", "-c", "%d:%i", f"/proc/{host_pid}/exe").decode().strip()
+        assert actual == f"{device}:{inode}"
+        print("PASS executable of a process in the box", flush=True)
         os.kill(pid, signal.SIGSTOP)
     try:
         run("agos", "box", "rm", cwd=here / "app")

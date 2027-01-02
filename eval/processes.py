@@ -29,10 +29,9 @@ def task(pid):
         exe = group = ""
         image = None
         try:
-            if uid >= 1000 or name in ("sshd", "sshd-session"):
-                # Follow the proc link itself. Its target can be unlinked, or in another mount namespace.
-                info = os.stat("exe", dir_fd=directory)
-                image = (info.st_dev, info.st_ino)
+            # Follow the proc link itself. Its target can be unlinked, or in another mount namespace.
+            info = os.stat("exe", dir_fd=directory)
+            image = (info.st_dev, info.st_ino)
             if name in ("sshd", "sshd-session"):
                 exe = os.readlink("exe", dir_fd=directory)
                 if parent == 1:
@@ -103,7 +102,8 @@ def guard(ps, leaders, again):
         if worker.parent not in leaders or worker.uid < 1000 or not same(pid) or not same(worker.parent):
             continue
         monitor = ps[worker.parent]
-        if monitor.real or monitor.uid or not monitor.exe.endswith("/sshd-session") or worker.exe != monitor.exe:
+        if (monitor.real or monitor.uid or not monitor.exe.endswith("/sshd-session")
+                or worker.exe != monitor.exe or worker.image != monitor.image):
             continue
         if same(monitor.parent):
             server = ps[monitor.parent]
