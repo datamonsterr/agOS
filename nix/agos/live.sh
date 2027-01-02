@@ -43,7 +43,7 @@ live_folders() { # check|apply|back NEW OLD...
   shift 2
   for folder in "${!changes[@]}"; do
     case $folder in
-      ports | session | etc | modules | sysctl | tmpfiles | udev | dbus | sshd | nix) ;;
+      ports | session | etc | modules | sysctl | tmpfiles | udev | dbus | sshd | nix | env) ;;
       *) echo "unknown live step $folder" >&2; return 1 ;;
     esac
   done
@@ -59,6 +59,7 @@ live_folders() { # check|apply|back NEW OLD...
   for folder in modules sysctl tmpfiles udev dbus sshd; do
     [[ -z ${changes[$folder]-} ]] || steps+=("$folder")
   done
+  if [[ $mode != check && -n ${changes[env]-} ]]; then steps+=(env); fi
   ((${#steps[@]} == 0)) || python3 -IS "$LIVE_FILES" "$mode" "${steps[*]}" "$new" "$@"
 }
 

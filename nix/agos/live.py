@@ -371,7 +371,73 @@ def sshd():
                          "without allow or deny lists for users or groups" + (f". Required: {missing}" if missing else ""))
 
 
-actions = {step.__name__: step for step in (etc, modules, sysctl, base_folders, tmpfiles, udev, dbus, sshd)}
+def global_env(system):
+    if not (system / "files/systemd/system.conf.d/50-agos-env.conf").exists():
+        return {}
+    path = system / "home/shell/box.json"
+    if not path.exists():
+        return {}
+    return {k: v for k, v in json.loads(path.read_text()).items() if k != "PATH"}
+
+
+def unit_env_keys(raw):
+    if not raw:
+        return set()
+    try:
+        tokens = shlex.split(raw)
+    except ValueError:
+        tokens = raw.split()
+    return {tok.partition("=")[0] for tok in tokens if "=" in tok}
+
+
+def proc_env(pid):
+    try:
+        raw = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return None
+    values = {}
+    for item in raw.split(b"\0"):
+        if b"=" in item:
+            k, v = item.split(b"=", 1)
+            values[k.decode("utf-8", "surrogateescape")] = v.decode("utf-8", "surrogateescape")
+    return values
+
+
+def env():
+    if checking:
+        return
+    run("systemctl", "daemon-reload")
+    wanted = global_env(new)
+    previous = [global_env(system) for system in old]
+    changed = {k for p in previous for k in wanted.keys() | p.keys() if wanted.get(k) != p.get(k)}
+    if not changed:
+        return
+    output = run("systemctl", "show", "--type=service", "--state=running",
+                 "-p", "Id", "-p", "MainPID", "-p", "Environment", "*.service")
+    stale = []
+    unit, pid, own = "", 0, set()
+    for line in [*output.splitlines(), ""]:
+        if not line:
+            if unit and pid > 0:
+                keys = changed - own
+                if keys:
+                    current = proc_env(pid)
+                    if current is not None and any(current.get(k) != wanted.get(k) for k in keys):
+                        stale.append(unit)
+            unit, pid, own = "", 0, set()
+            continue
+        key, _, value = line.partition("=")
+        if key == "Id":
+            unit = value
+        elif key == "MainPID":
+            pid = int(value) if value.isdigit() else 0
+        elif key == "Environment":
+            own = unit_env_keys(value)
+    if stale:
+        say(f"running services still have old environment values (restart to update): {' '.join(sorted(stale))}")
+
+
+actions = {step.__name__: step for step in (etc, modules, sysctl, base_folders, tmpfiles, udev, dbus, sshd, env)}
 failed = False
 if not checking and set(steps.split()).intersection(("sysctl", "tmpfiles")):
     on_disk.update(json.loads(line) for line in lines(before))
