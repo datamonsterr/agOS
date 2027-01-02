@@ -3,12 +3,15 @@
 # shellcheck source=dev/tests/profile-agents.bash
 . dev/tests/profile-agents.bash
 
-plug_token="FAKE_PLUG_TOKEN_9182"
+# Reuse test_key from setup_fakes so the fake HTTP MCP server in model.py validates Bearer ${PLUG_TOKEN}.
+plug_token=$test_key
 
 setup_plugin_server() {
-  in_vm bash -s -- "$plug_token" <<'SH'
+  local model_port=$1
+  in_vm bash -s -- "$plug_token" "$model_port" <<'SH'
     set -eu
     plug_token=$1
+    model_port=$2
     rm -rf /tmp/agos-plugins
     mkdir -p /tmp/agos-plugins/files /tmp/agos-plugins/src
     printf '%s' "$plug_token" >/tmp/agos-plugins/token
@@ -21,13 +24,20 @@ import json, os, sys
 log = sys.argv[1]
 tag = sys.argv[2]
 arg_root = sys.argv[3] if len(sys.argv) > 3 else ""
+arg_tok_raw = sys.argv[4] if len(sys.argv) > 4 else ""
 with open("/tmp/agos-plugins/token", encoding="utf-8") as f:
     token = f.read().strip()
 tok_state = "arrived" if os.environ.get("PLUG_TOKEN") == token else "missing"
+api_state = "arrived" if os.environ.get("API_KEY") == token else "missing"
+pre_state = "arrived" if os.environ.get("PRE_VAL") == f"pre-{token}" else "missing"
+arg_tok = "arrived" if arg_tok_raw == f"--tok={token}" else "missing"
 env_root = os.environ.get("CLAUDE_PLUGIN_ROOT", "MISSING")
 plain = os.environ.get("PLAIN_VAR", "missing")
 with open(log, "a", encoding="utf-8") as f:
-    f.write(f"tag={tag} token={tok_state} plain={plain} env_root={env_root} arg_root={arg_root}\n")
+    f.write(
+        f"tag={tag} token={tok_state} api={api_state} pre={pre_state} arg_tok={arg_tok} "
+        f"plain={plain} env_root={env_root} arg_root={arg_root}\n"
+    )
 
 for line in sys.stdin:
     try:
@@ -48,9 +58,10 @@ for line in sys.stdin:
 PY
     chmod +x /tmp/agos-plugins/mcp.py
 
-    # Archive 1: full plugin with plugin.json, skill, command, subagent (tools: Read), MCP, command+http hooks.
+    # Archive 1: full plugin with plugin.json, skill (+ script), quoted command description,
+    # multiline subagent description (tools: Read), MCP with env/args vars, command+http+matcher+if hooks.
     d1=/tmp/agos-plugins/src/demo
-    mkdir -p "$d1/.claude-plugin" "$d1/skills/plugskill" "$d1/commands" "$d1/agents" "$d1/hooks"
+    mkdir -p "$d1/.claude-plugin" "$d1/skills/plugskill/scripts" "$d1/commands" "$d1/agents" "$d1/hooks"
     printf '{"name":"demo","version":"1.0.0"}\n' >"$d1/.claude-plugin/plugin.json"
     cat >"$d1/skills/plugskill/SKILL.md" <<'MD'
 ---
@@ -59,16 +70,19 @@ description: DEMO_SKILL_DESC
 ---
 DEMO_SKILL_BODY ${CLAUDE_PLUGIN_ROOT}/skills/plugskill
 MD
+    printf '#!/bin/sh\necho PLUGSKILL_SCRIPT_OK\n' >"$d1/skills/plugskill/scripts/run.sh"
+    chmod +x "$d1/skills/plugskill/scripts/run.sh"
     cat >"$d1/commands/plugcmd.md" <<'MD'
 ---
-description: DEMO_CMD_DESC
+description: "DEMO_CMD_DESC"
 ---
 DEMO_CMD_BODY ${CLAUDE_PLUGIN_ROOT}/bin/demo
 MD
     cat >"$d1/agents/plugagent.md" <<'MD'
 ---
 name: plugagent
-description: DEMO_AGENT_DESC
+description: >
+  DEMO_AGENT_DESC
 tools: Read
 ---
 DEMO_AGENT_BODY ${CLAUDE_PLUGIN_ROOT}
@@ -78,9 +92,11 @@ MD
   "mcpServers": {
     "plugmcp": {
       "command": "/tmp/agos-plugins/mcp.py",
-      "args": ["/tmp/agos-plugins/mcp.log", "plugmcp", "${CLAUDE_PLUGIN_ROOT}"],
+      "args": ["/tmp/agos-plugins/mcp.log", "plugmcp", "${CLAUDE_PLUGIN_ROOT}", "--tok=${PLUG_TOKEN}"],
       "env": {
         "PLUG_TOKEN": "${PLUG_TOKEN}",
+        "API_KEY": "${PLUG_TOKEN}",
+        "PRE_VAL": "pre-${PLUG_TOKEN}",
         "PLAIN_VAR": "plug-ok"
       }
     }
@@ -89,7 +105,7 @@ MD
 JSON
     cat >"$d1/hooks/run.sh" <<'HOOK'
 #!/usr/bin/env bash
-printf 'root=%s\n' "${CLAUDE_PLUGIN_ROOT:-MISSING}" >>/tmp/agos-plugins/hook.log
+printf 'event=%s root=%s\n' "${1:-unknown}" "${CLAUDE_PLUGIN_ROOT:-MISSING}" >>/tmp/agos-plugins/hook.log
 HOOK
     chmod +x "$d1/hooks/run.sh"
     cat >"$d1/hooks/hooks.json" <<'JSON'
@@ -98,8 +114,55 @@ HOOK
     "SessionStart": [
       {
         "hooks": [
-          {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh"},
+          {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh SessionStart"},
           {"type": "http", "url": "http://127.0.0.1:1/unused-hook"}
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh UserPromptSubmit"}
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh PreToolUse-Bash", "timeout": 15}
+        ]
+      },
+      {
+        "matcher": "Nothing",
+        "hooks": [
+          {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh PreToolUse-Nothing"}
+        ]
+      },
+      {
+        "hooks": [
+          {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh PreToolUse-If", "if": "Bash(never *)"}
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh PostToolUse"}
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh Stop"}
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh SessionEnd"}
         ]
       }
     ]
@@ -108,7 +171,8 @@ HOOK
 JSON
     tar -C /tmp/agos-plugins/src -czf /tmp/agos-plugins/files/demo.tar.gz demo
 
-    # Archive 2: plugin without plugin.json, raw skill (no frontmatter), command, plus folder and standalone skill.
+    # Archive 2: plugin without plugin.json, flat .mcp.json with URL server, raw skill (no frontmatter),
+    # command, plus folder and standalone skill.
     d2=/tmp/agos-plugins/src/second-v1
     mkdir -p "$d2/skills/secskill" "$d2/skills/rawskill" "$d2/commands" "$d2/assets" "$d2/standalone-skills/archskill"
     cat >"$d2/skills/secskill/SKILL.md" <<'MD'
@@ -125,6 +189,17 @@ description: SECOND_CMD_DESC
 ---
 SECOND_CMD_BODY v1
 MD
+    cat >"$d2/.mcp.json" <<JSON
+{
+  "plugurl": {
+    "type": "http",
+    "url": "http://127.0.0.1:$model_port/mcp",
+    "headers": {
+      "Authorization": "Bearer \${PLUG_TOKEN}"
+    }
+  }
+}
+JSON
     printf 'ARCH_FOLDER_VAL\n' >"$d2/assets/note.txt"
     cat >"$d2/standalone-skills/archskill/SKILL.md" <<'MD'
 ---
@@ -142,11 +217,18 @@ MD
     sed -i 's/SECOND_SKILL_BODY v1/SECOND_SKILL_BODY v2/' "$d3/skills/secskill/SKILL.md"
     tar -C /tmp/agos-plugins/src -czf /tmp/agos-plugins/files/second-v2.tar.gz second-v2
 
-    # Archive 4: marketplace (no plugin at top, children alpha and beta).
+    # Archive 3b: different files served later behind the same URL as second-v2.
+    d3b=/tmp/agos-plugins/src/second-v3
+    cp -r "$d2" "$d3b"
+    sed -i 's/SECOND_CMD_BODY v1/SECOND_CMD_BODY v3/' "$d3b/commands/seccmd.md"
+    sed -i 's/SECOND_SKILL_BODY v1/SECOND_SKILL_BODY v3/' "$d3b/skills/secskill/SKILL.md"
+    tar -C /tmp/agos-plugins/src -czf /tmp/agos-plugins/files/second-v3.tar.gz second-v3
+
+    # Archive 4: marketplace (no plugin at top, children plugins/alpha and plugins/beta).
     dm=/tmp/agos-plugins/src/market
     mkdir -p "$dm/.claude-plugin" "$dm/plugins/alpha/skills/a" "$dm/plugins/beta/commands"
     printf '{"name":"mkt"}\n' >"$dm/.claude-plugin/marketplace.json"
-    printf '%s\n' '---' 'name: a' 'description: A' '---' 'A' >"$dm/plugins/alpha/skills/a/SKILL.md"
+    printf '%s\n' '---' 'name: a' 'description: A' '---' 'ALPHA_SKILL_BODY' >"$dm/plugins/alpha/skills/a/SKILL.md"
     printf '%s\n' '---' 'description: B' '---' 'B' >"$dm/plugins/beta/commands/b.md"
     tar -C /tmp/agos-plugins/src -czf /tmp/agos-plugins/files/market.tar.gz market
 
@@ -162,23 +244,29 @@ MD
     printf '%s\n' '---' 'name: unfetch' 'description: U' '---' 'U' >"$du/skills/unfetch/SKILL.md"
     tar -C /tmp/agos-plugins/src -czf /tmp/agos-plugins/files/unfetched.tar.gz unfetched
 
-    # Archive 7: invalid plugin.json.
+    # Archive 7: invalid plugin.json with a valid skill (so empty-folder refusal cannot mask it).
     db=/tmp/agos-plugins/src/badjson
-    mkdir -p "$db/.claude-plugin"
+    mkdir -p "$db/.claude-plugin" "$db/skills/okskill"
     printf '{not json\n' >"$db/.claude-plugin/plugin.json"
+    printf '%s\n' '---' 'name: okskill' 'description: OK' '---' 'OK' >"$db/skills/okskill/SKILL.md"
     tar -C /tmp/agos-plugins/src -czf /tmp/agos-plugins/files/badjson.tar.gz badjson
 
-    # Compute unpacked SRI hashes for all test archives using Nix.
-    for name in demo second-v1 second-v2 market clash badjson; do
-      b32=$(nix-prefetch-url --unpack "file:///tmp/agos-plugins/files/$name.tar.gz" 2>/dev/null)
+    # Archive 8: archive containing a symlink that escapes the archive root.
+    dl=/tmp/agos-plugins/src/badlink
+    mkdir -p "$dl/skills/s"
+    printf '%s\n' '---' 'name: s' 'description: S' '---' 'S' >"$dl/skills/s/SKILL.md"
+    ln -s /etc/hostname "$dl/escape"
+    tar -C /tmp/agos-plugins/src -czf /tmp/agos-plugins/files/badlink.tar.gz badlink
+
+    # Compute unpacked SRI hashes for all test archives using Nix, then delete each path from the store
+    # so the first real apply must fetch it from the HTTP server.
+    for name in demo second-v1 second-v2 second-v3 market clash badjson badlink; do
+      out=$(nix-prefetch-url --unpack --name archive --print-path "file:///tmp/agos-plugins/files/$name.tar.gz" 2>/dev/null)
+      b32=$(head -n 1 <<<"$out")
+      p=$(tail -n 1 <<<"$out")
       sri=$(nix-hash --type sha256 --to-sri "$b32")
       printf '%s\n' "$sri" >"/tmp/agos-plugins/$name.hash"
-    done
-
-    # Delete the unpacked paths added above so the first real apply actually downloads from the HTTP server.
-    for name in demo second-v1 second-v2 market clash badjson; do
-      p=$(nix-prefetch-url --unpack --print-path "file:///tmp/agos-plugins/files/$name.tar.gz" 2>/dev/null | tail -n 1)
-      nix-store --delete "$p" >/dev/null 2>&1 || true
+      nix-store --delete "$p" >/dev/null
     done
 
     cat >/tmp/agos-plugins/srv.py <<'PY'

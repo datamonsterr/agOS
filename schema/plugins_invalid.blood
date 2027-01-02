@@ -3,6 +3,9 @@ namespace fleet
 /// Reasons that a plugin or archive-backed folder/skill is refused, kept in this area's own enum and text.
 @derive(Eq, Show)
 pub enum PluginInvalid {
+    ReservedPluginName { name: str, plugin: str }
+    EmptyPluginAgents { name: str, plugin: str }
+    MissingPluginSource { name: str, plugin: str }
     BadPluginSource { name: str, plugin: str, from: str }
     BadFolderSource { name: str, path: str, from: str }
     BadSkillArchiveSource { name: str, skill: str }
@@ -11,6 +14,12 @@ pub enum PluginInvalid {
 
 pub fn PluginInvalid.explain(p: PluginInvalid) -> str {
     match p {
+        .ReservedPluginName { name, plugin } =>
+            "machine \"$name\": agent plugin \"$plugin\" is reserved by agOS; choose another name"
+        .EmptyPluginAgents { name, plugin } =>
+            "machine \"$name\": agent plugin \"$plugin\": name at least one program, or remove the plugin"
+        .MissingPluginSource { name, plugin } =>
+            "machine \"$name\": agent plugin \"$plugin\": set from or archive, or remove the plugin"
         .BadPluginSource { name, plugin, from } =>
             "machine \"$name\": agent plugin \"$plugin\": from \"$from\" must be empty or a relative path without \"..\" or control characters"
         .BadFolderSource { name, path, from } =>

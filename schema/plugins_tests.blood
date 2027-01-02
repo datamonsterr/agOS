@@ -117,7 +117,35 @@ test "all plugin and archive problems are reported together" {
     assert all.contains("main") && all.contains("bad-from")
 }
 
+test "plugin name agos is reserved and refused" {
+    let m = plugin_machine()
+    m.home.agents.plugins = [Plugin { name: "agos", from: "plugins/a" }]
+    let found = problems(m)
+    assert found.len() == 1
+    let msg = explain(found[0])
+    assert msg.contains("agos") && msg.contains("reserved")
+}
+
+test "plugin with empty agents or without from and archive is refused" {
+    let m1 = plugin_machine()
+    m1.home.agents.plugins = [Plugin { name: "no-agents", from: "plugins/a", agents: [] }]
+    let f1 = problems(m1)
+    assert f1.len() == 1
+    let msg1 = explain(f1[0])
+    assert msg1.contains("no-agents") && msg1.contains("at least one")
+
+    let m2 = plugin_machine()
+    m2.home.agents.plugins = [Plugin { name: "no-source" }]
+    let f2 = problems(m2)
+    assert f2.len() == 1
+    let msg2 = explain(f2[0])
+    assert msg2.contains("no-source") && msg2.contains("from") && msg2.contains("archive")
+}
+
 test "PluginInvalid explain messages include machine, item and fix" {
+    assert PluginInvalid.ReservedPluginName { name: "m1", plugin: "agos" }.explain().contains("agos")
+    assert PluginInvalid.EmptyPluginAgents { name: "m1", plugin: "demo" }.explain().contains("at least one")
+    assert PluginInvalid.MissingPluginSource { name: "m1", plugin: "demo" }.explain().contains("from")
     assert PluginInvalid.BadPluginSource { name: "m1", plugin: "demo", from: "../x" }.explain().contains("demo")
     assert PluginInvalid.BadFolderSource { name: "m1", path: ".t", from: "../x" }.explain().contains(".t")
     assert PluginInvalid.BadSkillArchiveSource { name: "m1", skill: "s1" }.explain().contains("s1")

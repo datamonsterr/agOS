@@ -6,6 +6,8 @@ const MARKET_DIR: str = "/nix/store/0000000000000000000000000000000m-market"
 const BAD_JSON_DIR: str = "/nix/store/0000000000000000000000000000000j-badjson"
 const BAD_MCP_DIR: str = "/nix/store/0000000000000000000000000000000k-badmcp"
 const NO_MANIFEST_DIR: str = "/nix/store/0000000000000000000000000000000n-nomanifest"
+const ARCH_DIR: str = "/nix/store/0000000000000000000000000000000a-archive"
+const ARCH_HASH: str = "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
 
 priv fn write_plugin_base() needs { std.sys.Fs } fails { std.sys.IoError } {
     store()?
@@ -16,7 +18,7 @@ priv fn write_plugin_base() needs { std.sys.Fs } fails { std.sys.IoError } {
 priv fn write_full_plugin(root: str, name: str, skill: str, cmd: str, agent: str, mcp: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     for dir in [
         "$root/.claude-plugin",
-        "$root/skills/$skill",
+        "$root/skills/$skill/scripts",
         "$root/commands",
         "$root/agents",
         "$root/hooks",
@@ -28,13 +30,14 @@ priv fn write_full_plugin(root: str, name: str, skill: str, cmd: str, agent: str
         "$root/skills/$skill/SKILL.md",
         "---\nname: $skill\ndescription: Skill from $name\n---\nRoot is $${CLAUDE_PLUGIN_ROOT}/skills/$skill\n",
     )?
+    std.sys.write_text("$root/skills/$skill/scripts/run.sh", "#!/bin/sh\necho ok\n")?
     std.sys.write_text(
         "$root/commands/$cmd.md",
-        "---\ndescription: Command from $name\n---\nRun $${CLAUDE_PLUGIN_ROOT}/bin/run\n",
+        "---\ndescription: \"Command from $name\"\n---\nRun $${CLAUDE_PLUGIN_ROOT}/bin/run\n",
     )?
     std.sys.write_text(
         "$root/agents/$agent.md",
-        "---\nname: $agent\ndescription: Agent from $name\ntools: Read\n---\nRead $${CLAUDE_PLUGIN_ROOT}\n",
+        "---\nname: $agent\ndescription: >\n  Agent from $name\ntools: Read\n---\nRead $${CLAUDE_PLUGIN_ROOT}\n",
     )?
     std.sys.write_text(
         "$root/.mcp.json",
@@ -77,36 +80,41 @@ test "H16 plugin links into Claude Code and is taken apart for Codex and OpenCod
         assert problems(BASE, m, machine([]), index(), folders)? == []
 
         let t = tree(BASE, m, index(), [], folders)?
-        // Claude Code gets a link named after the config entry in CLAUDE_CODE_PLUGIN_DIRS.
+        // Claude Code gets a link named after the config entry in CLAUDE_CODE_PLUGIN_DIRS, next to agos.
         let dirs = plugin_dirs_of(t)?
         let claude_entry = ""
-        for d in dirs { if d.ends_with("/demo") { claude_entry = d.clone() } }
+        for d in dirs { if d.ends_with("/agents/plugins/demo") { claude_entry = d.clone() } }
         assert !claude_entry.is_empty()
         let rel = claude_entry["/run/current-system/".len()..].clone()
         assert leaf_of(t, rel)? == .Link { to: PLUG_DIR }
+        assert has_leaf_with(t, "etc/agents/plugins").is_none()
 
-        // Codex gets skill (copied or linked), command (not implicit), subagent (no tools), MCP and command hook only.
+        // Codex gets skill (SKILL.md + companion files), command (not implicit), subagent (no tools), MCP and command hook only.
         let codex_skill = first_text(t, "files/codex/skills/plugskill/SKILL.md", "home/agents/codex/skills/plugskill/SKILL.md")?
         assert codex_skill.contains(PLUG_DIR) && !codex_skill.contains("$${CLAUDE_PLUGIN_ROOT}")
+        assert has_leaf_with(t, "codex/skills/plugskill/scripts/run.sh").is_some()
         let codex_cmd = text_of(t, "home/agents/codex/skills/plugcmd/SKILL.md")?
         assert codex_cmd.contains("$PLUG_DIR/bin/run") && !codex_cmd.contains("$${CLAUDE_PLUGIN_ROOT}")
+        assert codex_cmd.contains("description: \"Command from demo\"")
         let codex_cmd_policy = text_of(t, "home/agents/codex/skills/plugcmd/agents/openai.yaml")?
         assert codex_cmd_policy.contains("allow_implicit_invocation: false")
         let codex_agent = first_text(t, "files/codex/agents/plugagent.toml", "home/agents/codex/agents/plugagent.toml")?
-        assert codex_agent.contains("plugagent") && codex_agent.contains(PLUG_DIR) && !codex_agent.contains("tools")
+        assert codex_agent.contains("plugagent") && codex_agent.contains("Agent from demo") && codex_agent.contains(PLUG_DIR) && !codex_agent.contains("tools")
         let codex_cfg = text_of(t, "home/agents/codex/config.toml")?
         assert codex_cfg.contains("mcp_servers.plugmcp")
         assert codex_cfg.contains("TOKEN")
         assert codex_cfg.contains("$PLUG_DIR/hooks/start.sh")
-        assert codex_cfg.contains("CLAUDE_PLUGIN_ROOT")
+        assert codex_cfg.contains("export CLAUDE_PLUGIN_ROOT=")
         assert !codex_cfg.contains("https://example.com/hook")
 
-        // OpenCode gets skill, command, subagent (no tools field), MCP with {env:TOKEN}, and no hooks.
-        assert has_leaf_with(t, "opencode/skills/plugskill").is_some()
+        // OpenCode gets skill (with companion files), command, subagent (no tools field), MCP with {env:TOKEN}, and no hooks.
+        assert has_leaf_with(t, "opencode/skills/plugskill/SKILL.md").is_some()
+        assert has_leaf_with(t, "opencode/skills/plugskill/scripts/run.sh").is_some()
         let oc_cmd = text_of(t, "home/agents/opencode/commands/plugcmd.md")?
         assert oc_cmd.contains("$PLUG_DIR/bin/run") && !oc_cmd.contains("$${CLAUDE_PLUGIN_ROOT}")
+        assert oc_cmd.contains("description: \"Command from demo\"")
         let oc_agent = text_of(t, "home/agents/opencode/agents/plugagent.md")?
-        assert oc_agent.contains("plugagent") && oc_agent.contains(PLUG_DIR)
+        assert oc_agent.contains("plugagent") && oc_agent.contains("Agent from demo") && oc_agent.contains(PLUG_DIR)
         assert !oc_agent.contains("\ntools:")
         let oc_cfg = text_of(t, "home/agents/opencode/opencode.json")?
         assert oc_cfg.contains("plugmcp") && oc_cfg.contains("{env:TOKEN}") && oc_cfg.contains(PLUG_DIR)
@@ -173,6 +181,8 @@ test "H16 broken plugin.json and .mcp.json are refused" {
     provide { std.sys.MemFs } {
         write_plugin_base()?
         std.sys.Fs.make_dir_all("$BAD_JSON_DIR/.claude-plugin")?
+        std.sys.Fs.make_dir_all("$BAD_JSON_DIR/skills/okskill")?
+        std.sys.write_text("$BAD_JSON_DIR/skills/okskill/SKILL.md", "---\nname: okskill\ndescription: OK\n---\nOK\n")?
         std.sys.write_text("$BAD_JSON_DIR/.claude-plugin/plugin.json", "{not json")?
         let m1 = machine([])
         m1.home.agents.plugins = [fleet.Plugin { name: "bj", from: "plugins/bj" }]
@@ -183,6 +193,8 @@ test "H16 broken plugin.json and .mcp.json are refused" {
         assert std.text.join([explain(p) for p in p1], "\n").contains("plugin.json")
 
         std.sys.Fs.make_dir_all("$BAD_MCP_DIR/.claude-plugin")?
+        std.sys.Fs.make_dir_all("$BAD_MCP_DIR/skills/okskill")?
+        std.sys.write_text("$BAD_MCP_DIR/skills/okskill/SKILL.md", "---\nname: okskill\ndescription: OK\n---\nOK\n")?
         std.sys.write_text("$BAD_MCP_DIR/.claude-plugin/plugin.json", "{\"name\":\"bm\"}")?
         std.sys.write_text("$BAD_MCP_DIR/.mcp.json", "{not json")?
         let m2 = machine([])
@@ -212,7 +224,7 @@ test "H16 name collision between two plugins or plugin and config is refused wit
         let found = problems(BASE, m, machine([]), index(), folders)?
         assert !found.is_empty()
         let msg = std.text.join([explain(p) for p in found], "\n")
-        assert msg.contains("shared") && msg.contains("agents")
+        assert msg.contains("shared") && msg.contains("leave") && msg.contains("agents")
 
         // Leaving Codex and OpenCode out of one plugin removes the conflict.
         m.home.agents.plugins[1].agents = [.Claude]
@@ -225,6 +237,174 @@ test "H16 name collision between two plugins or plugin and config is refused wit
         let found2 = problems(BASE, m2, machine([]), index(), folders)?
         assert !found2.is_empty()
         let msg2 = std.text.join([explain(p) for p in found2], "\n")
-        assert msg2.contains("shared") && msg2.contains("agents")
+        assert msg2.contains("shared") && msg2.contains("leave") && msg2.contains("agents")
+    }
+}
+
+test "H16 archive Plugin with from, Folder and Skill resolve through hash key" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        std.sys.Fs.make_dir_all("$ARCH_DIR/plugins/alpha/skills/a")?
+        std.sys.write_text("$ARCH_DIR/plugins/alpha/skills/a/SKILL.md", "---\nname: a\ndescription: Alpha\n---\nAlpha body\n")?
+        std.sys.Fs.make_dir_all("$ARCH_DIR/assets")?
+        std.sys.write_text("$ARCH_DIR/assets/note.txt", "ARCH_NOTE\n")?
+        std.sys.Fs.make_dir_all("$ARCH_DIR/standalone-skills/archskill")?
+        std.sys.write_text("$ARCH_DIR/standalone-skills/archskill/SKILL.md", "---\nname: archskill\ndescription: Standalone\n---\nStandalone body\n")?
+
+        let arch = fleet.Archive { url: "https://example.com/repo.tar.gz", hash: ARCH_HASH.clone() }
+        let m = machine([])
+        m.home.folders = [fleet.Folder { path: ".config/theme", from: "assets", archive: .Some(arch.clone()) }]
+        m.home.agents.skills = [fleet.Skill { name: "archskill", from: "standalone-skills/archskill", archive: .Some(arch.clone()) }]
+        m.home.agents.plugins = [fleet.Plugin { name: "alpha", from: "plugins/alpha", archive: .Some(arch.clone()) }]
+
+        let folders: Map<str, str> = Map.new()
+        folders.insert(ARCH_HASH.clone(), ARCH_DIR.clone())
+        assert problems(BASE, m, machine([]), index(), folders)? == []
+
+        let t = tree(BASE, m, index(), [], folders)?
+        assert leaf_of(t, "home/agents/plugins/alpha")? == .Link { to: "$ARCH_DIR/plugins/alpha" }
+        assert leaf_of(t, "home/files/.config/theme")? == .Link { to: "$ARCH_DIR/assets" }
+        assert leaf_of(t, "home/agents/codex/skills/archskill")? == .Link { to: "$ARCH_DIR/standalone-skills/archskill" }
+        let alpha_skill = first_text(t, "files/codex/skills/a/SKILL.md", "home/agents/codex/skills/a/SKILL.md")?
+        assert alpha_skill.contains("Alpha body")
+
+        // A missing from inside an archive is refused for Plugin, Folder and Skill.
+        let bad = machine([])
+        bad.home.folders = [fleet.Folder { path: ".config/miss", from: "no-dir", archive: .Some(arch.clone()) }]
+        bad.home.agents.skills = [fleet.Skill { name: "miss-skill", from: "no-skill", archive: .Some(arch.clone()) }]
+        bad.home.agents.plugins = [fleet.Plugin { name: "miss-plug", from: "no-plug", archive: .Some(arch) }]
+        let found = problems(BASE, bad, machine([]), index(), folders)?
+        assert found.len() >= 3
+    }
+}
+
+test "H16 flat .mcp.json, url server and env variable forms work for Codex and OpenCode" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        std.sys.Fs.make_dir_all("$PLUG_DIR/skills/s1")?
+        std.sys.write_text("$PLUG_DIR/skills/s1/SKILL.md", "---\nname: s1\ndescription: S1\n---\nBody\n")?
+        std.sys.write_text(
+            "$PLUG_DIR/.mcp.json",
+            "{\"my mcp\":{\"command\":\"/bin/mcp\",\"args\":[\"--root\",\"$${CLAUDE_PLUGIN_ROOT}\",\"--tok=$${PLUG_TOKEN}\"],\"env\":{\"PLUG_TOKEN\":\"$${PLUG_TOKEN}\",\"API_KEY\":\"$${PLUG_TOKEN}\",\"PRE_VAL\":\"pre-$${PLUG_TOKEN}\",\"PLAIN\":\"ok\"}},\"web\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:9999/mcp\",\"headers\":{\"Authorization\":\"Bearer $${PLUG_TOKEN}\",\"X-Key\":\"$${PLUG_TOKEN}\"}}}",
+        )?
+        let m = machine([])
+        m.home.agents.plugins = [fleet.Plugin { name: "flat", from: "plugins/flat" }]
+        let folders: Map<str, str> = Map.new()
+        folders.insert("plugins/flat", PLUG_DIR.clone())
+        assert problems(BASE, m, machine([]), index(), folders)? == []
+
+        let t = tree(BASE, m, index(), [], folders)?
+        let codex_cfg = text_of(t, "home/agents/codex/config.toml")?
+        assert codex_cfg.contains("[mcp_servers.\"my mcp\"]")
+        assert codex_cfg.contains("command = \"/bin/sh\"")
+        assert codex_cfg.contains("API_KEY=")
+        assert codex_cfg.contains("PRE_VAL=")
+        assert codex_cfg.contains("PLUG_TOKEN")
+        assert codex_cfg.contains("[mcp_servers.web]")
+        assert codex_cfg.contains("url = \"http://127.0.0.1:9999/mcp\"")
+        assert codex_cfg.contains("bearer_token_env_var = \"PLUG_TOKEN\"")
+        assert codex_cfg.contains("X-Key = \"PLUG_TOKEN\"")
+
+        let oc_cfg = text_of(t, "home/agents/opencode/opencode.json")?
+        assert oc_cfg.contains("\"my mcp\"")
+        assert oc_cfg.contains("\"--tok={env:PLUG_TOKEN}\"")
+        assert oc_cfg.contains("\"API_KEY\":\"{env:PLUG_TOKEN}\"")
+        assert oc_cfg.contains("\"PRE_VAL\":\"pre-{env:PLUG_TOKEN}\"")
+        assert oc_cfg.contains("\"web\"")
+        assert oc_cfg.contains("\"type\":\"remote\"")
+        assert oc_cfg.contains("\"Authorization\":\"Bearer {env:PLUG_TOKEN}\"")
+        assert oc_cfg.contains("\"X-Key\":\"{env:PLUG_TOKEN}\"")
+    }
+}
+
+test "H16 Codex hooks keep matcher and timeout, merge with config hooks, and skip unsupported fields" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        std.sys.Fs.make_dir_all("$PLUG_DIR/hooks")?
+        std.sys.write_text(
+            "$PLUG_DIR/hooks/hooks.json",
+            "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"if true; then echo p-start; fi\"}]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo p-end\"}]}],\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo p-prompt\"}]}],\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"echo p-pre\",\"timeout\":15}]},{\"hooks\":[{\"type\":\"command\",\"command\":\"echo p-if\",\"if\":\"Bash(git *)\"}]}],\"PostToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo p-post\"}]}],\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo p-stop\"}]}]}}",
+        )?
+        let m = machine([])
+        m.home.agents.codex = std.json.Value.parse("{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo cfg-start\"}]}]}}") ?? .Null
+        m.home.agents.plugins = [fleet.Plugin { name: "hk", from: "plugins/hk" }]
+        let folders: Map<str, str> = Map.new()
+        folders.insert("plugins/hk", PLUG_DIR.clone())
+        assert problems(BASE, m, machine([]), index(), folders)? == []
+
+        let t = tree(BASE, m, index(), [], folders)?
+        let codex_cfg = text_of(t, "home/agents/codex/config.toml")?
+        let hook_headers: u64 = 0
+        for line in codex_cfg.lines() {
+            if line.trim() == "[hooks]" { hook_headers += 1 }
+        }
+        assert hook_headers == 1
+        assert codex_cfg.contains("cfg-start") && codex_cfg.contains("export CLAUDE_PLUGIN_ROOT=") && codex_cfg.contains("if true; then echo p-start; fi")
+        assert codex_cfg.contains("matcher = \"Bash\"") && codex_cfg.contains("timeout = 15")
+        assert codex_cfg.contains("p-end") && codex_cfg.contains("p-prompt") && codex_cfg.contains("p-post") && codex_cfg.contains("p-stop")
+        assert !codex_cfg.contains("p-if")
+    }
+}
+
+test "H16 command, subagent, MCP server, box and File conflicts are refused" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        write_full_plugin(PLUG_DIR, "one", "s-one", "shared-cmd", "shared-ag", "shared-mcp")?
+        write_full_plugin(PLUG_DIR2, "two", "s-two", "shared-cmd", "shared-ag", "shared-mcp")?
+
+        let folders: Map<str, str> = Map.new()
+        folders.insert("plugins/one", PLUG_DIR.clone())
+        folders.insert("plugins/two", PLUG_DIR2.clone())
+
+        let m = machine([])
+        m.home.agents.plugins = [
+            fleet.Plugin { name: "one", from: "plugins/one" },
+            fleet.Plugin { name: "two", from: "plugins/two" },
+        ]
+        let found = problems(BASE, m, machine([]), index(), folders)?
+        let msg = std.text.join([explain(p) for p in found], "\n")
+        assert msg.contains("shared-cmd") && msg.contains("shared-ag") && msg.contains("shared-mcp") && msg.contains("leave")
+
+        // Plugin MCP server named "box" conflicts with Codex's base server.
+        let box_dir = "/nix/store/0000000000000000000000000000000b-boxplug"
+        write_full_plugin(box_dir, "boxp", "s-box", "c-box", "a-box", "box")?
+        folders.insert("plugins/box", box_dir.clone())
+        let mb = machine([])
+        mb.home.agents.plugins = [fleet.Plugin { name: "boxp", from: "plugins/box" }]
+        let fb = problems(BASE, mb, machine([]), index(), folders)?
+        assert !fb.is_empty()
+        let msgb = std.text.join([explain(p) for p in fb], "\n")
+        assert msgb.contains("box") && msgb.contains("leave")
+        mb.home.agents.plugins[0].agents = [.Claude, .OpenCode]
+        assert problems(BASE, mb, machine([]), index(), folders)? == []
+
+        // Config File at a plugin's /etc path conflicts with home.agents.
+        let mf = machine([])
+        mf.files = [fleet.File { path: "/etc/codex/skills/s-one/SKILL.md", text: "mine\n" }]
+        mf.home.agents.plugins = [fleet.Plugin { name: "one", from: "plugins/one" }]
+        let ff = problems(BASE, mf, machine([]), index(), folders)?
+        assert ff.any { p => p is .FileOfAgents { .. } }
+    }
+}
+
+test "H16 skill and subagent frontmatter names never escape their folder paths" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        std.sys.Fs.make_dir_all("$PLUG_DIR/skills/safe-skill")?
+        std.sys.Fs.make_dir_all("$PLUG_DIR/agents")?
+        std.sys.write_text("$PLUG_DIR/skills/safe-skill/SKILL.md", "---\nname: ../../escape\ndescription: Safe\n---\nBody\n")?
+        std.sys.write_text("$PLUG_DIR/agents/safe-agent.md", "---\nname: ../../escape2\ndescription: Safe agent\n---\nBody\n")?
+        let m = machine([])
+        m.home.agents.plugins = [fleet.Plugin { name: "safe", from: "plugins/safe" }]
+        let folders: Map<str, str> = Map.new()
+        folders.insert("plugins/safe", PLUG_DIR.clone())
+        let t = tree(BASE, m, index(), [], folders)?
+        for p in t.leaves.keys_view() {
+            assert !p.contains("..")
+        }
+        assert has_leaf_with(t, "codex/skills/safe-skill/SKILL.md").is_some()
+        assert has_leaf_with(t, "codex/agents/safe-agent.toml").is_some()
+        assert has_leaf_with(t, "opencode/skills/safe-skill/SKILL.md").is_some()
+        assert has_leaf_with(t, "opencode/agents/safe-agent.md").is_some()
     }
 }
