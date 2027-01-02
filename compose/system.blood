@@ -60,6 +60,15 @@ priv fn nix_settings(m: fleet.Machine) -> str {
     text
 }
 
+// The same list before the switch for downloads and in each generation for undo.
+priv fn images(m: fleet.Machine) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    for part in m.parts {
+        for image in part.images { let _ = seen.insert_str_view(image) }
+    }
+    seen.items()
+}
+
 /// Everything that is wrong, so one run is enough to fix all of it.
 pub fn problems(base: str, machine: fleet.Machine, built_for: fleet.Machine, index: Index, folders: Map<str, str>) -> Vec<Problem> needs { std.sys.Fs } fails { std.sys.IoError } {
     let m = fleet.join_parts(machine)
@@ -203,6 +212,8 @@ pub fn tree(base: str, machine: fleet.Machine, index: Index, source: Vec<Source>
     add_services(mut t, base, m, m.services, index, false)?
     add_services(mut t, base, m, m.home.services, index, true)?
     add_ports(mut t, base, m, machine.parts)?
+    let pinned = images(machine)
+    if !pinned.is_empty() { t.put_text("agos/images", "${std.text.join(pinned, "\n")}\n") }
     add_live(mut t, rules)
     // The links follow /run/current-system. A change of text alone needs no work in the home folder.
     let links: Vec<str> = []
