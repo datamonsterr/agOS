@@ -273,13 +273,19 @@
         };
         # For dev/tests/mounts.sh and dev/tests/mounts-net.sh (not in the base VM).
         test-mounts = pkgs.linkFarm "test-mounts" (
-          lib.concatMap (
-            name:
-            lib.imap0 (i: o: {
-              name = "${name}-${toString i}";
-              path = pkgs.${name}.${o};
-            }) pkgs.${name}.meta.outputsToInstall
-          ) [ "mdadm" "lvm2" "e2fsprogs" ]
+          lib.concatMap
+            (
+              name:
+              lib.imap0 (i: o: {
+                name = "${name}-${toString i}";
+                path = pkgs.${name}.${o};
+              }) pkgs.${name}.meta.outputsToInstall
+            )
+            [
+              "mdadm"
+              "lvm2"
+              "e2fsprogs"
+            ]
         );
         test-nfs = pkgs.linkFarm "test-nfs" (
           lib.imap0 (i: o: {
