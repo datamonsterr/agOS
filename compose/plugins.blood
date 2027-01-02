@@ -291,35 +291,61 @@ priv struct McpRead {
     error: Option<str>
 }
 
+priv fn parse_var_str(raw: str, root: str, mut vars: Vec<str>) -> Result<Vec<VarPart>, str> {
+    let parts = match split_vars(replace_root(raw, root)) {
+        .Ok(p) => p
+        .Err(bad) => return .Err("uses $bad")
+    }
+    collect_vars(parts, mut vars)
+    .Ok(parts)
+}
+
+priv fn parse_var_list(spec: std.json.Value, field: str, root: str, mut vars: Vec<str>) -> Result<Vec<Vec<VarPart>>, str> {
+    let .Some(val) = spec.get_view(field) else { return .Ok([]) }
+    let .List { items } = val else { return .Err("has non-list $field") }
+    let out: Vec<Vec<VarPart>> = []
+    for i in 0..items.len() {
+        let s = match items.get(i) { .Str { value } => value.clone(), _ => return .Err("has non-string arg") }
+        match parse_var_str(s, root, mut vars) {
+            .Ok(p) => out.push(p)
+            .Err(why) => return .Err(why)
+        }
+    }
+    .Ok(out)
+}
+
+priv fn parse_var_map(spec: std.json.Value, field: str, root: str, mut vars: Vec<str>) -> Result<Vec<(str, Vec<VarPart>)>, str> {
+    let .Some(val) = spec.get_view(field) else { return .Ok([]) }
+    let .Object { keys, values } = val else { return .Err("has non-object $field") }
+    let out: Vec<(str, Vec<VarPart>)> = []
+    for i in 0..keys.len() {
+        let k = keys.get(i).clone()
+        let v = match values.get(i) { .Str { value } => value.clone(), _ => return .Err("has non-string $field value for \"$k\"") }
+        match parse_var_str(v, root, mut vars) {
+            .Ok(p) => out.push((k, p))
+            .Err(why) => return .Err(why)
+        }
+    }
+    .Ok(out)
+}
+
 priv fn read_mcp_file(path: str, plugin_name: str, root: str, has_codex: bool, has_oc: bool) -> McpRead needs { std.sys.Fs } {
     let res = McpRead { raw_count: 0, codex: [], opencode: [], vars: [], warnings: [], error: .None }
     let raw = match read_optional_text(path) {
         .Ok(.Some(s)) => s
         .Ok(.None) => return res
-        .Err(why) => {
-            res.error = .Some(".mcp.json could not be read: $why")
-            return res
-        }
+        .Err(why) => { res.error = .Some(".mcp.json could not be read: $why"); return res }
     }
     let parsed = std.json.Value.parse(raw) catch {
-        std.json.Bad { .. } => {
-            res.error = .Some(".mcp.json is not valid JSON")
-            return res
-        }
+        std.json.Bad { .. } => { res.error = .Some(".mcp.json is not valid JSON"); return res }
     }
     let table = match parsed.get_view("mcpServers") {
         .Some(v) => {
-            if !v.is_object() {
-                res.error = .Some(".mcp.json: mcpServers must be a JSON object")
-                return res
-            }
+            if !v.is_object() { res.error = .Some(".mcp.json: mcpServers must be a JSON object"); return res }
             v.to_owned()
         }
         .None => {
-            if !parsed.is_object() {
-                res.error = .Some(".mcp.json must be a JSON object")
-                return res
-            }
+            if !parsed.is_object() { res.error = .Some(".mcp.json must be a JSON object"); return res }
             parsed
         }
     }
@@ -339,134 +365,43 @@ priv fn read_mcp_file(path: str, plugin_name: str, root: str, has_codex: bool, h
         res.raw_count += 1
         let vars: Vec<str> = []
         if !cmd_raw.is_empty() {
-            let cmd_parts = match split_vars(replace_root(cmd_raw, root)) {
+            let cmd_parts = match parse_var_str(cmd_raw, root, mut vars) {
                 .Ok(p) => p
-                .Err(bad) => {
-                    if has_codex || has_oc {
-                        res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" uses $bad and is skipped for Codex/OpenCode")
-                    }
-                    continue
-                }
+                .Err(why) => { if has_codex || has_oc { res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" $why and is skipped for Codex/OpenCode") }; continue }
             }
-            collect_vars(cmd_parts, mut vars)
-            let arg_parts: Vec<Vec<VarPart>> = []
-            let bad_expr = ""
-            let bad_shape = ""
-            if spec.get_view("args") is .Some(av) {
-                if av is .List { items } {
-                    for j in 0..items.len() {
-                        let arg = match items.get(j) {
-                            .Str { value } => value.clone()
-                            _ => { bad_shape = "non-string arg"; break }
-                        }
-                        match split_vars(replace_root(arg, root)) {
-                            .Ok(p) => { collect_vars(p, mut vars); arg_parts.push(p) }
-                            .Err(bad) => { bad_expr = bad; break }
-                        }
-                    }
-                } else {
-                    bad_shape = "non-list args"
-                }
+            let arg_parts = match parse_var_list(spec, "args", root, mut vars) {
+                .Ok(p) => p
+                .Err(why) => { if has_codex || has_oc { res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" $why and is skipped for Codex/OpenCode") }; continue }
             }
-            let env_entries: Vec<(str, Vec<VarPart>)> = []
-            let reserved_root = false
-            let bad_export_key = ""
-            if bad_expr.is_empty() && bad_shape.is_empty() && spec.get_view("env") is .Some(ev_val) {
-                if ev_val is .Object { keys: ek, values: ev } {
-                    for j in 0..ek.len() {
-                        let k = ek.get(j).clone()
-                        if k == "CLAUDE_PLUGIN_ROOT" { reserved_root = true; break }
-                        let v = match ev.get(j) {
-                            .Str { value } => value.clone()
-                            _ => { bad_shape = "non-string env value for \"$k\""; break }
-                        }
-                        match split_vars(replace_root(v, root)) {
-                            .Ok(p) => {
-                                let is_dyn = has_var(p) && !(single_var(p) is .Some(vn) && vn == k)
-                                if is_dyn && !is_env_ident(k) { bad_export_key = k.clone() }
-                                collect_vars(p, mut vars)
-                                env_entries.push((k, p))
-                            }
-                            .Err(bad) => { bad_expr = bad; break }
-                        }
-                    }
-                } else {
-                    bad_shape = "non-object env"
-                }
+            let env_entries = match parse_var_map(spec, "env", root, mut vars) {
+                .Ok(p) => p
+                .Err(why) => { if has_codex || has_oc { res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" $why and is skipped for Codex/OpenCode") }; continue }
             }
-            if reserved_root {
+            if env_entries.any({ entry => entry.0 == "CLAUDE_PLUGIN_ROOT" }) {
                 if has_codex || has_oc {
                     res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" sets reserved variable \"CLAUDE_PLUGIN_ROOT\" and is skipped for Codex/OpenCode")
                 }
                 continue
             }
-            if !bad_shape.is_empty() {
-                if has_codex || has_oc {
-                    res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" has $bad_shape and is skipped for Codex/OpenCode")
-                }
-                continue
+            let bad_key = ""
+            for (k, p) in env_entries {
+                if has_var(p) && !(single_var(p) is .Some(vn) && vn == k) && !is_env_ident(k) { bad_key = k.clone(); break }
             }
-            if !bad_expr.is_empty() {
-                if has_codex || has_oc {
-                    res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" uses $bad_expr and is skipped for Codex/OpenCode")
-                }
-                continue
+            let cx_ok = has_codex && bad_key.is_empty()
+            if has_codex && !bad_key.is_empty() {
+                res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" uses invalid shell variable name \"$bad_key\" and is skipped for Codex")
             }
-            let cx_ok = has_codex && bad_export_key.is_empty()
-            if has_codex && !bad_export_key.is_empty() {
-                res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" uses invalid shell variable name \"$bad_export_key\" and is skipped for Codex")
-            }
-            if cx_ok || has_oc {
-                for vn in vars { res.vars.push((sname.clone(), vn.clone())) }
-            }
-            if cx_ok {
-                res.codex.push((sname.clone(), build_program_codex(root, cmd_parts, arg_parts, env_entries, vars)))
-            }
-            if has_oc {
-                res.opencode.push((sname, build_program_oc(root, cmd_parts, arg_parts, env_entries)))
-            }
+            if cx_ok || has_oc { for vn in vars { res.vars.push((sname.clone(), vn.clone())) } }
+            if cx_ok { res.codex.push((sname.clone(), build_program_codex(root, cmd_parts, arg_parts, env_entries, vars))) }
+            if has_oc { res.opencode.push((sname, build_program_oc(root, cmd_parts, arg_parts, env_entries))) }
         } else {
-            let url_parts = match split_vars(replace_root(url_raw, root)) {
+            let url_parts = match parse_var_str(url_raw, root, mut vars) {
                 .Ok(p) => p
-                .Err(bad) => {
-                    if has_codex || has_oc {
-                        res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" uses $bad and is skipped for Codex/OpenCode")
-                    }
-                    continue
-                }
+                .Err(why) => { if has_codex || has_oc { res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" $why and is skipped for Codex/OpenCode") }; continue }
             }
-            collect_vars(url_parts, mut vars)
-            let headers: Vec<(str, Vec<VarPart>)> = []
-            let bad_expr = ""
-            let bad_shape = ""
-            if spec.get_view("headers") is .Some(hv_val) {
-                if hv_val is .Object { keys: hk, values: hv } {
-                    for j in 0..hk.len() {
-                        let k = hk.get(j).clone()
-                        let v = match hv.get(j) {
-                            .Str { value } => value.clone()
-                            _ => { bad_shape = "non-string header value for \"$k\""; break }
-                        }
-                        match split_vars(replace_root(v, root)) {
-                            .Ok(p) => { collect_vars(p, mut vars); headers.push((k, p)) }
-                            .Err(bad) => { bad_expr = bad; break }
-                        }
-                    }
-                } else {
-                    bad_shape = "non-object headers"
-                }
-            }
-            if !bad_shape.is_empty() {
-                if has_codex || has_oc {
-                    res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" has $bad_shape and is skipped for Codex/OpenCode")
-                }
-                continue
-            }
-            if !bad_expr.is_empty() {
-                if has_codex || has_oc {
-                    res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" uses $bad_expr and is skipped for Codex/OpenCode")
-                }
-                continue
+            let headers = match parse_var_map(spec, "headers", root, mut vars) {
+                .Ok(p) => p
+                .Err(why) => { if has_codex || has_oc { res.warnings.push("plugin \"$plugin_name\": MCP server \"$sname\" $why and is skipped for Codex/OpenCode") }; continue }
             }
             for vn in vars { res.vars.push((sname.clone(), vn.clone())) }
             if has_codex {
@@ -474,9 +409,7 @@ priv fn read_mcp_file(path: str, plugin_name: str, root: str, has_codex: bool, h
                     res.codex.push((sname.clone(), val))
                 }
             }
-            if has_oc {
-                res.opencode.push((sname, build_url_oc(url_parts, headers)))
-            }
+            if has_oc { res.opencode.push((sname, build_url_oc(url_parts, headers))) }
         }
     }
     res
