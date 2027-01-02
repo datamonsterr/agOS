@@ -8,7 +8,7 @@ back by itself when the change is bad.
 > An early experiment for my own machines. The installer erases a whole disk, and it was tested in
 > virtual machines only. Agents get full control, so use a machine that has nothing else on it.
 
-Version: 0.2.0 <!-- x-release-please-version -->
+Version: 0.3.0 <!-- x-release-please-version -->
 
 ```text
 Blood config ── check ──▶ your tools, services, files, ports ─┐
