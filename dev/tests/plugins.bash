@@ -229,6 +229,11 @@ MD
     mkdir -p "$dm/.claude-plugin" "$dm/plugins/alpha/skills/a" "$dm/plugins/beta/commands"
     printf '{"name":"mkt"}\n' >"$dm/.claude-plugin/marketplace.json"
     printf '%s\n' '---' 'name: a' 'description: A' '---' 'ALPHA_SKILL_BODY' >"$dm/plugins/alpha/skills/a/SKILL.md"
+    alpha="$dm/plugins/alpha"
+    mkdir -p "$alpha/skills/release notes" "$alpha/commands" "$alpha/agents"
+    printf '%s\n' '---' 'name: release-notes' 'description: Notes' '---' 'Notes' >"$alpha/skills/release notes/SKILL.md"
+    printf 'Bad stem\n' >"$alpha/commands/...md"
+    printf 'Bad agent\n' >"$alpha/agents/"$'line\nbreak.md'
     printf '%s\n' '---' 'description: B' '---' 'B' >"$dm/plugins/beta/commands/b.md"
     tar -C /tmp/agos-plugins/src -czf /tmp/agos-plugins/files/market.tar.gz market
 

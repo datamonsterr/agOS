@@ -303,7 +303,7 @@ pub fn test_home() -> Home {
     h.agents.plugins = [Plugin { name: \"alpha\", from: \"plugins/alpha\", archive: .Some(Archive { url: \"http://127.0.0.1:$srv_port/market.tar.gz\", hash: \"$h_mkt\" }) }]
     h
 }" || return
-  in_vm 'grep -q ALPHA_SKILL_BODY /etc/codex/skills/a/SKILL.md && agos undo </dev/null' </dev/null || return
+  in_vm 'grep -q ALPHA_SKILL_BODY /etc/codex/skills/a/SKILL.md && agos check && agos undo </dev/null' </dev/null || return
   [[ $(system) == "$before" ]] || return 1
 
   # Link out of archive is refused without changing the system.

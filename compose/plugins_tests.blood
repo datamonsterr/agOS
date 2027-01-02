@@ -662,6 +662,48 @@ test "H16 unsupported plugin parts warn and non-UTF-8 manifests are refused alon
     }
 }
 
+test "H16 unsafe plugin filenames are skipped before prepare and live file checks" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        std.sys.Fs.make_dir_all("$PLUG_DIR/commands")?
+        std.sys.Fs.make_dir_all("$PLUG_DIR/agents")?
+        std.sys.write_text("$PLUG_DIR/commands/keep.md", "Keep this")?
+        let md = "---\ndescription: Notes\n---\nNotes\n"
+        for bad in ["release notes", "line\nbreak", "line\u{2028}break"] {
+            std.sys.Fs.make_dir_all("$PLUG_DIR/skills/$bad")?
+            let text = if bad == "release notes" { "---\nname: release-notes\ndescription: Notes\n---\nNotes\n" } else { md.clone() }
+            std.sys.write_text("$PLUG_DIR/skills/$bad/SKILL.md", text)?
+        }
+        for sub in ["commands", "agents"] {
+            for bad in ["", ".", "..", "two words", "new\nline"] {
+                std.sys.write_text("$PLUG_DIR/$sub/$bad.md", md)?
+            }
+        }
+        let m = machine([])
+        m.home.agents.plugins = [fleet.Plugin { name: "parts", from: "p" }]
+        let folders: Map<str, str> = Map.new()
+        folders.insert("p", PLUG_DIR.clone())
+        assert problems(BASE, m, machine([]), index(), folders)? == []
+        let (loaded, errs) = load_plugins(m, folders, Map.new())?
+        assert errs == []
+        let lp = loaded[0]
+        assert lp.skills.is_empty() && lp.commands.len() == 1 && lp.subagents.is_empty()
+        assert lp.warnings.len() == 13
+        for w in lp.warnings {
+            assert w.contains("parts") && w.contains("Codex") && w.contains("OpenCode") && !w.contains("\n")
+        }
+        let t = tree(BASE, m, index(), [], folders)?
+        assert has_leaf_with(t, "codex/skills/keep/SKILL.md").is_some()
+        assert has_leaf_with(t, "opencode/commands/keep.md").is_some()
+        for line in text_of(t, "agos/etc")?.lines() {
+            if line.contains(" ") && !line.contains(" -> ") { assert line.split(" ").len() == 5 }
+        }
+        for path in t.leaves.keys_view() {
+            assert !path.contains("/../") && !path.contains("/./") && !path.contains("//")
+        }
+    }
+}
+
 test "H16 skill and subagent frontmatter names never escape their folder paths" {
     provide { std.sys.MemFs } {
         write_plugin_base()?

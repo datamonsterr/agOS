@@ -552,6 +552,16 @@ priv fn read_prompts_dir(root: str, sub: str, use_fm_name: bool, warn_nested: bo
     out
 }
 
+// Copied files have one whitespace-delimited record in agos/etc.
+priv fn part_name(plugin: str, target: str, kind: str, stem: str, mut warnings: Vec<str>) -> bool {
+    let ok = !stem.is_empty() && stem != "." && stem != ".." && !stem.ends_with("\\")
+    for c in stem.chars() {
+        if std.text.is_whitespace(c) || c < 32 || (c >= 127 && c <= 159) { ok = false; break }
+    }
+    if !ok { warnings.push("plugin \"$plugin\": $kind ${quote(stem)} has an invalid filename and is skipped for $target") }
+    ok
+}
+
 priv fn load_plugin(p: fleet.Plugin, root: str) -> (Option<LoadedPlugin>, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let errs: Vec<str> = []
     let warnings: Vec<str> = []
@@ -609,20 +619,6 @@ priv fn load_plugin(p: fleet.Plugin, root: str) -> (Option<LoadedPlugin>, Vec<st
             if !ok_fm && (has_codex || has_oc) {
                 warnings.push("plugin \"${p.name}\": skill \"${e.name}\" has no frontmatter and is skipped for Codex/OpenCode")
             }
-            if ok_fm && (has_codex || has_oc) && is_dir(sdir)? {
-                let entries = std.sys.Fs.list(sdir)?
-                let names: Set<str> = Set.new()
-                for entry in entries { let _ = names.insert(entry.name.clone()) }
-                for entry in entries {
-                    let bad = entry.name.contains("\n") || names.contains("${entry.name}.mode") ||
-                        names.contains("${entry.name}.uid") || names.contains("${entry.name}.gid") ||
-                        names.contains("${entry.name}.tmp")
-                    if bad {
-                        errs.push("plugin \"${p.name}\": skill \"${e.name}\" has setup-etc metadata conflict near \"${entry.name}\"; leave Codex and OpenCode out of agents")
-                        break
-                    }
-                }
-            }
             let sname = if ok_fm && !fm_name.is_empty() { fm_name } else { e.name.clone() }
             skills.push(PlugSkill { dir: e.name.clone(), name: sname, path: sdir, text, has_fm: ok_fm })
         }
@@ -639,6 +635,29 @@ priv fn load_plugin(p: fleet.Plugin, root: str) -> (Option<LoadedPlugin>, Vec<st
         let extra = if children.is_empty() { "" } else { " (found: ${std.text.join(children, ", ")})" }
         errs.push("plugin \"${p.name}\": folder has no skill, command, subagent, hook or MCP server$extra")
         return (.None, errs)
+    }
+    if has_codex || has_oc {
+        let target = if !has_oc { "Codex" } else if !has_codex { "OpenCode" } else { "Codex/OpenCode" }
+        skills.retain { s => part_name(p.name, target, "skill", s.dir, mut warnings) }
+        commands.retain { c => part_name(p.name, target, "command", c.stem, mut warnings) }
+        subagents.retain { a => part_name(p.name, target, "subagent", a.stem, mut warnings) }
+        for s in skills {
+            if s.has_fm && is_dir(s.path)? {
+                let entries = std.sys.Fs.list(s.path)?
+                let names: Set<str> = Set.new()
+                for entry in entries { let _ = names.insert(entry.name.clone()) }
+                for entry in entries {
+                    let bad = entry.name.contains("\n") || names.contains("${entry.name}.mode") ||
+                        names.contains("${entry.name}.uid") || names.contains("${entry.name}.gid") ||
+                        names.contains("${entry.name}.tmp")
+                    if bad {
+                        errs.push("plugin \"${p.name}\": skill \"${s.dir}\" has setup-etc metadata conflict near \"${entry.name}\"; leave Codex and OpenCode out of agents")
+                        break
+                    }
+                }
+            }
+        }
+        if !errs.is_empty() { return (.None, errs) }
     }
     (.Some(LoadedPlugin {
         name: p.name.clone()
