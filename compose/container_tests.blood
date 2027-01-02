@@ -34,6 +34,8 @@ test "root container unit uses host network, detached conmon, full podman path a
 
         assert unit.contains("Slice=agos.slice\n")
         assert !unit.contains("\nUser=")
+        assert last_value(unit, "StateDirectory=") == .Some("")
+        assert last_value(unit, "WorkingDirectory=") == .Some("/")
         assert last_value(unit, "Type=") == .Some("notify")
         assert last_value(unit, "NotifyAccess=") == .Some("all")
         assert last_value(unit, "Delegate=") == .Some("yes")

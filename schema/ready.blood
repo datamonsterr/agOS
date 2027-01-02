@@ -60,6 +60,8 @@ pub fn container(
     let podman = "/run/current-system/sw/bin/podman --root /var/lib/agos/containers --runroot /run/agos-containers --tmpdir /run/agos-containers/libpod"
     let run = ""
     let more = "[Service]\nType=notify\nNotifyAccess=all\nDelegate=yes\nKillMode=mixed\nSuccessExitStatus=143\n"
+    // Leave /var/lib/NAME to the image user when it is a bind mount.
+    more.push("StateDirectory=\nWorkingDirectory=/\n")
     let targets: Set<str> = Set.new()
     if !keys.is_empty() {
         more.push("RuntimeDirectory=$name\nRuntimeDirectoryMode=0700\n[Unit]\nAssertPathExists=!/run/$name\n[Service]\n")

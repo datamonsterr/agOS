@@ -191,6 +191,21 @@ PYTHON
   [[ $(in_vm readlink /run/current-system) == "$before" ]]
 }
 
+check_container_state() {
+  local dir=/var/lib/ctr-state metadata marker
+  in_vm "sudo install -d -o 999 -g 999 -m 0700 $dir" || return
+  apply_ctr_config "container(\"ctr-state\", \"$CTR_REG/test/app@$DIGEST_NONROOT\", [],
+    [\"/nix/store:/nix/store:ro\", \"$dir:/data\"], [], \"serve 8212 /data\")" || return
+  for marker in before after; do
+    if [[ $marker == after ]]; then in_vm 'sudo systemctl restart ctr-state' || return; fi
+    metadata=$(in_vm "sudo stat -c %u:%g:%a $dir") || return
+    [[ $metadata == 999:999:700 ]] || { echo "$dir became $metadata $marker restart"; return 1; }
+    ctr_check_info host 127.0.0.1 8212 v1-nr "" || return
+    [[ $(ctr_http_get host 127.0.0.1 8212 "/write/$marker") == wrote ]] || return 1
+    [[ $(in_vm "sudo stat -c %u $dir/$marker") == 999 ]] || return 1
+  done
+}
+
 tests() {
   prepare_containers || return
   expect - "the reference example evaluates to three database services" check_container_example
@@ -198,4 +213,5 @@ tests() {
   expect - "missing local image ID is refused before switching" check_missing_local_id_refused
   expect - "missing image exits 3, a silent registry leaves the lock free and Ctrl-C stops the pull" check_missing_and_silent_registry
   expect - "concurrent pulls keep their own layers and clean up after timeout and SIGKILL" check_interrupted_pulls
+  expect - "a non-root image can write /var/lib/NAME before and after restart with unchanged owner and mode" check_container_state
 }
