@@ -93,7 +93,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U28 | choose where the memory goes when it is full: a swap file, a swap disk or compressed memory | 947 | ⬜ |
 | U29 | have an encrypted disk on a machine that still starts again without a person, and reach it over the network when that fails | 390 | ⬜ |
 | U30 | give a service a key by its name, as a file or a variable, and the new value after a change | 700 | ✅ |
-| U31 | keep copies of a folder or a database on another machine, and bring one file back | 361 | ⬜ |
+| U31 | keep copies of a folder or a database on another machine, and bring one file back | 361 | ✅ |
 | U32 | run a program when a service fails, with its last log lines | 223 | ✅ |
 | U33 | say what must work after each change, so that a change that breaks it is taken back | 37 | ⬜ |
 | U34 | choose the fonts that a browser, a PDF and a picture of a page use | 1,047 | ⬜ |

@@ -1,0 +1,228 @@
+namespace fleet
+
+// These become arguments to forget. Never let a policy add a host, a tag filter or a snapshot ID.
+priv fn backup_keep(keep: str) -> bool {
+    if !only_has(keep, " -_=.,+@:") { return false }
+    let enabled: Set<str> = Set.new()
+    let flag = ""
+    for word in std.text.split_whitespace(keep) {
+        let value = word.clone()
+        if flag.is_empty() {
+            let pair = std.text.splitn(word, "=", 2)
+            flag = match pair[0] {
+                "-l" => "--keep-last"
+                "-H" => "--keep-hourly"
+                "-d" => "--keep-daily"
+                "-w" => "--keep-weekly"
+                "-m" => "--keep-monthly"
+                "-y" => "--keep-yearly"
+                _ => pair[0].clone()
+            }
+            if !flag.starts_with("--keep-") { return false }
+            if pair.len() == 1 { continue }
+            value = pair[1].clone()
+        }
+        if value.is_empty() || value.starts_with("-") { return false }
+        // A zero count or duration cancels an earlier setting of the same flag.
+        if flag != "--keep-tag" && std.text.trim_matches(value, "+0ymdh").is_empty() {
+            let _ = enabled.remove(flag)
+        } else { let _ = enabled.insert(flag.clone()) }
+        flag = ""
+    }
+    flag.is_empty() && !enabled.is_empty()
+}
+
+priv fn backup_secret(text: str) -> bool {
+    secret(text) || text.contains("RESTIC_PASSWORD=") || text.contains("AWS_SECRET_ACCESS_KEY=") || text.contains("AWS_ACCESS_KEY_ID=")
+}
+
+priv fn backup_target_secret(to: str) -> bool {
+    if to.starts_with("/") { return false }
+    if to.contains("?") { return true }
+    if !to.starts_with("sftp:") { return to.contains("@") }
+    let address = std.text.strip_prefix(to[5..], "//") ?? to[5..].clone()
+    let login = std.text.split_once(address, "@") catch { NotFound => return false }
+    login.before.contains(":") && !login.before.contains("/")
+}
+
+priv fn backup_wrapper(name: str, to: str) -> str {
+    let key = "/run/agos/keys/backup-$name"
+    let text = """
+        #!/bin/sh
+        set -eu
+        export RESTIC_REPOSITORY=${std.os.shell_quote(to)}
+        export RESTIC_CACHE_DIR=/var/lib/backup-$name/cache
+        unset RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+        while IFS= read -r line || [ -n "$$line" ]; do
+          case "$$line" in
+            RESTIC_PASSWORD=*|AWS_ACCESS_KEY_ID=*|AWS_SECRET_ACCESS_KEY=*) export "$$line" ;;
+            '') ;;
+            *) echo 'invalid entry in $key' >&2; exit 1 ;;
+          esac
+        done <$key
+        : "$${RESTIC_PASSWORD:?missing RESTIC_PASSWORD in $key}"
+
+        """
+    if to.starts_with("/") {
+        text.push("""
+            root=$$(stat -c %d /)
+            if ! disk=$$(stat -Lc %d "$$RESTIC_REPOSITORY"); then
+              echo "$$RESTIC_REPOSITORY does not exist" >&2
+              exit 1
+            fi
+            if [ "$$disk" = "$$root" ]; then
+              echo "$$RESTIC_REPOSITORY is not mounted on another disk" >&2
+              exit 1
+            fi
+
+            """)
+    }
+    if to.starts_with("s3:") {
+        text.push(": \"$${AWS_ACCESS_KEY_ID:?missing AWS_ACCESS_KEY_ID in $key}\" \"$${AWS_SECRET_ACCESS_KEY:?missing AWS_SECRET_ACCESS_KEY in $key}\"\n")
+    }
+    if to.starts_with("sftp:") {
+        let ssh = "-F /dev/null -i $key-ssh -o IdentitiesOnly=yes -o IdentityAgent=none"
+        ssh.push(" -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4")
+        ssh.push(" -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=/etc/backup/$name.known_hosts")
+        text.push("set -- -o 'sftp.args=$ssh' \"$$@\"\n")
+    }
+    text.push("exec /run/current-system/tools/bin/restic --retry-lock 1h \"$$@\"\n")
+    text
+}
+
+priv fn backup_run(name: str, folders: Vec<str>, to: str, before: str, keep: str) -> str {
+    let paths = std.text.join([std.os.shell_quote(folder) for folder in folders], " ")
+    let prepare = if before.trim().is_empty() { "" } else { "(\n$before\n)\n" }
+    // "unfinished" is also a valid backup name. Its filter must not match other jobs' partial copies.
+    let tags = if name == "unfinished" { "unfinished,agos:backup" } else { name.clone() }
+    let pending = if name == "unfinished" { "agos:unfinished" } else { "unfinished" }
+    let run = """
+    set -eu
+    PATH=$$PATH:/run/current-system/tools/bin
+    ${prepare}repo=/etc/backup/$name
+    made=/var/lib/backup-$name/made
+    target=${std.os.shell_quote(to)}
+    previous=
+    if [ -e "$$made" ] || [ -L "$$made" ]; then
+      if [ -L "$$made" ] || [ ! -f "$$made" ] || ! IFS= read -r previous <"$$made"; then
+        echo "cannot read backup target from $$made" >&2
+        exit 1
+      fi
+    fi
+    status=0
+    "$$repo" unlock || status=$$?
+    case $$status in
+      0) ;;
+      10)
+        if [ "$$previous" = "$$target" ]; then
+          echo 'the repository is gone' >&2
+          exit 10
+        fi
+        "$$repo" init ;;
+      *) exit "$$status" ;;
+    esac
+    if [ "$$previous" != "$$target" ]; then
+      marker=$$(mktemp "$$made.XXXXXX")
+      printf '%s\\n' "$$target" >"$$marker"
+      sync "$$marker"
+      mv -T "$$marker" "$$made"
+    fi
+
+    host=$$(cat /proc/sys/kernel/hostname)
+    # Keep incomplete copies in their own retention group, even after a power cut.
+    summary=$$(mktemp)
+    trap 'rm -f "$$summary"' EXIT
+    copy() { "$$repo" backup --quiet --json --tag $tags --tag $pending -- $paths >"$$summary"; }
+    forget() { "$$repo" forget --prune --host "$$host" --tag $tags --group-by host,tags $keep "$$@"; }
+    status=0
+    log=$$(copy 2>&1) || status=$$?
+    if [ -n "$$log" ]; then printf '%s\\n' "$$log" >&2; fi
+    case "$$status:$$log" in
+      1:*'no space left'*)
+        forget --max-repack-size 0
+        # forget skips pruning when every snapshot is kept.
+        "$$repo" prune --max-repack-size 0
+        status=0
+        copy || status=$$? ;;
+    esac
+    if [ "$$status" = 3 ]; then forget; fi
+    if [ "$$status" != 0 ]; then exit "$$status"; fi
+    if ! id=$$(jq -ers 'map(select(.message_type == "summary")) | select(length == 1) |
+         .[0].snapshot_id | strings | select(length == 64 and (test("[^0-9a-f]") | not))' "$$summary"); then
+      echo 'could not read the snapshot ID from restic' >&2
+      exit 1
+    fi
+    # restic tag can exit successfully even if it could not change a snapshot.
+    result=$$("$$repo" tag --json --remove $pending "$$id")
+    if ! printf '%s\\n' "$$result" | jq -e 'select(.message_type == "summary") | .changed_snapshots == 1' >/dev/null; then
+      echo 'could not mark the backup as complete' >&2
+      exit 1
+    fi
+    forget
+    """
+    // Only the holder spends its time limit. Its children cannot keep the lock after it exits.
+    "umask 077\nexec flock -o /run/agos-backup.lock timeout -k 30 12h /bin/sh -c ${std.os.shell_quote(run)}"
+}
+
+/// Back up absolute paths on a timer. Only the service and the restore command read the keys.
+pub fn backup(
+    name: str,
+    folders: Vec<str>,
+    to: str,
+    at: str = "daily",
+    before: str = "",
+    host_key: str = "",
+    keep: str = "--keep-daily 7 --keep-weekly 5 --keep-monthly 12",
+    on_fail: str = ""
+) -> Part {
+    let sftp = to.starts_with("sftp:")
+    let refused: Vec<str> = []
+    if backup_target_secret(to) || folders.any(backup_secret) ||
+        [name.clone(), to.clone(), at.clone(), before.clone(), host_key.clone(), keep.clone(), on_fail.clone()].any(backup_secret) {
+        return Part { refused: [BackupInvalid.Credentials.explain()] }
+    }
+    if !label(name, 19) { refused.push(BackupInvalid.BadName { backup: name.clone() }.explain()) }
+    if folders.is_empty() { refused.push(BackupInvalid.NoFolders { backup: name.clone() }.explain()) }
+    for path in folders {
+        if !is_unit_path(path) { refused.push(BackupInvalid.BadFolder { backup: name.clone(), path: path.clone() }.explain()) }
+    }
+    if (!to.starts_with("/") && !sftp && !to.starts_with("s3:")) || !no_controls(to) || to.ends_with("\\") {
+        refused.push(BackupInvalid.BadTarget { backup: name.clone() }.explain())
+    } else if to.starts_with("/") {
+        let target = std.path.normalize(to)
+        for folder in folders {
+            let source = std.path.normalize(folder)
+            if target == source || std.path.is_under_in(.Posix, target, source) {
+                refused.push(BackupInvalid.InsideSource { backup: name.clone() }.explain())
+                break
+            }
+        }
+    }
+    if sftp && host_key.trim().is_empty() {
+        refused.push(BackupInvalid.MissingHostKey { backup: name.clone() }.explain())
+    } else if !no_controls(host_key) || host_key.ends_with("\\") {
+        refused.push(BackupInvalid.BadHostKey { backup: name.clone() }.explain())
+    }
+    if !backup_keep(keep) { refused.push(BackupInvalid.BadKeep { backup: name.clone() }.explain()) }
+    if !refused.is_empty() { return Part { refused } }
+
+    let keys: Vec<str> = ["backup-$name"]
+    let files: Vec<File> = [File { path: "/etc/backup/$name", text: backup_wrapper(name, to), mode: "0755" }]
+    if sftp {
+        keys.push("backup-$name-ssh")
+        files.push(File { path: "/etc/backup/$name.known_hosts", text: "$host_key\n" })
+    }
+    Part {
+        packages: ["restic"]
+        files
+        services: [Service {
+            name: "backup-$name"
+            user: .Root
+            packages: ["jq"]
+            when: .At { calendar: at.clone() }
+            run: backup_run(name, folders, to, before, keep)
+            on_fail: on_fail.clone()
+            keys
+        }]
+    }
+}
