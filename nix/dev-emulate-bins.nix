@@ -282,7 +282,7 @@ let
         helper_write_cstr(a, "s_file", len("file="))
         a.tbnz(22, 63, "id_nl")
         a.movz(0, 1)
-        a.mov(1, 31)
+        a.add_imm(1, 31, 0)
         a.mov(2, 22)
         a.movz(8, 64)
         a.svc()
@@ -570,6 +570,7 @@ in
 pkgs.stdenv.mkDerivation {
   name = "agos-dev-emulate-bins";
   dontUnpack = true;
+  dontStrip = true;
   nativeBuildInputs = [ pkgs.python3 ];
   buildPhase = ''
     mkdir -p "$out/bin"
