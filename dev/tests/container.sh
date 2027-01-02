@@ -29,7 +29,7 @@ check_tag_only_refused() {
     echo "FAIL: tag-only image was accepted by agos apply"
     return 1
   fi
-  if [[ $out == *"$CTR_REG/test/app"* && $out == *"$DIGEST_V1"* ]]; then
+  if [[ $out == *"$CTR_REG/test/app@$DIGEST_V1"* ]]; then
     :
   else
     echo "FAIL: refusal did not print image name and current digest $DIGEST_V1:"
@@ -204,6 +204,7 @@ check_second_image_keeps_unchanged_and_undo() {
 
 check_stop_ignores_sigterm_and_remove() {
   local start elapsed parts out
+  ctr_clear_reg_log || return
   start=$SECONDS
   # Move both ctr-app and ctr-closed to v2 (so nothing runs v1 during prune below) and remove ctr-ignore.
   parts="$(ctr_part_app "$DIGEST_V2" "salt-v2"), $(ctr_part_closed "$DIGEST_V2")"
@@ -211,6 +212,8 @@ check_stop_ignores_sigterm_and_remove() {
   elapsed=$((SECONDS - start))
   echo "--    stop SIGTERM-ignoring container + switch: ${elapsed} s"
   ((elapsed < 20)) || { echo "FAIL: switch stopping SIGTERM-ignoring container took ${elapsed} s (limit 20 s)"; return 1; }
+  # v2 was fetched before the undo. It is no longer live, but is still on disk.
+  ctr_assert_reg_empty || return
   ctr_check_info host 127.0.0.1 "$CTR_PORT_OPEN" v2 salt-v2 seed-from-host quoted-ok-42 || return
   ctr_check_info host 127.0.0.1 "$CTR_PORT_CLOSED" v2 closed seed-from-host || return
   out=$(remote_bash 2>&1 <<EOF
