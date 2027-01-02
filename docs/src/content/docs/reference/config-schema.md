@@ -53,7 +53,7 @@ Give root a [service key](#service-keys) at `/run/agos/keys/backup-data` with on
 
 For another machine, set `to` to `sftp:agent@backup.example:/backups`, set `host_key` to its verified `known_hosts` line and put the private SSH key in `/run/agos/keys/backup-data-ssh`. For `s3:`, add `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` lines to the password file. Tests check S3 only as generated text.
 
-If machines share a new repository, let the first machine finish one copy before adding the others. If initial setup was interrupted, empty the repository folder only after confirming that it has never held a copy.
+If machines share a new repository, let the first machine finish one copy before adding the others. If the first copy may exceed the 12-hour limit per run, use a separate repository so another job cannot remove the data already copied. If initial setup was interrupted, empty the repository folder only after confirming that it has never held a copy.
 
 Use `at` for the schedule, `before` for a database dump and `on_fail` for a [failure hook](#failures-and-overrides). By default `keep` retains 7 daily, 5 weekly and 12 monthly copies for this host and backup name. To run now and restore one file into a new folder, use
 
