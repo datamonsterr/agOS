@@ -866,16 +866,23 @@ def who_has_the_lock():
         g.holders, real = lambda: {holder.pid: holder.pid} if holder.poll() is None else {}, g.holders
         trial["holder"] = holder.pid if who == "the same" else 1
         g.save(trial)
-        start, slept = m.now, m.sleep
-        # The other program needs real time to end.
-        m.sleep = lambda seconds: (real_sleep(0.005), slept(seconds))
+        start = m.now
         if who == "a repair":
             m.events.append((m.now + 1, lambda: g.save({**trial, "since": m.now})))
-        file = g.take_switch_lock(trial, m.now + 15)
-        took, g.holders = m.now - start, real
-        # One that was ended lets the lock go a moment before it is gone.
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            holder.wait(0.5)
+        # Simulated time runs far faster than wall time, so wait for the killed child to release its flock.
+        real_kill = g.os.kill
+
+        def kill_and_reap(pid, sig, h=holder, rk=real_kill):
+            rk(pid, sig)
+            if pid == h.pid and sig == g.signal.SIGKILL:
+                h.wait()
+
+        g.os.kill = kill_and_reap
+        try:
+            file = g.take_switch_lock(trial, m.now + 15)
+        finally:
+            g.os.kill, g.holders = real_kill, real
+        took = m.now - start
         alive = holder.poll() is None
         holder.kill()
         holder.wait()
