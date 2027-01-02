@@ -193,6 +193,60 @@ priv fn has_description(lines: Vec<str>, at: u64) -> bool {
     !block && !frontmatter_value(raw).trim().is_empty()
 }
 
+priv fn frontmatter_description(lines: Vec<str>, at: u64, end: u64) -> str {
+    let raw = lines[at][12..].clone()
+    let trimmed = raw.trim()
+    let folded = trimmed.starts_with(">")
+    let literal = trimmed.starts_with("|")
+    if folded || literal {
+        let parts: Vec<str> = []
+        for i in at + 1..end {
+            let line = lines[i]
+            if line.trim().is_empty() {
+                if !parts.is_empty() { parts.push("") }
+                continue
+            }
+            if !line.starts_with(" ") && !line.starts_with("\t") { break }
+            parts.push(line.trim())
+        }
+        let last = parts.len()
+        while last > 0 && parts[last - 1].is_empty() { last -= 1 }
+        let sep = if folded { " " } else { "\n" }
+        return std.text.join(parts.slice(0, last), sep).trim()
+    }
+    for i in at + 1..end {
+        if lines[i].trim().is_empty() { continue }
+        if !lines[i].starts_with(" ") && !lines[i].starts_with("\t") { break }
+        raw.push(" ${lines[i].trim()}")
+    }
+    frontmatter_value(raw).trim()
+}
+
+/// Parses YAML frontmatter `name` and `description` (including quoted and block scalars) plus body.
+pub fn parse_frontmatter(text: str) -> (bool, str, str, str) {
+    let lines = text.lines()
+    if lines.is_empty() || lines[0] != "---" { return (false, "", "", text.clone()) }
+    let end: u64 = 0
+    for i in 1..lines.len() {
+        if lines[i] == "---" { end = i; break }
+    }
+    if end == 0 { return (false, "", "", text.clone()) }
+    let name = ""
+    let desc = ""
+    for i in 1..end {
+        let line = lines[i]
+        if line.starts_with(" ") || line.starts_with("\t") { continue }
+        if line.starts_with("name:") && name.is_empty() {
+            name = frontmatter_value(line[5..])
+        } else if line.starts_with("description:") && desc.is_empty() {
+            desc = frontmatter_description(lines, i, end)
+        }
+    }
+    let body = if end + 1 < lines.len() { std.text.join(lines.slice(end + 1, lines.len()), "\n") } else { "" }
+    if text.ends_with("\n") && !body.is_empty() { body.push("\n") }
+    (true, name, desc, body)
+}
+
 pub fn Skill.matches(skill: Skill, text: str) -> bool {
     let lines = text.lines()
     if lines.is_empty() || lines[0] != "---" { return false }
@@ -344,10 +398,41 @@ pub fn agents_problems(m: Machine) -> Vec<AgentsInvalid> {
     let _ = c.sensitive("codex_rules", secret(a.codex_rules))
     for skill in a.skills {
         if !c.named("skill", skill.name) || c.sensitive("skills", secret(skill.text) || secret(skill.from)) { continue }
+        if skill.archive is .Some(arch) {
+            if !skill.text.is_empty() || !valid_rel_from(skill.from) {
+                c.found.push(.BadAgentSetting { text: PluginInvalid.BadSkillArchiveSource { name: m.name.clone(), skill: skill.name.clone() }.explain() })
+            }
+            let errs: Vec<Invalid> = []
+            check_archive(mut errs, m.name, "agents.skills.${skill.name}", arch)
+            for e in errs { c.found.push(.BadAgentSetting { text: explain(e) }) }
+            continue
+        }
         if skill.text.is_empty() == skill.from.is_empty() {
             c.found.push(.BadSkillSource { name: m.name.clone(), skill: skill.name.clone() })
         } else if !skill.text.is_empty() && !skill.matches(skill.text) {
             c.found.push(.BadSkillFrontmatter { name: m.name.clone(), skill: skill.name.clone() })
+        }
+    }
+    for p in a.plugins {
+        if !c.named("plugin", p.name) { continue }
+        if p.name == "agos" {
+            c.found.push(.BadAgentSetting { text: PluginInvalid.ReservedPluginName { name: m.name.clone(), plugin: p.name.clone() }.explain() })
+        }
+        if p.agents.is_empty() {
+            c.found.push(.BadAgentSetting { text: PluginInvalid.EmptyPluginAgents { name: m.name.clone(), plugin: p.name.clone() }.explain() })
+        }
+        if p.from.is_empty() && p.archive.is_none() {
+            c.found.push(.BadAgentSetting { text: PluginInvalid.MissingPluginSource { name: m.name.clone(), plugin: p.name.clone() }.explain() })
+        }
+        if secret(p.from) {
+            c.found.push(.BadAgentSetting { text: PluginInvalid.SecretInPlugin { name: m.name.clone(), plugin: p.name.clone(), path: "from" }.explain() })
+        } else if !valid_rel_from(p.from) {
+            c.found.push(.BadAgentSetting { text: PluginInvalid.BadPluginSource { name: m.name.clone(), plugin: p.name.clone(), from: p.from.clone() }.explain() })
+        }
+        if p.archive is .Some(arch) {
+            let errs: Vec<Invalid> = []
+            check_archive(mut errs, m.name, "agents.plugins.${p.name}", arch)
+            for e in errs { c.found.push(.BadAgentSetting { text: explain(e) }) }
         }
     }
     for p in a.commands { c.prompt("command", p) }
