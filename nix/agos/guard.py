@@ -1296,8 +1296,11 @@ def status():
     trial = load()
     if trial and trial["want"] != trial["good"]:
         left = TRIAL - (uptime() - trial["since"])
-        print(f"{trial['want']} is on trial" + (", when the install over SSH is confirmed" if trial["waits"] else f" for {max(left, 0):.0f} more seconds"))
+        changes = trial.get("changes") or [trial["want"]]
+        print(f"{' '.join(changes)} {'are' if len(changes) > 1 else 'is'} on trial" + (", when the install over SSH is confirmed" if trial["waits"] else f" for {max(left, 0):.0f} more seconds"))
         print(f"The way back is {trial['good']}")
+    elif trial:
+        print(f"going back to {trial['good']} is not finished yet" + (f" (from {' '.join(trial['changes'])})" if trial.get("changes") else ""))
     else:
         print("nothing is on trial")
     if REASON.exists():
