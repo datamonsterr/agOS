@@ -494,8 +494,15 @@ pub fn test_home() -> Home {
     grep -qxF "$expected" /tmp/agos-plugins/mcp.log || { echo "wrong Codex MCP root"; exit 1; }
     opencode service stop </dev/null >/dev/null 2>&1 || true
     rm -f /tmp/agos-plugins/mcp.log
-    timeout 30 opencode mcp list </dev/null >/tmp/agos-plugins/oc-tricky.txt 2>&1
-    grep -qE 'my mcp[[:space:]]+connected' /tmp/agos-plugins/oc-tricky.txt || { echo "missing original OpenCode MCP name"; exit 1; }
+    # The first listing after a start can come before the servers have answered.
+    for _ in {1..20}; do
+      timeout 30 opencode mcp list </dev/null >/tmp/agos-plugins/oc-tricky.txt 2>&1 || true
+      ! grep -qE 'my mcp[[:space:]]+connected' /tmp/agos-plugins/oc-tricky.txt || break
+      sleep 0.5
+    done
+    grep -qE 'my mcp[[:space:]]+connected' /tmp/agos-plugins/oc-tricky.txt || {
+      echo "missing original OpenCode MCP name:"; cat /tmp/agos-plugins/oc-tricky.txt; exit 1
+    }
     grep -qxF "$expected" /tmp/agos-plugins/mcp.log || { echo "wrong OpenCode MCP root"; exit 1; }
     # Seed untouched manual user skill before removal test.
     mkdir -p ~/.claude/skills/manual-keep
