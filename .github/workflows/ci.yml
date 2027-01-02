@@ -58,13 +58,13 @@ jobs:
           case $PART in
             G2.see|G2.shot|G5.one|G5.ten|G6.rm|G6.ten)
               "$ruler/dev/eval" compare "$PART" ;;
-            controls|lists|loss|G3|worktree|G8)
+            controls|variants|loss|G3|worktree|G8)
               tool=$(nix build --quiet --no-link --print-out-paths "path:$ruler#eval")/bin/eval
               AGOS_START_LIMIT=150 dev/vm >"$RUNNER_TEMP/start" 2>&1 || { echo "boot or initial check failed"; exit 1; }
               dev/vm ssh 'test -s /run/agos-guard/trial.json'
               case $PART in
                 controls) python3 -IS "$ruler/eval/test_left.py" host "$tool" "$RUNNER_TEMP/rejected/eval" ;;
-                lists)
+                variants)
                   dev/vm ssh "$tool prepare G6"
                   dev/vm ssh 'cat >eval/old.blood' <eval/box.blood
                   for file in box.blood test_left.py processes.py; do
@@ -73,7 +73,8 @@ jobs:
                   dev/vm ssh 'cd eval/trace && python3 -IS -' <<'PY'
           import runpy, statistics, subprocess, time
           test = runpy.run_path("../test_left.py")
-          def command(kind, old):
+          def command(kind, version):
+              old = version == "old"
               cmd = test["script"](old=old, kind=kind, marks=True)
               # Same in both shells. Mark the command, excluding consumers of its output.
               timer = '''timed() {
@@ -92,14 +93,38 @@ jobs:
               shell = shell.replace('look() {', timer + 'look() {')
               for tool in ["ps -eo", "lsns -nr", "ss -Hlntu"]:
                   shell = shell.replace(tool, "timed " + tool)
+              if version not in ("old", "pipes"):
+                  # Move the final filters after the scans, keeping the same grep and sort.
+                  shell = shell.replace("sudo bash -c", "{ output=$(sudo bash -c", 1)
+                  a, b = shell.rsplit(' | grep -vE ', 1)
+                  shell = a + r') || exit 1; printf "%s\n" "$output" | grep -vE ' + b + "; }"
+              if version in ("awk", "split", "stream", "raw"):
+                  shell = shell.replace('some agos-box | cut -d" " -f1-3 | sed "s/^/mount /"',
+                                        r'awk "/agos-box/ {print \"mount\", \$1, \$2, \$3}"')
+                  shell = shell.replace('some netns- | sed "s/^/network /"', r'awk "/netns-/ {print \"network\", \$0}"')
+              if version in ("split", "stream", "raw"):
+                  shell = shell.replace('    timed lsns -nr', '  }\n  networks() {\n    timed lsns -nr')
+                  shell = shell.replace('{ list </dev/null; cat; }', '{ list </dev/null; cat; } | { networks </dev/null; cat; }')
+              if version in ("stream", "raw"):
+                  a = shell.index("    {\n      rows=$(timed ps")
+                  b = shell.index("    } | {\n      mounts", a)
+                  head = '    timed ps -eo pid=,ppid=,uid=,comm= | {\n'
+                  if version == "stream":
+                      head += '      mapfile -t rows || exit 1\n      printf "%s\\n" "$' + '{rows[@]}" | python3 -IS "$4" "$2"\n'
+                  else:
+                      head += '      python3 -IS "$4" "$2"\n'
+                  shell = shell[:a] + head + shell[b:]
               cmd[2] = shell
               return cmd
           def scan(cmd):
               assert test["trial"].exists()
               start = time.time()
-              job = subprocess.run(cmd, check=True, capture_output=True, timeout=15)
+              job = subprocess.run(cmd, capture_output=True, timeout=15)
+              if job.returncode:
+                  print(job.stderr.decode()[-700:])
+                  job.check_returncode()
               assert job.stdout
-              stamps = {}
+              stamps = {"total": round(1000 * (time.time() - start), 3)}
               for line in job.stderr.decode().splitlines():
                   parts = line.split()
                   if len(parts) == 3 and parts[1] in ("start", "end"):
@@ -110,21 +135,20 @@ jobs:
           for kind in ("all", "things"):
               keys = ["ps", "cat", "containers", "lsns", "netns", "ss"] + (["find"] if kind == "all" else [])
               cols = [k + "-" + edge for k in keys for edge in ("start", "end")]
-              commands = [command(kind, old) for old in (True, False)]
+              cols.append("total")
+              versions = ["old", "pipes", "defer", "awk", "split", "stream", "raw"]
+              commands = {name: command(kind, name) for name in versions}
               pairs = []
               print("columns", kind, *cols, flush=True)
-              for i in range(30):
-                  pair = {side: scan(commands[side]) for side in (i % 2, 1 - i % 2)}
+              for i in range(28):
+                  offset = i % len(versions)
+                  order = versions[offset:] + versions[:offset]
+                  pair = {name: scan(commands[name]) for name in (order if i % 2 else order[::-1])}
                   assert all(set(row) == set(cols) for row in pair.values()), pair
                   pairs.append(pair)
-                  for side in (0, 1):
-                      print("sample", kind, i, ("old", "new")[side], *(pair[side][c] for c in cols), flush=True)
-              print("ms: old median, new median, paired delta median and sorted deltas 10 and 21")
-              for c in cols:
-                  a, b = [[p[side][c] for p in pairs] for side in (0, 1)]
-                  delta = sorted(y - x for x, y in zip(a, b))
-                  print("paired", kind, c, *(round(v, 2) for v in
-                        (statistics.median(a), statistics.median(b), statistics.median(delta), delta[9], delta[20])), flush=True)
+              for name in versions:
+                  print("median", kind, name, *(round(statistics.median(p[name][c] for p in pairs),2) for c in cols), flush=True)
+                  print("delta", kind, name, *(round(statistics.median(p[name][c] - p["old"][c] for p in pairs),2) for c in cols), flush=True)
           PY
                   ;;
                 G3) dev/vm ssh "$tool prepare G3 && $tool round G3 one && $tool round G3 three" ;;
