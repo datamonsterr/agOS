@@ -1183,6 +1183,13 @@ def begin(new, by):
     kept_fps = {fingerprint(k) for k in set(had) & set(stay)}
     confirmed = {fp: {**info, "system": new} for fp, info in ((old or {}).get("confirmed") or {}).items()
                  if info.get("system") == current and fp in kept_fps}
+    if old and kept_fps - confirmed.keys():
+        since_key = old.get("keyed") or CURRENT.lstat().st_mtime
+        with within(1):
+            recent = logins(None)[0]
+        for when, fp, _ in recent:
+            if when > since_key and fp in kept_fps and when > confirmed.get(fp, {}).get("at", 0):
+                confirmed[fp] = {"at": when, "system": new}
     trial.update(want=new, attempts=0, keyed=(old.get("keyed") or CURRENT.lstat().st_mtime) if same_keys else 0, confirmed=confirmed, by=by, since=now, key_since=key_since, boot=read(BOOT), changes=changes, last=current, restarted="", why="", waits=installing(),
                  holder=owner("/proc/self/fd/9"), ours=int(wait or OURS), network=int(wait or NETWORK), key=int(wait or KEY))
     try:

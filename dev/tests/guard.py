@@ -2769,10 +2769,50 @@ def second_apply_reports_remaining_key_time():
             g.named_keys = real_named
 
 
+def quick_second_apply_keeps_unsaved_login():
+    """Applying again 1, 2, or 3 s after logging in with a new key (before the watcher saves it) must keep confirmation for keys in both systems."""
+    sys_b, sys_bc, sys_c = (f"/nix/store/{n}-agos-vm" for n in ("qb", "qbc", "qc"))
+    key_c = "ssh-ed25519 " + base64.b64encode(b"third").decode()
+    real_named = g.named_keys
+    try:
+        for delay in (1, 2, 3):
+            m = Machine(keys={GOOD: [KEYS["old"]], sys_b: [KEYS["new"]], sys_bc: [KEYS["new"], key_c]})
+            g.named_keys = lambda system="", *_, m=m: dict.fromkeys(m.keys[system or m.system()], "owner")
+            m.enter("old")
+            trial_of(m, sys_b)
+            m.now += 5
+            m.enter("new")
+            m.now += delay
+            SAID.clear()
+            m.until = m.now + 500
+            m.begin(sys_bc)
+            check(f"delay={delay}s keeps unsaved B confirmation", g.fingerprint(KEYS["new"]) in (g.load().get("confirmed") or {}), (delay, g.load().get("confirmed")))
+            check(f"delay={delay}s prints no false warning", not any("none was used here in 7 days" in s for s in SAID), (delay, SAID))
+            m.switch(sys_bc)
+            end = m.watch(500)
+            check(f"delay={delay}s stays on sys_bc", end == "over" and m.system() == sys_bc and m.activations == 0, (delay, end, m.system(), m.activations))
+        # Opposite: removing B 1 s after logging in with B does NOT keep B confirmed and rolls back.
+        m2 = Machine(keys={GOOD: [KEYS["old"]], sys_b: [KEYS["new"]], sys_c: [key_c]})
+        g.named_keys = lambda system="", *_, m2=m2: dict.fromkeys(m2.keys[system or m2.system()], "owner")
+        m2.enter("old")
+        trial_of(m2, sys_b)
+        m2.now += 5
+        m2.enter("new")
+        m2.now += 1
+        m2.until = m2.now + 500
+        m2.begin(sys_c)
+        check("removing B does not carry unsaved B confirmation", not (g.load().get("confirmed") or {}), g.load().get("confirmed"))
+        m2.switch(sys_c)
+        end2 = m2.watch(500)
+        check("removing B rolls back without C login", end2 == "over" and m2.system() == GOOD and m2.activations >= 1, (end2, m2.system(), m2.activations))
+    finally:
+        g.named_keys = real_named
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order, live_sshd_requires_guard_keys_file, silent_peer_uses_works_without_others, agent_unreadable_key_file_does_not_count, timely_key_login_never_rolls_back, confirmed_key_survives_adding_or_removing_other_keys, unproven_keys_require_login_and_sshd_logging_validated, second_apply_reports_remaining_key_time)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked, peer_only_silent_is_network_fault, umask_077_preserves_readable_runtime_paths, initial_seen_matches_key_since, firewall_restores_rule_order, live_sshd_requires_guard_keys_file, silent_peer_uses_works_without_others, agent_unreadable_key_file_does_not_count, timely_key_login_never_rolls_back, confirmed_key_survives_adding_or_removing_other_keys, unproven_keys_require_login_and_sshd_logging_validated, second_apply_reports_remaining_key_time, quick_second_apply_keeps_unsaved_login)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
