@@ -48,9 +48,11 @@ for name in dev/why setup/blood.sh; do
 done
 grep -q 'run setup/generate.sh$' "$work/two/.agos/log/generated-json" || { echo "FAIL many failures: the first log has something else" >&2; exit 1; }
 echo "ok   a long failure is complete in its log"
-# One of the three could be all that makes that run fail. So three more runs, of only two checks: a long failure and a
-# short one, a long one and an "ok", an "ok" and a short one.
-sed -i -E '/^  start .* (generated-json|shellcheck-agos|docs) /!{/^  start /d}' "$work/two/dev/check"
+# One of the three could be all that makes that run fail. So some more runs, of only three checks and with two scripts
+# for ShellCheck: a long failure and a short one, and then each failure alone.
+sed -i -E '/^  start .* (generated-json|shellcheck|shellcheck-agos|docs) /!{/^  start /d}
+  s|^  mapfile -t scripts < <\(grep -slE .*|  scripts=(setup/blood.sh dev/why)|' "$work/two/dev/check"
+grep -qx '  scripts=(setup/blood.sh dev/why)' "$work/two/dev/check" || { echo "FAIL the small runs still look at all scripts" >&2; exit 1; }
 small() { # NAME ANSWER
   AGOS_NO_NESTING=1 "$work/two/dev/check" config >"$work/out" 2>&1 && { echo "FAIL $1: the check passed" >&2; exit 1; }
   [ "$(grep -E '^(ok|FAIL)' "$work/out" | tr -s ' ' | paste -sd,)" = "$2" ] || { echo "FAIL $1: another answer:" >&2; cat "$work/out" >&2; exit 1; }
@@ -64,13 +66,24 @@ alone() { # NAME ANSWER TEXT
   sed -n 's/^      //p' "$work/out" | cmp - "$work/wanted" >&2 || { echo "FAIL only $1 fails: it shows something else" >&2; cat "$work/out" >&2; exit 1; }
   grep -qE "$3" "$work/wanted" || { echo "FAIL only $1 fails: it does not say \"$3\"" >&2; cat "$work/out" >&2; exit 1; }
 }
-small "a long and a short failure" "FAIL - generated-json,FAIL - shellcheck-agos"
+cp "$repo/dev/why" "$work/two/dev/"
+cp "$repo/setup/blood.sh" "$work/two/setup/"
+small "a long and a short failure" "FAIL - generated-json,ok - shellcheck,FAIL - shellcheck-agos"
 cp "$repo/nix/shell/bashrc" "$work/two/nix/shell/"
-alone generated-json "FAIL - generated-json,ok - shellcheck-agos" 'out of date: run setup/generate.sh$'
+alone generated-json "FAIL - generated-json,ok - shellcheck,ok - shellcheck-agos" 'out of date: run setup/generate.sh$'
 grep -q 'more lines in .agos/log/generated-json$' "$work/wanted" || { echo "FAIL this failure must be long" >&2; exit 1; }
 echo "ok   a long failure alone is enough"
 cp "$repo/generated/fleet.json" "$work/two/generated/"
 echo 'exit $unquoted' >>"$work/two/nix/shell/bashrc"
-alone shellcheck-agos "ok - generated-json,FAIL - shellcheck-agos" '^nix/shell/bashrc:'
+alone shellcheck-agos "ok - generated-json,ok - shellcheck,FAIL - shellcheck-agos" '^nix/shell/bashrc:'
 ! grep -q 'more lines in' "$work/wanted" || { echo "FAIL this failure must be short" >&2; exit 1; }
 echo "ok   a short failure alone is enough"
+cp "$repo/nix/shell/bashrc" "$work/two/nix/shell/"
+# The full run left a log with both scripts. Now each of them breaks alone: no old log, and no hidden script.
+for script in setup/blood.sh dev/why; do
+  echo 'exit $unquoted' >>"$work/two/$script"
+  alone shellcheck "ok - generated-json,FAIL - shellcheck,ok - shellcheck-agos" "^$script:"
+  ! grep -vE "^$script:" "$work/wanted" || { echo "FAIL only $script fails: the log has something else too" >&2; exit 1; }
+  cp "$repo/$script" "$work/two/$script"
+done
+echo "ok   each script that fails alone is in a new log"
