@@ -81,14 +81,14 @@ pub fn MountInvalid.explain(p: MountInvalid) -> str {
             "machine \"$name\": mount path \"$path\" is a system folder and cannot be mounted over"
         .DuplicateMount { name, path, first, second } =>
             "machine \"$name\": mount \"$path\" is in both $first and $second"
-        .BadMountSource { name, path, from } =>
-            "machine \"$name\": mount \"$path\": source \"$from\" must be non-empty with no control character or trailing \"\\\""
+        .BadMountSource { name, path, .. } =>
+            "machine \"$name\": mount \"$path\": source must be non-empty with no control character or trailing \"\\\""
         .BadMountKind { name, path, kind } =>
             "machine \"$name\": mount \"$path\": filesystem kind \"$kind\" must be non-empty with no control character or trailing \"\\\""
-        .BadMountOptions { name, path, options } =>
-            "machine \"$name\": mount \"$path\": options \"$options\" cannot contain a control character or trailing \"\\\""
-        .XSystemdOption { name, path, option } =>
-            "machine \"$name\": mount \"$path\": option \"$option\" uses x-systemd.*, which systemd ignores in mount units"
+        .BadMountOptions { name, path, .. } =>
+            "machine \"$name\": mount \"$path\": options cannot contain a control character or trailing \"\\\""
+        .XSystemdOption { name, path, .. } =>
+            "machine \"$name\": mount \"$path\": systemd ignores x-systemd.* options in mount units"
         .DuplicateSwapKind { name, kind } =>
             "machine \"$name\": swap kind $kind may appear at most once"
         .BadSwapSize { name, kind, gb } =>
@@ -150,6 +150,25 @@ priv fn is_swap_disk(from: str) -> bool {
     false
 }
 
+// The entire source of every machine goes into the store. Refuse ambiguous SMB syntax too.
+priv fn private_mount(m: Mount) -> bool {
+    if secret(m.to) || secret(m.from) || secret(m.kind) || secret(m.options) { return true }
+    let smb = m.kind == "cifs" || m.kind == "smb3" || m.from.starts_with("//") || m.from.contains("://")
+    if smb && (!m.from.starts_with("//") || m.from.contains("@") || !is_mount_source(m.from) ||
+        !no_controls(m.options) || m.options.contains("\\") || m.options.contains("\"")) { return true }
+    for opt in m.options.split(",") {
+        let pair = std.text.split_once(opt, "=") catch { NotFound => continue }
+        let key = std.text.ascii_lower_str(pair.before.trim())
+        if key.starts_with("pass") || key == "sep" || (key.starts_with("user") && pair.after.contains("%")) { return true }
+        if key == "credentials" || key == "cred" {
+            let file = pair.after
+            if !is_mount_path(file) || !only_has(file, "/._-+") ||
+                !(file.starts_with("/run/agos/keys/") || file.starts_with("/root/") || file.starts_with("/var/lib/")) { return true }
+        }
+    }
+    false
+}
+
 pub fn check_mounts(mut found: Vec<Invalid>, machine: Machine, places: Vec<str>) {
     let seen: Map<str, str> = Map.new()
     let idx: u64 = 0
@@ -157,8 +176,9 @@ pub fn check_mounts(mut found: Vec<Invalid>, machine: Machine, places: Vec<str>)
         for mount in machine.parts[p_idx].mounts {
             let place = if idx < places.len() { places[idx].clone() } else { "parts[$p_idx]" }
             idx += 1
-            if secret(mount.to) || secret(mount.from) || secret(mount.kind) || secret(mount.options) {
-                found.push(.Area { text: "machine \"${machine.name}\": remove the private key or token from mount settings" })
+            if private_mount(mount) {
+                let path = if secret(mount.to) { "" } else { mount.to.clone() }
+                found.push(.Area { text: "machine \"${machine.name}\": mount \"$path\": remove private data and use credentials=/run/agos/keys/share for SMB" })
                 continue
             }
             if !is_mount_path(mount.to) {

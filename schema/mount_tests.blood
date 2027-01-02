@@ -125,6 +125,35 @@ test "x-systemd options are refused while normal options pass (U20)" {
     assert problems(ok) == []
 }
 
+test "SMB logins stay out of errors and the evaluated config, even with malformed options (U20)" {
+    let marker = "MountTest42"
+    for kind in ["cifs", "smb3"] {
+        for options in [
+            "password=$marker", "pass=$marker", "password2=$marker", "pass2=$marker", "passwd=$marker",
+            "user=office%$marker", "username=office%$marker", "rw, PassWord = $marker,vers=3",
+            "pass=$marker\n", "ro,pass=$marker\\", "sep=;user=me;pass=$marker", "x-systemd.$marker,pass=$marker",
+            "credentials=/nix/store/$marker", "cred=./$marker", "credentials=/home/agent/agos/$marker",
+            "credentials=/run/agos/keys/../../../nix/store/$marker",
+        ] {
+            let m = mount_sample()
+            m.parts = [Part { mounts: [Mount { to: "/srv/docs", from: "//server/docs", kind: kind.clone(), options: options.clone() }] }]
+            let found = problems(m)
+            assert found.len() == 1
+            let line = explain(found[0])
+            assert line.contains("/srv/docs") && line.contains("credentials=") && !line.contains(marker)
+            assert answer_text([m]) == line
+        }
+        for source in ["//me:$marker@server/docs", "//server/docs\n$marker", "smb://me:$marker@server/docs"] {
+            let m = mount_sample()
+            m.parts = [Part { mounts: [Mount { to: "/srv/docs", from: source.clone(), kind: kind.clone() }] }]
+            assert problems(m).len() == 1 && !answer_text([m]).contains(marker)
+        }
+        let good = mount_sample()
+        good.parts = [Part { mounts: [Mount { to: "/srv/docs", from: "//server/docs", kind: kind.clone(), options: "ro,credentials=/run/agos/keys/office" }] }]
+        assert problems(good) == []
+    }
+}
+
 test "control chars, trailing backslashes and empty values are refused in mount fields (U20)" {
     let bad_sources: Vec<str> = ["", "/dev/vdb1\n", mount_ctrl(0), "/dev/vdb1\\"]
     for from in bad_sources {
@@ -230,10 +259,10 @@ test "every MountInvalid variant explains itself and converts to Invalid.Area (U
         (.BadMountPath { name: "box", path: "rel" }, "rel"),
         (.SystemMountPath { name: "box", path: "/etc" }, "/etc"),
         (.DuplicateMount { name: "box", path: "/srv/d", first: "parts[0]", second: "parts[1]" }, "/srv/d"),
-        (.BadMountSource { name: "box", path: "/srv/d", from: "" }, "/srv/d"),
+        (.BadMountSource { name: "box", path: "/srv/d", from: "//test42" }, "/srv/d"),
         (.BadMountKind { name: "box", path: "/srv/d", kind: "bad" }, "bad"),
-        (.BadMountOptions { name: "box", path: "/srv/d", options: "ro\\" }, "ro\\"),
-        (.XSystemdOption { name: "box", path: "/srv/d", option: "x-systemd.automount" }, "x-systemd.automount"),
+        (.BadMountOptions { name: "box", path: "/srv/d", options: "test42\\" }, "options"),
+        (.XSystemdOption { name: "box", path: "/srv/d", option: "x-systemd.test42" }, "x-systemd"),
         (.DuplicateSwapKind { name: "box", kind: "File" }, "File"),
         (.BadSwapSize { name: "box", kind: "File", gb: 0 }, "0"),
         (.BadSwapDisk { name: "box", from: "/dev/vdb1" }, "/dev/vdb1"),
@@ -241,6 +270,7 @@ test "every MountInvalid variant explains itself and converts to Invalid.Area (U
     for (reason, needle) in all {
         let msg = reason.explain()
         assert msg.contains("\"box\"") && msg.contains(needle)
+        assert !msg.contains("test42")
         assert [reason.to_invalid()] == [.Area { text: msg }]
     }
 }

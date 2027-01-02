@@ -91,6 +91,25 @@ if [[ \$got != nfs-42 ]]; then echo "probe token=\$got want=nfs-42"; exit 1; fi
 EOF
 }
 
+refuses_inline_passwords() {
+  local marker="MountProbe$RANDOM" before opt log=$state/mount-refused
+  before=$(in_vm 'readlink /run/current-system; printf "%s\n" /nix/store/*-agos-vm') || return
+  for opt in "pass=$marker" "username=office%$marker\\n"; do
+    if config_net_mounts "Part { mounts: [Mount { to: \"/srv/docs\", from: \"//server/docs\", kind: \"cifs\", options: \"$opt\" }] }" '["cifs-utils"]' >"$log" 2>&1; then
+      echo "inline login accepted"
+      return 1
+    fi
+    grep -qF 'credentials=' "$log" || { echo "missing credentials file hint"; return 1; }
+    if in_vm 'agos evaluate --with-source agos/config' >>"$log" 2>&1; then
+      echo "evaluator exported an inline login"
+      return 1
+    fi
+    in_vm 'sudo journalctl -b --no-pager && if [[ -f /run/agos-activate.log ]]; then sudo cat /run/agos-activate.log; fi' >>"$log" || return
+    if grep -qF "$marker" "$log"; then echo "inline login in output or logs"; return 1; fi
+    [[ $(in_vm 'readlink /run/current-system; printf "%s\n" /nix/store/*-agos-vm') == "$before" ]] || return 1
+  done
+}
+
 refuses_nfs_without_package() {
   if config_net_mounts "Part { mounts: [Mount { to: \"/srv/nfs\", from: \"192.0.2.2:/\", kind: \"nfs4\" }] }" >"$state/refused" 2>&1; then
     echo "accepted nfs4 mount without nfs-utils"
@@ -215,6 +234,7 @@ EOF
 }
 
 tests() {
+  expect - "inline SMB passwords never reach the reply, log or imported system" refuses_inline_passwords
   expect - "start NFSv4 server in a second network namespace" setup_nfs_netns
   expect - "nfs4 mount without nfs-utils is refused" refuses_nfs_without_package
   expect - "NFSv4 share from second namespace mounts and serves its token" mounts_nfs_from_netns
