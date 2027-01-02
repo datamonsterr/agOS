@@ -111,11 +111,12 @@ ps -eo pid=,ppid=,uid=,comm= | {
       ss -Hlntu | awk "{print \"port\", \$1, \$5}" || exit 1
     } | {
       [[ $1 == things ]] || look find / /run /run/user/1000 /tmp -xdev \( -path /nix -o -path /home/agent/eval -o -path /var/log -o -path /run/log -o -path /run/systemd -o -path /run/user/1000/systemd -o -path /run/udev -o -path /var/lib/systemd -o -path "/var/lib/logrotate.status*" -o -path /proc \) -prune -o -print | sed "s/^/file /" || exit 1
-      cat
+      # The mount test replaces cat to simulate a process that vanished.
+      sed ""
     }
   }
   if [[ -n $4 ]]; then
-    # Drain ps while the walks run. Each cat appends the preceding lines intact.
+    # Drain ps while the walks run, then append its lines intact.
     {
       mapfile -t rows || exit 1
       printf "%s\n" "${rows[@]}" | python3 -IS "$4" "$2"
