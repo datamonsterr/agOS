@@ -75,7 +75,7 @@ priv fn backup_wrapper(name: str, to: str) -> str {
 priv fn backup_run(name: str, folders: Vec<str>, before: str, keep: str) -> str {
     let paths = std.text.join([std.os.shell_quote(folder) for folder in folders], " ")
     let prepare = if before.trim().is_empty() { "" } else { "(\n$before\n)\n" }
-    """
+    let run = """
     set -eu
     PATH=$$PATH:/run/current-system/tools/bin
     ${prepare}repo=/etc/backup/$name
@@ -117,6 +117,8 @@ priv fn backup_run(name: str, folders: Vec<str>, before: str, keep: str) -> str 
     fi
     forget
     """
+    // Only the holder spends its time limit. Its children cannot keep the lock after it exits.
+    "umask 077\nexec flock -o /run/agos-backup.lock timeout -k 30 12h /bin/sh -c ${std.os.shell_quote(run)}"
 }
 
 /// Back up absolute paths on a timer. Only the service and the restore command read the keys.
