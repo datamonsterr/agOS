@@ -124,6 +124,38 @@ EOF
   [[ $(in_vm readlink /run/current-system) == "$before" ]]
 }
 
+login_under_pressure() {
+  local monitor start duration worst=0 count=0 rc=0 log=$state/pressure
+  # An independent observer can still report the kill time if the SSH session stalls.
+  in_vm 'sudo systemd-run --quiet --collect --wait --pipe bash -euo pipefail' >"$log" <<'EOF' &
+file=$(cat /run/agos-test-swapfile)
+awk -v f="$file" '$1==f && $2=="file" && $3>2000000 {ok=1} END {exit !ok}' /proc/swaps
+unit=agos-login-runaway.service
+trap 'systemctl stop "$unit" 2>/dev/null || true; systemctl reset-failed "$unit" 2>/dev/null || true' EXIT
+systemd-run --quiet --unit="$unit" --slice=user.slice -p RuntimeMaxSec=60 -- tail /dev/zero
+echo started
+while systemctl is-active --quiet "$unit"; do sleep 0.05; done
+result=$(systemctl show -P Result "$unit")
+start=$(systemctl show -P ExecMainStartTimestampMonotonic "$unit")
+end=$(systemctl show -P ExecMainExitTimestampMonotonic "$unit")
+echo "--    user.slice runaway: $result in $(((end-start)/1000)) ms"
+[[ $result == oom-kill ]] && ((end > start && end-start <= 60000000))
+EOF
+  monitor=$!
+  while [[ ! -s $log ]] && kill -0 "$monitor" 2>/dev/null; do sleep 0.02; done
+  while kill -0 "$monitor" 2>/dev/null; do
+    start=${EPOCHREALTIME/./}
+    in_vm true </dev/null || rc=1
+    duration=$((${EPOCHREALTIME/./} - start))
+    ((duration <= worst)) || worst=$duration
+    count=$((count + 1))
+  done
+  wait "$monitor" || rc=1
+  cat "$log"
+  echo "--    $count new SSH logins as agent, slowest $((worst / 1000)) ms"
+  ((rc == 0 && count > 0 && worst <= 10000000))
+}
+
 agos_check_all_with_swap_on() {
   remote_bash <<'EOF' || return
 if [[ ! -s /run/agos-test-swapfile ]]; then echo "no swap file recorded"; exit 1; fi
@@ -234,6 +266,7 @@ EOF
 tests() {
   expect - "without extra swap, agent and box cannot use 1.5 GB of swap" without_swap_cannot_use_1_5g
   expect - "with a 2 GB swap file, agent and box both use 1.5 GB of swap" file_swap_allows_1_5g_for_agent_and_box
+  expect - "a fresh agent login takes at most 10 s while user.slice kills a runaway within 60 s" login_under_pressure
   expect - "swap file leaving less than 25% free disk is refused" refuses_swap_file_leaving_under_25_percent
   expect - "agos-check --all passes with swap on" agos_check_all_with_swap_on
   expect - "resize, disk and zram swap work across restart, missing swap disk is named, and removal deletes file" resize_disk_zram_restart_and_undo
