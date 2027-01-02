@@ -855,8 +855,8 @@ def owner(fd):
 
 def holders():
     """Who has the lock of the switch, and from whom. Who only waits for it has the file open too, but no lock."""
-    found = {int(fd.parts[2]): owner(fd) for fd in Path("/proc").glob("[0-9]*/fd/*")}
-    return {pid: of for pid, of in found.items() if of is not None and pid != os.getpid()}
+    return {int(fd.parts[2]): of for fd in Path("/proc").glob("[0-9]*/fd/*")
+            if int(fd.parts[2]) != os.getpid() and (of := owner(fd)) is not None}
 
 
 def take_switch_lock(trial, patience):

@@ -849,7 +849,7 @@ def who_has_the_lock():
     for who in ("the same", "another", "a repair"):
         m = Machine(refuses=[BAD])
         m.until = m.now + 1000
-        holder = subprocess.Popen([sys.executable, "-c", "import fcntl,sys,time; f=open(sys.argv[1],'r+'); fcntl.flock(f,2); print(1,flush=True); time.sleep(60)", g.SWITCH_LOCK.as_posix()], stdout=subprocess.PIPE)
+        holder = subprocess.Popen([sys.executable, "-c", "import fcntl,os,sys,time; f=open(sys.argv[1],'r+'); fcntl.flock(f,2); extra=open(os.devnull); print(1,flush=True); time.sleep(60)", g.SWITCH_LOCK.as_posix()], stdout=subprocess.PIPE)
         holder.stdout.readline()
         trial_of(m, BAD)
         trial = g.load()
