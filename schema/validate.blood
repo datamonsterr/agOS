@@ -166,7 +166,16 @@ priv fn check_home(mut found: Vec<Invalid>, m: Machine) {
         }
     }
     for folder in m.home.folders {
-        if home_path(mut found, mut paths, m.name, folder.path) && secret(folder.from) {
+        if folder.archive is .Some(a) {
+            if home_path(mut found, mut paths, m.name, folder.path) {
+                if secret(folder.from) {
+                    found.push(.SecretInHome { name: m.name.clone(), path: folder.path.clone() })
+                } else if !valid_rel_from(folder.from) {
+                    found.push(PluginInvalid.BadFolderSource { name: m.name.clone(), path: folder.path.clone(), from: folder.from.clone() }.to_invalid())
+                }
+                check_archive(mut found, m.name, "folders.${folder.path}", a)
+            }
+        } else if home_path(mut found, mut paths, m.name, folder.path) && secret(folder.from) {
             found.push(.SecretInHome { name: m.name.clone(), path: folder.path.clone() })
         }
     }
@@ -239,6 +248,7 @@ pub fn problems(machine: Machine) -> Vec<Invalid> {
     }
     let found: Vec<Invalid> = []
     for part in machine.parts {
+        check_everywhere(m.name, part, mut found)
         for text in part.refused { found.push(.Area { text: "machine \"${m.name}\": $text" }) }
         for image in part.images {
             if (try container_image(image)) is .Err(problem) {

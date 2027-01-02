@@ -78,7 +78,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U13 | run and build programs for another processor, such as arm64, and start a file of another format, such as an AppImage | 401 | ✅ |
 | U14 | add a package cache with its key, and set the limits of the Nix daemon | 1,176 | ✅ |
 | U15 | build on another machine | 212 | ✅ |
-| U16 | trust the certificate of a company or a test server, in every program | 191 | ⬜ |
+| U16 | trust the certificate of a company or a test server, in every program | 191 | ✅ |
 | U17 | give a name an address, choose the DNS servers, and add another source of names, such as mDNS | 889 | ⬜ |
 | U18 | use a device without root, or start a service when it appears: a phone, a USB or serial port, a camera | 793 | ✅ |
 | U19 | choose the kernel and its start parameters, from those that CI built | 906 | ⬜ |
@@ -96,7 +96,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U31 | keep copies of a folder or a database on another machine, and bring one file back | 361 | ✅ |
 | U32 | run a program when a service fails, with its last log lines | 223 | ✅ |
 | U33 | say what must work after each change, so that a change that breaks it is taken back | 37 | ⬜ |
-| U34 | choose the fonts that a browser, a PDF and a picture of a page use | 1,047 | ⬜ |
+| U34 | choose the fonts that a browser, a PDF and a picture of a page use | 1,047 | ✅ |
 | U35 | give a project a name with a certificate that renews itself, in front of its port | 522 | ⬜ |
 | U36 | share a folder with other machines | 240 | ⬜ |
 | U37 | use a program that keeps its login in the Secret Service, without a password | 460 | ⬜ |
@@ -122,5 +122,5 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | H13 | sets the model, permissions, hooks and status line of each agent, and keeps what the agent changes | 502 | ✅ |
 | H14 | runs a program once after a change of the profile, and says so when it fails | 906 | ✅ |
 | H15 | puts a large file, a binary file or a whole folder next to the config into the home folder | 501 | ✅ |
-| H16 | gives an agent a plugin or a folder of skills from a repository, at a fixed version | 480 | ⬜ |
+| H16 | gives an agent a plugin or a folder of skills from a repository, at a fixed version | 480 | ✅ |
 | H17 | chooses which program opens a web address, a file type or the address scheme of an app, on the machine and in a box | 507 | ⬜ |
