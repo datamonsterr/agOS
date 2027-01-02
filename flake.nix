@@ -232,6 +232,12 @@
               "redis"
               "strace"
             ]
+        # Only dev/tests/shares.sh needs nfs-utils in its VM without the internet.
+        dev-nfs-utils = pkgs.linkFarm "dev-nfs-utils" (
+          map (o: {
+            name = "nfs-utils-${o}";
+            path = pkgs.nfs-utils.${o};
+          }) pkgs.nfs-utils.meta.outputsToInstall
         );
         # dev/eval runs it in the VM.
         eval = pkgs.callPackage ./nix/eval.nix { };
