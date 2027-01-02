@@ -71,7 +71,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U6 | add a user or a group, put a user in a group, and give it the ID ranges that containers without root need | 1,205 | ⬜ |
 | U7 | change a kernel setting (sysctl), or a value in `/sys` also when its device appears later | 664 | ✅ |
 | U8 | load or block a kernel module, set its options, and add one that CI built, or firmware | 1,051 | ⬜ |
-| U9 | set an environment variable for every program, also for services and commands over SSH | 891 | ⬜ |
+| U9 | set an environment variable for every program, also for services and commands over SSH | 891 | ✅ |
 | U10 | have a folder made with an owner and rights, and old files in it deleted | 812 | ✅ |
 | U11 | run a container image as a service | 317 | ✅ |
 | U12 | start a virtual machine with KVM, UEFI and a network, and throw it away or have it back after a restart | 477 | ⬜ |
@@ -83,7 +83,7 @@ for keys, `S6.1` for shares of the machine or `S10.4` for the GPU. They are not 
 | U18 | use a device without root, or start a service when it appears: a phone, a USB or serial port, a camera | 793 | ✅ |
 | U19 | choose the kernel and its start parameters, from those that CI built | 906 | ⬜ |
 | U20 | mount a disk, a folder, a network share or several disks as one (RAID, LVM), and start without it when it is missing | 1,022 | ⬜ |
-| U21 | set the time zone and the language | 1,061 | ⬜ |
+| U21 | set the time zone and the language | 1,061 | ✅ |
 | U22 | have a database for a project, ready with a user and a password file | 330 | ⬜ |
 | U23 | set a fixed address or a wireless network, without losing the machine when it is wrong | 1,062 | ⬜ |
 | U24 | join a private network without a person, such as Tailscale or WireGuard | 836 | ⬜ |
