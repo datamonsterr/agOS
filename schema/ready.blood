@@ -48,5 +48,5 @@ pub struct Share {
 
 /// Export folders over NFSv4 only, opening TCP port 2049 only for addresses in `to`.
 pub fn shares(list: Vec<Share>) -> Part {
-    Part {}
+    build_shares(list)
 }

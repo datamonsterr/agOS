@@ -120,8 +120,9 @@ test "removing shares removes its units and port 2049 rules" {
 
         let without = machine([])
         let t_without = tree(BASE, without, nfs_index(), [], Map.new())?
-        assert !t_without.leaves.contains("agos/ports4")
-        assert !t_without.leaves.contains("agos/ports6")
+        assert t_without.leaves.get("agos/ports4")? is .Link { .. }
+        assert t_without.leaves.get("agos/ports6")? is .Link { .. }
+        assert !t_without.leaves.contains("agos/live")
         for needle in ["rpc.mountd", "nfsdcld", "rpc.nfsd", "exportfs -ra"] {
             let name = service_name_for(part, needle)
             assert !name.is_empty()

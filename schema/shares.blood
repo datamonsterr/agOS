@@ -1,0 +1,120 @@
+namespace fleet
+
+priv fn normalize_share_folder(folder: str) -> str {
+    if folder.len() > 1 && folder.ends_with("/") {
+        folder[0..folder.len() - 1].clone()
+    } else {
+        folder.clone()
+    }
+}
+
+priv fn valid_share_folder(folder: str) -> bool {
+    if folder.is_empty() || !folder.starts_with("/") || folder == "/" { return false }
+    if folder.ends_with("\\") || folder.contains("\"") || !no_controls(folder) { return false }
+    let norm = normalize_share_folder(folder)
+    if norm.is_empty() || norm == "/" { return false }
+    let parts = norm.split("/")
+    for i in 1..parts.len() {
+        let p = parts[i]
+        if p.is_empty() || p == "." || p == ".." { return false }
+    }
+    true
+}
+
+priv fn valid_share_to(entry: str) -> bool {
+    if entry.is_empty() || entry.starts_with("-") || entry.ends_with("\\") || !no_controls(entry) { return false }
+    for bad in ["*", " ", "\t", "(", ")", ",", ";", "\""] {
+        if entry.contains(bad) { return false }
+    }
+    let ip_part = entry.split("/")[0]
+    let addr = std.sys.IpAddr.parse(ip_part) catch { std.Malformed { .. } => return false }
+    let pair = std.text.split_once(entry, "/") catch { NotFound => return true }
+    let bits = std.num.parse_u64(pair.after) ?? std.u64.MAX
+    "$bits" == pair.after && bits <= (if addr.family() == .V4 { 32 } else { 128 })
+}
+
+@overflow(wrap)
+priv fn stable_fsid(folder: str) -> u64 {
+    let h: u64 = 2166136261
+    for i in 0..folder.len() {
+        h = (h * 16777619) ^ folder.byte(i).to_u64()
+        h = h & 0x7fffffff
+    }
+    if h == 0 { 1 } else { h }
+}
+
+priv fn export_path(folder: str) -> str {
+    folder.replace(" ", "\\040")
+}
+
+pub fn build_shares(list: Vec<Share>) -> Part {
+    if list.is_empty() { return Part {} }
+    let refused: Vec<str> = []
+    let seen_folders: Set<str> = Set.new()
+    let seen_to: Set<str> = Set.new()
+    let ports: Vec<Port> = []
+    let exports = ""
+    for s in list {
+        let ok_folder = valid_share_folder(s.folder)
+        let norm = normalize_share_folder(s.folder)
+        if !ok_folder {
+            refused.push(ShareInvalid.BadFolder { folder: s.folder.clone() }.explain())
+        } else if !seen_folders.insert(norm.clone()) {
+            refused.push(ShareInvalid.DuplicateFolder { folder: norm.clone() }.explain())
+        }
+        if s.to.is_empty() {
+            refused.push(ShareInvalid.EmptyTo { folder: s.folder.clone() }.explain())
+        }
+        let targets: Vec<str> = []
+        let mode = if s.write { "rw" } else { "ro" }
+        let fsid = stable_fsid(norm)
+        for entry in s.to {
+            if !valid_share_to(entry) {
+                refused.push(ShareInvalid.BadTo { folder: s.folder.clone(), entry: entry.clone() }.explain())
+                continue
+            }
+            if seen_to.insert(entry.clone()) {
+                ports.push(Port { number: 2049, from: entry.clone() })
+            }
+            targets.push("$entry($mode,sync,no_subtree_check,all_squash,anonuid=1000,anongid=100,fsid=$fsid)")
+        }
+        if ok_folder && !targets.is_empty() {
+            exports.push("${export_path(norm)} ${std.text.join(targets, " ")}\n")
+        }
+    }
+    let cld = Service {
+        name: "shares-cld"
+        run: "mkdir -p /var/lib/nfs/rpc_pipefs /var/lib/nfs/nfsdcld && (mountpoint -q /var/lib/nfs/rpc_pipefs || mount -t rpc_pipefs sunrpc /var/lib/nfs/rpc_pipefs) && exec nfsdcld -F -p /var/lib/nfs/rpc_pipefs -s /var/lib/nfs/nfsdcld"
+        packages: ["nfs-utils"]
+        user: .Root
+        more: "[Service]\nRestartSec=0.5\n"
+    }
+    let mountd = Service {
+        name: "shares-mountd"
+        run: "modprobe nfsd && mkdir -p /var/lib/nfs && (mountpoint -q /proc/fs/nfsd || mount -t nfsd nfsd /proc/fs/nfsd) && exec rpc.mountd -F -N 2 -N 3 -u -n -s /var/lib/nfs"
+        packages: ["nfs-utils"]
+        user: .Root
+        more: "[Unit]\nWants=shares-cld.service\nAfter=shares-cld.service\n[Service]\nRestartSec=0.5\n"
+    }
+    let nfsd = Service {
+        name: "shares-nfsd"
+        run: "modprobe nfsd && mkdir -p /var/lib/nfs && (mountpoint -q /proc/fs/nfsd || mount -t nfsd nfsd /proc/fs/nfsd) && exec rpc.nfsd -N 2 -N 3 -U -G 5 8"
+        packages: ["nfs-utils"]
+        user: .Root
+        more: "[Unit]\nWants=shares-cld.service shares-mountd.service\nAfter=shares-cld.service shares-mountd.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\nExecStop=/run/current-system/tools/bin/rpc.nfsd 0\n"
+    }
+    let exp = Service {
+        name: "shares-exports"
+        run: "mkdir -p /var/lib/nfs && touch /var/lib/nfs/etab && exec exportfs -ra"
+        packages: ["nfs-utils"]
+        user: .Root
+        files: [File { path: "/etc/exports", text: exports }]
+        more: "[Unit]\nRequires=shares-nfsd.service\nAfter=shares-nfsd.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\n"
+    }
+    Part {
+        packages: ["nfs-utils"]
+        services: [cld, mountd, nfsd, exp]
+        ports
+        refused
+    }
+}
