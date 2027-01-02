@@ -103,8 +103,8 @@ test "H16 plugin links into Claude Code and is taken apart for Codex and OpenCod
         let codex_cfg = text_of(t, "home/agents/codex/config.toml")?
         assert codex_cfg.contains("mcp_servers.plugmcp")
         assert codex_cfg.contains("TOKEN")
-        assert codex_cfg.contains("$PLUG_DIR/hooks/start.sh")
-        assert codex_cfg.contains("export CLAUDE_PLUGIN_ROOT=")
+        assert codex_cfg.contains("export CLAUDE_PLUGIN_ROOT='$PLUG_DIR'")
+        assert codex_cfg.contains("$${CLAUDE_PLUGIN_ROOT}/hooks/start.sh")
         assert !codex_cfg.contains("https://example.com/hook")
 
         // OpenCode gets skill (with companion files), command, subagent (no tools field), MCP with {env:TOKEN}, and no hooks.
@@ -428,6 +428,163 @@ test "H16 missing local folder named like an archive hash is not filled by that 
         let t = tree(BASE, m, index(), [], folders, archives)?
         assert leaf_of(t, "home/files/.config/local")? == .Link { to: local_dir }
         assert leaf_of(t, "home/agents/plugins/pinned")? == .Link { to: ARCH_DIR }
+    }
+}
+
+test "H16 empty or broken hooks.json is refused while Claude-only hook is accepted" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        for (idx, body) in [
+            ("empty-obj", "{}"),
+            ("empty-list", "{\"hooks\":{\"SessionStart\":[]}}"),
+            ("broken-hooks", "{not json"),
+        ] {
+            let dir = "/nix/store/000000000000000000000000000000h-$idx"
+            std.sys.Fs.make_dir_all("$dir/hooks")?
+            std.sys.write_text("$dir/hooks/hooks.json", body)?
+            let m = machine([])
+            m.home.agents.plugins = [fleet.Plugin { name: idx.clone(), from: "p/$idx" }]
+            let folders: Map<str, str> = Map.new()
+            folders.insert("p/$idx", dir)
+            let found = problems(BASE, m, machine([]), index(), folders)?
+            assert !found.is_empty()
+        }
+        let cl_dir = "/nix/store/000000000000000000000000000000h-clonly"
+        std.sys.Fs.make_dir_all("$cl_dir/hooks")?
+        std.sys.write_text("$cl_dir/hooks/hooks.json", "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"http\",\"url\":\"https://example.com\"}]}]}}")?
+        let mc = machine([])
+        mc.home.agents.plugins = [fleet.Plugin { name: "clonly", from: "p/clonly" }]
+        let fc: Map<str, str> = Map.new()
+        fc.insert("p/clonly", cl_dir)
+        assert problems(BASE, mc, machine([]), index(), fc)? == []
+    }
+}
+
+test "H16 mcp-keys escapes spaces and newlines in plugin server names" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        std.sys.Fs.make_dir_all("$PLUG_DIR/skills/s1")?
+        std.sys.write_text("$PLUG_DIR/skills/s1/SKILL.md", "---\nname: s1\ndescription: S1\n---\nBody\n")?
+        std.sys.write_text(
+            "$PLUG_DIR/.mcp.json",
+            "{\"my mcp\":{\"command\":\"/bin/m\",\"env\":{\"TOK1\":\"$${TOK1}\"}},\"line\\nname\":{\"command\":\"/bin/m2\",\"env\":{\"TOK2\":\"$${TOK2}\"}}}",
+        )?
+        let m = machine([])
+        m.home.agents.plugins = [fleet.Plugin { name: "sp", from: "p/sp" }]
+        let folders: Map<str, str> = Map.new()
+        folders.insert("p/sp", PLUG_DIR.clone())
+        let t = tree(BASE, m, index(), [], folders)?
+        let keys = text_of(t, "home/agents/mcp-keys")?
+        let lines = keys.lines()
+        assert lines.len() == 2
+        for line in lines {
+            let parts = line.split(" ")
+            assert parts.len() == 2
+        }
+    }
+}
+
+test "H16 hook timeouts reject negative, fractional and out-of-range numbers for Codex" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        std.sys.Fs.make_dir_all("$PLUG_DIR/hooks")?
+        std.sys.write_text(
+            "$PLUG_DIR/hooks/hooks.json",
+            "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"echo ok-15\",\"timeout\":15},{\"type\":\"command\",\"command\":\"echo bad-neg\",\"timeout\":-1},{\"type\":\"command\",\"command\":\"echo bad-frac\",\"timeout\":1.5},{\"type\":\"command\",\"command\":\"echo bad-big\",\"timeout\":9223372036854775808}]}]}}",
+        )?
+        let m = machine([])
+        m.home.agents.plugins = [fleet.Plugin { name: "tm", from: "p/tm" }]
+        let folders: Map<str, str> = Map.new()
+        folders.insert("p/tm", PLUG_DIR.clone())
+        let (loaded, errs) = load_plugins(m, folders, Map.new())?
+        assert errs == []
+        assert loaded[0].warnings.len() >= 3
+        let t = tree(BASE, m, index(), [], folders)?
+        let cfg = text_of(t, "home/agents/codex/config.toml")?
+        assert cfg.contains("ok-15") && cfg.contains("timeout = 15")
+        assert !cfg.contains("bad-neg") && !cfg.contains("bad-frac") && !cfg.contains("bad-big")
+    }
+}
+
+test "H16 Claude manifest name collisions and reserved agos name are refused" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        write_full_plugin(PLUG_DIR, "same-manifest", "s1", "c1", "a1", "m1")?
+        write_full_plugin(PLUG_DIR2, "same-manifest", "s2", "c2", "a2", "m2")?
+        let folders: Map<str, str> = Map.new()
+        folders.insert("p/one", PLUG_DIR.clone())
+        folders.insert("p/two", PLUG_DIR2.clone())
+        let m = machine([])
+        m.home.agents.plugins = [
+            fleet.Plugin { name: "first", from: "p/one" },
+            fleet.Plugin { name: "second", from: "p/two" },
+        ]
+        let found = problems(BASE, m, machine([]), index(), folders)?
+        assert !found.is_empty()
+        let msg = std.text.join([explain(p) for p in found], "\n")
+        assert msg.contains("same-manifest") && msg.contains("leave")
+
+        // Disjoint target (not Claude) is allowed.
+        m.home.agents.plugins[1].agents = [.Codex, .OpenCode]
+        assert problems(BASE, m, machine([]), index(), folders)? == []
+
+        // Manifest naming itself "agos" is refused for Claude.
+        let agos_dir = "/nix/store/000000000000000000000000000000a-agosm"
+        write_full_plugin(agos_dir, "agos", "sa", "ca", "aa", "ma")?
+        folders.insert("p/ag", agos_dir)
+        let ma = machine([])
+        ma.home.agents.plugins = [fleet.Plugin { name: "sneaky", from: "p/ag" }]
+        let fa = problems(BASE, ma, machine([]), index(), folders)?
+        assert !fa.is_empty()
+        assert std.text.join([explain(p) for p in fa], "\n").contains("agos")
+        ma.home.agents.plugins[0].agents = [.Codex, .OpenCode]
+        assert problems(BASE, ma, machine([]), index(), folders)? == []
+    }
+}
+
+test "H16 Codex hook preserves CLAUDE_PLUGIN_ROOT variable for special characters in root" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        let tricky = "/nix/store/0000000000000000000000000000000t-archive/dir with $$HOME and 'q'"
+        std.sys.Fs.make_dir_all("$tricky/hooks")?
+        std.sys.write_text(
+            "$tricky/hooks/hooks.json",
+            "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"\\\"$${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\\\"\"}]}]}}",
+        )?
+        let m = machine([])
+        m.home.agents.plugins = [fleet.Plugin { name: "tricky", from: "p/tricky" }]
+        let folders: Map<str, str> = Map.new()
+        folders.insert("p/tricky", tricky.clone())
+        let t = tree(BASE, m, index(), [], folders)?
+        let cfg = text_of(t, "home/agents/codex/config.toml")?
+        assert cfg.contains("export CLAUDE_PLUGIN_ROOT=")
+        assert cfg.contains("\\\"$${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\\\"")
+        assert !cfg.contains("/dir with $$HOME and 'q'/hooks/run.sh")
+    }
+}
+
+test "H16 plugin MCP skips invalid shell export keys and reserved CLAUDE_PLUGIN_ROOT with warnings" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        std.sys.Fs.make_dir_all("$PLUG_DIR/skills/s1")?
+        std.sys.write_text("$PLUG_DIR/skills/s1/SKILL.md", "---\nname: s1\ndescription: S1\n---\nBody\n")?
+        std.sys.write_text(
+            "$PLUG_DIR/.mcp.json",
+            "{\"badkey\":{\"command\":\"/bin/m\",\"env\":{\"BAD-KEY\":\"$${TOK}\"}},\"resroot\":{\"command\":\"/bin/m\",\"env\":{\"CLAUDE_PLUGIN_ROOT\":\"/elsewhere\"}},\"good\":{\"command\":\"/bin/m\",\"env\":{\"API_KEY\":\"$${TOK}\"}}}",
+        )?
+        let m = machine([])
+        m.home.agents.plugins = [fleet.Plugin { name: "envchk", from: "p/envchk" }]
+        let folders: Map<str, str> = Map.new()
+        folders.insert("p/envchk", PLUG_DIR.clone())
+        let (loaded, errs) = load_plugins(m, folders, Map.new())?
+        assert errs == []
+        assert loaded[0].warnings.any { w => w.contains("badkey") && w.contains("BAD-KEY") }
+        assert loaded[0].warnings.any { w => w.contains("resroot") && w.contains("CLAUDE_PLUGIN_ROOT") }
+        let t = tree(BASE, m, index(), [], folders)?
+        let cfg = text_of(t, "home/agents/codex/config.toml")?
+        assert cfg.contains("[mcp_servers.good]") && !cfg.contains("[mcp_servers.badkey]") && !cfg.contains("[mcp_servers.resroot]")
+        let oc = text_of(t, "home/agents/opencode/opencode.json")?
+        assert oc.contains("\"good\"") && !oc.contains("\"resroot\"")
     }
 }
 

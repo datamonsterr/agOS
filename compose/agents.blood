@@ -135,7 +135,7 @@ priv fn agent_leaves(h: fleet.Home, base_codex: str, plugins: Vec<LoadedPlugin> 
         for server in a.mcp { for from in sources(server) { key_names.push("${server.name} $from\n") } }
     }
     for lp in plugins {
-        for (sname, vname) in lp.mcp_vars { key_names.push("$sname $vname\n") }
+        for (sname, vname) in lp.mcp_vars { key_names.push("${mcp_key_label(sname)} $vname\n") }
     }
     if !key_names.is_empty() { leaves.push(("agents/mcp-keys", key_names)) }
     leaves

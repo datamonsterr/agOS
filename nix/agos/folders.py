@@ -1,4 +1,5 @@
 """Take the folders and archives of this machine into the store as the caller, before sudo."""
+import base64
 import json
 import mmap
 import os
@@ -55,6 +56,13 @@ def check(path, root, check_secrets=True):
             # Like Git, treat a NUL near the start as binary.
             if secret(data, binary=b"\0" in data[:8000]):
                 raise ValueError(f"remove the private key or token in {path} before putting it in the public store")
+
+
+def is_canonical_sri_sha256(sri):
+    if not sri_sha256.match(sri):
+        return False
+    raw = base64.b64decode(sri[7:], validate=True)
+    return len(raw) == 32 and "sha256-" + base64.b64encode(raw).decode("ascii") == sri
 
 
 def store_path_for_hash(sri):
@@ -156,7 +164,7 @@ if archives and not fleet.get("problems"):
             or secret(os.fsencode(want_hash))
         ):
             continue
-        if sri_sha256.match(want_hash):
+        if is_canonical_sri_sha256(want_hash):
             if want_hash in archive_map:
                 continue
             try:
