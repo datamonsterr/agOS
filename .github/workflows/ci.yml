@@ -93,7 +93,7 @@ jobs:
               shell = shell.replace('look() {', timer + 'look() {')
               for tool in ["ps -eo", "lsns -nr", "ss -Hlntu"]:
                   shell = shell.replace(tool, "timed " + tool)
-              if version not in ("old", "pipe", "plain"):
+              if version.endswith("-defer"):
                   # Move the final filters after the scans, keeping the same grep and sort.
                   shell = shell.replace("sudo bash -c", "{ output=$(sudo bash -c", 1)
                   a, b = shell.rsplit(' | grep -vE ', 1)
@@ -103,29 +103,26 @@ jobs:
                                         r'awk "/agos-box/ {print \"mount\", \$1, \$2, \$3}"')
                   shell = shell.replace('some netns- | sed "s/^/network /"', r'awk "/netns-/ {print \"network\", \$0}"')
               if version != "old":
-                  shell = shell.replace('    timed lsns -nr', '  }\n  networks() {\n    timed lsns -nr')
-                  shell = shell.replace('{ list </dev/null; cat; }', '{ list </dev/null; cat; } | { networks </dev/null; cat; }')
-              if version not in ("old", "split"):
                   # Start the same root ps before setting up the walks.
                   ps = "timed ps -eo pid=,ppid=,uid=,comm="
                   shell = shell.replace(timer, "").replace("  for tool in ps", timer + "  " + ps + " | {\n  for tool in ps")
                   a = shell.index("      rows=$(timed ps")
                   b = shell.index("    } | {\n      mounts", a)
                   read = '      mapfile -t rows || exit 1\n      printf "%s\\n" "$' + '{rows[@]}" | python3 -IS "$4" "$2"\n'
-                  if version in ("raw", "plain"):
+                  if version.startswith("raw"):
                       read = '      python3 -IS "$4" "$2"\n'
                   shell = shell[:a] + read + shell[b:]
                   shell = shell.replace('  files "$1"\n', '  files "$1"\n  }\n')
-                  if version in ("outer", "double"):
-                      shell = shell.replace(timer + "  " + ps + " | {\n", "  {\n")
-                      shell = shell.replace("sudo bash -c", timer + " timed " + ("sudo " if version == "double" else "") +
-                                            "ps -eo pid=,ppid=,uid=,comm= | sudo bash -c", 1)
-                      shell = shell.replace('  {\n  for tool in ps', timer + '  {\n  for tool in ps')
-                      shell = shell.replace('echo "$1 start', 'echo "ps start', 1).replace('echo "$1 end', 'echo "ps end', 1)
-                  if version in ("early", "cheap"):
-                      shell = shell.replace("sudo bash -c", "sudo -n bash -c")
-                  if version == "cheap":
-                      shell = shell.replace('look cat /proc/[0-9]*/mounts | awk', 'look cat /proc/[0-9]*/mounts | LC_ALL=C awk')
+                  shell = shell.replace('look cat /proc/[0-9]*/mounts | awk', 'look cat /proc/[0-9]*/mounts | LC_ALL=C awk')
+                  # The mount and container lists are sequential. Only launch file or port checks after lsns.
+                  if version.startswith(("end", "raw", "late")):
+                      shell = shell.replace('    look ls /run/user', '  }\n  ports() {\n    look ls /run/user')
+                      shell = shell.replace('{ list </dev/null; cat; }', 'list </dev/null\n      { ports </dev/null; cat; }')
+                  if version.startswith("end"):
+                      shell = shell.replace('{ ports </dev/null; cat; } | { files "$1" </dev/null && cat; }', 'ports </dev/null\n      files "$1" </dev/null && cat')
+                  if version.startswith("split"):
+                      shell = shell.replace('    timed lsns -nr', '  }\n  networks() {\n    timed lsns -nr')
+                      shell = shell.replace('{ list </dev/null; cat; }', '{ list </dev/null; cat; } | { networks </dev/null; cat; }')
               cmd[2] = shell
               return cmd
           def scan(cmd):
@@ -144,23 +141,33 @@ jobs:
                       assert key not in stamps
                       stamps[key] = round(1000 * (float(parts[2]) - start), 3)
               return stamps
+          errors = []
           for kind in ("all", "things"):
               keys = ["ps", "cat", "containers", "lsns", "netns", "ss"] + (["find"] if kind == "all" else [])
               cols = [k + "-" + edge for k in keys for edge in ("start", "end")]
               cols.append("total")
-              versions = ["old", "split", "pipe", "plain", "early", "cheap", "raw", "outer", "double"]
+              versions = ["old", "split", "pipe", "late", "late-defer", "end", "end-defer", "raw", "raw-defer"]
               commands = {name: command(kind, name) for name in versions}
               pairs = []
               print("columns", kind, *cols, flush=True)
-              for i in range(27):
+              for i in range(36):
                   offset = i % len(versions)
                   order = versions[offset:] + versions[:offset]
-                  pair = {name: scan(commands[name]) for name in (order if i % 2 else order[::-1])}
+                  pair = {}
+                  for name in (order if i % 2 else order[::-1]):
+                      try:
+                          pair[name] = scan(commands[name])
+                      except subprocess.CalledProcessError:
+                          print("invalid", kind, i, name, flush=True)
+                          errors.append((kind, i, name))
                   assert all(set(row) == set(cols) for row in pair.values()), pair
                   pairs.append(pair)
               for name in versions:
-                  print("median", kind, name, *(round(statistics.median(p[name][c] for p in pairs),2) for c in cols), flush=True)
+                  if any(name not in p or "old" not in p for p in pairs):
+                      print("no complete set", kind, name, flush=True)
+                      continue
                   print("delta", kind, name, *(round(statistics.median(p[name][c] - p["old"][c] for p in pairs),2) for c in cols), flush=True)
+          assert not errors, errors
           PY
                   ;;
                 G3) dev/vm ssh "$tool prepare G3 && $tool round G3 one && $tool round G3 three" ;;
