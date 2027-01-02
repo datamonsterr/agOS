@@ -240,6 +240,11 @@ pub fn problems(machine: Machine) -> Vec<Invalid> {
     let found: Vec<Invalid> = []
     for part in machine.parts {
         for text in part.refused { found.push(.Area { text: "machine \"${m.name}\": $text" }) }
+        for image in part.images {
+            if container_image(image) is .None {
+                found.push(.Area { text: "machine \"${m.name}\": ${image_problem(image).explain()}" })
+            }
+        }
     }
     if !is_host_name(m.name) { found.push(.BadName { name: m.name.clone() }) }
     if m.timezone == "" || !only_has(m.timezone, "/_+-") || m.timezone.split("/").contains("") {
@@ -248,14 +253,6 @@ pub fn problems(machine: Machine) -> Vec<Invalid> {
     if m.role is .Agent && m.ssh && m.ssh_keys.len() == 0 { found.push(.NoSshKey { name: m.name.clone() }) }
     for i in 0..m.ssh_keys.len() {
         if !is_ssh_key(m.ssh_keys[i]) { found.push(.BadSshKey { name: m.name.clone(), key: m.ssh_keys[i].clone() }) }
-    }
-    for part in machine.parts {
-        for reason in part.refused { found.push(.Area { text: "machine \"${m.name}\": $reason" }) }
-        for image in part.images {
-            if container_image(image) is .None {
-                found.push(.Area { text: "machine \"${m.name}\": ${image_problem(image).explain()}" })
-            }
-        }
     }
     check_ports(machine, m, services, mut found)
     check_nix(machine, mut found)
