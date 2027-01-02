@@ -134,8 +134,22 @@ EOF
 
 silent_nfs_does_not_hang_switch_undo_or_check() {
   local pid ms limit_ms
-  # Switch to hard mount options while server still answers, and hold an open file for the busy+silent check.
-  config_net_mounts "Part { mounts: [Mount { to: \"/srv/nfs\", from: \"192.0.2.2:/\", kind: \"nfs4\", options: \"hard,timeo=600\" }] }" '["nfs-utils"]' || return
+  # A mount below a network mount is refused in the schema.
+  if config_net_mounts 'Part { mounts: [
+    Mount { to: "/srv/nfs", from: "192.0.2.2:/", kind: "nfs4" },
+    Mount { to: "/srv/nfs/child", from: "UUID=00000000-0000-0000-0000-00000000dead", kind: "ext4" },
+  ] }' '["nfs-utils"]' >"$state/nested-refused" 2>&1; then
+    echo "accepted mount below network mount"
+    return 1
+  fi
+  grep -Fq '/srv/nfs/child' "$state/nested-refused" || { cat "$state/nested-refused"; return 1; }
+
+  # Switch to hard mount options while server still answers, also with an absent child below a
+  # manually mounted silent hard NFS parent (actimeo=0 expires cache immediately) and a symlink alias.
+  config_net_mounts 'Part { mounts: [
+    Mount { to: "/srv/nfs", from: "192.0.2.2:/", kind: "nfs4", options: "hard,timeo=600" },
+    Mount { to: "/srv/nfs-parent/absent", from: "UUID=00000000-0000-0000-0000-00000000dead", kind: "ext4" },
+  ] }' '["nfs-utils"]' || return
   remote_bash <<'EOF' || return
 for _ in $(seq 1 75); do
   if mountpoint -q /srv/nfs; then break; fi
@@ -144,21 +158,39 @@ done
 if ! mountpoint -q /srv/nfs; then echo "/srv/nfs is not mounted before silencing"; exit 1; fi
 opts=$(findmnt -no OPTIONS /srv/nfs)
 if [[ ,$opts, != *,hard,* ]]; then echo "/srv/nfs options=$opts want hard"; exit 1; fi
+mkdir -p /srv/nfs-parent
+mount.nfs 192.0.2.2:/ /srv/nfs-parent -o vers=4,hard,timeo=600,actimeo=0
+ln -sfn /srv/nfs /srv/nfs-alias
 sleep 300 </srv/nfs/token >/dev/null 2>&1 &
 pid=$!
 echo "$pid" >/run/agos-nfs-holder.pid
 sleep 0.2
 if ! kill -0 "$pid" 2>/dev/null; then echo "nfs holder exited"; exit 1; fi
 ip netns exec nfs iptables -I INPUT -j DROP
+sleep 1
 EOF
   pid=$(in_vm cat /run/agos-nfs-holder.pid) || return
 
-  # 1. Service-only change (NFS mount unchanged; must consult mountinfo before inspecting folder).
-  config_net_mounts "Part {
-    mounts: [Mount { to: \"/srv/nfs\", from: \"192.0.2.2:/\", kind: \"nfs4\", options: \"hard,timeo=600\" }],
-    services: [Service { name: \"nfs-side\", run: \"exec sleep infinity\" }],
-  }" '["nfs-utils"]' >"$state/svc-only" 2>&1 || { cat "$state/svc-only"; return 1; }
-  check_apply_ms 3 "$state/svc-only" "service-only switch with silent NFS" || return
+  # 1. Service-only change (NFS mount unchanged + absent child below silent hard parent after cache expiry).
+  config_net_mounts 'Part {
+    mounts: [
+      Mount { to: "/srv/nfs", from: "192.0.2.2:/", kind: "nfs4", options: "hard,timeo=600" },
+      Mount { to: "/srv/nfs-parent/absent", from: "UUID=00000000-0000-0000-0000-00000000dead", kind: "ext4" },
+    ],
+    services: [Service { name: "nfs-side", run: "exec sleep infinity" }],
+  }' '["nfs-utils"]' >"$state/svc-only" 2>&1 || { cat "$state/svc-only"; return 1; }
+  check_apply_ms 3 "$state/svc-only" "service-only switch with silent NFS and absent child" || return
+
+  # 1b. A new mount through a symlink alias into the silent NFS share is refused quickly without hanging.
+  if config_net_mounts 'Part { mounts: [
+    Mount { to: "/srv/nfs", from: "192.0.2.2:/", kind: "nfs4", options: "hard,timeo=600" },
+    Mount { to: "/srv/nfs-parent/absent", from: "UUID=00000000-0000-0000-0000-00000000dead", kind: "ext4" },
+    Mount { to: "/srv/nfs-alias/new", from: "UUID=00000000-0000-0000-0000-00000000beef", kind: "ext4" },
+  ] }' '["nfs-utils"]' >"$state/alias-refused" 2>&1; then
+    echo "accepted mount through symlink alias below silent NFS"
+    return 1
+  fi
+  grep -Fq '/srv/nfs-alias/new' "$state/alias-refused" || { cat "$state/alias-refused"; return 1; }
 
   # 2. agos-check with silent NFS.
   limit_ms=$((3 * 10 * ${AGOS_TIME_PERCENT:-100}))
@@ -176,7 +208,7 @@ EOF
     return 1
   fi
 
-  # 4. Undo while silent.
+  # 4. Undo while silent (restores both /srv/nfs and the absent child below the silent hard parent).
   limit_ms=$((3 * 10 * ${AGOS_TIME_PERCENT:-100}))
   ms=$(in_vm 's=${EPOCHREALTIME/./}; sudo agos undo >/tmp/agos-nfs-undo 2>&1 || { cat /tmp/agos-nfs-undo >&2; exit 1; }; echo $(((${EPOCHREALTIME/./} - s) / 1000))') || return
   echo "--    undo with silent NFS: ${ms} ms (limit ${limit_ms} ms)"
@@ -190,6 +222,8 @@ if [[ -f /run/agos-nfs-holder.pid ]]; then
   for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
   rm -f /run/agos-nfs-holder.pid
 fi
+if mountpoint -q /srv/nfs-parent; then umount -l /srv/nfs-parent 2>/dev/null || true; fi
+rm -f /srv/nfs-alias
 EOF
 }
 
@@ -202,6 +236,8 @@ if [[ -f /run/agos-nfs-holder.pid ]]; then
   rm -f /run/agos-nfs-holder.pid
 fi
 if mountpoint -q /srv/nfs; then umount -l /srv/nfs 2>/dev/null || true; fi
+if mountpoint -q /srv/nfs-parent; then umount -l /srv/nfs-parent 2>/dev/null || true; fi
+rm -f /srv/nfs-alias
 ip netns exec nfs sh -c 'pkill -x rpc.mountd 2>/dev/null || true; umount /proc/fs/nfsd 2>/dev/null || true' 2>/dev/null || true
 ip netns del nfs 2>/dev/null || true
 ip link del nfs-host 2>/dev/null || true

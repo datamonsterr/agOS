@@ -646,6 +646,54 @@ def unit_text(system, unit):
         return None
 
 
+def is_network_fs(kind):
+    return (kind in ("nfs", "nfs4", "cifs", "smb3", "9p", "ceph", "glusterfs", "ncpfs", "afs", "lustre")
+            or kind.startswith(("nfs", "cifs", "smb", "fuse.sshfs")))
+
+
+def below_network_mount(where, mounted):
+    net = {target for target, entries in mounted.items()
+           if any(is_network_fs(kind) for _, _, kind, _ in entries)}
+    if not net:
+        return None
+    for parent in Path(where).parents:
+        if str(parent) in net:
+            return str(parent)
+    parts = [p for p in where.split("/") if p]
+    cur = "/"
+    hops = 0
+    while parts:
+        if cur in net:
+            return cur
+        part = parts.pop(0)
+        if part == ".":
+            continue
+        if part == "..":
+            cur = os.path.dirname(cur)
+            continue
+        nxt = "/" + part if cur == "/" else f"{cur}/{part}"
+        if nxt in net:
+            return nxt if parts else None
+        try:
+            st = os.lstat(nxt)
+        except OSError:
+            return None
+        if stat.S_ISLNK(st.st_mode):
+            hops += 1
+            if hops > 40:
+                return None
+            try:
+                target = os.readlink(nxt)
+            except OSError:
+                return None
+            resolved = target if target.startswith("/") else f"{cur}/{target}"
+            parts = [p for p in resolved.split("/") if p] + parts
+            cur = "/"
+            continue
+        cur = nxt
+    return None
+
+
 def occupied(where):
     target = Path(where)
     if not os.path.lexists(where):
@@ -680,7 +728,15 @@ def mounts():
     for where in previous.keys() | {target for target, _ in new_mounts.values()}:
         check_owner(where, previous.get(where, ()), mounted)
     for where, _ in new_mounts.values():
-        if where not in mounted and occupied(where):
+        if where in mounted:
+            continue
+        parent = below_network_mount(where, mounted)
+        if parent:
+            if not back and where not in previous:
+                raise ValueError(f"mount target {where} is below network mount {parent}")
+            say(f"{where} is below network mount {parent}")
+            continue
+        if occupied(where):
             if not back and where not in previous:
                 raise ValueError(f"mount target {where} is not empty or is not a directory")
             say(f"{where} is not mounted and has files in it")
@@ -854,10 +910,17 @@ def mounts_switch():
         for unit in start_mounts.copy():
             where, what = new_mounts[unit]
             check_owner(where, [(new, what)], mounted)
-            if where not in mounted and occupied(where):
-                say(f"leaving local files visible at {where}")
-                start_mounts.remove(unit)
-                mounts_busy = True
+            if where not in mounted:
+                parent = below_network_mount(where, mounted)
+                if parent:
+                    say(f"not mounting {where} below network mount {parent}")
+                    start_mounts.remove(unit)
+                    mounts_busy = True
+                    continue
+                if occupied(where):
+                    say(f"leaving local files visible at {where}")
+                    start_mounts.remove(unit)
+                    mounts_busy = True
     to_start = list(dict.fromkeys([*start_raid, *start_mounts, *restart_deps]))
     if to_start:
         subprocess.run(

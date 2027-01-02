@@ -64,6 +64,7 @@ pub enum MountInvalid {
     BadMountPath { name: str, path: str }
     SystemMountPath { name: str, path: str }
     DuplicateMount { name: str, path: str, first: str, second: str }
+    MountUnderNetwork { name: str, path: str, parent: str }
     BadMountSource { name: str, path: str, from: str }
     BadMountKind { name: str, path: str, kind: str }
     BadMountOptions { name: str, path: str, options: str }
@@ -81,6 +82,8 @@ pub fn MountInvalid.explain(p: MountInvalid) -> str {
             "machine \"$name\": mount path \"$path\" is a system folder and cannot be mounted over"
         .DuplicateMount { name, path, first, second } =>
             "machine \"$name\": mount \"$path\" is in both $first and $second"
+        .MountUnderNetwork { name, path, parent } =>
+            "machine \"$name\": mount \"$path\" cannot sit below network mount \"$parent\""
         .BadMountSource { name, path, .. } =>
             "machine \"$name\": mount \"$path\": source must be non-empty with no control character or trailing \"\\\""
         .BadMountKind { name, path, kind } =>
@@ -172,8 +175,15 @@ priv fn private_mount(m: Mount) -> bool {
     false
 }
 
+priv fn is_network_mount(m: Mount) -> bool {
+    m.kind == "nfs" || m.kind == "nfs4" || m.kind == "cifs" || m.kind == "smb3" ||
+        m.from.starts_with("//") || (!m.from.starts_with("/") && m.from.contains(":/"))
+}
+
 pub fn check_mounts(mut found: Vec<Invalid>, machine: Machine, places: Vec<str>) {
     let seen: Map<str, str> = Map.new()
+    let valid_paths: Vec<str> = []
+    let network_paths: Vec<str> = []
     let idx: u64 = 0
     for p_idx in 0..machine.parts.len() {
         for mount in machine.parts[p_idx].mounts {
@@ -192,6 +202,8 @@ pub fn check_mounts(mut found: Vec<Invalid>, machine: Machine, places: Vec<str>)
                 found.push(MountInvalid.DuplicateMount { name: machine.name.clone(), path: mount.to.clone(), first, second: place }.to_invalid())
             } else {
                 seen.insert(mount.to.clone(), place)
+                valid_paths.push(mount.to.clone())
+                if is_network_mount(mount) { network_paths.push(mount.to.clone()) }
             }
             if !is_mount_source(mount.from) {
                 found.push(MountInvalid.BadMountSource { name: machine.name.clone(), path: mount.to.clone(), from: mount.from.clone() }.to_invalid())
@@ -209,6 +221,16 @@ pub fn check_mounts(mut found: Vec<Invalid>, machine: Machine, places: Vec<str>)
                         break
                     }
                 }
+            }
+        }
+    }
+    for path in valid_paths {
+        for parent in network_paths {
+            if path.starts_with("$parent/") {
+                found.push(MountInvalid.MountUnderNetwork {
+                    name: machine.name.clone(), path: path.clone(), parent: parent.clone(),
+                }.to_invalid())
+                break
             }
         }
     }

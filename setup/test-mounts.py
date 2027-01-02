@@ -156,6 +156,66 @@ class MountSafety(LiveTest):
             self.live.mounts_switch()
             self.assertIn("stop", str(self.commands.call_args_list))
 
+    def test_never_probes_below_a_network_mount_or_alias(self):
+        net = self.root / "net"
+        net.mkdir()
+        alias = self.root / "alias"
+        alias.symlink_to(net)
+        net_bind = self.root / "net-bind"
+        net_bind.mkdir()
+        self.mounted([
+            (net, "", "nfs4", "192.0.2.2:/"),
+            (net_bind, "sub", "nfs4", "192.0.2.2:/"),
+        ])
+
+        def forbid(fn):
+            def wrapped(path, *args, **kwargs):
+                text = os.fspath(path)
+                for blocked in (str(net), str(net_bind)):
+                    if text == blocked or text.startswith(blocked + "/"):
+                        raise AssertionError(f"probed silent network path {text}")
+                return fn(path, *args, **kwargs)
+            return wrapped
+
+        with patch("os.path.lexists", side_effect=forbid(os.path.lexists)), \
+             patch("os.scandir", side_effect=forbid(os.scandir)), \
+             patch("os.stat", side_effect=forbid(os.stat)), \
+             patch("os.lstat", side_effect=forbid(os.lstat)):
+            for child in (net / "child", alias / "child", net_bind / "child"):
+                with self.subTest(child=child.name, parent=child.parent.name):
+                    (self.live.old[0] / "agos/mounts").unlink(missing_ok=True)
+                    (self.live.old[0] / "units" / self.unit).unlink(missing_ok=True)
+                    (self.live.new / "agos/mounts").write_text(self.unit + "\n")
+                    (self.live.new / "units" / self.unit).write_text(
+                        f"[Mount]\nWhere={child}\nWhat=/dev/disk/by-uuid/1111-2222\nType=ext4\nOptions=nofail\n"
+                    )
+                    self.live.checking = True
+                    self.live.back = False
+                    with self.assertRaisesRegex(ValueError, "network mount"):
+                        self.live.mounts()
+
+                    # An already-configured child during a service-only apply or undo must not probe or fail.
+                    (self.live.old[0] / "agos/mounts").write_text(self.unit + "\n")
+                    (self.live.old[0] / "units" / self.unit).write_text(
+                        f"[Mount]\nWhere={child}\nWhat=/dev/disk/by-uuid/1111-2222\nType=ext4\nOptions=nofail\n"
+                    )
+                    with patch.object(self.live, "say") as say:
+                        self.live.mounts()
+                        self.live.checking = False
+                        self.live.back = True
+                        self.live.mounts()
+                    self.assertIn(str(child), str(say.call_args_list))
+
+                    # Starting a child below a network mount must not probe or start it.
+                    (self.live.old[0] / "units" / self.unit).unlink()
+                    self.live.checking = False
+                    self.live.back = True
+                    self.live.mounts_busy = False
+                    with patch.object(self.live, "say") as say:
+                        self.live.mounts_switch()
+                    self.assertTrue(self.live.mounts_busy)
+                    self.assertNotIn("start", str(self.commands.call_args_list))
+
 
 class RaidSafety(LiveTest):
     def test_live_name_must_belong_to_the_requested_uuid_even_on_undo(self):

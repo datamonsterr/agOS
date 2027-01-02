@@ -66,6 +66,33 @@ test "system folders, their subpaths and /home/agent are refused as mount target
     assert problems(ok) == []
 }
 
+test "mounts below a network mount are refused while sibling paths pass (U20)" {
+    let cases: Vec<(str, str)> = [
+        ("nfs", "192.0.2.2:/"),
+        ("nfs4", "192.0.2.2:/"),
+        ("cifs", "//server/docs"),
+        ("smb3", "//server/docs"),
+    ]
+    for (kind, src) in cases {
+        let nested = mount_sample()
+        nested.parts = [
+            Part { mounts: [Mount { to: "/srv/net/sub/child", from: "/dev/vdb1", kind: "ext4" }] },
+            Part { mounts: [Mount { to: "/srv/net", from: src.clone(), kind: kind.clone() }] },
+        ]
+        let found = problems(nested)
+        assert found.len() == 1
+        let msg = explain(found[0])
+        assert msg.contains("/srv/net/sub/child") && msg.contains("/srv/net")
+    }
+
+    let sibling = mount_sample()
+    sibling.parts = [Part { mounts: [
+        Mount { to: "/srv/net", from: "192.0.2.2:/", kind: "nfs4" },
+        Mount { to: "/srv/net2", from: "/dev/vdb1", kind: "ext4" },
+    ] }]
+    assert problems(sibling) == []
+}
+
 test "malformed mount paths are refused (U20)" {
     let bad: Vec<str> = [
         "", "srv/data", "/srv/data/", "/srv//data", "/srv/./data", "/srv/../data",
@@ -262,6 +289,7 @@ test "every MountInvalid variant explains itself and converts to Invalid.Area (U
         (.BadMountPath { name: "box", path: "rel" }, "rel"),
         (.SystemMountPath { name: "box", path: "/etc" }, "/etc"),
         (.DuplicateMount { name: "box", path: "/srv/d", first: "parts[0]", second: "parts[1]" }, "/srv/d"),
+        (.MountUnderNetwork { name: "box", path: "/srv/net/sub", parent: "/srv/net" }, "/srv/net"),
         (.BadMountSource { name: "box", path: "/srv/d", from: "//test42" }, "/srv/d"),
         (.BadMountKind { name: "box", path: "/srv/d", kind: "bad" }, "bad"),
         (.BadMountOptions { name: "box", path: "/srv/d", options: "test42\\" }, "options"),
