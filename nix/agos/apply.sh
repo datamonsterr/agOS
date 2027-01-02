@@ -165,17 +165,25 @@ for op in outputs:
     print(op)
 PY
 }
-# A tag is a request for the current digest, never permission to start a moving target.
+# A one-entry manifest asks the registry for this machine's image without fetching its layers.
+# Keep it in the temporary folder, away from the images of any generation.
+image_digest() {
+  local lookup=("$from/sw/bin/podman" --root "$work/store" --runroot "$work/run" --tmpdir "$work/tmp" --storage-driver vfs)
+  timeout -k 2 15 "${lookup[@]}" manifest create localhost/lookup "docker://$1" </dev/null >/dev/null || return
+  "${lookup[@]}" manifest inspect localhost/lookup </dev/null | jq -er '.manifests[0].digest'
+}
 get_images() {
-  local image pinned previous='' changed='' status
+  local image digest name previous='' changed='' status
   local store=/var/lib/agos/containers
-  local podman=(podman --root "$store" --runroot /run/agos-containers --tmpdir /run/agos-containers/libpod)
+  local podman=("$from/sw/bin/podman" --root "$store" --runroot /run/agos-containers --tmpdir /run/agos-containers/libpod)
   [[ ! -f $now/agos/images ]] || previous=$'\n'$(<"$now/agos/images")$'\n'
   for image in "$@"; do
     [[ $previous != *$'\n'"$image"$'\n'* ]] || continue
     if [[ $image != *@sha256:* && ! $image =~ ^(sha256:)?[0-9a-f]{64}$ ]]; then
-      if pinned=$(timeout -k 2 15 skopeo inspect --no-tags --format '{{.Name}}@{{.Digest}}' "docker://$image" </dev/null); then
-        echo "agos apply: container image $image has no digest. Use $pinned" >&2
+      if digest=$(image_digest "$image") && [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+        name=$image
+        [[ ${image##*/} != *:* ]] || name=${image%:*}
+        echo "agos apply: container image $image has no digest. Use $name@$digest" >&2
         exit 1
       fi
       echo "agos apply: cannot look up $image. Use NAME@sha256:... or a local image ID" >&2
