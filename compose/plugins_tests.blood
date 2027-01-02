@@ -404,6 +404,20 @@ test "H16 compose skips plugins with secrets in name or from without printing th
     }
 }
 
+test "H16 a missing archive never echoes a sensitive folder destination" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        let suffix = "1234567890abcdefghijklmnopqrstuvwxyz"
+        let tok = "ghp_$suffix"
+        let m = machine([])
+        let a = fleet.Archive { url: "https://example.com/a.tar.gz", hash: "" }
+        m.home.folders = [fleet.Folder { path: ".config/$tok", from: "", archive: .Some(a) }]
+        assert !fleet.problems(m).is_empty()
+        let found = problems(BASE, m, machine([]), index(), Map.new())?
+        assert !std.text.join([explain(p) for p in found], "\n").contains(tok)
+    }
+}
+
 test "H16 missing local folder named like an archive hash is not filled by that archive" {
     provide { std.sys.MemFs } {
         write_plugin_base()?

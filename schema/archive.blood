@@ -15,7 +15,7 @@ pub fn github(repo: str, rev: str, hash: str) -> Archive {
 /// Reasons that an archive is refused, kept in this area's own enum and text.
 @derive(Eq, Show)
 pub enum ArchiveInvalid {
-    BadArchiveUrl { name: str, place: str, url: str }
+    BadArchiveUrl { name: str, place: str }
     ArchiveCredentials { name: str, place: str }
     BadGithubRev { name: str, place: str, rev: str }
     BadArchiveHash { name: str, place: str }
@@ -24,8 +24,8 @@ pub enum ArchiveInvalid {
 
 pub fn ArchiveInvalid.explain(a: ArchiveInvalid) -> str {
     match a {
-        .BadArchiveUrl { name, place, url } =>
-            "machine \"$name\": $place: archive URL \"$url\" must be an http:// or https:// address without control characters or credentials"
+        .BadArchiveUrl { name, place } =>
+            "machine \"$name\": $place: archive URL must be an http:// or https:// address without control characters or credentials"
         .ArchiveCredentials { name, place } =>
             "machine \"$name\": $place: archive URL must not contain credentials"
         .BadGithubRev { name, place, rev } =>
@@ -63,7 +63,7 @@ priv fn check_github_url(mut found: Vec<Invalid>, name: str, place: str, url: st
     let repo = rest[0..at].clone()
     let parts = repo.split("/")
     if parts.len() != 2 || !valid_repo_part(parts[0]) || !valid_repo_part(parts[1]) {
-        found.push(ArchiveInvalid.BadArchiveUrl { name: name.clone(), place: place.clone(), url: url.clone() }.to_invalid())
+        found.push(ArchiveInvalid.BadArchiveUrl { name: name.clone(), place: place.clone() }.to_invalid())
         return
     }
     let tail = rest[at + "/archive/".len()..]
@@ -98,7 +98,7 @@ pub fn check_archive(mut found: Vec<Invalid>, name: str, place: str, archive: Ar
     let bad_url = !http || authority.is_empty() || !no_controls(archive.url) || archive.url.ends_with("\\") ||
         archive.url.contains(" ")
     if bad_url {
-        found.push(ArchiveInvalid.BadArchiveUrl { name: name.clone(), place: place.clone(), url: archive.url.clone() }.to_invalid())
+        found.push(ArchiveInvalid.BadArchiveUrl { name: name.clone(), place: place.clone() }.to_invalid())
         return
     }
     check_github_url(mut found, name, place, archive.url)

@@ -104,7 +104,7 @@ pub fn problems(
     check_base(base, m, built_for, folders, archives, plugins, mut found)?
     for f in m.home.folders {
         // The schema already reported a pasted secret without printing it.
-        if fleet.secret(f.from) || (f.archive is .Some(a) && (fleet.secret(a.url) || fleet.secret(a.hash))) { continue }
+        if fleet.secret(f.path) || fleet.secret(f.from) || (f.archive is .Some(a) && (fleet.secret(a.url) || fleet.secret(a.hash))) { continue }
         let ok = if resolve_from(folders, archives, f.from, f.archive) is .Some(path) { std.sys.Fs.exists(path)? } else { false }
         if !ok {
             let label = if f.archive.is_some() && f.from.is_empty() { "${f.path} (archive)" } else { f.from.clone() }

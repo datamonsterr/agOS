@@ -360,37 +360,43 @@ pub fn test_home() -> Home {
   grep -q 'plugskill' "$state/err-clash" && grep -qi 'leave' "$state/err-clash" && grep -q 'agents' "$state/err-clash" || return 1
   [[ $(system) == "$before" ]] || return 1
 
-  # Must fix 1: evaluate and apply stderr refuse credentials and tokens without printing markers or hitting network.
-  local cred_mark="CREDMARK_4419" tok_p="ghp_" tok_n tok_f
+  # Each refusal must stand on its own, before fetching even a cold archive.
+  local cred_mark="CREDMARK_4419" tok_p="ghp_" tok_n tok_f field setting f
   tok_n="${tok_p}name1234567890abcdefghijklmnop"
   tok_f="${tok_p}from1234567890abcdefghijklmnop"
   in_vm 'rm -f /tmp/agos-plugins/req.log' </dev/null || return
-  write_agents "namespace fleet
+  for setting in \
+    "agents.plugins = [Plugin { name: \"cred\", archive: .Some(Archive { url: \"http://alice:$cred_mark@127.0.0.1:$srv_port/demo.tar.gz\", hash: \"\" }) }]" \
+    "agents.plugins = [Plugin { name: \"mixed\", archive: .Some(Archive { url: \"HtTpS://alice:$cred_mark@127.0.0.1:$srv_port/demo.tar.gz\", hash: \"\" }) }]" \
+    "agents.plugins = [Plugin { name: \"other\", archive: .Some(Archive { url: \"ftp://alice:$cred_mark@127.0.0.1:$srv_port/demo.tar.gz\", hash: \"\" }) }]" \
+    "agents.plugins = [Plugin { name: \"$tok_n\", from: \"plugins/a\" }, Plugin { name: \"fromtok\", from: \"plugins/$tok_f\" }]" \
+    "folders = [Folder { path: \".config/$tok_f\", from: \"\", archive: .Some(Archive { url: \"http://127.0.0.1:$srv_port/demo.tar.gz\", hash: \"\" }) }]"; do
+    field=agents.plugins
+    [[ $setting != folders* ]] || field="home path"
+    [[ $setting != *"$tok_n"* ]] || field=agents.plugin.name
+    write_agents "namespace fleet
 pub fn test_home() -> Home {
     let h = empty_home()
-    h.agents.plugins = [
-        Plugin { name: \"cred\", archive: .Some(Archive { url: \"http://alice:$cred_mark@127.0.0.1:$srv_port/demo.tar.gz\", hash: \"$h1\" }) },
-        Plugin { name: \"$tok_n\", from: \"plugins/a\" },
-        Plugin { name: \"fromtok\", from: \"plugins/$tok_f\" },
-    ]
+    h.$setting
     h
 }" || return
-  in_vm "rm -rf /tmp/agos-secret-try && mkdir -p /tmp/agos-secret-try" </dev/null || return
-  tar -C "$try" -cf - . | in_vm "tar -C /tmp/agos-secret-try -xf -" || return
-  if in_vm "agos evaluate /tmp/agos-secret-try/config" >"$state/err-eval-sec" 2>&1; then
-    echo "expected agos evaluate to refuse credentials/secrets"; return 1
-  fi
-  if apply "$try" >"$state/err-apply-sec" 2>&1; then
-    echo "expected agos apply to refuse credentials/secrets"; return 1
-  fi
-  for f in "$state/err-eval-sec" "$state/err-apply-sec"; do
-    grep -q 'agents.plugins' "$f" || { echo "missing field name in $f:"; cat "$f"; return 1; }
-    if grep -qE "alice|$cred_mark|$tok_n|$tok_f" "$f"; then
-      echo "secret marker leaked in $f:"; cat "$f"; return 1
+    in_vm "rm -rf /tmp/agos-secret-try && mkdir -p /tmp/agos-secret-try" </dev/null || return
+    tar -C "$try" -cf - . | in_vm "tar -C /tmp/agos-secret-try -xf -" || return
+    if in_vm "agos evaluate /tmp/agos-secret-try/config" >"$state/err-eval-sec" 2>&1; then
+      echo "expected agos evaluate to refuse $field"; return 1
     fi
+    if apply "$try" >"$state/err-apply-sec" 2>&1; then
+      echo "expected agos apply to refuse $field"; return 1
+    fi
+    for f in "$state/err-eval-sec" "$state/err-apply-sec"; do
+      grep -qF "$field" "$f" || { echo "missing field name in $f"; return 1; }
+      if grep -qE "alice|$cred_mark|$tok_n|$tok_f" "$f"; then
+        echo "secret marker leaked in $f"; return 1
+      fi
+    done
+    in_vm 'test ! -s /tmp/agos-plugins/req.log' </dev/null || { echo "secret config made requests"; return 1; }
+    [[ $(system) == "$before" ]] || return 1
   done
-  in_vm 'if [[ -s /tmp/agos-plugins/req.log ]]; then echo "secret config made requests:"; cat /tmp/agos-plugins/req.log; exit 1; fi' </dev/null || return
-  [[ $(system) == "$before" ]] || return 1
 }
 
 archive_wrong_and_empty_hashes() {

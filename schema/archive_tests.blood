@@ -80,6 +80,7 @@ test "bad archive URLs and malformed repo names are refused" {
         let found = problems(m)
         assert !found.is_empty()
         assert explain(found[0]).contains("box")
+        if !url.is_empty() { assert !explain(found[0]).contains(url) }
     }
 
     for repo in ["", "onlyname", "a/b/c", "/repo", "owner/", "bad repo/name"] {
@@ -102,15 +103,16 @@ test "archive hash with control characters or trailing backslash is refused" {
 }
 
 test "archive URL credentials are refused without printing them" {
-    let m = archive_machine()
-    m.home.agents.plugins = [
-        Plugin { name: "p", archive: .Some(Archive { url: "https://alice:CREDMARK_7711@example.com/p.tar.gz", hash: VALID_HASH }) },
-    ]
-    let found = problems(m)
-    assert !found.is_empty()
-    let msg = explain(found[0])
-    assert msg.contains("box") && msg.contains("agents.plugins.p")
-    assert !msg.contains("CREDMARK_7711") && !msg.contains("alice")
+    for scheme in ["https", "HtTpS", "ftp"] {
+        let m = archive_machine()
+        let url = "$scheme://alice:CREDMARK_7711@example.com/p.tar.gz"
+        m.home.agents.plugins = [Plugin { name: "p", archive: .Some(Archive { url, hash: VALID_HASH }) }]
+        let found = problems(m)
+        assert !found.is_empty()
+        let msg = std.text.join([explain(f) for f in found], "\n")
+        assert msg.contains("box") && msg.contains("agents.plugins.p")
+        assert !msg.contains("CREDMARK_7711") && !msg.contains("alice")
+    }
 }
 
 test "secret in archive URL or hash is refused without printing it" {
@@ -130,8 +132,8 @@ test "secret in archive URL or hash is refused without printing it" {
 }
 
 test "ArchiveInvalid explain includes machine, place and detail" {
-    let u = ArchiveInvalid.BadArchiveUrl { name: "m1", place: "agents.plugins[0]", url: "ftp://x" }.explain()
-    assert u.contains("m1") && u.contains("agents.plugins[0]") && u.contains("archive URL") && !u.contains("ftp://x")
+    let u = ArchiveInvalid.BadArchiveUrl { name: "m1", place: "agents.plugins[0]" }.explain()
+    assert u.contains("m1") && u.contains("agents.plugins[0]") && u.contains("archive URL") && u.contains("https://")
 
     let cr = ArchiveInvalid.ArchiveCredentials { name: "m1", place: "agents.plugins[0]" }.explain()
     assert cr.contains("m1") && cr.contains("agents.plugins[0]") && cr.contains("credentials")
