@@ -95,6 +95,8 @@ If a database takes more than 10 seconds to start, apply with `ports` empty firs
 
 Use `sudo podman --root /var/lib/agos/containers ps` to see these services. `docker ps` shows the agent's containers.
 
+Upgrades keep old images for undo. Once no saved generation needs an image, remove it with `sudo podman --root /var/lib/agos/containers rmi NAME@sha256:…`.
+
 ## Ports
 
 Use `open_ports: [8090]` for TCP from everywhere. On a `Part` or `Service`, use `ports` for UDP, ranges or a source restriction. The same firewall rules apply to ports published by Podman. Use the port on the host. Closing it leaves existing connections open.
