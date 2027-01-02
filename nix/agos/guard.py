@@ -22,14 +22,19 @@ import contextlib
 import ctypes
 import datetime
 import fcntl
+import fnmatch
+import grp
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import secrets
 import select
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -548,19 +553,123 @@ def parse_key_line(line):
     return (f"{','.join(scope)} {key}" if scope else key, (match[3] or "").strip())
 
 
-def named_keys(system=""):
+KEY_SIG_ALGS = {
+    "ssh-rsa": {"rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"},
+    "ssh-rsa-cert-v01@openssh.com": {"rsa-sha2-512-cert-v01@openssh.com", "rsa-sha2-256-cert-v01@openssh.com", "ssh-rsa-cert-v01@openssh.com"},
+    "sk-ecdsa-sha2-nistp256@openssh.com": {"sk-ecdsa-sha2-nistp256@openssh.com", "webauthn-sk-ecdsa-sha2-nistp256@openssh.com"},
+}
+
+
+def key_type(key):
+    parts = key.split()
+    return next((parts[i] for i in range(len(parts) - 2, -1, -1) if parts[i].startswith(("ssh-", "ecdsa-", "sk-"))), parts[0] if parts else "")
+
+
+def match_pattern(pattern, value, is_addr=False):
+    matched = False
+    for item in pattern.split(","):
+        neg = item.startswith("!")
+        pat = item[1:] if neg else item
+        hit = False
+        if is_addr and "/" in pat:
+            with contextlib.suppress(ValueError):
+                hit = ipaddress.ip_address(value) in ipaddress.ip_network(pat, strict=False)
+        else:
+            hit = fnmatch.fnmatchcase(value, pat)
+        if hit:
+            if neg:
+                return False
+            matched = True
+    return matched
+
+
+def match_user(entry, user, addr):
+    if "@" in entry:
+        u_pat, h_pat = entry.split("@", 1)
+        return match_pattern(u_pat, user) and match_pattern(h_pat, addr, is_addr=True)
+    return match_pattern(entry, user)
+
+
+def agent_groups():
+    try:
+        pw = pwd.getpwnam("agent")
+    except KeyError:
+        return set()
+    groups = set()
+    with contextlib.suppress(KeyError):
+        groups.add(grp.getgrgid(pw.pw_gid).gr_name)
+    groups.update(g.gr_name for g in grp.getgrall() if "agent" in g.gr_mem)
+    return groups
+
+
+def sshd_policy(system="", addr=""):
+    """Effective sshd policy for agent from sshd -T. Returns (allowed, files, algorithms) or None on fallback."""
+    config = f"{system}/etc/ssh/sshd_config"
+    if not os.path.exists(config):
+        return None
+    addr = addr or "127.0.0.1"
+    host = "localhost" if addr == "127.0.0.1" else addr
+    sshd = shutil.which("sshd") or ("/usr/sbin/sshd" if os.access("/usr/sbin/sshd", os.X_OK) else "sshd")
+    done = run(sshd, "-T", "-f", config, "-C", f"user=agent,host={host},addr={addr}")
+    if done.returncode != 0 or not done.stdout:
+        say(f"sshd -T failed for {config}: {(done.stderr or '').strip() or done.returncode}; falling back to reading the file")
+        return None
+    opts, lists = {}, {"allowusers": [], "denyusers": [], "allowgroups": [], "denygroups": []}
+    for line in done.stdout.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) < 2:
+            continue
+        key, val = parts[0].lower(), parts[1].strip()
+        if key in lists:
+            lists[key].extend(val.split())
+        else:
+            opts[key] = val
+    if opts.get("pubkeyauthentication", "yes").lower() == "no":
+        return False, [], set()
+    methods = opts.get("authenticationmethods", "any").lower().split()
+    if "any" not in methods and "publickey" not in methods:
+        return False, [], set()
+    if any(match_user(p, "agent", addr) for p in lists["denyusers"]):
+        return False, [], set()
+    if lists["allowusers"] and not any(match_user(p, "agent", addr) for p in lists["allowusers"]):
+        return False, [], set()
+    if lists["denygroups"] or lists["allowgroups"]:
+        groups = agent_groups()
+        if any(match_pattern(p, g) for p in lists["denygroups"] for g in groups):
+            return False, [], set()
+        if lists["allowgroups"] and not any(match_pattern(p, g) for p in lists["allowgroups"] for g in groups):
+            return False, [], set()
+    files = opts.get("authorizedkeysfile", ".ssh/authorized_keys .ssh/authorized_keys2").split()
+    if files == ["none"]:
+        return False, [], set()
+    algs = set(opts["pubkeyacceptedalgorithms"].split(",")) if "pubkeyacceptedalgorithms" in opts else None
+    return True, files, algs
+
+
+def named_keys(system="", addr=""):
     """The keys that sshd takes for the agent, without ours, each with its comment. Or those that it will take in another system."""
+    policy = sshd_policy(system, addr)
+    if policy is not None:
+        allowed, files, algs = policy
+        if not allowed:
+            return {}
+    else:
+        files = [f for line in (re.findall(r"(?mi)^AuthorizedKeysFile\s+(.*)$", read(f"{system}/etc/ssh/sshd_config")) or [".ssh/authorized_keys"]) for f in line.split()]
+        algs = None
     found = {}
-    for files in re.findall(r"(?mi)^AuthorizedKeysFile\s+(.*)$", read(f"{system}/etc/ssh/sshd_config")) or [".ssh/authorized_keys"]:
-        for file in files.split():
-            path = Path("/home/agent", file.replace("%h", "/home/agent").replace("%u", "agent"))
-            if path.parts[1] == "etc":
-                path = Path(f"{system}{path}")
-            elif RUN in path.parents or os.path.realpath(path).startswith("/nix/store/"):
-                # A home profile can link this file, but sshd refuses a file in a folder that a group can write, like the store.
-                continue
-            for line in read(path).splitlines():
-                if parsed := parse_key_line(line):
+    for file in files:
+        if file == "none":
+            continue
+        path = Path("/home/agent", file.replace("%%", "%").replace("%h", "/home/agent").replace("%u", "agent"))
+        if path.parts[1] == "etc":
+            path = Path(f"{system}{path}")
+        elif RUN in path.parents or os.path.realpath(path).startswith("/nix/store/"):
+            # A home profile can link this file, but sshd refuses a file in a folder that a group can write, like the store.
+            continue
+        for line in read(path).splitlines():
+            if parsed := parse_key_line(line):
+                ktype = key_type(parsed[0])
+                if algs is None or (KEY_SIG_ALGS.get(ktype) or {ktype}) & algs:
                     found[parsed[0]] = parsed[1]
     return found
 
@@ -665,7 +774,7 @@ def unmeasured(why):
 
 def look_now(before, held):
     system = os.path.realpath(CURRENT)
-    now = {"at": uptime(), "boot": read(BOOT), "system": system, "cards": cards(), "others": {}, "routers": [], "keys": sorted(named_keys()), "own": None,
+    now = {"at": uptime(), "boot": read(BOOT), "system": system, "cards": cards(), "others": {}, "routers": [], "keys": [], "proven": False, "own": None,
            # Only an older release without agos-guard of its own cannot know the folder of our key.
            "knows": str(RUN) in read("/etc/ssh/sshd_config"), "older": not os.path.lexists(f"{system}/sw/bin/agos-guard")}
     routes = defaults()
@@ -684,10 +793,13 @@ def look_now(before, held):
         address = before["client"] if before else came[-1][2] if came else ""
         way = run("ip", "route", "get", address).returncode if address else 2
         now["client"] = address if way == 0 else None if way in (124, 127) else ""
+        keys = sorted(named_keys("", address or (ours[0] if ours else "")))
         if not before:
-            proven = known_to_work(now["keys"], {key for _, key, _ in came})
+            proven = known_to_work(keys, {key for _, key, _ in came})
             now["proven"] = bool(proven)
-            now["keys"] = proven or now["keys"]
+            now["keys"] = proven or keys
+        else:
+            now["keys"] = keys
 
     close()
     (RUN / "keys").mkdir(mode=0o755, exist_ok=True)
@@ -722,10 +834,13 @@ def guess():
     found, routes = cards(), defaults()
     for card in found.values():
         card["logins"] = dict.fromkeys(card["addresses"], 2) if card["up"] and card["carrier"] else {}
-    mine = sorted(named_keys())
+    came = logins(None)[0]
+    addr = (came[-1][2] if came else "") or next((a for c in found.values() for a in c["addresses"].values()), "")
+    mine = sorted(named_keys("", addr))
+    proven = known_to_work(mine, {key for _, key, _ in came})
     return {"measured": True, "guessed": True, "own": 2, "cards": found, "others": {}, "client": "", "default": sorted(routes),
             "routers": [r for family in routes.values() for r in family if r[1] and router(*r)],
-            "keys": known_to_work(mine, {key for _, key, _ in logins(None)[0]}) or mine}
+            "proven": bool(proven), "keys": proven or mine}
 
 
 def yes(level):
@@ -925,7 +1040,8 @@ def begin(new, by):
     # Only what was made since the last good one.
     changes = [] if new == trial["good"] else [*(c for c in trial["changes"] if c != new), new]
     wait = os.environ.get("AGOS_GUARD_WAIT")
-    had, stay = named_keys(current), named_keys(new)
+    addr = trial["ways"].get("client") or next((a for c in trial["ways"]["cards"].values() for a in c["addresses"].values()), "")
+    had, stay = named_keys(current, addr), named_keys(new, addr)
     now = uptime()
     seen = float(read(SEEN) or 0) if old else 0
     key_since = old["key_since"] if old and old.get("key_since") and seen <= old["key_since"] else now

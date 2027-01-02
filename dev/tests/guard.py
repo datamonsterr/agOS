@@ -414,7 +414,7 @@ def keys_of_a_fleet():
         m = Machine(keys={at: [KEYS[name] for name in names] for at, names in ((GOOD, systems["good"]), (BAD, systems["first"]), (OTHER, systems.get("second", ())))})
         real = m.ways
         m.ways = lambda can: {**real(can), "others": {"b": (2 if KEYS["old"] in m.keys[m.system()] else 1, [])}}
-        g.named_keys = lambda system="": {key: "" for key in m.keys[system or m.system()]}
+        g.named_keys = lambda system="", *_: {key: "" for key in m.keys[system or m.system()]}
         m.until = m.now + 2000
         SAID.clear()
         return m
@@ -1576,7 +1576,7 @@ def successive_applies_do_not_extend_lockout():
     """Successive applies without a proven login must not move the deadline of an ongoing loss past 90 s."""
     m = Machine(refuses=[BAD, OTHER], fault="key", keys={GOOD: [KEYS["old"]], BAD: [KEYS["wrong"]], OTHER: [KEYS["wrong"]]})
     real_named = g.named_keys
-    g.named_keys = lambda system="": dict.fromkeys(m.keys[system or m.system()], "laptop")
+    g.named_keys = lambda system="", *_: dict.fromkeys(m.keys[system or m.system()], "laptop")
     try:
         m.enter()
         trial_of(m, BAD)
@@ -1863,10 +1863,101 @@ def first_upgrade_from_older_release():
         check(f"repair replacing keys is not rolled back ({older=})", end == "over" and m.system() == BAD and not m.activations, (older, end, m.system(), m.activations))
 
 
+def sshd_policy_filters_owner_keys():
+    """Owner keys count only when sshd -T accepts their algorithm and user/group/method policy for the client address."""
+    sshd = shutil.which("sshd") or ("/usr/sbin/sshd" if os.access("/usr/sbin/sshd", os.X_OK) else None)
+    check("sshd binary available for policy test", bool(sshd), sshd)
+    if not sshd:
+        return
+    case_dir = Path(tempfile.mkdtemp(dir=root))
+    host_key = case_dir / "host_ed25519"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(host_key)], check=True)
+    ecdsa_key = "ecdsa-sha2-nistp256 " + base64.b64encode(b"ecdsa-owner").decode()
+    rsa_key = "ssh-rsa " + base64.b64encode(b"rsa-owner").decode()
+    ed_key = KEYS["old"]
+
+    def make_sys(name, cfg_extra, auth_text):
+        folder = case_dir / name
+        (folder / "etc/ssh/authorized_keys.d").mkdir(parents=True, exist_ok=True)
+        auth_line = "" if "AuthorizedKeysFile" in cfg_extra else "AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\n"
+        (folder / "etc/ssh/sshd_config").write_text(f"HostKey {host_key}\n{auth_line}{cfg_extra}\n")
+        (folder / "etc/ssh/authorized_keys.d/agent").write_text(auth_text)
+        return str(folder)
+
+    # Use real_run so sshd -T actually executes.
+    Machine()
+    g.run = real_run
+    # 1. PubkeyAcceptedAlgorithms ssh-ed25519 excludes ECDSA owner key.
+    s_ecdsa_ok = make_sys("ecdsa-ok", "", f"{ecdsa_key} laptop\n")
+    s_ecdsa_bad = make_sys("ecdsa-bad", "PubkeyAcceptedAlgorithms ssh-ed25519", f"{ecdsa_key} laptop\n")
+    check("default sshd accepts ECDSA owner key", ecdsa_key in g.named_keys(s_ecdsa_ok), g.named_keys(s_ecdsa_ok))
+    check("PubkeyAcceptedAlgorithms ssh-ed25519 excludes ECDSA owner key", ecdsa_key not in g.named_keys(s_ecdsa_bad), g.named_keys(s_ecdsa_bad))
+    # 2. Opposite fault: RSA key signs with rsa-sha2-256/512 and stays accepted under default OpenSSH, excluded when only ed25519 is allowed.
+    s_rsa_ok = make_sys("rsa-ok", "", f"{rsa_key} rsa\n")
+    s_rsa_bad = make_sys("rsa-bad", "PubkeyAcceptedAlgorithms ssh-ed25519", f"{rsa_key} rsa\n")
+    check("default sshd accepts ssh-rsa via rsa-sha2-*", rsa_key in g.named_keys(s_rsa_ok), g.named_keys(s_rsa_ok))
+    check("PubkeyAcceptedAlgorithms ssh-ed25519 excludes ssh-rsa", rsa_key not in g.named_keys(s_rsa_bad), g.named_keys(s_rsa_bad))
+    # 3. PubkeyAuthentication no, AuthenticationMethods publickey,password, AllowUsers/DenyUsers, AuthorizedKeysFile none.
+    for label, extra, addr, want in (
+        ("PubkeyAuthentication no", "PubkeyAuthentication no", "192.0.2.9", False),
+        ("AuthenticationMethods publickey,password", "AuthenticationMethods publickey,password", "192.0.2.9", False),
+        ("AuthenticationMethods publickey", "AuthenticationMethods publickey", "192.0.2.9", True),
+        ("DenyUsers agent", "DenyUsers agent", "192.0.2.9", False),
+        ("AllowUsers root", "AllowUsers root", "192.0.2.9", False),
+        ("AllowUsers agent@192.0.2.0/24 match", "AllowUsers agent@192.0.2.0/24", "192.0.2.9", True),
+        ("AllowUsers agent@192.0.2.0/24 miss", "AllowUsers agent@192.0.2.0/24", "198.51.100.9", False),
+        ("AuthorizedKeysFile none", "AuthorizedKeysFile none", "192.0.2.9", False),
+        ("Match Address denies pubkey", "Match Address 192.0.2.9\n  PubkeyAuthentication no", "192.0.2.9", False),
+        ("Match Address allows other addr", "Match Address 192.0.2.9\n  PubkeyAuthentication no", "198.51.100.9", True),
+    ):
+        s = make_sys("pol-" + "".join(c if c.isalnum() else "-" for c in label), extra, f"{ed_key} laptop\n")
+        got = ed_key in g.named_keys(s, addr)
+        check(f"sshd -T {label}", got is want, (label, got))
+    real_groups = g.agent_groups
+    g.agent_groups = lambda: {"users", "wheel"}
+    try:
+        for label, extra, want in (
+            ("DenyGroups wheel", "DenyGroups wheel", False),
+            ("AllowGroups wheel", "AllowGroups wheel", True),
+            ("AllowGroups admins", "AllowGroups admins", False),
+        ):
+            s = make_sys("grp-" + "".join(c if c.isalnum() else "-" for c in label), extra, f"{ed_key} laptop\n")
+            check(f"sshd -T {label}", (ed_key in g.named_keys(s, "192.0.2.9")) is want, label)
+    finally:
+        g.agent_groups = real_groups
+    # 4. Fallback when sshd -T fails: logs warning and falls back to reading file (no silent pass).
+    s_broken = case_dir / "broken-sshd"
+    (s_broken / "etc/ssh/authorized_keys.d").mkdir(parents=True, exist_ok=True)
+    (s_broken / "etc/ssh/sshd_config").write_text("AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\nNoSuchOption yes\n")
+    (s_broken / "etc/ssh/authorized_keys.d/agent").write_text(f"{ed_key} laptop\n")
+    SAID.clear()
+    got = g.named_keys(str(s_broken))
+    check("sshd -T failure warns and falls back", ed_key in got and any("sshd -T" in s for s in SAID), (got, SAID[-3:]))
+    # 5. Full model sequence (Finding 2 repro): guard's Ed25519 probe gets level 2, but candidate rejects owner's ECDSA key -> must roll back!
+    m = Machine(current=s_ecdsa_ok, default=s_ecdsa_ok)
+    m.run = lambda *c, **k: real_run(*c, **k) if c and os.path.basename(c[0]) == "sshd" else Machine.run(m, *c, **k)
+    g.run = m.run
+    m.keys = {s_ecdsa_ok: sorted(g.named_keys(s_ecdsa_ok)), s_ecdsa_bad: sorted(g.named_keys(s_ecdsa_bad))}
+    m.logins_.append((m.time(), g.fingerprint(ecdsa_key), "192.0.2.9"))
+    trial_of(m, s_ecdsa_bad)
+    end = m.watch(1000)
+    check("candidate refusing owner ECDSA key rolls back even when guard probe passes", end == "over" and m.system() == s_ecdsa_ok and m.activations >= 1, (end, m.system(), m.activations))
+    # 6. Opposite fault in model: RSA owner key under default config stays live.
+    m = Machine(current=s_rsa_ok, default=s_rsa_ok)
+    m.run = lambda *c, **k: real_run(*c, **k) if c and os.path.basename(c[0]) == "sshd" else Machine.run(m, *c, **k)
+    g.run = m.run
+    s_rsa_ok2 = make_sys("rsa-ok2", "", f"{rsa_key} rsa\n")
+    m.keys = {s_rsa_ok: sorted(g.named_keys(s_rsa_ok)), s_rsa_ok2: sorted(g.named_keys(s_rsa_ok2))}
+    m.logins_.append((m.time(), g.fingerprint(rsa_key), "192.0.2.9"))
+    trial_of(m, s_rsa_ok2)
+    end = m.watch(1000)
+    check("healthy RSA owner key stays live", end == "over" and m.system() == s_rsa_ok2 and not m.activations, (end, m.system(), m.activations))
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
