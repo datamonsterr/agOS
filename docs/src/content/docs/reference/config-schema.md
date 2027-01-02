@@ -384,6 +384,20 @@ With any profile MCP server, Claude Code replaces `CLAUDE_CODE_PLUGIN_DIRS`, so 
 
 For secrets use `Key { name: "Authorization", from: "MY_TOKEN", before: "Bearer " }`. The agent reads `MY_TOKEN` at startup. Use exactly `"Bearer "` for Authorization and no prefix for other HTTP headers. Program variables can have any prefix. Keep secrets out of the public config, including `shell.env`. `agos check` warns about variables missing from the agent's login shell. When keys change, run `opencode service stop` before starting OpenCode again. A reload keeps the old environment.
 
+#### Plugins and archives
+
+`Plugin { name, from, archive, agents }` installs a plugin from a folder under the config or from a public `Archive { url, hash }` (or `github("owner/repo", REV, HASH)` with a 40-hex commit SHA). `Folder` and `Skill` accept `archive` too; when set, `from` is a subfolder inside the archive.
+
+```blood
+let repo = github("owner/plug", "0123456789abcdef0123456789abcdef01234567", "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=")
+h.agents.plugins = [Plugin { name: "demo", from: "plugins/demo", archive: .Some(repo), agents: [.Claude, .Codex, .OpenCode] }]
+h.agents.skills = [Skill { name: "arch-skill", from: "skills/s", archive: .Some(repo) }]
+```
+
+Only public archives are supported: there are no keys for private repositories. `hash` is the Nix SRI hash (`sha256-...=`) of the unpacked files; an empty or wrong hash fails before any change and prints the right one. Once unpacked into the store, re-applying or undoing needs no network.
+
+**Hooks and MCP servers of a plugin run as `agent`.** Claude Code loads the plugin folder directly through `CLAUDE_CODE_PLUGIN_DIRS` (if it has a `.claude-plugin/plugin.json`, Claude Code uses the name from there rather than `Plugin.name`). For Codex and OpenCode, agOS unpacks its skills, commands, subagents, MCP servers and (for Codex) supported `command` hooks, and prints what a program cannot load. Leave a program out of `agents` to avoid name conflicts; `agos` is reserved.
+
 ## Service
 
 `schema/service.blood` defines it. Only `name` and `run` have no default.
