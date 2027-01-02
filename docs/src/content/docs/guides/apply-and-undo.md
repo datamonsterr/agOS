@@ -74,5 +74,5 @@ What it cannot do for you:
   - When the switch back itself hangs or is slow, it is ended after 20 seconds and tried again with twice the time, until it works: up to 145 seconds with a second attempt, and more with a third.
 - A home profile cannot bring `~/.ssh/authorized_keys`. SSH refuses a file that is a link into the Nix store. Put the keys into the config of the machine.
 - Only addresses and routes that somebody set by hand are put back. DHCP is asked again.
-- It takes back changes to the `INPUT` chain. Rules in nftables or other chains only go away with a restart.
+- It repairs the `INPUT` chain only when SSH is still refused after going back, so rules of Docker or Tailscale are left alone when not needed; a rule that a program added itself can therefore stay, as after any undo, until a restart. Rules in nftables or other chains also go away only with a restart.
 - Apply refuses a change when the disk has less than 16 MB left, because going back needs them.
