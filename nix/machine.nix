@@ -176,6 +176,12 @@ in
     pkgs.dejavu_fonts
     pkgs.noto-fonts-color-emoji
   ];
+  # The NixOS aliases bind more strongly than a <prefer> in the machine's conf.d.
+  fonts.fontconfig.defaultFonts = {
+    sansSerif = [ ];
+    serif = [ ];
+    monospace = [ ];
+  };
   environment.etc.fonts.enable = false;
   environment.etc."fonts/fonts.conf".source = "${fonts}/fonts.conf";
   environment.etc."fonts/2.11".source = "${fonts}/2.11";
