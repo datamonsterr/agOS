@@ -22,7 +22,12 @@ take_lock() {
   until flock 9 && [[ -z $(find /run/agos-guard/first -mmin -2 2>/dev/null) ]]; do flock -u 9; sleep 0.2; done
 }
 # agos-apply has the lock already, in the same file number. Verify FD 9 actually holds it.
-has_activate_lock /run/agos-activate.lock || take_lock
+# Only agos-guard --back --unlocked may continue without it when an unkillable holder hangs in the kernel.
+if [[ $what == --back && ${3:-} == --unlocked ]]; then
+  say "continuing rollback without the switch lock"
+else
+  has_activate_lock /run/agos-activate.lock || take_lock
+fi
 profile=/nix/var/nix/profiles/system
 old=$(realpath /run/current-system)
 default=$(realpath "$profile")

@@ -317,6 +317,15 @@ if is "$root/run/current-system" "$root/good" && grep -q "systemctl restart" "$r
   cat "$root/said"
   failed=1
 fi
+# An unkillable shared-lock holder cannot block emergency --back --unlocked.
+root=$dir/unlocked
+machine "$root" same
+(exec 8>"$root/run/agos-activate.lock"; flock -s 8; ROOT=$root BAD=none HOW=works AGOS_MENU=1 PATH=$dir/commands:$PATH timeout 15 bash "$root/activate" --back "$root/good" --unlocked >"$root/said" 2>&1)
+if is "$root/run/current-system" "$root/good" && grep -q "continuing rollback without the switch lock" "$root/said"; then echo "ok: --back --unlocked proceeds past a stuck lock"; else
+  wrong "--back --unlocked was blocked by a held lock"
+  cat "$root/said"
+  failed=1
+fi
 # The guard refuses a change. That says nothing about the release, so the updater must try it again: 3.
 root=$dir/refuses
 machine "$root" same

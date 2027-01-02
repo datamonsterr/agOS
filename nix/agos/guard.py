@@ -1138,7 +1138,7 @@ def owner(fd):
     """Who took the lock of the switch that this open file has. Its children have it too, and it can be gone itself."""
     with contextlib.suppress(OSError):
         if os.readlink(fd) == str(SWITCH_LOCK):
-            found = re.search(r"\bFLOCK\s+ADVISORY\s+WRITE\s+(\d+)", Path(str(fd).replace("/fd/", "/fdinfo/")).read_text())
+            found = re.search(r"\bFLOCK\s+ADVISORY\s+(?:WRITE|READ)\s+(\d+)", Path(str(fd).replace("/fd/", "/fdinfo/")).read_text())
             return int(found[1]) if found else None
     return None
 
@@ -1172,8 +1172,12 @@ def take_switch_lock(trial, patience):
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(pid, signal.SIGKILL)
             if uptime() >= until + 1:
+                with contextlib.suppress(BlockingIOError):
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return file
                 say("who has the lock of the switch was ended, and does not go away")
-                return file
+                file.close()
+                return False
         last = now
         heartbeat()
         time.sleep(0.2)
@@ -1184,7 +1188,7 @@ def alone(judged, patience):
     """The lock of the switch and the trial, or nothing when it is not the one any more that was judged."""
     file = take_switch_lock(judged, patience)
     try:
-        trial = load() if file else None
+        trial = load() if file is not None else None
         yield file, trial if trial and trial["since"] == judged["since"] else None
     finally:
         if file:
@@ -1208,14 +1212,19 @@ def go(step, trial, file, why, spare, lost):
         most = min(BACK * 2 ** trial["attempts"], TRIAL)
         trial["attempts"] += 1
         save(trial)
-        # The number that agos-activate expects when somebody has the lock for it. Afterwards it is only reserved again:
-        # a second number would keep the lock when "file" is closed, and nobody could ever switch again.
-        os.dup2(file.fileno(), 9)
-        try:
-            done = run(str(TOOLS / "agos-activate"), "--back", trial["want"], seconds=most,
-                       env={**os.environ, "AGOS_LOCKED": "1", "AGOS_STEP": str(max(8, most // 3)), "AGOS_MENU": "1" if trial["menu"] else ""}, pass_fds=(9,))
-        finally:
-            reserve_number()
+        env = {**os.environ, "AGOS_STEP": str(max(8, most // 3)), "AGOS_MENU": "1" if trial["menu"] else ""}
+        if file:
+            # The number that agos-activate expects when somebody has the lock for it. Afterwards it is only reserved again:
+            # a second number would keep the lock when "file" is closed, and nobody could ever switch again.
+            os.dup2(file.fileno(), 9)
+            try:
+                done = run(str(TOOLS / "agos-activate"), "--back", trial["want"], seconds=most,
+                           env={**env, "AGOS_LOCKED": "1"}, pass_fds=(9,))
+            finally:
+                reserve_number()
+        else:
+            env.pop("AGOS_LOCKED", None)
+            done = run(str(TOOLS / "agos-activate"), "--back", trial["want"], "--unlocked", seconds=most, env=env)
         say((done.stdout + done.stderr).strip())
     if trial["want"] == trial["good"]:
         with within(max(AFTER, spare - uptime())):

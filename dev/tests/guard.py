@@ -1989,10 +1989,70 @@ def restricted_logins_do_not_defer_rollback():
     check("interactive key login keeps good change", end == "over" and m.system() == BAD and not m.activations, (end, m.system(), m.activations))
 
 
+def shared_lock_holder_and_unlocked_fallback():
+    """Shared (LOCK_SH) holders must be found and ended like exclusive ones, and take_switch_lock() must never return an unlocked fd."""
+    # 1. Real child holding LOCK_SH and stopped with SIGSTOP.
+    m = Machine(refuses=[BAD])
+    m.until = m.now + 1000
+    holder = subprocess.Popen(
+        [sys.executable, "-c", "import fcntl,sys,time; f=open(sys.argv[1],'r+'); fcntl.flock(f, fcntl.LOCK_SH); print(1, flush=True); time.sleep(60)", g.SWITCH_LOCK.as_posix()],
+        stdout=subprocess.PIPE,
+    )
+    holder.stdout.readline()
+    os.kill(holder.pid, g.signal.SIGSTOP)
+    try:
+        trial_of(m, BAD)
+        trial = g.load()
+        check("shared lock holder is found by holders()", g.holders() == {holder.pid: holder.pid}, g.holders())
+        g.holders, real_h = lambda: {holder.pid: holder.pid} if holder.poll() is None else {}, g.holders
+        slept = m.sleep
+        m.sleep = lambda seconds: (real_sleep(0.01), slept(seconds))
+        try:
+            file = g.take_switch_lock(trial, m.now + 3)
+        finally:
+            g.holders, m.sleep = real_h, slept
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            holder.wait(0.5)
+        check("stopped shared lock holder was killed", holder.poll() is not None, holder.poll())
+        check("take_switch_lock returned a real file", bool(file) and hasattr(file, "fileno"), file)
+        if file and hasattr(file, "fileno"):
+            fdinfo = Path(f"/proc/{os.getpid()}/fdinfo/{file.fileno()}").read_text()
+            check("returned fd really holds exclusive FLOCK WRITE", "FLOCK" in fdinfo and "WRITE" in fdinfo, fdinfo)
+            file.close()
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(holder.pid, g.signal.SIGKILL)
+        holder.wait()
+
+    # 2. Unkillable holder (simulated by g.holders = dict while a real fd holds LOCK_SH):
+    # take_switch_lock must NOT return an unlocked fd, and go() must pass --unlocked without AGOS_LOCKED.
+    m = Machine(refuses=[BAD])
+    m.until = m.now + 1000
+    trial_of(m, BAD)
+    trial = g.load()
+    with open(g.SWITCH_LOCK, "r+") as held_fd:
+        g.fcntl.flock(held_fd, g.fcntl.LOCK_SH)
+        real_h = g.holders
+        g.holders = dict
+        try:
+            res = g.take_switch_lock(trial, m.now + 1)
+        finally:
+            g.holders = real_h
+        check("unkillable lock does not return an unlocked file object", res is False, repr(res))
+        seen = []
+        m.run = lambda *c, **k: (seen.append((c, k.get("env", {}), k.get("pass_fds"))), Machine.run(m, *c, **k))[1]
+        g.run = m.run
+        g.go("back", trial, res, "no login", 0, True)
+        act = next((item for item in seen if item[0] and item[0][0].endswith("agos-activate")), None)
+        check("go() uses --back <want> --unlocked without AGOS_LOCKED when lock unavailable",
+              act is not None and act[0][1:] == ("--back", GOOD, "--unlocked") and "AGOS_LOCKED" not in act[1] and not act[2],
+              (act[0], "AGOS_LOCKED" in act[1], act[2]) if act else None)
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)
