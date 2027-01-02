@@ -4,6 +4,15 @@ priv fn mounts_store() needs { std.sys.Fs } fails { std.sys.IoError } {
     store()?
     std.sys.Fs.make_dir_all("/nix/store/00000000000000000000000000000004-mdadm/bin")?
     std.sys.write_text("/nix/store/00000000000000000000000000000004-mdadm/bin/mdadm", "mdadm")?
+    std.sys.Fs.make_dir_all("/nix/store/00000000000000000000000000000004-mdadm/lib/udev/rules.d")?
+    std.sys.write_text(
+        "/nix/store/00000000000000000000000000000004-mdadm/lib/udev/rules.d/63-md-raid-arrays.rules",
+        "KERNEL==\"md*\", SYMLINK+=\"md/$$env{MD_DEVNAME}\"\n",
+    )?
+    std.sys.write_text(
+        "/nix/store/00000000000000000000000000000004-mdadm/lib/udev/rules.d/64-md-raid-assembly.rules",
+        "ACTION==\"add|change\", RUN+=\"mdadm --incremental $$devnode\"\n",
+    )?
     std.sys.Fs.make_dir_all("/nix/store/00000000000000000000000000000005-nfs-utils/bin")?
     std.sys.write_text("/nix/store/00000000000000000000000000000005-nfs-utils/bin/mount.nfs", "nfs")?
     std.sys.Fs.make_dir_all("/nix/store/00000000000000000000000000000006-cifs-utils/bin")?
@@ -95,6 +104,16 @@ test "mount path with dash is escaped in unit name, wants link and agos/mounts (
         assert unit.contains("Where=/srv/my-data\n")
         assert leaf_of(t, "units/multi-user.target.wants/$name")? == .Link { to: "../$name" }
         assert text_of(t, "agos/mounts")?.lines().contains(name)
+
+        let pct = machine([])
+        pct.parts = [fleet.Part { mounts: [
+            fleet.Mount { to: "/srv/100%data", from: "/srv/src%dir", options: "comment=50%" },
+        ] }]
+        let tp = tree(BASE, pct, mounts_index(), [], Map.new())?
+        let punit = text_of(tp, "units/srv-100\\x25data.mount")?
+        assert punit.contains("What=/srv/src%%dir\n")
+        assert punit.contains("Where=/srv/100%%data\n")
+        assert options_of(punit) == ["bind", "comment=50%%", "nofail"]
     }
 }
 
@@ -201,11 +220,17 @@ test "raid part and mount include mdadm, oneshot service with Wants and no incre
         assert !raid_unit.is_empty()
         assert text_of(t, "agos/mounts")?.lines().contains(raid_unit)
         assert text_of(t, "agos/tools")?.lines().contains("mdadm")
+        assert t.leaves.contains("etc/udev/rules.d/63-md-raid-arrays.rules")
+        assert !t.leaves.contains("etc/udev/rules.d/64-md-raid-assembly.rules")
         let has_incremental = false
         t.leaves.for_each { path, l =>
-            if path.starts_with("etc/udev/rules.d/") && l is .File { bytes, .. } {
-                if std.text.from_utf8_lossy(bytes.view_of()).contains("--incremental") {
+            if path.starts_with("etc/udev/rules.d/") {
+                if l is .File { bytes, .. } && std.text.from_utf8_lossy(bytes.view_of()).contains("--incremental") {
                     has_incremental = true
+                }
+                if l is .Link { to } {
+                    let text: Option<str> = try std.sys.Fs.read_text(to)
+                    if text is .Some(body) && body.contains("--incremental") { has_incremental = true }
                 }
             }
         }
@@ -233,8 +258,9 @@ test "Swap.Memory writes zram-size=1024 and all swap lines raise zz-agos-swap.co
             .Memory { gb: 1 },
         ]
         let t = tree(BASE, m, mounts_index(), [], Map.new())?
-        let zram = text_of(t, "etc/systemd/zram-generator.conf")?
+        let zram = text_of(t, "files/systemd/zram-generator.conf")?
         assert zram.lines().contains("zram-size=1024")
+        assert leaf_of(t, "etc/systemd/zram-generator.conf")? is .Link { to } && to.ends_with("/files/systemd/zram-generator.conf")
         for unit in ["user.slice", "machine.slice", "agos.slice", "nix-daemon.service"] {
             let dropin = text_of(t, "units/$unit.d/zz-agos-swap.conf")?
             assert dropin.contains("MemorySwapMax=7G\n")

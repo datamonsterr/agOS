@@ -107,6 +107,7 @@ for _ in $(seq 1 75); do
   sleep 0.2
 done
 if ! mountpoint -q /srv/nfs; then echo "/srv/nfs is not mounted"; exit 1; fi
+if [[ ! -L /run/current-system/sw/bin/mount.cifs ]]; then echo "missing /run/current-system/sw/bin/mount.cifs link"; exit 1; fi
 got=$(cat /srv/nfs/token)
 if [[ $got != nfs-42 ]]; then echo "nfs token=$got want=nfs-42"; exit 1; fi
 EOF
@@ -122,6 +123,8 @@ for _ in $(seq 1 75); do
   sleep 0.2
 done
 if ! mountpoint -q /srv/nfs; then echo "/srv/nfs is not mounted before silencing"; exit 1; fi
+opts=$(findmnt -no OPTIONS /srv/nfs)
+if [[ ,$opts, != *,hard,* ]]; then echo "/srv/nfs options=$opts want hard"; exit 1; fi
 sleep 300 </srv/nfs/token >/dev/null 2>&1 &
 pid=$!
 echo "$pid" >/run/agos-nfs-holder.pid
@@ -147,7 +150,7 @@ EOF
   # 3. Remove mount while silent AND busy (must use /proc/PID/fd, not fuser -m).
   config_net_mounts "" '["nfs-utils"]' >"$state/rm-silent" 2>&1 || { cat "$state/rm-silent"; return 1; }
   check_apply_ms 5 "$state/rm-silent" "mount removal while silent and busy" || return
-  grep -q 'after a restart' "$state/rm-silent" || { echo "removal did not say 'after a restart'"; cat "$state/rm-silent"; return 1; }
+  grep -F '/srv/nfs' "$state/rm-silent" | grep -qF 'after a restart' || { echo "removal did not name /srv/nfs with 'after a restart'"; cat "$state/rm-silent"; return 1; }
   if ! grep -qE "(^|[^0-9])${pid}([^0-9]|$)" "$state/rm-silent"; then
     echo "removal did not name holder PID $pid"
     cat "$state/rm-silent"

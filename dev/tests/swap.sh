@@ -137,7 +137,7 @@ resize_disk_zram_restart_and_undo() {
   local swapfile1 swapfile2 disk_uuid missing_swap
   swapfile1=$(in_vm 'cat /run/agos-test-swapfile') || return
   in_vm 'sudo agos undo' </dev/null >"$state/undo" 2>&1 || { cat "$state/undo"; return 1; }
-  grep -q 'restart' "$state/undo" || { echo "undo did not say swap leaves after restart"; cat "$state/undo"; return 1; }
+  grep -F -- "$swapfile1" "$state/undo" | grep -qF 'after a restart' || { echo "undo did not name $swapfile1 with 'after a restart'"; cat "$state/undo"; return 1; }
   check_swap_limits 1073741824 || return
 
   # Prepare a swap disk (loop file with UUID) and test .File (new size) + .Disk + .Memory.
@@ -220,7 +220,7 @@ EOF
 
   # Remove all swap and restart: limits return immediately, file disappears after restart.
   config_swap "" >"$state/swap-off" 2>&1 || { cat "$state/swap-off"; return 1; }
-  grep -q 'restart' "$state/swap-off" || { echo "removing swap did not say after restart"; cat "$state/swap-off"; return 1; }
+  grep -F -- "$swapfile2" "$state/swap-off" | grep -qF 'after a restart' || { echo "removing swap did not name $swapfile2 with 'after a restart'"; cat "$state/swap-off"; return 1; }
   check_swap_limits 1073741824 || return
   halt
   up "$(<"$state/vm")" || return

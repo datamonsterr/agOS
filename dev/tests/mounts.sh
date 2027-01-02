@@ -121,7 +121,7 @@ EOF
 }
 
 mount_image_folder_lvm_and_raid() {
-  local img_uuid raid_uuid path
+  local img_uuid raid_uuid path old_id
   img_uuid=$(in_vm "cat $work_dir/img.uuid") || return
   raid_uuid=$(in_vm "cat $work_dir/raid.uuid") || return
   path=$(tool_path)
@@ -157,7 +157,14 @@ if ! grep -qE 'Active Devices[[:space:]]*:[[:space:]]*2$' <<<"\$detail"; then
 fi
 state=\$(systemctl show -P ActiveState mount-user.service)
 if [[ \$state != active ]]; then echo "mount-user.service state=\$state want=active"; exit 1; fi
+if grep -rFq -- '--incremental' /etc/udev/rules.d 2>/dev/null; then
+  echo "found --incremental in /etc/udev/rules.d:"
+  grep -rnF -- '--incremental' /etc/udev/rules.d || true
+  exit 1
+fi
 EOF
+  old_id=$(in_vm 'systemctl show -P InvocationID mount-user.service') || return
+  [[ -n $old_id ]] || { echo "empty InvocationID for mount-user.service before change"; return 1; }
 
   # Changing a mount must bring back a service with RequiresMountsFor= on it.
   config_mounts "
@@ -180,10 +187,12 @@ wait_mount /srv/bind 15
 got=\$(cat /srv/bind/token)
 if [[ \$got != bind2-42 ]]; then echo "/srv/bind token=\$got want=bind2-42"; exit 1; fi
 for _ in \$(seq 1 50); do
-  if [[ \$(systemctl show -P ActiveState mount-user.service) == active ]]; then exit 0; fi
+  state=\$(systemctl show -P ActiveState mount-user.service)
+  new_id=\$(systemctl show -P InvocationID mount-user.service)
+  if [[ \$state == active && -n \$new_id && \$new_id != "$old_id" ]]; then exit 0; fi
   sleep 0.2
 done
-echo "mount-user.service was not restarted after /srv/bind changed: \$(systemctl show -P ActiveState mount-user.service)"
+echo "mount-user.service was not restarted after /srv/bind changed: state=\$(systemctl show -P ActiveState mount-user.service) old=$old_id new=\$(systemctl show -P InvocationID mount-user.service)"
 exit 1
 EOF
 }
@@ -307,7 +316,7 @@ if ! kill -0 "\$pid" 2>/dev/null; then echo "holder exited"; exit 1; fi
 EOF
   pid=$(in_vm cat /run/agos-holder.pid) || return
   config_mounts "" >"$state/fwd" 2>&1 || { cat "$state/fwd"; return 1; }
-  grep -q 'after a restart' "$state/fwd" || { echo "forward switch did not say 'after a restart'"; cat "$state/fwd"; return 1; }
+  grep -F '/srv/img' "$state/fwd" | grep -qF 'after a restart' || { echo "forward switch did not name /srv/img with 'after a restart'"; cat "$state/fwd"; return 1; }
   if ! grep -qE "(^|[^0-9])${pid}([^0-9]|$)" "$state/fwd"; then
     echo "forward switch did not name holder PID $pid"
     cat "$state/fwd"
@@ -341,7 +350,7 @@ if ! kill -0 "\$pid" 2>/dev/null; then echo "holder exited"; exit 1; fi
 EOF
   pid=$(in_vm cat /run/agos-holder.pid) || return
   in_vm 'sudo agos undo' </dev/null >"$state/undo" 2>&1 || { cat "$state/undo"; return 1; }
-  grep -q 'after a restart' "$state/undo" || { echo "undo did not say 'after a restart'"; cat "$state/undo"; return 1; }
+  grep -F '/srv/img' "$state/undo" | grep -qF 'after a restart' || { echo "undo did not name /srv/img with 'after a restart'"; cat "$state/undo"; return 1; }
   if ! grep -qE "(^|[^0-9])${pid}([^0-9]|$)" "$state/undo"; then
     echo "undo did not name holder PID $pid"
     cat "$state/undo"
@@ -420,7 +429,7 @@ EOF
       services: [Service { name: \"after-dirty\", run: \"exec sleep infinity\" }],
     }
   " >"$state/dirty" 2>&1 || { cat "$state/dirty"; return 1; }
-  grep -qF '/srv/missing' "$state/dirty" || {
+  grep -qE '(^|[^[:alnum:]_/-])/srv/missing([^[:alnum:]_/-]|$).*files|files.*(^|[^[:alnum:]_/-])/srv/missing([^[:alnum:]_/-]|$)' "$state/dirty" || {
     echo "switch did not name /srv/missing with files inside it"
     cat "$state/dirty"
     return 1
