@@ -664,6 +664,10 @@ in
   };
   # A runaway program dies, and SSH lives on. What agents start runs in one of three places: their own
   # programs, containers of root, and Nix builds, where one dead build must not stop the others.
+  # Protect system.slice (systemd and sshd) from reclaim while a slice swaps to disk.
+  systemd.slices.system.sliceConfig = {
+    MemoryLow = "128M";
+  };
   systemd.slices.user.sliceConfig = memory;
   systemd.slices.machine.sliceConfig = memory;
   systemd.services.nix-daemon.serviceConfig = memory // {

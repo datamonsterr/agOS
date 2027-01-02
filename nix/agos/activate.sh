@@ -180,7 +180,7 @@ switch() {
   for unit in "${!gone[@]}" "${!restart[@]}" "${!changed[@]}" "${!wanted[@]}"; do
     if [[ $unit == *.mount || $unit == *.swap || -n ${mount_managed[$unit]-} ]]; then
       if [[ $unit == *.mount || ( -n ${mount_managed[$unit]-} && $unit != *.swap ) ]]; then
-        [[ -z ${gone[$unit]-}${restart[$unit]-}${changed[$unit]-} ]] || changes[mounts]=1
+        [[ -z ${gone[$unit]-}${restart[$unit]-}${changed[$unit]-} ]] || changes["mounts"]=1
       fi
       unset 'gone[$unit]' 'restart[$unit]' 'changed[$unit]' 'wanted[$unit]'
     fi
@@ -356,7 +356,7 @@ switch() {
   ((${#start[@]} == 0)) || timeout 60 systemctl start "${start[@]}" || true
   # Mounts run after services, with a 2 s total stop limit and --no-block starts; they never fail a switch.
   if ((failed == 0)) || [[ -n $back ]]; then
-    switch_mounts "${back:-apply}" "$new" "${systems[@]}" "$default"
+    switch_mounts "${back:-apply}" "$new" "${systems[@]}" "$default" || mounts_dirty=1
   fi
   # Advisory check after all restarts finish; runs alongside the user manager update and never fails a switch or undo.
   [[ -z ${changes[env]-} ]] || env_check_start "${back:-apply}" "$new" "${systems[@]}" "$default"

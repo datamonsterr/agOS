@@ -95,8 +95,7 @@ switch_mounts() { # apply|back NEW OLD...
   shift 2
   [[ -n ${changes[mounts]-} ]] || return 0
   python3 -IS "$LIVE_FILES" "$mode" mounts_switch "$new" "$@" || rc=$?
-  ((rc != 2)) || mounts_dirty=1
-  return 0
+  ((rc != 2))
 }
 
 # Commands in this manager need the agent's bus and runtime directory.
