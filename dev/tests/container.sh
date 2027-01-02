@@ -12,6 +12,15 @@ DIGEST_V2=
 DIGEST_NONROOT=
 LOCAL_ID=
 
+check_container_example() {
+  write_ctr_config "" || return
+  sed -n '/^## Containers$/,/^```$/p' docs/src/content/docs/reference/config-schema.md |
+    sed '1,/^```blood$/d; $d' >"$try/config/example.blood" || return
+  sed -i "s|parts: my_parts()|parts: databases(\"mysql@$DIGEST_V1\", \"mongo@$DIGEST_V2\", \"influxdb@$DIGEST_NONROOT\")|" "$try/config/machines.blood" || return
+  tar -C "$try" -c config | in_vm 'mkdir agos-example && tar -C agos-example -xm && agos evaluate agos-example/config' |
+    jq -e '.[0].parts | [.[].services[].name] == ["mysql", "mongo", "influx"] and .[0].services[0].keys == ["mysql-root"]'
+}
+
 check_tag_only_refused() {
   local before out rc=0
   before=$(in_vm readlink /run/current-system) || return
@@ -284,6 +293,7 @@ tests() {
     return 1
   fi
   echo "--    built images: v1=$DIGEST_V1 v2=$DIGEST_V2 nonroot=$DIGEST_NONROOT local=$LOCAL_ID"
+  expect - "the reference example evaluates to three database services" check_container_example
   expect - "tag-only image is refused and prints current digest" check_tag_only_refused
   expect - "missing local image ID is refused before switching" check_missing_local_id_refused
   expect - "missing image exits 3 and silent registry does not hold the activate lock" check_missing_and_silent_registry
