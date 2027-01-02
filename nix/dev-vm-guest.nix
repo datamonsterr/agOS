@@ -215,9 +215,10 @@ let
         echo "GUEST_NET=$(ifconfig 2>&1 | tr '\n' ' ')"
         echo "GUEST_ROUTE=$(route -n 2>&1 | tr '\n' ' ')"
 
-        # Listen on both 18121 and 18122 so port-change switch tests work with one guest image.
+        # Listen on 18121, 18122 and 18126 so port-change and deaf-stop tests work with one guest image.
         httpd -f -p 18121 -h /www 2>&1 &
         httpd -f -p 18122 -h /www 2>&1 &
+        httpd -f -p 18126 -h /www 2>&1 &
         echo "GUEST_READY boot_id=$BOOT_ID uefi=$UEFI efivar=$EFIVAR ignore_power=$IGNORE_POWER"
 
         # Call the test server on QEMU's user-net host gateway (retry briefly).

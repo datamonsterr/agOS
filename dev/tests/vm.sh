@@ -142,8 +142,8 @@ unrelated_switch_keeps_pid() {
 throwaway_vm_and_host_restart() {
   # Start a throwaway guest using the two documented steps: qemu_kvm in packages, and systemd-run --user.
   local out
-  out=$(remote_bash "$work_dir" "$throwaway_port" "$accel" <<'SH'
-work_dir=$1 throwaway_port=$2 accel=$3
+  out=$(remote_bash "$work_dir" "$throwaway_port" <<'SH'
+work_dir=$1 throwaway_port=$2
 qemu_bin=$(command -v qemu-system-x86_64)
 qemu_prefix=$(dirname "$(dirname "$qemu_bin")")
 code=$(find "$qemu_prefix/share/qemu" -name 'edk2-x86_64-code.fd' | head -n 1)
@@ -152,7 +152,6 @@ vars_copy="$work_dir/throwaway-vars.fd"
 cp "$vars_src" "$vars_copy"
 chmod 644 "$vars_copy"
 accel_flag=(-accel tcg)
-[[ $accel == kvm ]] && accel_flag=(-accel kvm)
 systemctl --user stop throwaway-vm >/dev/null 2>&1 || true
 systemctl --user reset-failed throwaway-vm >/dev/null 2>&1 || true
 systemd-run --quiet --user --unit=throwaway-vm \
