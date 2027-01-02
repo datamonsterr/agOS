@@ -1534,10 +1534,32 @@ def sshd_config_cannot_bypass_guard():
     check("bad sshd_config rolls back in model", end == "over" and m.system() == str(good_sys) and m.activations >= 1, (end, m.system(), m.activations))
 
 
+def successive_applies_do_not_extend_lockout():
+    """Successive applies without a proven login must not move the deadline of an ongoing loss past 90 s."""
+    m = Machine(refuses=[BAD, OTHER], fault="key", keys={GOOD: [KEYS["old"]], BAD: [KEYS["wrong"]], OTHER: [KEYS["wrong"]]})
+    real_named = g.named_keys
+    g.named_keys = lambda system="": dict.fromkeys(m.keys[system or m.system()], "laptop")
+    try:
+        m.enter()
+        trial_of(m, BAD)
+        t = m.now
+
+        def change(to):
+            m.begin(to)
+            m.switch(to)
+
+        m.events = [(t + 32, lambda: change(OTHER)), (t + 64, lambda: change(BAD)), (t + 96, lambda: change(OTHER))]
+        end = m.watch(500)
+    finally:
+        g.named_keys = real_named
+    took = (m.back_at - m.lost_at) if (m.back_at is not None and m.lost_at is not None) else 999
+    check("repeated applies during key lockout still return within 90 s", end == "over" and m.system() == GOOD and took <= 90, (end, m.system(), took))
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)

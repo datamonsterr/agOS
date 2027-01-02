@@ -865,7 +865,10 @@ def begin(new, by):
     changes = [] if new == trial["good"] else [*(c for c in trial["changes"] if c != new), new]
     wait = os.environ.get("AGOS_GUARD_WAIT")
     had, stay = named_keys(current), named_keys(new)
-    trial.update(want=new, attempts=0, keyed=(old.get("keyed") or CURRENT.lstat().st_mtime) if old and set(had) == set(stay) else 0, by=by, since=uptime(), boot=read(BOOT), changes=changes, last=current, restarted="", why="", waits=installing(),
+    now = uptime()
+    seen = float(read(SEEN) or 0) if old else 0
+    key_since = old["key_since"] if old and old.get("key_since") and seen <= old["key_since"] else now
+    trial.update(want=new, attempts=0, keyed=(old.get("keyed") or CURRENT.lstat().st_mtime) if old and set(had) == set(stay) else 0, by=by, since=now, key_since=key_since, boot=read(BOOT), changes=changes, last=current, restarted="", why="", waits=installing(),
                  holder=owner("/proc/self/fd/9"), ours=int(wait or OURS), network=int(wait or NETWORK), key=int(wait or KEY))
     try:
         if not old:
@@ -1129,7 +1132,7 @@ def watch():
                     try_to(write, COPY, json.dumps(trial))
         ready()
         # "came": the last login with each key. "looks": how many since "seen" say that nobody can log in.
-        cursor, came, looks, due = None, {}, 0, None
+        cursor, came, looks, due, key_due = None, {}, 0, None, None
         seen = float(read(SEEN) or uptime())
         whole, tried, told, repaired, went, since, lost = uptime(), 0, 0, 0, 0, None, False
         while True:
@@ -1152,9 +1155,11 @@ def watch():
                     continue
             if trial:
                 now, began = switch_of(trial), at
-                if trial["since"] != since:
-                    since, tried, told, repaired, looks, due = trial["since"], 0, 0, 0, 0, None
                 home = trial["want"] == trial["good"]
+                if trial["since"] != since:
+                    since, tried, told, repaired = trial["since"], 0, 0, 0
+                    if home:
+                        looks, due, key_due = 0, None, None
                 ways, new, cursor = one_look(trial, cursor, LOOK if home else min(LOOK, max(4, (due or seen + trial["network"]) - at)))
                 for when, key, _ in new:
                     if when > CURRENT.lstat().st_mtime >= came.get(key, 0):
@@ -1162,7 +1167,7 @@ def watch():
                     came[key] = max(when, came.get(key, 0))
                     # When even we get nothing after the login, nobody does.
                     if ways["own"] != -1 and ago(when) > seen:
-                        seen, looks = ago(when), 0
+                        seen, looks, key_due = ago(when), 0, None
             with lock(SWITCH_LOCK, wait=False) as free:
                 trial = load()
                 if not trial:
@@ -1185,14 +1190,17 @@ def watch():
                 else:
                     if looks:
                         say("somebody can log in again")
-                    seen, looks = max(seen, began), 0
+                    seen, looks, key_due = max(seen, began), 0, None
                 lost = lost or trial.get("lost", False) or bool(wrong)
                 try_to(write, SEEN, str(seen))
                 if there or not free:
                     whole = at
                 at, due = uptime(), seen + trial["network"]
                 if fault == "key":
-                    due = max(due, min(ago(now[-1]) if free else at, since + BEGINS) + trial["key"])
+                    base = trial.get("key_since", since)
+                    if key_due is None:
+                        key_due = min(ago(now[-1]) if free else at, base + BEGINS) + trial["key"]
+                    due = max(due, min(key_due, base + BEGINS + trial["key"]))
                 step = decide(trial, wrong, fault == "machine", looks > 1, there, bool(free), at, began, seen, due, whole, tried, repaired, went)
                 if step == "end" and lost and trial["by"] == "guard" and at - since < TRIAL and not sshd_is_new(trial):
                     run("systemctl", "restart", "sshd.service", seconds=10)
