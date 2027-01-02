@@ -264,7 +264,7 @@ MD
     tar -C /tmp/agos-plugins/src -czf /tmp/agos-plugins/files/badlink.tar.gz badlink
 
     # Archive 9: subfolder with spaces, literal $HOME and single quote, plus space-named MCP server and invalid/reserved MCP keys.
-    dt="/tmp/agos-plugins/src/tricky/sub \$HOME 'q'"
+    dt="/tmp/agos-plugins/src/tricky/sub \$HOME 'q' \${TAG}"
     mkdir -p "$dt/hooks" "$dt/skills/tskill"
     printf '%s\n' '---' 'name: tskill' 'description: Tricky' '---' 'TRICKY' >"$dt/skills/tskill/SKILL.md"
     cat >"$dt/hooks/run.sh" <<'HOOK'
@@ -285,6 +285,7 @@ HOOK
   }
 }
 JSON
+    cp /tmp/agos-plugins/mcp.py "$dt/mcp.py"
     cat >"$dt/.mcp.json" <<'JSON'
 {
   "my mcp": {
@@ -295,7 +296,7 @@ JSON
     }
   },
   "goodmcp": {
-    "command": "/tmp/agos-plugins/mcp.py",
+    "command": "${CLAUDE_PLUGIN_ROOT}/mcp.py",
     "args": ["/tmp/agos-plugins/mcp.log", "goodmcp", "${CLAUDE_PLUGIN_ROOT}", "--tok=${PLUG_TOKEN}"],
     "env": {
       "PLUG_TOKEN": "${PLUG_TOKEN}",

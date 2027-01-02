@@ -577,6 +577,27 @@ test "H16 Codex hook preserves CLAUDE_PLUGIN_ROOT variable for special character
     }
 }
 
+test "H16 MCP treats a variable inside the selected archive path as literal text" {
+    provide { std.sys.MemFs } {
+        write_plugin_base()?
+        let root = "$ARCH_DIR/sub $${TAG}"
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.write_text("$root/.mcp.json",
+            "{\"run\":{\"command\":\"$${CLAUDE_PLUGIN_ROOT}/mcp\",\"args\":[\"$${CLAUDE_PLUGIN_ROOT}\"],\"env\":{\"TOKEN\":\"$${TOKEN}\"}}}")?
+        let m = machine([])
+        m.home.agents.plugins = [fleet.Plugin { name: "path", from: "p" }]
+        let folders: Map<str, str> = Map.new()
+        folders.insert("p", root.clone())
+        let t = tree(BASE, m, index(), [], folders)?
+        let keys = text_of(t, "home/agents/mcp-keys")?
+        assert keys.contains("TOKEN") && !keys.contains("TAG")
+        let cx = text_of(t, "home/agents/codex/config.toml")?
+        assert cx.contains("$root/mcp") && cx.contains("args = [\"$root\"]")
+        let oc = text_of(t, "home/agents/opencode/opencode.json")?
+        assert oc.contains("\"$root/mcp\",\"$root\"") && oc.contains("{env:TOKEN}")
+    }
+}
+
 test "H16 plugin MCP skips invalid shell export keys and reserved CLAUDE_PLUGIN_ROOT with warnings" {
     provide { std.sys.MemFs } {
         write_plugin_base()?

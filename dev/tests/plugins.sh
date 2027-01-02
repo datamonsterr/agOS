@@ -454,7 +454,7 @@ pub fn test_home() -> Home {
     let h = empty_home()
     h.agents = Agents {
         plugins: [
-            Plugin { name: \"tricky\", from: \"sub \$\$HOME 'q'\", archive: .Some(Archive { url: \"http://127.0.0.1:$srv_port/tricky.tar.gz\", hash: \"$h_tricky\" }) },
+            Plugin { name: \"tricky\", from: \"sub \$\$HOME 'q' \$\${TAG}\", archive: .Some(Archive { url: \"http://127.0.0.1:$srv_port/tricky.tar.gz\", hash: \"$h_tricky\" }) },
         ]
         codex: j(\"{\\\"model\\\":\\\"gpt-prof\\\",\\\"model_provider\\\":\\\"fake\\\",\\\"model_providers\\\":{\\\"fake\\\":{\\\"name\\\":\\\"fake\\\",\\\"base_url\\\":\\\"http://127.0.0.1:$model_port/v1\\\",\\\"wire_api\\\":\\\"responses\\\"}}}\")
     }
@@ -465,7 +465,7 @@ pub fn test_home() -> Home {
 
   in_vm bash -s -- "$plug_token" <<'SH' || return 1
     set -eu
-    export PLUG_TOKEN=$1
+    export PLUG_TOKEN=$1 TAG=unexpected
     rm -f /tmp/agos-plugins/tricky.log /tmp/agos-plugins/mcp.log
     printf '[]\n' >/tmp/agos-agents/calls.json
     # agos check must succeed with space-named MCP server in mcp-keys and still check the second server.
@@ -473,12 +473,17 @@ pub fn test_home() -> Home {
     grep -q 'my%20mcp needs PLUG_TOKEN' /tmp/agos-plugins/check-tricky.out || { cat /tmp/agos-plugins/check-tricky.out; exit 1; }
     grep -q 'goodmcp needs PLUG_TOKEN' /tmp/agos-plugins/check-tricky.out || { cat /tmp/agos-plugins/check-tricky.out; exit 1; }
     timeout 45 codex exec --skip-git-repo-check 'hi' </dev/null >/tmp/agos-plugins/cx-tricky.out 2>&1 || { cat /tmp/agos-plugins/cx-tricky.out; exit 1; }
-    grep -qE "^tricky_root=/nix/store/[^/]+/sub \\\$HOME 'q'$" /tmp/agos-plugins/tricky.log || {
+    root=$(readlink /run/current-system/home/agents/plugins/tricky)
+    [[ $root == /nix/store/*"/sub \$HOME 'q' \${TAG}" ]]
+    grep -qxF "tricky_root=$root" /tmp/agos-plugins/tricky.log || {
       echo "tricky hook root wrong:"; cat /tmp/agos-plugins/tricky.log 2>/dev/null || true; exit 1
     }
-    grep -q 'tag=goodmcp token=arrived api=arrived pre=arrived arg_tok=arrived' /tmp/agos-plugins/mcp.log || {
-      echo "tricky mcp log bad:"; cat /tmp/agos-plugins/mcp.log 2>/dev/null || true; exit 1
-    }
+    expected="tag=goodmcp token=arrived api=arrived pre=arrived arg_tok=arrived plain=plug-ok env_root=$root arg_root=$root"
+    grep -qxF "$expected" /tmp/agos-plugins/mcp.log || { echo "wrong Codex MCP root"; exit 1; }
+    opencode service stop </dev/null >/dev/null 2>&1 || true
+    rm -f /tmp/agos-plugins/mcp.log
+    timeout 30 opencode mcp list </dev/null >/tmp/agos-plugins/oc-tricky.txt 2>&1
+    grep -qxF "$expected" /tmp/agos-plugins/mcp.log || { echo "wrong OpenCode MCP root"; exit 1; }
     # Seed untouched manual user skill before removal test.
     mkdir -p ~/.claude/skills/manual-keep
     printf '%s\n' '---' 'name: manual-keep' 'description: Manual' '---' 'MANUAL_OK' >~/.claude/skills/manual-keep/SKILL.md

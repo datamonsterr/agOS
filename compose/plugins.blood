@@ -66,9 +66,9 @@ priv enum VarPart {
     Var { name: str }
 }
 
-/// Splits `text` (after `${CLAUDE_PLUGIN_ROOT}` replacement) into literal chunks and `${VAR}` references.
+/// Only the plugin text contains references. The selected folder name is literal.
 /// Returns `.Err(expr)` when an unsupported default syntax `${VAR:-...}` is present.
-priv fn split_vars(text: str) -> Result<Vec<VarPart>, str> {
+priv fn split_vars(text: str, root: str) -> Result<Vec<VarPart>, str> {
     let parts: Vec<VarPart> = []
     let pos: u64 = 0
     while pos < text.len() {
@@ -88,7 +88,8 @@ priv fn split_vars(text: str) -> Result<Vec<VarPart>, str> {
         if inner.contains(":-") { return .Err("$${$inner}") }
         if is_env_ident(inner) {
             if at > pos { parts.push(.Lit { text: text[pos..at].clone() }) }
-            parts.push(.Var { name: inner.clone() })
+            if inner == "CLAUDE_PLUGIN_ROOT" { parts.push(.Lit { text: root.clone() }) }
+            else { parts.push(.Var { name: inner.clone() }) }
             pos = close + 1
         } else {
             parts.push(.Lit { text: text[pos..at + 2].clone() })
@@ -267,7 +268,7 @@ priv struct McpRead {
 }
 
 priv fn parse_var_str(raw: str, root: str, mut vars: Vec<str>) -> Result<Vec<VarPart>, str> {
-    let parts = match split_vars(replace_root(raw, root)) {
+    let parts = match split_vars(raw, root) {
         .Ok(p) => p
         .Err(bad) => return .Err("uses $bad")
     }
