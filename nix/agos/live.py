@@ -610,7 +610,11 @@ def mount_holders(target):
     return found
 
 
+mounts_busy = False
+
+
 def mounts_switch():
+    global mounts_busy
     if checking:
         return
     new_mounts = mount_units(new)
@@ -693,6 +697,7 @@ def mounts_switch():
         for unit in stop_mounts:
             where = old_mounts[unit][0]
             if where in after_mounted:
+                mounts_busy = True
                 holders = mount_holders(where)
                 who = f" (used by {', '.join(holders[:8])})" if holders else ""
                 say(f"mount {where} is busy{who}; change takes effect after a restart")
@@ -867,4 +872,4 @@ try:
 except OSError as error:
     say(f"cannot save {before}: {error}")
     failed = True
-sys.exit(int(failed))
+sys.exit(1 if failed else (2 if mounts_busy else 0))

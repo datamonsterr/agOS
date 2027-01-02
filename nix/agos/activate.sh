@@ -154,7 +154,7 @@ report_missing_mounts() { # NEW UNITS...
 switch() {
   local new=$1 back=${2:-} from path unit systems base=same etc=same units=same home=${AGOS_REPAIR_HOME:-} loaded=() jobs=() job failed=0
   local -A gone=() wanted=() restart=() changed=() dropins=()
-  local session_dirty=''
+  local session_dirty='' mounts_dirty=''
   mapfile -t systems <"$live"
   live_diff "$new" "${systems[@]}" "$default"
   # With "ssh: false" its file changes, but nothing may start it.
@@ -179,6 +179,9 @@ switch() {
   done
   for unit in "${!gone[@]}" "${!restart[@]}" "${!changed[@]}" "${!wanted[@]}"; do
     if [[ $unit == *.mount || $unit == *.swap || -n ${mount_managed[$unit]-} ]]; then
+      if [[ $unit == *.mount || ( -n ${mount_managed[$unit]-} && $unit != *.swap ) ]]; then
+        [[ -z ${gone[$unit]-}${restart[$unit]-}${changed[$unit]-} ]] || changes[mounts]=1
+      fi
       unset 'gone[$unit]' 'restart[$unit]' 'changed[$unit]' 'wanted[$unit]'
     fi
   done
@@ -366,8 +369,8 @@ switch() {
   fi
   [[ -z ${changes[env]-} ]] || env_check_report
   ((failed == 0)) || return
-  # An undo can succeed with a link in the way. The next switch still has work to do.
-  [[ -n $home_errors$session_dirty ]] || echo "$new" >"$live"
+  # An undo can succeed with a link in the way or a busy mount. The next switch still has work to do.
+  [[ -n $home_errors$session_dirty$mounts_dirty ]] || echo "$new" >"$live"
 }
 # Makes a system the default. A new boot menu first gets the new system by its own path: at no moment does it
 # start the kernel of one system with the rest of another.
