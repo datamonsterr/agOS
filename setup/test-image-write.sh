@@ -9,7 +9,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 writer=$(nix build --quiet --no-link --print-out-paths "path:$PWD#image-writer")
-mapfile -t tools < <(nix build --quiet --no-link --print-out-paths --inputs-from . nixpkgs#xfsprogs nixpkgs#squashfsTools nixpkgs#fakeroot nixpkgs#b3sum)
+mapfile -t tools < <(nix build --quiet --no-link --print-out-paths --inputs-from . nixpkgs#bash nixpkgs#coreutils nixpkgs#xfsprogs nixpkgs#squashfsTools nixpkgs#fakeroot nixpkgs#b3sum)
 path_extra=$(printf '%s/bin:' "${tools[@]}")
 export PATH="$writer/bin:${path_extra}$PATH"
 

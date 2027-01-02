@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs license-restricted coding agent binaries from their makers on first boot (and updates them
-# when a new agOS release pins newer versions in /etc/agos/downloads.json). Resumable and SHA-256 verified.
+# when a new agOS release pins newer versions in /etc/agos/maker-agents.json). Resumable and SHA-256 verified.
 # "agos hello" and agos-check read its state in /var/lib/maker-agents/agos-state.
 set -euo pipefail
 XDG_RUNTIME_DIR=/run/user/$(id -u)
@@ -10,7 +10,7 @@ export NIX_LD=/run/current-system/sw/share/nix-ld/lib/ld.so
 export NIX_LD_LIBRARY_PATH=/run/current-system/sw/share/nix-ld/lib
 export PATH="$HOME/.local/bin:/run/current-system/tools/bin:$PATH:/run/wrappers/bin"
 
-manifest=${AGOS_DOWNLOADS_JSON:-/etc/agos/downloads.json}
+manifest=${AGOS_DOWNLOADS_JSON:-/etc/agos/maker-agents.json}
 base_dir=$HOME/.local/share/agos-agents
 downloads=$STATE_DIRECTORY/download
 mkdir -p "$base_dir" "$HOME/.local/bin" "$downloads"

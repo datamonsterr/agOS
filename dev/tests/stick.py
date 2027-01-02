@@ -388,7 +388,10 @@ def proves(criterion):
 
 def no_program_that_only_its_maker_gives_away(machine):
     """Their recipes may be there, and so may our own settings for them — never their binaries."""
-    downloads = json.loads(pathlib.Path("nix/downloads.json").read_text())
+    downloads = {
+        **json.loads(pathlib.Path("nix/downloads.json").read_text()),
+        **json.loads(pathlib.Path("nix/maker-agents.json").read_text()),
+    }
     text = machine.shell("ls /nix/store; cat /iso/agos-root.paths 2>/dev/null || true; echo looked")
     names = [os.path.basename(line)[33:] for line in text.split() if len(os.path.basename(line)) > 33 and os.path.basename(line)[32] == "-" and not line.endswith(".drv")]
     assert len(names) > 500, text[-2000:]

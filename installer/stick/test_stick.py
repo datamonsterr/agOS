@@ -388,7 +388,10 @@ class Sizes(unittest.TestCase):
         self.assertEqual([len(urls) for _, urls in sorted(found.items())], [2, 1, 1])
         for url in sum(found.values(), []):
             self.assertRegex(url, r"^https://github\.com/[^$]+/download/[^$]+/[^$/]+$")
-        downloads = json.loads(pathlib.Path("../../nix/downloads.json").read_text())
+        downloads = {
+            **json.loads(pathlib.Path("../../nix/downloads.json").read_text()),
+            **json.loads(pathlib.Path("../../nix/maker-agents.json").read_text()),
+        }
         self.assertLessEqual({"claude-code", "agy", "github-copilot-cli"}, set(downloads))
         for entry in downloads.values():
             self.assertRegex(entry["url"], r"^https://")

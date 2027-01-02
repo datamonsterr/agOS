@@ -16,7 +16,7 @@ sidebar: { order: 3 }
 | `compose/` | Package lookup and system assembly in Blood |
 | `eval/` | Measurements for the goals in `docs/goals/`, in Blood |
 | `nix/index.json` | Revision, download URL and hash for the package index built by `setup/index.sh` |
-| `nix/downloads.json` | Programs that only their maker may give away, such as Claude Code: URL and hash |
+| `nix/downloads.json`, `nix/maker-agents.json` | Programs that only their maker may give away (`claude-code`, `agy`, `github-copilot-cli`): URL and hash |
 | `nix/release.pub` | The public key of the releases |
 | `generated/fleet.json` | Output of `setup/generate.sh` |
 | `core/` | Forked NixOS core, in the layout of nixpkgs. It only shrinks, as areas move to Blood |
