@@ -971,6 +971,8 @@ def judge(before, now, working=(), entered=False):
         (network if lost else machine).append("the network card has no connection" if lost else "no network card is on")
     if yes(before["own"]) and now["own"] is not None and now["own"] < enough(before["own"]):
         machine.append("SSH does not let the agent in" if now["own"] else "SSH does not answer")
+    if others and not had and not yes(before["own"]) and all(can is None for can in others.values()):
+        network.append("no other machine answered")
     for family in before["default"]:
         if family not in now["default"] and (family == "4" or not now["default"]):
             # A lease that is renewed takes neither the address nor the route. So with all addresses it is this machine.
