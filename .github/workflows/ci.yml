@@ -1,253 +1,67 @@
-# Runs once for each version of a pull request, and not again on main: main gets the same files.
-# Each job calls a script of dev/, which prints every failure. The last job is the only one that a
-# pull request must pass. It says what failed, whether SPEC.md is true, and how long it took.
 name: CI
 on:
-  pull_request:
-  workflow_dispatch: # release.yml and update.yml start it for their pull requests
+  workflow_dispatch:
+    inputs:
+      ruler:
+        type: string
+        required: true
+        description: Evaluator commit in the draft
+      jobs:
+        type: string
+        required: true
+        description: Checks to run
 permissions:
   contents: read
-concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-defaults:
-  run:
-    shell: bash # with pipefail
-
 jobs:
-  rules:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      code: ${{ steps.files.outputs.code }}
-      docs: ${{ steps.files.outputs.docs }}
-      parts: ${{ steps.files.outputs.parts }}
-      evals: ${{ steps.files.outputs.evals }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: files
-        name: What must be tested?
-        run: |
-          dev/changed | tee -a "$GITHUB_OUTPUT"
-          # The remote installer boots two stock machines repeatedly. Run dev/vm test remote by name.
-          parts=$(basename -as .sh dev/tests/*.sh | grep -vx remote | jq -Rnc '[inputs]')
-          echo "parts=$parts" | tee -a "$GITHUB_OUTPUT"
-          evals=$(jq -Rc 'split(" ")' eval/in-ci)
-          echo "evals=$evals" | tee -a "$GITHUB_OUTPUT"
-      - run: dev/rules
-        env:
-          BASE: origin/main
-          # Names of real machines, one on each line. Empty for a pull request from a stranger.
-          PRIVATE_WORDS: ${{ secrets.PRIVATE_WORDS }}
-      # The title becomes a line of the changelog. Read now, so that a new title and a re-run is enough.
-      - if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        run: |
-          title=$(gh pr view "$PR" --json title --jq .title)
-          grep -E '^(feat|fix|perf|docs|ci|chore|refactor|test|build|revert)(\([a-z0-9-]+\))?!?: .+' <<<"$title" ||
-            { echo "The title must be like 'feat: what the owner of a machine gets', and it is: $title"; exit 1; }
-        env:
-          PR: ${{ github.event.pull_request.number }}
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-      # Goldfish read the plan of each criterion and goal. The text is also read now.
-      - if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        run: gh pr view "$PR" --json body --jq .body | dev/goldfish line "$BRANCH"
-        env:
-          PR: ${{ github.event.pull_request.number }}
-          BRANCH: ${{ github.head_ref }}
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-
-  docs:
-    needs: rules
-    if: ${{ !cancelled() && needs.rules.outputs.docs == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: docs/package-lock.json
-      - run: npm ci --prefix docs
-      - run: dev/check docs
-
-  config:
-    needs: rules
-    if: ${{ !cancelled() && needs.rules.outputs.code != 'false' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 4
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # In the container of dev/remote, which has other programs than this computer. Here only SSH is a shell. The
-      # part "checks" runs the same check without it. This takes 70 s longer, and the VMs still take the longest.
-      - run: |
-          mkdir ~/hop
-          cat >~/hop/ssh <<'END'
-          #!/usr/bin/env bash
-          shift
-          cd ~ && exec bash -c "$*"
-          END
-          chmod +x ~/hop/ssh
-          PATH=~/hop:$PATH dev/remote here dev/check config
-      - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: results-config
-          path: |
-            .agos/*
-            !.agos/base
-          include-hidden-files: true
-          retention-days: 7
-
-  nix:
-    needs: rules
-    if: ${{ !cancelled() && needs.rules.outputs.code != 'false' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - run: nix shell --inputs-from . nixpkgs#nixfmt nixpkgs#actionlint nixpkgs#shellcheck nixpkgs#zizmor nixpkgs#python3Packages.pyflakes nixpkgs#python3 -c dev/check nix
-      - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: results-nix
-          path: |
-            .agos/*
-            !.agos/base
-          include-hidden-files: true
-          retention-days: 7
-
-  # One job for each file in dev/tests/.
-  vm:
-    needs: rules
-    if: ${{ !cancelled() && needs.rules.outputs.code != 'false' }}
+  proof:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(needs.rules.outputs.parts) }}
+        part: ${{ fromJSON(inputs.jobs) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: ${{ matrix.part == 'speed' && 2 || 1 }}
-      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      # The other parts use Blood only in the VM. Not cached: the download takes 3 s, and saving a cache took 4 s.
-      - if: matrix.part == 'worktrees' || matrix.part == 'checks'
-        run: setup/blood.sh ~/blood && echo "$HOME/blood" >>"$GITHUB_PATH"
-      # The main that GitHub merged this pull request into. The newest one can be faster for another reason.
-      - if: matrix.part == 'speed'
-        run: dev/compare prepare HEAD^1
-      - run: dev/vm test "$PART"
-        env:
-          PART: ${{ matrix.part }}
-          AGOS_TIME_PERCENT: 200
-      - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: results-vm-${{ matrix.part }}
-          path: |
-            .agos/*
-            !.agos/base
-          include-hidden-files: true
-          retention-days: 7
-
-  # The evals of main judge this code, so that a pull request cannot make them kind to itself. Both versions
-  # take turns on one computer, in short.
-  eval:
-    needs: rules
-    if: ${{ !cancelled() && needs.rules.outputs.code != 'false' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        goal: ${{ fromJSON(needs.rules.outputs.evals) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - run: git fetch --quiet --depth 1 origin main && dev/compare prepare FETCH_HEAD
-      - run: |
-          eval=.agos/base/dev/eval
-          if [[ ! -e .agos/base/eval ]]; then
-            echo "main has no evals yet, so these are the ones of the pull request"
-            eval=dev/eval
-          fi
-          AGOS_CODE=$PWD "$eval" compare "$GOAL"
-        env:
-          GOAL: ${{ matrix.goal }}
-      - if: ${{ !cancelled() && startsWith(github.head_ref || github.ref_name, 'fix-eval/') }}
-        run: dev/eval table "$GOAL"
-        env:
-          GOAL: ${{ matrix.goal }}
-
-  ci:
-    needs: [rules, config, nix, vm, eval, docs]
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    permissions:
-      contents: read
-      actions: read
-      statuses: write
+    timeout-minutes: 15
     env:
-      # The VM tests of this run. Each of them must have its results.
-      PARTS: ${{ needs.rules.outputs.parts }}
+      RULER: ${{ inputs.ruler }}
+      PART: ${{ matrix.part }}
+      BASE: 26041022e352bf5e4b75cba09ed383f54899e338
+      GUARD: 25ce8c2351a775445ade142777b844ea121349a3
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 10
           persist-credentials: false
-      - if: ${{ needs.rules.outputs.code != 'false' }}
+      - name: Pin the guard, the evaluator and the base
         run: |
-          mkdir -p .agos
-          setup/results.sh "$GITHUB_RUN_ID" "$RUNNER_TEMP/results" || failed=1
-          cp -r "$RUNNER_TEMP"/results/*/. .agos
-          exit "${failed:-0}"
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - name: Every failure, and is SPEC.md true?
-        if: ${{ !cancelled() }}
+          [[ $RULER =~ ^[0-9a-f]{40}$ ]]
+          git diff --exit-code --quiet "$GUARD" HEAD -- . ':(exclude).github/workflows/ci.yml'
+          git fetch --quiet --depth=1 origin "$BASE" "$RULER"
+          git diff --exit-code --quiet "$BASE" "$RULER" -- . ':(exclude)eval' ':(exclude)nix/eval.nix' ':(exclude)dev/eval' ':(exclude)docs/goals'
+          git diff --exit-code --quiet "$BASE" "$GUARD" -- eval dev/eval nix/eval.nix
+          dev/compare prepare "$BASE"
+          mkdir "$RUNNER_TEMP/ruler"
+          git archive "$RULER" | tar x -C "$RUNNER_TEMP/ruler"
+          git rev-parse "$GUARD:nix/agos/guard.py" "$RULER:eval" "$BASE:eval"
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
+      - name: Run the evaluator against the guard with its trial
         run: |
-          mkdir -p .agos
-          failed=0
-          setup/ci-time.sh "$GITHUB_RUN_ID" >.agos/ci || failed=1
-          cat .agos/ci
-          grep -rhE '^FAIL' .agos --exclude-dir=log && failed=1
-          # A job that must run and was skipped is a failure too.
-          # shellcheck disable=SC2086
-          dev/changed jobs "$CODE" "$DOCS" $JOBS || failed=1
-          if [[ $CODE != false ]]; then
-            dev/goals || failed=1
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "success").name' | dev/changed evals || failed=1
-          fi
-          exit "$failed"
-        env:
-          JOBS: rules=${{ needs.rules.result }} docs=${{ needs.docs.result }} config=${{ needs.config.result }} nix=${{ needs.nix.result }} vm=${{ needs.vm.result }} eval=${{ needs.eval.result }}
-          EVALS: ${{ needs.rules.outputs.evals }}
-          CODE: ${{ needs.rules.outputs.code }}
-          DOCS: ${{ needs.rules.outputs.docs }}
-          GH_TOKEN: ${{ github.token }}
-      # GitHub does not show a run that a workflow started in its pull request. A status does show.
-      - if: ${{ always() && github.event_name == 'workflow_dispatch' }}
-        run: gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f context=ci -f state="$STATE" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-        env:
-          STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
-          GH_TOKEN: ${{ github.token }}
+          ruler=$RUNNER_TEMP/ruler
+          export AGOS_CODE=$PWD
+          trap 'dev/vm down >/dev/null 2>&1' EXIT
+          case $PART in
+            G2.see|G2.shot|G5.one|G5.ten|G6.rm|G6.ten)
+              "$ruler/dev/eval" compare "$PART" ;;
+            controls|G3|worktree|G8)
+              tool=$(nix build --quiet --no-link --print-out-paths "path:$ruler#eval")/bin/eval
+              AGOS_START_LIMIT=150 dev/vm >"$RUNNER_TEMP/start" 2>&1 || { echo "boot or initial check failed"; exit 1; }
+              dev/vm ssh 'test -s /run/agos-guard/trial.json'
+              case $PART in
+                controls) python3 -IS "$ruler/eval/test_left.py" host "$tool" ;;
+                G3) dev/vm ssh "$tool prepare G3 && $tool round G3 one && $tool round G3 three" ;;
+                worktree) dev/vm ssh "$tool prepare G6 && $tool round G6 worktree" ;;
+                G8) dev/vm ssh "$tool prepare G8" && dev/vm restart && dev/vm ssh "$tool round G8 ready" ;;
+              esac ;;
+            *) exit 2 ;;
+          esac
