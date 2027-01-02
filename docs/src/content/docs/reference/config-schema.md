@@ -517,7 +517,7 @@ Use `folder` for a new folder below a system folder or a home. It refuses the ho
 
 `agos apply` also reads files in `modules-load.d`, `modprobe.d`, `sysctl.d`, `tmpfiles.d`, `udev/rules.d` and `dbus-1/system.d` under `/etc`. Use `.rules` for udev and `.conf` elsewhere. Packages can supply udev rules in `lib` or `etc` and D-Bus policies and services in `share/dbus-1`. A bad udev rule in a package gives a warning. A bad rule in your own `File` stops the switch. A rule change sends events to all devices. If no rule resets a device's rights, reconnect it or restart the machine.
 
-Replacing `/etc/ssh/sshd_config` restarts SSH and keeps existing sessions. Listen on port 22 on all IPv4 and IPv6 addresses. Keep `UsePAM yes`, `AuthenticationMethods any`, public key login and `/etc/ssh/authorized_keys.d/%u`. Leave out `Include`, `Match`, forced commands, chroot directories and user or group allow or deny lists.
+Replacing `/etc/ssh/sshd_config` restarts SSH and keeps existing sessions. Listen on port 22 on all IPv4 and IPv6 addresses. Keep `UsePAM yes`, `AuthenticationMethods any`, public key login and `/etc/ssh/authorized_keys.d/%u`. Leave out `Include`, `Match`, `RevokedKeys`, forced commands, chroot directories and user or group allow or deny lists.
 
 ## Validation boundary
 

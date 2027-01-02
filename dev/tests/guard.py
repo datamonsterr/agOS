@@ -18,6 +18,7 @@ import time
 
 # No compiled files between the sources.
 sys.dont_write_bytecode = True
+os.umask(0o022)
 spec = importlib.util.spec_from_file_location("guard", Path(__file__).parents[2] / "nix/agos/guard.py")
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
@@ -79,6 +80,7 @@ class Machine:
         g.uptime, g.run, g.look, g.logins = lambda: self.now, self.run, self.look, self.logins
         g.time, g.SYSRQ = self, Sysrq()
         g.write, g.nap = self.write, self.nap
+        g.strict_uids = lambda: {0, os.geteuid()}
         g.end_at = None
         g.network = lambda held: contextlib.nullcontext(f / "proc/123")
         self.link(g.CURRENT, current)
@@ -1881,7 +1883,9 @@ def sshd_policy_filters_owner_keys():
     host_key = case_dir / "host_ed25519"
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(host_key)], check=True)
     ecdsa_key = "ecdsa-sha2-nistp256 " + base64.b64encode(b"ecdsa-owner").decode()
-    rsa_key = "ssh-rsa " + base64.b64encode(b"rsa-owner").decode()
+    rsa_key_file = case_dir / "rsa_owner"
+    subprocess.run(["ssh-keygen", "-q", "-t", "rsa", "-b", "2048", "-N", "", "-f", str(rsa_key_file)], check=True)
+    rsa_key = " ".join(Path(f"{rsa_key_file}.pub").read_text().split()[:2])
     ed_key = KEYS["old"]
 
     def make_sys(name, cfg_extra, auth_text):
@@ -2090,10 +2094,121 @@ def confirmed_key_survives_reboot():
         g.named_keys = real_named
 
 
+def sshd_rsa_size_strict_modes_and_revoked():
+    """named_keys() drops RSA keys below RequiredRSASize and files rejected by StrictModes; live.py refuses RevokedKeys."""
+    sshd = shutil.which("sshd") or ("/usr/sbin/sshd" if os.access("/usr/sbin/sshd", os.X_OK) else None)
+    check("sshd binary available", bool(sshd), sshd)
+    if not sshd:
+        return
+    case_dir = Path(tempfile.mkdtemp(dir=root))
+    host_key = case_dir / "host_ed25519"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(host_key)], check=True)
+    rsa2048_f, rsa3072_f = case_dir / "rsa2048", case_dir / "rsa3072"
+    subprocess.run(["ssh-keygen", "-q", "-t", "rsa", "-b", "2048", "-N", "", "-f", str(rsa2048_f)], check=True)
+    subprocess.run(["ssh-keygen", "-q", "-t", "rsa", "-b", "3072", "-N", "", "-f", str(rsa3072_f)], check=True)
+    rsa2048 = " ".join(Path(f"{rsa2048_f}.pub").read_text().split()[:2])
+    rsa3072 = " ".join(Path(f"{rsa3072_f}.pub").read_text().split()[:2])
+
+    def make_sys(name, cfg_extra, auth_text, mode=0o644):
+        folder = case_dir / name
+        (folder / "etc/ssh/authorized_keys.d").mkdir(parents=True, exist_ok=True)
+        (folder / "etc/ssh/sshd_config").write_text(
+            f"HostKey {host_key}\nAuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\n{cfg_extra}\n"
+        )
+        keyfile = folder / "etc/ssh/authorized_keys.d/agent"
+        keyfile.write_text(auth_text)
+        os.chmod(keyfile, mode)
+        return str(folder)
+
+    Machine()
+    g.run = real_run
+    # 1. RequiredRSASize 3072 drops 2048-bit RSA key and keeps 3072-bit RSA key.
+    s_ok = make_sys("rsa-default", "", f"{rsa2048} old2048\n")
+    s_high = make_sys("rsa-3072", "RequiredRSASize 3072", f"{rsa2048} old2048\n{rsa3072} ok3072\n")
+    s_only_small = make_sys("rsa-only-2048", "RequiredRSASize 3072", f"{rsa2048} old2048\n")
+    check("default RequiredRSASize accepts 2048-bit RSA", rsa2048 in g.named_keys(s_ok), g.named_keys(s_ok))
+    got_high = g.named_keys(s_high)
+    check("RequiredRSASize 3072 rejects 2048 and keeps 3072", rsa2048 not in got_high and rsa3072 in got_high, got_high)
+    # Full model rollback when RequiredRSASize 3072 disqualifies the only 2048-bit owner key.
+    m = Machine(current=s_ok, default=s_ok)
+    m.run = lambda *c, **k: real_run(*c, **k) if c and os.path.basename(c[0]) == "sshd" else Machine.run(m, *c, **k)
+    g.run = m.run
+    m.keys = {s_ok: sorted(g.named_keys(s_ok)), s_only_small: sorted(g.named_keys(s_only_small))}
+    m.logins_.append((m.time(), g.fingerprint(rsa2048), "192.0.2.9"))
+    trial_of(m, s_only_small)
+    end = m.watch(1000)
+    check("raising RequiredRSASize above owner RSA key rolls back", end == "over" and m.system() == s_ok and m.activations >= 1, (end, m.system(), m.activations))
+
+    # 2. StrictModes rejects group/world-writable file or parent folder up to home, and wrong owner; StrictModes no allows writable.
+    Machine()
+    g.run = real_run
+    fake_home = case_dir / "home_agent"
+    dot_ssh = fake_home / ".ssh"
+    dot_ssh.mkdir(parents=True, mode=0o700)
+    os.chmod(fake_home, 0o755)
+    ak = dot_ssh / "authorized_keys"
+    ak.write_text(f"{KEYS['old']} homekey\n")
+    os.chmod(ak, 0o600)
+    s_strict = case_dir / "strict-sys"
+    (s_strict / "etc/ssh").mkdir(parents=True, exist_ok=True)
+    (s_strict / "etc/ssh/sshd_config").write_text(f"HostKey {host_key}\nStrictModes yes\nAuthorizedKeysFile {ak}\n")
+    s_nostrict = case_dir / "nostrict-sys"
+    (s_nostrict / "etc/ssh").mkdir(parents=True, exist_ok=True)
+    (s_nostrict / "etc/ssh/sshd_config").write_text(f"HostKey {host_key}\nStrictModes no\nAuthorizedKeysFile {ak}\n")
+    real_home = getattr(g, "AGENT_HOME", Path("/home/agent"))
+    g.AGENT_HOME = fake_home
+    try:
+        check("StrictModes yes accepts 0600 file in 0700 .ssh", KEYS["old"] in g.named_keys(str(s_strict)), g.named_keys(str(s_strict)))
+        os.chmod(ak, 0o666)
+        check("StrictModes yes rejects 0666 authorized_keys", KEYS["old"] not in g.named_keys(str(s_strict)), g.named_keys(str(s_strict)))
+        check("StrictModes no accepts 0666 authorized_keys", KEYS["old"] in g.named_keys(str(s_nostrict)), g.named_keys(str(s_nostrict)))
+        os.chmod(ak, 0o600)
+        os.chmod(dot_ssh, 0o775)
+        check("StrictModes yes rejects group-writable .ssh", KEYS["old"] not in g.named_keys(str(s_strict)), g.named_keys(str(s_strict)))
+        os.chmod(dot_ssh, 0o700)
+        os.chmod(fake_home, 0o775)
+        check("StrictModes yes rejects group-writable home", KEYS["old"] not in g.named_keys(str(s_strict)), g.named_keys(str(s_strict)))
+        os.chmod(fake_home, 0o755)
+        real_uids = getattr(g, "strict_uids", None)
+        if real_uids is not None:
+            g.strict_uids = lambda: {0}  # current non-root test user is not root/agent
+            try:
+                check("StrictModes yes rejects wrong owner", KEYS["old"] not in g.named_keys(str(s_strict)), g.named_keys(str(s_strict)))
+            finally:
+                g.strict_uids = real_uids
+    finally:
+        g.AGENT_HOME = real_home
+
+    # 3. live.py sshd validator accepts clean config and refuses RevokedKeys.
+    live_base = (
+        f"HostKey {host_key}\nPort 22\nListenAddress 0.0.0.0:22\nListenAddress [::]:22\n"
+        f"UsePAM yes\nPubkeyAuthentication yes\nAuthenticationMethods any\n"
+        f"AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u /run/agos-guard/keys/%u\n"
+    )
+    live_ok = case_dir / "live-ok"
+    (live_ok / "etc/ssh").mkdir(parents=True, exist_ok=True)
+    (live_ok / "etc/ssh/sshd_config").write_text(live_base)
+    res_ok = subprocess.run(
+        [sys.executable, "-IS", str(Path(__file__).parents[2] / "nix/agos/live.py"), "check", "sshd", str(live_ok)],
+        env={**os.environ, "SSHD": sshd, "LIVE_SECONDS": "10"}, capture_output=True, text=True,
+    )
+    check("live.py accepts clean sshd_config", res_ok.returncode == 0, (res_ok.returncode, res_ok.stderr))
+    live_sys = case_dir / "live-revoked"
+    (live_sys / "etc/ssh").mkdir(parents=True, exist_ok=True)
+    revoked_file = case_dir / "revoked"
+    revoked_file.write_text("")
+    (live_sys / "etc/ssh/sshd_config").write_text(live_base + f"RevokedKeys {revoked_file}\n")
+    res = subprocess.run(
+        [sys.executable, "-IS", str(Path(__file__).parents[2] / "nix/agos/live.py"), "check", "sshd", str(live_sys)],
+        env={**os.environ, "SSHD": sshd, "LIVE_SECONDS": "10"}, capture_output=True, text=True,
+    )
+    check("live.py refuses RevokedKeys", res.returncode != 0 and "revokedkeys" in res.stderr.lower(), (res.returncode, res.stderr))
+
+
 TESTS = (every_decision, each_bad_state_ends, slowest, slow_way_back, router_takes_the_link, keys_of_a_fleet, not_measured, parts_of_a_look, a_login_proves_its_moment, only_a_key_that_was_used, who_has_the_lock, the_lock_is_number_9, who_came_while_it_waited,
          old_system_comes_back, restart_helps, never_restarts_for_ever, good_change_stays, cut_off, installer_decides,
          no_change_without_a_watcher, system_outside_the_store, evidence_is_of_this_switch, nobody_stays_blocked, sshd_starts_again_only_after_a_lockout, ssh_is_off_on_purpose, card_gets_its_seconds, who_came_long_ago, who_came_from_outside, quiet_while_it_switches, menu_of_the_boot_loader, look_has_an_end,
-         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot)
+         always_with_the_lock, changes_go_back_together, who_can_log_in, other_machine_brings_the_number, firewall, interrupted_publication, older_guard, interrupted_look, nothing_stays_when_it_ends, accepted_trial_does_not_come_back, restricted_keys_do_not_count, sshd_config_cannot_bypass_guard, successive_applies_do_not_extend_lockout, repair_is_not_taken_back, watcher_restarts_on_sigterm_and_pings_watchdog, status_shows_all_changes_and_unfinished_rollback, sticky_repair_and_restart_budget, first_upgrade_from_older_release, sshd_policy_filters_owner_keys, restricted_logins_do_not_defer_rollback, shared_lock_holder_and_unlocked_fallback, confirmed_key_survives_reboot, sshd_rsa_size_strict_modes_and_revoked)
 if not WANTED:
     # They do not need each other.
     shutil.rmtree(root)

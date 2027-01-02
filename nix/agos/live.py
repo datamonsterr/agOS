@@ -361,7 +361,7 @@ def sshd():
     keys = {(key.lower(), *values) for key, *values in map(str.split, output.splitlines())}
     required = {("port", "22"), ("listenaddress", "0.0.0.0:22"), ("listenaddress", "[::]:22"),
                 ("pubkeyauthentication", "yes"), ("usepam", "yes"), ("authenticationmethods", "any"),
-                ("forcecommand", "none"), ("chrootdirectory", "none")}
+                ("forcecommand", "none"), ("chrootdirectory", "none"), ("revokedkeys", "none")}
     if (not required <= keys
             or not any(key == "authorizedkeysfile" and "/etc/ssh/authorized_keys.d/%u" in values
                        for key, *values in keys)

@@ -37,6 +37,7 @@ import shlex
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -56,6 +57,7 @@ LOOK = 9  # all commands of one look together
 SWITCH = 5  # most switches are done by then. A look before the end of one would say nothing, and make it slower
 # Not below /var/lib: there, a service can take a folder of any name for itself.
 HOME = Path("/nix/var/agos-guard")
+AGENT_HOME = Path("/home/agent")
 STATE, REASON, RESERVE, TOOLS = HOME / "trial.json", HOME / "went-back", HOME / "reserve", HOME / "tools"
 SKIP = HOME / "skip"
 FAILED_RELEASE = Path("/var/lib/agos/failed-release")
@@ -565,6 +567,55 @@ def key_type(key):
     return next((parts[i] for i in range(len(parts) - 2, -1, -1) if parts[i].startswith(("ssh-", "ecdsa-", "sk-"))), parts[0] if parts else "")
 
 
+def rsa_bits(key):
+    """Bit length of an ssh-rsa (or ssh-rsa-cert-v01@openssh.com) public key modulus, or 0 if malformed."""
+    try:
+        parts = key.split()
+        idx = next(i for i in range(len(parts) - 2, -1, -1) if parts[i].startswith(("ssh-", "ecdsa-", "sk-")))
+        cert = "-cert-" in parts[idx]
+        data = base64.b64decode(parts[idx + 1])
+        off = 0
+        for _ in range(4 if cert else 3):
+            (n,) = struct.unpack_from(">I", data, off)
+            off += 4
+            if off + n > len(data):
+                return 0
+            field = data[off:off + n]
+            off += n
+        return int.from_bytes(field, "big").bit_length()
+    except (StopIteration, IndexError, ValueError, struct.error):
+        return 0
+
+
+def strict_uids():
+    """UIDs OpenSSH StrictModes accepts for agent's authorized_keys files and their parent folders."""
+    uids = {0}
+    with contextlib.suppress(KeyError):
+        uids.add(pwd.getpwnam("agent").pw_uid)
+    return uids
+
+
+def strict_ok(path, stop=None, follow=True):
+    """Whether OpenSSH StrictModes accepts path and its parent folders up to stop."""
+    uids = strict_uids()
+    cur = Path(os.path.realpath(path)) if follow else Path(path)
+    stop_real = Path(os.path.realpath(stop)) if (stop and follow) else (Path(stop) if stop else None)
+    while True:
+        try:
+            st = cur.stat()
+        except OSError:
+            return False
+        if st.st_uid not in uids or (st.st_mode & 0o022):
+            return False
+        if stop_real and cur == stop_real:
+            return True
+        if cur.parent == cur:
+            return True
+        cur = cur.parent
+        if stop_real and not (stop_real == cur or stop_real in cur.parents):
+            return True
+
+
 def match_pattern(pattern, value, is_addr=False):
     matched = False
     for item in pattern.split(","):
@@ -625,52 +676,72 @@ def sshd_policy(system="", addr=""):
         else:
             opts[key] = val
     if opts.get("pubkeyauthentication", "yes").lower() == "no":
-        return False, [], set()
+        return False, [], set(), 0, True
     methods = opts.get("authenticationmethods", "any").lower().split()
     if "any" not in methods and "publickey" not in methods:
-        return False, [], set()
+        return False, [], set(), 0, True
     if any(match_user(p, "agent", addr) for p in lists["denyusers"]):
-        return False, [], set()
+        return False, [], set(), 0, True
     if lists["allowusers"] and not any(match_user(p, "agent", addr) for p in lists["allowusers"]):
-        return False, [], set()
+        return False, [], set(), 0, True
     if lists["denygroups"] or lists["allowgroups"]:
         groups = agent_groups()
         if any(match_pattern(p, g) for p in lists["denygroups"] for g in groups):
-            return False, [], set()
+            return False, [], set(), 0, True
         if lists["allowgroups"] and not any(match_pattern(p, g) for p in lists["allowgroups"] for g in groups):
-            return False, [], set()
+            return False, [], set(), 0, True
     files = opts.get("authorizedkeysfile", ".ssh/authorized_keys .ssh/authorized_keys2").split()
     if files == ["none"]:
-        return False, [], set()
+        return False, [], set(), 0, True
     algs = set(opts["pubkeyacceptedalgorithms"].split(",")) if "pubkeyacceptedalgorithms" in opts else None
-    return True, files, algs
+    min_rsa = int(opts["requiredrsasize"]) if opts.get("requiredrsasize", "").isdigit() else 1024
+    strict_modes = opts.get("strictmodes", "yes").lower() != "no"
+    return True, files, algs, min_rsa, strict_modes
 
 
 def named_keys(system="", addr=""):
     """The keys that sshd takes for the agent, without ours, each with its comment. Or those that it will take in another system."""
     policy = sshd_policy(system, addr)
     if policy is not None:
-        allowed, files, algs = policy
+        allowed, files, algs, min_rsa, strict_modes = policy
         if not allowed:
             return {}
     else:
         files = [f for line in (re.findall(r"(?mi)^AuthorizedKeysFile\s+(.*)$", read(f"{system}/etc/ssh/sshd_config")) or [".ssh/authorized_keys"]) for f in line.split()]
-        algs = None
+        algs, min_rsa, strict_modes = None, 1024, True
     found = {}
+    home_str = str(AGENT_HOME)
+    home_real = Path(os.path.realpath(AGENT_HOME))
     for file in files:
         if file == "none":
             continue
-        path = Path("/home/agent", file.replace("%%", "%").replace("%h", "/home/agent").replace("%u", "agent"))
-        if path.parts[1] == "etc":
-            path = Path(f"{system}{path}")
-        elif RUN in path.parents or os.path.realpath(path).startswith("/nix/store/"):
+        orig = Path(AGENT_HOME, file.replace("%%", "%").replace("%h", home_str).replace("%u", "agent"))
+        is_etc = orig.parts[1] == "etc" if len(orig.parts) > 1 else False
+        if is_etc:
+            path = Path(f"{system}{orig}")
+        elif RUN in orig.parents or os.path.realpath(orig).startswith("/nix/store/"):
             # A home profile can link this file, but sshd refuses a file in a folder that a group can write, like the store.
             continue
+        else:
+            path = orig
+        if strict_modes and path.exists():
+            p_real = Path(os.path.realpath(path))
+            if is_etc:
+                stop = Path(system) / "etc" if system else None
+            elif p_real == home_real or home_real in p_real.parents:
+                stop = home_real
+            else:
+                stop = None
+            if not strict_ok(path, stop, follow=not (is_etc and system)):
+                continue
         for line in read(path).splitlines():
             if parsed := parse_key_line(line):
                 ktype = key_type(parsed[0])
-                if algs is None or (KEY_SIG_ALGS.get(ktype) or {ktype}) & algs:
-                    found[parsed[0]] = parsed[1]
+                if algs is not None and not ((KEY_SIG_ALGS.get(ktype) or {ktype}) & algs):
+                    continue
+                if ktype in ("ssh-rsa", "ssh-rsa-cert-v01@openssh.com") and rsa_bits(parsed[0]) < min_rsa:
+                    continue
+                found[parsed[0]] = parsed[1]
     return found
 
 
