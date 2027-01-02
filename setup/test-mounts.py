@@ -3,6 +3,7 @@ import importlib.util
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -36,7 +37,9 @@ class MountSafety(LiveTest):
         self.source.mkdir()
         self.unit = "srv-data.mount"
         self.define(self.live.new)
-        self.commands = self.enterContext(patch("subprocess.run"))
+        self.real_run = subprocess.run
+        ok = subprocess.CompletedProcess([], 0, "", "")
+        self.commands = self.enterContext(patch("subprocess.run", return_value=ok))
 
     def define(self, system, source=None):
         (system / "agos/mounts").write_text(self.unit + "\n")
@@ -215,6 +218,68 @@ class MountSafety(LiveTest):
                         self.live.mounts_switch()
                     self.assertTrue(self.live.mounts_busy)
                     self.assertNotIn("start", str(self.commands.call_args_list))
+
+    def test_switch_mounts_treats_every_nonzero_exit_as_dirty(self):
+        repo = Path(__file__).resolve().parents[1]
+        for code, want_ok in ((0, True), (1, False), (2, False), (124, False)):
+            stub = self.root / f"stub-{code}.py"
+            stub.write_text(f"import sys; sys.exit({code})\n")
+            res = self.real_run(
+                ["bash", "-c",
+                 f'. "{repo}/nix/agos/live.sh"; changes=([mounts]=1); LIVE_FILES="{stub}"; '
+                 f'switch_mounts apply "{self.live.new}" "{self.live.old[0]}"'],
+                capture_output=True, text=True,
+            )
+            with self.subTest(code=code):
+                self.assertEqual(res.returncode == 0, want_ok)
+
+    def test_rejected_start_reports_failure_marks_dirty_and_retries(self):
+        self.mounted([(self.root, "", "ext4", "/dev/vdb")])
+        self.commands.return_value = subprocess.CompletedProcess(
+            [], 1, "Failed to start srv-data.mount: Unit is masked.\n", ""
+        )
+        self.live.checking = False
+        self.live.back = False
+        self.live.mounts_busy = False
+        with patch.object(self.live, "say") as say:
+            self.live.mounts_switch()
+        self.assertTrue(self.live.mounts_busy)
+        self.assertIn("srv-data.mount", str(say.call_args_list))
+        self.assertIn("masked", str(say.call_args_list))
+
+        # Dirty /run/agos-live keeps the previous generation alongside new so the next apply retries.
+        self.live.old = [self.root / "old", self.live.new]
+        self.live.mounts_busy = False
+        self.commands.reset_mock()
+        self.commands.return_value = subprocess.CompletedProcess([], 0, "", "")
+        self.live.mounts_switch()
+        self.assertFalse(self.live.mounts_busy)
+        self.assertIn("start", str(self.commands.call_args_list))
+
+    def test_helper_failure_before_stop_retries_on_next_apply(self):
+        self.live.new, self.live.old = self.live.old[0], [self.live.new]
+        self.live.checking = False
+        self.live.back = False
+        with patch.object(self.live, "mountinfo_targets", side_effect=ValueError("cannot read mountinfo")):
+            with self.assertRaises(ValueError):
+                self.live.mounts_switch()
+        self.commands.assert_not_called()
+
+        # Next apply still sees the previous generation in /run/agos-live and completes the stop.
+        self.live.old = [*self.live.old, self.live.new]
+        self.mounted([(self.target, "source", "ext4", "/dev/vdb")])
+        self.commands.reset_mock()
+        self.commands.return_value = subprocess.CompletedProcess([], 0, "", "")
+        with patch.object(self.live, "mountinfo_targets", side_effect=[
+            {str(self.target): [("8:1", "/source", "ext4", "/dev/vdb")],
+             str(self.root): [("8:1", "/", "ext4", "/dev/vdb")]},
+            {str(self.root): [("8:1", "/", "ext4", "/dev/vdb")]},
+        ]):
+            self.live.mounts_busy = False
+            self.live.mounts_switch()
+        self.assertFalse(self.live.mounts_busy)
+        self.assertIn("stop", str(self.commands.call_args_list))
+        self.assertIn("reset-failed", str(self.commands.call_args_list))
 
 
 class RaidSafety(LiveTest):

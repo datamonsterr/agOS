@@ -886,10 +886,15 @@ def mounts_switch():
                 )
 
     if stop_raid:
-        subprocess.run(
+        res = subprocess.run(
             ["timeout", "--kill-after=1", "2", "systemctl", "stop", *stop_raid],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, errors="replace",
         )
+        if res.returncode not in (0, 5):
+            mounts_busy = True
+            reason = (res.stdout or "").strip() or f"exit {res.returncode}"
+            say(f"could not stop {' '.join(stop_raid)}: {reason}")
         gone_raid = [unit for unit in stop_raid if unit not in new_raid]
         if gone_raid:
             subprocess.run(
@@ -923,10 +928,15 @@ def mounts_switch():
                     mounts_busy = True
     to_start = list(dict.fromkeys([*start_raid, *start_mounts, *restart_deps]))
     if to_start:
-        subprocess.run(
+        res = subprocess.run(
             ["timeout", "--kill-after=1", "5", "systemctl", "start", "--no-block", *to_start],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, errors="replace",
         )
+        if res.returncode:
+            mounts_busy = True
+            reason = (res.stdout or "").strip() or f"exit {res.returncode}"
+            say(f"could not start {' '.join(to_start)}: {reason}")
 
 
 def parse_swap(system):

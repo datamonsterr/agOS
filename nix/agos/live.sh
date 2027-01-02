@@ -91,11 +91,10 @@ live_folders() { # check|apply|back NEW OLD...
 }
 
 switch_mounts() { # apply|back NEW OLD...
-  local mode=$1 new=$2 rc=0
+  local mode=$1 new=$2
   shift 2
   [[ -n ${changes[mounts]-} ]] || return 0
-  python3 -IS "$LIVE_FILES" "$mode" mounts_switch "$new" "$@" || rc=$?
-  ((rc != 2))
+  python3 -IS "$LIVE_FILES" "$mode" mounts_switch "$new" "$@"
 }
 
 # Commands in this manager need the agent's bus and runtime directory.
