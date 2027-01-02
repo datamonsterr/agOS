@@ -904,10 +904,11 @@ def alone(judged, patience):
 def go(step, trial, file, why, spare, lost):
     """To the system that must be live. "back": from now on that is the good one. "spare": seconds for what comes after the
     switch. "lost": in this trial, somebody could not log in, or nobody could test it."""
+    began = uptime()
     trial["lost"] = lost or trial.get("lost", False)
     RESERVE.unlink(missing_ok=True)
     if step == "back":
-        trial.update(want=trial["good"], by="guard", since=uptime(), why=why, attempts=0)
+        trial.update(want=trial["good"], by="guard", since=began, why=why, attempts=0)
         save(trial)
         say(f"going back to {trial['good']}: {why}")
         try_to(explain, trial)
@@ -927,8 +928,8 @@ def go(step, trial, file, why, spare, lost):
         say((done.stdout + done.stderr).strip())
     if trial["want"] == trial["good"]:
         with within(max(AFTER, spare - uptime())):
-            # It refuses everybody until it has started. Without a login that failed, or when going back started it already, that is for nothing.
-            if trial["lost"] and not sshd_is_new(trial):
+            # It refuses everybody until it has started. Without a login that failed, or when this switch back started it already, that is for nothing.
+            if trial["lost"] and not sshd_is_new(trial, began):
                 run("systemctl", "restart", "--no-block", "sshd.service")
             restore(trial["before"])
 
@@ -941,12 +942,12 @@ def reserve_number():
         os.close(null)
 
 
-def sshd_is_new(trial):
+def sshd_is_new(trial, since=None):
     """sshd blocks an address after some logins that failed. Only one that started since we went back has forgotten them."""
     if "sshd.service" not in trial["before"]["units"]:
         return True
     started = run("systemctl", "show", "--property=ActiveEnterTimestampMonotonic", "--value", "sshd.service").stdout.strip()
-    return started.isdigit() and uptime() - (time.monotonic() - int(started) / 1e6) >= trial["since"]
+    return started.isdigit() and uptime() - (time.monotonic() - int(started) / 1e6) >= (trial["since"] if since is None else since)
 
 
 def explain(trial):

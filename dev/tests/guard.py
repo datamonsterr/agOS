@@ -578,11 +578,19 @@ def nobody_stays_blocked():
 
 def sshd_starts_again_only_after_a_lockout():
     """It refuses everybody for a moment then. So once when somebody could not log in, or when nobody could test it, and
-    never when only a switch is finished that was cut off or the switch back already started sshd."""
-    for what, by, before, fresh, times in (("an undo that was cut off", "undo", (), False, 0), ("a change that was cut off", "apply", (), False, 0),
-                                           ("a lockout", "apply", (BAD,), False, 1), ("a lockout whose switch back started sshd", "apply", (BAD,), True, 0),
-                                           ("a cut-off undo in a lockout", "undo", (BAD,), False, 1), ("nobody could test it", "undo", None, False, 1)):
-        m = Machine(refuses=before or ())
+    never when only a switch is finished that was cut off or this switch back already started sshd."""
+    cases = (
+        ("an undo that was cut off", "undo", (), None, 0, 0),
+        ("a change that was cut off", "apply", (), None, 0, 0),
+        ("a lockout", "apply", (BAD,), None, 0, 1),
+        ("a lockout whose switch back started sshd", "apply", (BAD,), "back", 0, 0),
+        ("a cut-off undo in a lockout", "undo", (BAD,), None, 0, 1),
+        ("a cut-off undo that started sshd before logins failed", "undo", (BAD,), "undo", 0, 1),
+        ("a second attempt after the first started sshd", "apply", (BAD,), "first", 1, 1),
+        ("nobody could test it", "undo", None, None, 0, 1),
+    )
+    for what, by, before, fresh, hangs, times in cases:
+        m = Machine(refuses=before or (), hangs=hangs)
         real, look, started, restarts = m.run, m.look, [1.0], []
 
         def run(*c, **k):
@@ -590,9 +598,10 @@ def sshd_starts_again_only_after_a_lockout():
                 return subprocess.CompletedProcess(c, 0, "sshd.service loaded active running\n", "")
             if "--property=ActiveEnterTimestampMonotonic" in c:
                 return subprocess.CompletedProcess(c, 0, f"{started[-1] * 1e6:.0f}\n", "")
-            if fresh and len(c) > 1 and c[1] == "--back":
+            if len(c) > 1 and c[1] == "--back":
                 done = real(*c, **k)
-                started.append(m.now)
+                if fresh == "back" or fresh == "first" and m.activations == 1:
+                    started.append(m.now)
                 return done
             if c[:2] == ("systemctl", "restart") and "sshd.service" in c:
                 restarts.append(m.now)
@@ -603,6 +612,8 @@ def sshd_starts_again_only_after_a_lockout():
         trial_of(m, BAD)
         if by == "undo":
             m.begin(GOOD, "undo")
+            if fresh == "undo":
+                started.append(m.now)
         m.live(f"{GOOD}\n{BAD}")
         if before is None:
             g.look = lambda b=None: look(b) | ({"measured": False, "why": "no answer", "own": None} if m.system() == BAD else {})
