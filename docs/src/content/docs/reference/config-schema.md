@@ -29,7 +29,7 @@ sidebar: { order: 2 }
 
 ## Parts
 
-Use a `Part` to share a group of settings across machines. Its `packages`, `services`, `files` and `open_ports` follow the same rules as the machine's lists. It also has [`ports`](#ports). Each defaults to `[]`.
+Use a `Part` to share a group of settings across machines. Its `packages`, `services`, `files` and `open_ports` follow the same rules as the machine's lists. It also has [`ports`](#ports), [`certificates` and `hosts`](#certificates-host-names-and-fonts). Each defaults to `[]`.
 
 ```blood
 namespace fleet
@@ -54,6 +54,27 @@ h.shell.env = [EnvVar { name: "LANG", value: "vi_VN.UTF-8" }]
 `timezone` defaults to `UTC`. Any other zone links `/etc/localtime` directly to `/etc/zoneinfo/ZONE`. Changing `timezone` updates `/etc/localtime` immediately, while running programs that cache the zone keep the old one until restarted. An explicit `TZ` variable overrides `/etc/localtime`.
 
 The base includes `en_US.UTF-8`, `C`, `C.UTF-8` and `POSIX`. When `LANG`, `LC_ALL`, or a standard `LC_*` locale category names another locale, `agos apply` adds `glibcLocales` and sets `LOCALE_ARCHIVE` unless you set `LOCALE_ARCHIVE` yourself. A box receives only the variable; without the locale archive inside the box, programs fall back to `C`.
+
+## Certificates, host names and fonts
+
+A new box reads the machine's certificates, Chromium policies, host names, fonts, time zone and shell variables when it starts. The machine's files are read-only in the box. After `agos apply` or `agos undo`, running boxes keep their old settings.
+
+Give `certificates` one public PEM `CERTIFICATE` block per string. Keep private keys out of the config. With `certificates: [company_pem]`, agOS adds the certificate to the system bundle and Chromium's trusted authorities. It points `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` at the bundle unless you set them in `home.shell.env`. Java and Firefox have their own trust stores.
+
+Each `hosts` line adds an IPv4 or IPv6 address and one or more names to `/etc/hosts`. Leave `localhost`, the machine's name and other names of the base alone.
+
+Add font packages like other packages. For a default family, use a file number from 50 to 52 and a font of the same kind. This part chooses Liberation Sans for sans-serif text.
+
+```blood
+Part {
+    hosts: ["203.0.113.15 shop.test"]
+    packages: ["liberation_ttf"]
+    files: [File {
+        path: "/etc/fonts/conf.d/50-agos-sans.conf"
+        text: "<fontconfig><alias><family>sans-serif</family><prefer><family>Liberation Sans</family></prefer></alias></fontconfig>\n"
+    }]
+}
+```
 
 ## Backups
 

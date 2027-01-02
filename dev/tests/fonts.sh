@@ -5,16 +5,6 @@ builds=(dev-poppler dev-liberation)
 . dev/tests/everywhere.bash
 
 ew_font_family="Liberation Serif"
-ew_font_pkg="liberation_ttf"
-ew_default_sans_conf='<?xml version="1.0"?>
-<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
-<fontconfig>
-  <alias>
-    <family>sans-serif</family>
-    <prefer><family>Liberation Sans</family></prefer>
-  </alias>
-</fontconfig>
-'
 ew_default_before=""
 ew_pdf_after=""
 
@@ -63,12 +53,12 @@ font_pdf_after() {
 }
 
 u34_family_in_box() {
-  local out conf_out lib_path=${built[1]}
+  local out conf_out example lib_path=${built[1]}
   ew_pdf_after=""
-  config_ew "Part {
-    packages: [\"$ew_font_pkg\"]
-    files: [File { path: \"/etc/fonts/conf.d/50-agos-sans.conf\", text: $(blood_str "$ew_default_sans_conf") }]
-  }" || return
+  example=$(sed -n '/^## Certificates, host names and fonts$/,/^```$/p' docs/src/content/docs/reference/config-schema.md |
+    sed '1,/^```blood$/d; $d') || return
+  config_ew "$example" || return
+  in_vm 'getent ahostsv4 shop.test | grep -q "^203\.0\.113\.15 "' </dev/null || return
 
   # Use grep -Rn so symlinks under /etc/fonts/conf.d/ are followed; require exact Liberation store path.
   conf_out=$(in_vm 'grep -Rn "<dir>" /etc/fonts/conf.d/ || true' </dev/null) || return
